@@ -135,10 +135,19 @@ assert_live_runtime() {
 	ubus -t 20 call opl-netfleet status '{}' >"$work/status.json"
 	assert_json "$work/status.json" '@.ok' true
 	assert_json "$work/status.json" '@.result.active' true
+	assert_json "$work/status.json" '@.result.operating_mode' netfleet
+	assert_json "$work/status.json" '@.result.runtime.supervisor.running' true
 	assert_json "$work/status.json" '@.result.build.version' "$expected_version"
 	assert_json "$work/status.json" '@.result.build.source_commit' "$source_commit"
 	ubus -t 20 call opl-netfleet.plugins plugins_list '{}' >"$work/plugins.json"
 	assert_json "$work/plugins.json" '@.ok' true
+	ucode -e '
+		import { readfile } from "fs";
+		const plugins = json(readfile(ARGV[0])).result.plugins;
+		const site = filter(plugins, p => p.id == "site-sync")[0];
+		assert(site?.enabled == true && site?.ui?.[0]?.navigation == "primary",
+			"site-sync must be enabled in primary navigation");
+	' "$work/plugins.json"
 	ubus -t 20 call opl-netfleet probe '{}' >"$work/probe.json"
 	assert_json "$work/probe.json" '@.ok' true
 	assert_json "$work/probe.json" '@.result.ok' true

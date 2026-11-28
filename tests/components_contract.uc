@@ -528,7 +528,8 @@ function test_bundle_engine() {
 			BUNDLE_RELEASES: root + '/releases',
 			BUNDLE_ROOT: root,
 			BUNDLE_KEY_PATH: root + '/key.pub',
-			RELEASE_FEED_PATH: root + '/etc/release-feed.json'
+			RELEASE_FEED_PATH: root + '/etc/release-feed.json',
+			WEB_BUNDLE_ROOT: root + '/www'
 		};
 		check(bundle.enabled(paths), 'bundle enabled detects shell meta and current symlink');
 		const mkdtemp = template => fs.mkdtemp(template);
@@ -561,6 +562,79 @@ function test_bundle_engine() {
 		check(bundle.feed_config(ctx)?.url == 'https://example.invalid/releases', 'feed_config reads release-feed.json');
 		const st = bundle.get_state(ctx);
 		check(st.delivery_mode == 'release-bundle' && st.bundle_version == '0.9.32' && !st.rollback_available, 'get_state projects release-bundle mode');
+
+		let tick = 0;
+		let commands = [];
+		let core_checks = 0;
+		const service_ctx = {
+			SERVICE: 'opl-netfleet-core',
+			sleep: sec => tick += sec,
+			service_running: name => {
+				if (name == 'opl-netfleet') return tick < 5;
+				core_checks++;
+				return tick < 7;
+			},
+			parsed: () => ({ 'opl-netfleet-core': { instances: { lifecycle: { running: true, pid: 42 } } } }),
+			run_command: cmd => { push(commands, cmd); return true; },
+			native_identity: () => ({ pid: 11, birth: 22 })
+		};
+		const before = { supervisor: true, core: true, retain_core: true, core_pid: 11, core_birth: 22 };
+		check(bundle.stop_for_switch(service_ctx, ctx.ROOT, before) && tick == 5, 'retained handoff waits for procd to stop the supervisor');
+		check(core_checks == 0 && length(commands) == 3 && commands[0] == '/etc/init.d/opl-netfleet stop' &&
+			index(commands[1], 'ubus call service delete ') == 0 && commands[2] == 'kill -KILL 42',
+			'retained handoff detaches lifecycle without stopping or polling the core');
+		check(bundle.resume_after_switch(service_ctx, ctx.ROOT, before) &&
+			commands[-1] == 'NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet start',
+			'resume starts the supervisor after the delayed stop finishes');
+		tick = 0;
+		commands = [];
+		check(bundle.stop_for_switch(service_ctx, ctx.ROOT, { core: true }) && tick == 7 &&
+			commands[1] == '/etc/init.d/opl-netfleet-core stop',
+			'non-retained handoff waits for the core as well as the supervisor');
+		tick = 0;
+		check(!bundle.stop_for_switch({ ...service_ctx, service_running: () => true }, ctx.ROOT, before) && tick == 20,
+			'handoff fails after the supervisor stop deadline');
+
+		fs.mkdir(paths.WEB_BUNDLE_ROOT, 0755);
+		const ui_base = paths.WEB_BUNDLE_ROOT + '/plugins';
+		fs.mkdir(ui_base, 0755);
+		fs.mkdir(ui_base + '/product-ui', 0755);
+		fs.mkdir(ui_base + '/product-ui/rev', 0755);
+		fs.mkdir(ui_base + '/product-ui/rev/resources', 0755);
+		fs.writefile(ui_base + '/product-ui/rev/resources/components.js', 'export {};');
+		const build = bundle.current_info(ctx);
+		const before_verify = { active: false, supervisor: true, operating_mode: 'netfleet' };
+		let status = { ok: true, result: { build, active: false, operating_mode: 'netfleet', runtime: { supervisor: { running: false } } } };
+		const verify_ctx = {
+			...ctx,
+			now: () => tick,
+			sleep: sec => tick += sec,
+			parsed: cmd => index(cmd, 'plugins_list') >= 0
+				? { ok: true, result: { plugins: [{ id: 'status', state: 'available' }] } }
+				: status
+		};
+		tick = 0;
+		check(!bundle.verify_switched(verify_ctx, build.version, build.source_commit, before_verify, ctx.ROOT) && tick == 16,
+			'verification rejects a stopped supervisor');
+		tick = 0;
+		status.result.runtime.supervisor.running = true;
+		status.result.operating_mode = null;
+		check(!bundle.verify_switched(verify_ctx, build.version, build.source_commit, before_verify, ctx.ROOT) && tick == 16,
+			'verification rejects a missing operating mode');
+		tick = 0;
+		const recovering_ctx = {
+			...verify_ctx,
+			sleep: sec => {
+				tick += sec;
+				if (tick == 2) status.result.operating_mode = 'netfleet';
+			}
+		};
+		check(bundle.verify_switched(recovering_ctx, build.version, build.source_commit, before_verify, ctx.ROOT) && tick == 2,
+			'verification succeeds once both saved runtime properties match');
+		status = { ok: false, error: 'policy_unreadable' };
+		check(bundle.verify_switched(verify_ctx, build.version, build.source_commit, { unconfigured: true }, ctx.ROOT),
+			'unconfigured verification accepts a missing status result');
+
 		let check_err = null;
 		fs.mkdir(ctx.ROOT, 0700);
 		try { bundle.check(ctx, ctx.ROOT); } catch (e) { check_err = e.message; }

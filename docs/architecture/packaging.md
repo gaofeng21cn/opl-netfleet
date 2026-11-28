@@ -56,8 +56,8 @@ private OPL Instance 是用户私有 desired configuration 的权威。deploymen
 
 1. **只读检查与壳门控**：读取签名 `release-manifest.json` 及其分离签名，核对 `min_shell_version` 与系统壳 `/usr/share/opl-netfleet/shell.json` 及系统包依赖满足度；若新 Release Bundle 要求更高版本系统包壳或新增系统依赖，拒绝直接套用 Bundle 并提示管理员先经系统包管理器升级系统包壳。
 2. **隔离暂存与预检**：下载并验签 `opl-netfleet-bundle-<version>.tar.gz` 到 `releases/.staging-<version>/` 并逐文件校验摘要，随后在不停止运行服务和未持有网络锁的前提下运行一次性 `loadfile()` 编译检查与完整微内核 `composition_report`（合并设备 `/etc/opl-netfleet/system.json` 与 `/etc/opl-netfleet/extensions/` 扩展），任何错误直接清理 staging 目录。
-3. **保活交接与原子切换**：持全局更新锁将旧 `current` 与运行意图写入持久 `pending` 事务指针；若候选的启动脚本与网关接口契约未发生变化，沿用保留核心交接，仅暂停持代码读锁的管理/观察进程而不中断运行中的 Mihomo 核心与数据面。确认后以同目录临时符号链接原子替换 `current`（及 `previous`）与静态资源投影并同步 `rpcd`。
-4. **有界验收与即时回退**：等待控制面就绪后核对新 `current` 身份、微内核图、网关状态与保护探针；通过后淘汰超出保留上限（最近 2 个 generation）的旧版本目录并清除 `pending` 指针。任一校验失败或写期断电后由 `opl-netfleet-update-recovery` 触发启动恢复，仅需将 `current` 原子切回 `previous`、恢复原服务运行意图并复核探针即可秒级回到上一确定一致版本；原生核心若已停止且恢复仍失败，仍兜底执行既有 DIRECT-first 清理边界。
+3. **保活交接与原子切换**：持全局更新锁将旧 `current` 与运行意图写入持久 `pending` 事务指针；若候选的启动脚本与网关接口契约未发生变化，沿用保留核心交接，仅暂停持代码读锁的管理/观察进程而不中断运行中的 Mihomo 核心与数据面。切换前有界等待 `procd` 确认 supervisor 和需要停止的核心服务均已退出，然后以同目录临时符号链接原子替换 `current`（及 `previous`）与静态资源投影并同步 `rpcd`。
+4. **有界验收与即时回退**：等待控制面就绪后核对新 `current` 身份、微内核图、网关状态与保护探针，并确认原先运行的 supervisor 已恢复、已知的 `operating_mode` 与切换前一致。验收通过后淘汰超出保留上限（最近 2 个 generation）的旧版本目录并清除 `pending` 指针。任一校验失败或写期断电后由 `opl-netfleet-update-recovery` 触发启动恢复，仅需将 `current` 原子切回 `previous`、恢复原服务运行意图并复核探针即可秒级回到上一确定一致版本；原生核心若已停止且恢复仍失败，仍兜底执行既有 DIRECT-first 清理边界。
 
 独立签名插件包更新仍由对应平台包管理器事务执行：准入前验证既有服务/资源/启动脚本契约，并通过内核代码租约与 `drain`/`resume` 有界排空恢复；更新独立插件或核心程序继续分别确认，仍拒绝在组件自更新入口中未经授权替换核心程序或系统库，legacy 28 包安装则通过专用单事务引导完成向薄系统包壳的平滑迁移。
 

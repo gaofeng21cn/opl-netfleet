@@ -39,7 +39,7 @@
       "services": [
         "components.control"
       ],
-      "version": "0.8.22"
+      "version": "0.8.23"
     },
     {
       "api_version": 1,
@@ -343,7 +343,7 @@
       "services": [
         "site-sync.control"
       ],
-      "version": "0.3.0"
+      "version": "0.3.1"
     },
     {
       "api_version": 1,

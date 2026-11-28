@@ -451,10 +451,20 @@ function prune_generations(ctx, keep_targets) {
 	}
 }
 
-function verify_switched(ctx, expected_version, expected_commit, before, work) {
-	const deadline = time() + 15;
-	if (!find_product_ui_asset(ctx, "/www/luci-static/resources/netfleet/bundle")) return false;
-	while (time() <= deadline) {
+function sleep_sec(ctx, sec) {
+	if (type(ctx.sleep) == "function") ctx.sleep(sec);
+	else system(`sleep ${sec}`);
+}
+
+function now_sec(ctx) {
+	return type(ctx.now) == "function" ? ctx.now() : time();
+}
+
+export function verify_switched(ctx, expected_version, expected_commit, before, work) {
+	const web_root = ctx.paths?.WEB_BUNDLE_ROOT ?? "/www/luci-static/resources/netfleet/bundle";
+	if (!find_product_ui_asset(ctx, web_root)) return false;
+	const deadline = now_sec(ctx) + 15;
+	while (now_sec(ctx) <= deadline) {
 		const cur = current_info(ctx);
 		const plist = ctx.parsed(`ubus -t 10 call opl-netfleet.plugins plugins_list '{}'`);
 		const status_res = ctx.parsed(`ubus -t 10 call opl-netfleet status '{}'`);
@@ -465,7 +475,15 @@ function verify_switched(ctx, expected_version, expected_commit, before, work) {
 		if (cur?.version == expected_version && cur?.source_commit == expected_commit && plist?.ok == true && status_ok) {
 			const status_plugin = filter(plist.result?.plugins ?? [], p => p.id == "status")[0];
 			if (status_plugin == null || status_plugin.state == "invalid") {
-				system("sleep 1");
+				sleep_sec(ctx, 1);
+				continue;
+			}
+			if (before.supervisor && st?.runtime?.supervisor?.running != true) {
+				sleep_sec(ctx, 1);
+				continue;
+			}
+			if (before.operating_mode != null && st?.operating_mode != before.operating_mode) {
+				sleep_sec(ctx, 1);
 				continue;
 			}
 			if (before.retain_core) {
@@ -473,8 +491,8 @@ function verify_switched(ctx, expected_version, expected_commit, before, work) {
 				if (now_core?.pid != before.core_pid || now_core?.birth != before.core_birth) return false;
 			}
 			if (before.core) {
-				const ready = st.runtime?.controller_available == true &&
-					(ctx.KIND != "native-mihomo" || (st.runtime?.lan_runtime?.dns_ready == true && st.runtime?.lan_runtime?.transparent_proxy_ready == true));
+				const ready = st?.runtime?.controller_available == true &&
+					(ctx.KIND != "native-mihomo" || (st?.runtime?.lan_runtime?.dns_ready == true && st?.runtime?.lan_runtime?.transparent_proxy_ready == true));
 				const probe_res = before.active ? ctx.parsed("ubus -t 10 call opl-netfleet probe '{}'") : null;
 				const ubus_probe_ok = !before.active || (probe_res?.ok == true && probe_res?.result?.ok == true);
 				if (ready && (!before.active || (ctx.probe_ok() && ubus_probe_ok))) return true;
@@ -482,12 +500,12 @@ function verify_switched(ctx, expected_version, expected_commit, before, work) {
 				return true;
 			}
 		}
-		system("sleep 1");
+		sleep_sec(ctx, 1);
 	}
 	return false;
-}
+};
 
-function stop_for_switch(ctx, work, before) {
+export function stop_for_switch(ctx, work, before) {
 	if (ctx.service_running("opl-netfleet") && !ctx.run_command("/etc/init.d/opl-netfleet stop", work)) return false;
 	if (before.retain_core) {
 		const watch = ctx.parsed(`ubus call service list '${sprintf("%J", { name: ctx.SERVICE })}'`)?.[ctx.SERVICE]?.instances?.lifecycle;
@@ -495,13 +513,18 @@ function stop_for_switch(ctx, work, before) {
 			ctx.run_command(`ubus call service delete '${sprintf("%J", { name: ctx.SERVICE, instance: "lifecycle" })}'`, work);
 			if (watch.pid != null) ctx.run_command(`kill -KILL ${int(watch.pid)}`, work);
 		}
-		return true;
+	} else if (before.core && ctx.service_running(ctx.SERVICE) && !ctx.run_command(`/etc/init.d/${ctx.SERVICE} stop`, work)) {
+		return false;
 	}
-	if (before.core && ctx.service_running(ctx.SERVICE) && !ctx.run_command(`/etc/init.d/${ctx.SERVICE} stop`, work)) return false;
-	return true;
-}
+	for (let attempt = 0; attempt < 20; attempt++) {
+		if (!ctx.service_running("opl-netfleet") &&
+			(before.retain_core || !before.core || !ctx.service_running(ctx.SERVICE))) return true;
+		sleep_sec(ctx, 1);
+	}
+	return false;
+};
 
-function resume_after_switch(ctx, work, before) {
+export function resume_after_switch(ctx, work, before) {
 	ctx.run_command("/etc/init.d/rpcd restart", work);
 	if (before.retain_core) {
 		const core_now = ctx.native_identity();
@@ -516,7 +539,7 @@ function resume_after_switch(ctx, work, before) {
 		if (!ctx.run_command("NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet start", work)) return false;
 	}
 	return true;
-}
+};
 
 function rollback_switch(ctx, work, state, reason) {
 	ctx.operation.update("rolling_back");
@@ -580,6 +603,7 @@ export function snapshot_before(ctx) {
 		version: cur?.version ?? null,
 		source_commit: cur?.source_commit ?? null,
 		active: before_status?.active == true,
+		operating_mode: before_status?.operating_mode ?? null,
 		unconfigured: unconfigured,
 		core: core_running,
 		retain_core: retain_core,
