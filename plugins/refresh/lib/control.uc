@@ -41,6 +41,9 @@ const runtime = context.use("mihomo.runtime");
 const is_active = context.use("models.activation").is_active;
 const guard_probe_url = context.use("models.policy").guard_probe_url;
 const automation_config = context.use("models.policy").automation;
+const validate_policy = context.use("models.policy").validate;
+const region_catalog = context.use("models.regions").catalog;
+const discover_regions = context.use("models.regions").discover;
 const referenced_subscription_sections = context.use("models.subscription").referenced_sections;
 const enabled_subscription_sections = context.use("models.subscription").enabled_sections;
 const due_subscription_sections = context.use("models.subscription")?.due_sections;
@@ -53,6 +56,7 @@ const BACKEND_KIND = context.use("platform.runtime").KIND;
 const shell_quote = context.use("platform.process").shell_quote;
 const sha256 = context.use("platform.storage").sha256;
 const read_json = context.use("platform.storage").read_json;
+const write_json_atomic = context.use("platform.storage").write_json_atomic;
 const current_profile = context.use("platform.profile").current_profile;
 const backend_enabled = context.use("platform.profile").backend_enabled;
 const set_backend_enabled = context.use("platform.profile").set_backend_enabled;
@@ -86,7 +90,7 @@ function subscription_dns_current(policy) {
 
 const run_owner_result = context.use("platform.process").run_owner_result;
 const REFRESH_DIR = context.use("platform.paths").REFRESH_DIR;
-prepare_refresh_snapshot = function(policy, active, sections, strict) {
+prepare_refresh_snapshot = function(policy, active, sections, strict, snapshot_policy) {
 	if (system(`rm -rf ${shell_quote(REFRESH_DIR)}`) != 0 ||
 		system(`umask 077; mkdir -p ${shell_quote(`${REFRESH_DIR}/subscriptions`)}`) != 0) {
 		return { ok: false, error: "snapshot_directory_failed" };
@@ -100,6 +104,14 @@ prepare_refresh_snapshot = function(policy, active, sections, strict) {
 		if (digest == null || system(`cp -p ${shell_quote(path)} ${shell_quote(backup)}`) != 0 || sha256(backup) != digest)
 			return { ok: false, error: "backend_config_snapshot_failed" };
 		backend_config = { path: path, backup: backup, digest: digest };
+	}
+	let policy_file = null;
+	if (snapshot_policy == true && fs.lstat(POLICY_PATH) != null) {
+		const backup = `${REFRESH_DIR}/policy.json`;
+		const digest = sha256(POLICY_PATH);
+		if (digest == null || system(`cp -p ${shell_quote(POLICY_PATH)} ${shell_quote(backup)}`) != 0 || sha256(backup) != digest)
+			return { ok: false, error: "policy_snapshot_failed" };
+		policy_file = { path: POLICY_PATH, backup: backup, digest: digest };
 	}
 	for (let i = 0; i < length(sections); i++) {
 		const path = resolve_profile(`subscription:${sections[i]}`);
@@ -127,7 +139,7 @@ prepare_refresh_snapshot = function(policy, active, sections, strict) {
 	}
 	const native_running = BACKEND_KIND == "native-mihomo" && !active && running();
 	return { ok: true, active: active == true, entries: entries, manifest: manifest, backend_config: backend_config,
-		profile: current_profile(), native_running: native_running,
+		policy_file: policy_file, profile: current_profile(), native_running: native_running,
 		protected_baseline: native_running && policy != null ? protected_probes(policy).ok : false };
 };
 
@@ -140,6 +152,7 @@ restore_refresh_entry = function(entry) {
 restore_refresh_files = function(snapshot) {
 	let restored = true;
 	if (snapshot?.backend_config != null && !restore_refresh_entry(snapshot.backend_config)) restored = false;
+	if (snapshot?.policy_file != null && !restore_refresh_entry(snapshot.policy_file)) restored = false;
 	for (let i = 0; i < length(snapshot?.entries ?? []); i++) {
 		if (!restore_refresh_entry(snapshot.entries[i])) restored = false;
 	}
@@ -250,8 +263,97 @@ fail_refresh = function(snapshot, policy, selections, requested, error, detail) 
 	fail("refresh", error, { detail: detail, rollback: rollback, events_recorded: events_recorded });
 };
 
-refresh_action = function(policy, section, initiator, sources) {
+function next_region_order(regions, preferred) {
+	let max_order = 0;
+	let used = false;
+	for (let id, region in regions ?? {}) {
+		if (type(region?.display_order) == "int") {
+			if (region.display_order == preferred) used = true;
+			if (region.display_order > max_order) max_order = region.display_order;
+		}
+	}
+	return used ? max_order + 10 : preferred;
+};
+
+function reconcile_authoritative_policy(policy, sources) {
+	const next = json(sprintf("%J", policy));
+	next.providers ??= {};
+	next.provider_regions ??= {};
+	next.regions ??= {};
+	const by_section = {};
+	for (let source in sources) by_section[source.id] = source;
+	const catalog_by_id = {};
+	for (let item in region_catalog()) catalog_by_id[item.id] = item;
+	const matched_sections = {};
+	for (let pid, provider in next.providers) {
+		const matched = by_section[provider.section];
+		if (matched != null) {
+			matched_sections[provider.section] = true;
+			provider.enabled = true;
+			if (matched.role == "primary" || matched.role == "reserve") provider.role = matched.role;
+			if (length(next.provider_regions[pid] ?? []) == 0) {
+				const path = resolve_profile(`subscription:${provider.section}`);
+				const parsed = path != null ? read_yaml(path) : null;
+				const found = parsed != null ? discover_regions(parsed) : [];
+				if (!length(found)) return { ok: false, error: "recognized_region_missing", section: provider.section };
+				next.provider_regions[pid] = found;
+				for (let item in found) {
+					if (next.regions[item.region] == null && catalog_by_id[item.region] != null) {
+						const cat = catalog_by_id[item.region];
+						next.regions[item.region] = {
+							flag: cat.code,
+							display_name: cat.display_name,
+							display_order: next_region_order(next.regions, cat.display_order),
+							mode: "automatic"
+						};
+					}
+				}
+			}
+		} else {
+			provider.enabled = false;
+		}
+	}
+	for (let source in sources) {
+		if (matched_sections[source.id] == true) continue;
+		const path = resolve_profile(`subscription:${source.id}`);
+		const parsed = path != null ? read_yaml(path) : null;
+		const found = parsed != null ? discover_regions(parsed) : [];
+		if (!length(found)) return { ok: false, error: "recognized_region_missing", section: source.id };
+		next.providers[source.id] = {
+			section: source.id,
+			enabled: true,
+			role: source.role == "reserve" ? "reserve" : "primary",
+			billing: "subscription"
+		};
+		next.provider_regions[source.id] = found;
+		for (let item in found) {
+			if (next.regions[item.region] == null && catalog_by_id[item.region] != null) {
+				const cat = catalog_by_id[item.region];
+				next.regions[item.region] = {
+					flag: cat.code,
+					display_name: cat.display_name,
+					display_order: next_region_order(next.regions, cat.display_order),
+					mode: "automatic"
+				};
+			}
+		}
+	}
+	const valid = validate_policy(next);
+	if (!valid.ok) return { ok: false, error: "policy_validation_failed", errors: valid.errors };
+	return { ok: true, policy: next, changed: sprintf("%J", next) != sprintf("%J", policy) };
+};
+
+function sanitize_uci_source(source) {
+	const cleaned = { id: source.id, name: source.name, url: source.url };
+	for (let key in ["alias", "user_agent", "info_url", "prefer", "quota_reset_day"]) {
+		if (key in source) cleaned[key] = source[key];
+	}
+	return cleaned;
+};
+
+refresh_action = function(policy, section, initiator, sources, options) {
 	const strict = sources != null;
+	const authoritative = strict && options?.authoritative == true && policy != null;
 	read_history();
 	full_refresh = section == null && !strict;
 	operation_begin("subscription", "preparing");
@@ -303,7 +405,7 @@ refresh_action = function(policy, section, initiator, sources) {
 		}
 		selections = captured.selections;
 	}
-	const snapshot = prepare_refresh_snapshot(policy, active, sections, strict);
+	const snapshot = prepare_refresh_snapshot(policy, active, sections, strict, authoritative);
 	if (!snapshot.ok) {
 		cleanup_refresh_snapshot();
 		record_refresh({ ok: false, reason: snapshot.error, provider_count: length(sections),
@@ -322,7 +424,7 @@ refresh_action = function(policy, section, initiator, sources) {
 			for (let source in sources) {
 				const current = subscription_store.get();
 				if (!current.ok || !write_private(request, sprintf("%J", { request: {
-					revision: current.result.revision, source: source
+					revision: current.result.revision, source: sanitize_uci_source(source)
 				} }))) return false;
 				if (!subscription_store.set(request).ok) return false;
 			}
@@ -363,13 +465,24 @@ refresh_action = function(policy, section, initiator, sources) {
 	operation_update("validating", { subject: null });
 	const summary = summarize_refresh(outcomes);
 	const subscriptions = public_subscription_results(outcomes);
+	let policy_changed = false;
+	if (authoritative) {
+		const reconciled = reconcile_authoritative_policy(policy, sources);
+		if (!reconciled.ok) return reject_before_reload(reconciled.error);
+		if (reconciled.changed) {
+			if (!write_json_atomic(POLICY_PATH, reconciled.policy))
+				return reject_before_reload("policy_write_failed");
+			policy = reconciled.policy;
+			policy_changed = true;
+		}
+	}
 	const dns_changed = active && summary.failed_count == 0 && !subscription_dns_current(policy);
 	if (strict && !active) {
 		operation_update("compiling");
 		const checked = compile_result(policy, false, true);
 		if (!checked.ok) return reject_before_reload("subscription_compile_failed");
 	}
-	if (summary.changed_count == 0 && !dns_changed && !(strict && active)) {
+	if (summary.changed_count == 0 && !dns_changed && !policy_changed && !(strict && active)) {
 		const result = {
 			ok: summary.ok,
 			reason: summary.cache_reason,
@@ -487,18 +600,20 @@ command_subscriptions_refresh = function(argv) {
 	}
 };
 
-function sync_sources(sources) {
+function sync_sources(sources, options) {
 	if (BACKEND_KIND != "native-mihomo" || type(sources) != "array" || !length(sources) || length(sources) > 16)
 		return { ok: false, error: "invalid_subscription_batch" };
 	const seen = {};
 	for (let source in sources) {
 		if (type(source?.id) != "string" || !match(source.id, /^[A-Za-z0-9_]+$/) || seen[source.id])
 			return { ok: false, error: "invalid_subscription_batch" };
+		if ("role" in source && source.role != null && source.role != "primary" && source.role != "reserve")
+			return { ok: false, error: "invalid_subscription_batch" };
 		seen[source.id] = true;
 	}
 	const policy = load_policy();
 	if (policy == null) return { ok: false, error: "policy_unreadable" };
-	const attempt = capture_output(() => refresh_action(policy, null, "supervisor", sources));
+	const attempt = capture_output(() => refresh_action(policy, null, "supervisor", sources, options));
 	return attempt.ok ? attempt.result : { ok: false, error: attempt.error };
 }
 

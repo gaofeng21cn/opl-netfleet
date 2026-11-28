@@ -20,7 +20,7 @@ async function body(request: IncomingMessage) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 65536) return null;
+    if (size > 262144) return null;
     chunks.push(chunk);
   }
   try {
@@ -84,7 +84,7 @@ async function route(request: IncomingMessage, response: ServerResponse) {
       return json(response, 200, { ok: true }, cookie("", 0));
 
     const site = path.match(
-      /^\/api\/v1\/sites\/([a-z][a-z0-9-]{1,47})(?:\/(token|grants))?$/,
+      /^\/api\/v1\/sites\/([a-z][a-z0-9-]{1,47})(?:\/(token|grants|config|actions))?$/,
     );
     const source = path.match(
       /^\/api\/v1\/subscriptions\/([a-z][a-z0-9_-]{1,47})$/,
@@ -100,6 +100,13 @@ async function route(request: IncomingMessage, response: ServerResponse) {
       result = await app.heartbeat(headers, await body(request));
     else if (method === "GET" && path === "/api/v1/agent/subscriptions")
       result = await app.subscriptions(headers);
+    else if (
+      method === "POST" &&
+      path === "/api/v1/agent/adopt-subscriptions"
+    )
+      result = await app.adoptSubscriptions(headers, await body(request));
+    else if (method === "POST" && path === "/api/v1/agent/command-receipt")
+      result = await app.commandReceipt(headers, await body(request));
     else if (method === "POST" && path === "/api/v1/internal/watchdog")
       result = await app.watchdog(headers);
     else if (method === "GET" && path === "/api/v1/sites")
@@ -112,6 +119,14 @@ async function route(request: IncomingMessage, response: ServerResponse) {
       result = await app.revokeToken(headers, site[1]);
     else if (site?.[2] === "grants" && method === "PUT")
       result = await app.grants(headers, site[1], await body(request));
+    else if (site?.[2] === "config" && method === "PUT")
+      result = await app.updateSiteConfig(headers, site[1], await body(request));
+    else if (site?.[2] === "actions" && method === "POST")
+      result = await app.dispatchSiteAction(
+        headers,
+        site[1],
+        await body(request),
+      );
     else if (site && !site[2] && method === "PUT")
       result = await app.renameSite(headers, site[1], await body(request));
     else if (site && !site[2] && method === "DELETE")

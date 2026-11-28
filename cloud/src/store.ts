@@ -11,6 +11,17 @@ import type {
 } from "./contracts.js";
 
 const empty = (): Catalog => ({ sites: {}, subscriptions: {} });
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item) => stripUndefined(item)) as T;
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
 type DataRow = { id?: string; data: string };
 type OwnerRow = { owner_id: string };
 type TokenRow = { owner_id: string; site_id: string };
@@ -174,7 +185,7 @@ export class SqliteStore implements Store {
     fn: (
       catalog: Catalog,
       old: Snapshot | null,
-    ) => { result: T; snapshot?: Snapshot },
+    ) => { result: T; snapshot?: Snapshot; writeSite?: boolean },
   ) {
     return this.transaction(() => {
       const siteRow = this.db
@@ -191,12 +202,19 @@ export class SqliteStore implements Store {
       }
       const old = snapRow ? (JSON.parse(snapRow.data) as Snapshot) : null;
       const result = fn(catalog, old);
+      if (result.writeSite && catalog.sites[siteId]) {
+        this.db
+          .prepare(
+            "INSERT OR REPLACE INTO sites (owner_id, site_id, data) VALUES (?, ?, ?)",
+          )
+          .run(ownerId, siteId, JSON.stringify(stripUndefined(catalog.sites[siteId])));
+      }
       if (result.snapshot) {
         this.db
           .prepare(
             "INSERT OR REPLACE INTO snapshots (owner_id, site_id, data) VALUES (?, ?, ?)",
           )
-          .run(ownerId, siteId, JSON.stringify(result.snapshot));
+          .run(ownerId, siteId, JSON.stringify(stripUndefined(result.snapshot)));
       }
       return result.result;
     });
@@ -315,7 +333,7 @@ export class FirestoreStore implements Store {
           if (!newSiteSet.has(id)) tx.delete(this.siteDoc(ownerId, id));
         }
         for (const id of newSiteIds) {
-          tx.set(this.siteDoc(ownerId, id), catalog.sites[id]);
+          tx.set(this.siteDoc(ownerId, id), stripUndefined(catalog.sites[id]));
         }
 
         for (const id of oldSubIds) {
@@ -324,7 +342,7 @@ export class FirestoreStore implements Store {
         for (const id of newSubIds) {
           tx.set(
             this.subscriptionDoc(ownerId, id),
-            catalog.subscriptions[id],
+            stripUndefined(catalog.subscriptions[id]),
           );
         }
 
@@ -377,7 +395,7 @@ export class FirestoreStore implements Store {
     fn: (
       catalog: Catalog,
       old: Snapshot | null,
-    ) => { result: T; snapshot?: Snapshot },
+    ) => { result: T; snapshot?: Snapshot; writeSite?: boolean },
   ) {
     return this.db.runTransaction(async (tx) => {
       const siteRef = this.siteDoc(ownerId, siteId);
@@ -390,7 +408,12 @@ export class FirestoreStore implements Store {
         catalog,
         (snapRow.data() as Snapshot | undefined) ?? null,
       );
-      if (result.snapshot) tx.set(snapRef, result.snapshot);
+      if (result.writeSite && catalog.sites[siteId]) {
+        tx.set(siteRef, stripUndefined(catalog.sites[siteId]));
+      }
+      if (result.snapshot) {
+        tx.set(snapRef, stripUndefined(result.snapshot));
+      }
       return result.result;
     });
   }

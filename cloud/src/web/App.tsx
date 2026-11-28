@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { RemoteCommandKind } from "../contracts.js";
 import {
   api,
   ApiError,
   classifySite,
+  formatCommandKind,
   isRevisionSynced,
   type AuthUser,
   type Site,
+  type SiteConfigPatch,
   type Source,
   type ThemeMode,
 } from "./api.js";
@@ -31,6 +34,7 @@ import {
   SubscriptionDialog,
   TokenRevealDialog,
 } from "./dialogs.js";
+import { InspectorDrawer, type InspectorTarget } from "./inspector.js";
 import { LoginView, OverviewView, SiteDetailView, SubscriptionsView } from "./views.js";
 
 type Route =
@@ -101,6 +105,7 @@ export function App() {
     action: () => Promise<void>;
   } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [inspector, setInspector] = useState<InspectorTarget>(null);
 
   const modalOpen =
     connectOpen ||
@@ -199,13 +204,19 @@ export function App() {
     });
   }, [load, report, signedOut]);
 
+  const hasBurstOrPending = useMemo(
+    () => sites.some((s) => (s.pending_commands?.length ?? 0) > 0 || s.burst_active),
+    [sites],
+  );
+  const pollMs = hasBurstOrPending ? 3000 : 15000;
+
   useEffect(() => {
     if (auth !== "signed-in" || busy || modalOpen) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void load().catch(report);
-    }, 30000);
+    }, pollMs);
     return () => window.clearInterval(timer);
-  }, [auth, busy, modalOpen, load, report]);
+  }, [auth, busy, modalOpen, pollMs, load, report]);
 
   useEffect(() => {
     if (auth !== "signed-in") return;
@@ -337,11 +348,21 @@ export function App() {
   async function handleSaveSubscription(payload: {
     id?: string;
     name: string;
+    alias?: string;
     url: string;
+    user_agent?: string;
+    info_url?: string;
+    quota_reset_day?: number | null;
   }): Promise<boolean> {
     if (subDialog.source) {
-      const body: { name: string; url?: string } = { name: payload.name };
+      const body: Record<string, unknown> = {
+        name: payload.name,
+        alias: payload.alias ?? "",
+        user_agent: payload.user_agent ?? "clash.meta",
+        quota_reset_day: payload.quota_reset_day ?? null,
+      };
       if (payload.url) body.url = payload.url;
+      if (payload.info_url) body.info_url = payload.info_url;
       const updated = await mutate(
         `/subscriptions/${subDialog.source.id}`,
         "PUT",
@@ -357,6 +378,33 @@ export function App() {
       `已加密添加订阅「${payload.id}」。`,
     );
     return !!created;
+  }
+
+  async function handleSaveSiteConfig(
+    siteId: string,
+    patch: SiteConfigPatch,
+  ): Promise<boolean> {
+    const res = await mutate(
+      `/sites/${siteId}/config`,
+      "PUT",
+      patch,
+      `站点「${siteId}」配置变更已下发队列，正在等待设备回执。`,
+    );
+    return !!res;
+  }
+
+  async function handleDispatchAction(
+    siteId: string,
+    kind: RemoteCommandKind,
+    payload?: Record<string, unknown>,
+  ): Promise<boolean> {
+    const res = await mutate(
+      `/sites/${siteId}/actions`,
+      "POST",
+      payload ? { kind, payload } : { kind },
+      `${formatCommandKind(kind)} 指令已下发。`,
+    );
+    return !!res;
   }
 
   function requestRotateToken(site: Site) {
@@ -597,9 +645,42 @@ export function App() {
                     : activeSite?.name ?? route.siteId}
               </span>
             </nav>
+            {sites.length > 0 && (
+              <div className="site-switcher-wrap">
+                <label htmlFor="unifi-site-switcher" className="sr-only">
+                  快速切换纳管站点
+                </label>
+                <select
+                  id="unifi-site-switcher"
+                  className="site-switcher"
+                  value={route.page === "site" ? route.siteId : ""}
+                  onChange={(event) => {
+                    const nextId = event.target.value;
+                    if (nextId) navigate({ page: "site", siteId: nextId });
+                    else navigate({ page: "overview" });
+                  }}
+                >
+                  <option value="">全部站点总览 ({sites.length})</option>
+                  {sites.map((site) => (
+                    <option key={site.id} value={site.id}>
+                      {site.online ? "● " : "○ "}
+                      {site.name} ({site.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="topbar-right">
+            <span
+              className={
+                hasBurstOrPending ? "poll-pill is-burst tabular" : "poll-pill tabular"
+              }
+              title="云端自动刷新周期"
+            >
+              {hasBurstOrPending ? "指令跟踪 · 3s" : "实时监视 · 15s"}
+            </span>
             <button
               type="button"
               className="search-trigger"
@@ -671,9 +752,12 @@ export function App() {
             <OverviewView
               sites={sites}
               sources={sources}
+              busy={busy}
               onOpenSite={(siteId) => navigate({ page: "site", siteId })}
               onConnectDevice={() => setConnectOpen(true)}
               onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
+              onDispatchAction={handleDispatchAction}
+              onInspect={setInspector}
             />
           )}
 
@@ -684,18 +768,13 @@ export function App() {
               busy={busy}
               onBack={() => navigate({ page: "overview" })}
               onRenameSite={(target) => setRenameSiteTarget(target)}
-              onSaveGrants={async (siteId, subscription_ids) =>
-                !!(await mutate(
-                  `/sites/${siteId}/grants`,
-                  "PUT",
-                  { subscription_ids },
-                  `已更新站点 ${siteId} 的订阅授权子集。`,
-                ))
-              }
+              onSaveSiteConfig={handleSaveSiteConfig}
+              onDispatchAction={handleDispatchAction}
               onRotateToken={requestRotateToken}
               onRevokeToken={requestRevokeToken}
               onDeleteSite={requestDeleteSite}
               onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
+              onInspect={setInspector}
             />
           )}
 
@@ -720,6 +799,7 @@ export function App() {
                 ))
               }
               onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+              onInspect={setInspector}
             />
           )}
         </main>
@@ -740,10 +820,26 @@ export function App() {
             </span>
           </div>
           <div className="statusbar-right mono-xs muted">
-            {lastUpdated ? `更新于 ${lastUpdated}` : "每 30 秒自动刷新"}
+            {lastUpdated
+              ? `更新于 ${lastUpdated} · ${hasBurstOrPending ? "3s 快速跟踪" : "15s 监视"}`
+              : "自动实时监视"}
           </div>
         </footer>
       </div>
+
+      <InspectorDrawer
+        target={inspector}
+        sites={sites}
+        sources={sources}
+        busy={busy}
+        onClose={() => setInspector(null)}
+        onDispatchAction={async (siteId, kind, payload) => {
+          await handleDispatchAction(siteId, kind, payload);
+        }}
+        onEditSubscription={(source) => setSubDialog({ open: true, source })}
+        onDeleteSubscription={requestDeleteSubscription}
+        onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+      />
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">

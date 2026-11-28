@@ -444,7 +444,15 @@ export function SubscriptionDialog({
   source?: Source | null;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (payload: { id?: string; name: string; url: string }) => Promise<boolean>;
+  onSubmit: (payload: {
+    id?: string;
+    name: string;
+    alias?: string;
+    url: string;
+    user_agent?: string;
+    info_url?: string;
+    quota_reset_day?: number | null;
+  }) => Promise<boolean>;
 }) {
   const [showUrl, setShowUrl] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -464,7 +472,12 @@ export function SubscriptionDialog({
     const data = new FormData(event.currentTarget);
     const id = source ? source.id : String(data.get("id") ?? "").trim();
     const name = String(data.get("name") ?? "").trim();
+    const alias = String(data.get("alias") ?? "").trim();
     const url = String(data.get("url") ?? "").trim();
+    const userAgent = String(data.get("user_agent") ?? "").trim();
+    const infoUrl = String(data.get("info_url") ?? "").trim();
+    const resetDayRaw = String(data.get("quota_reset_day") ?? "").trim();
+    const quotaResetDay = resetDayRaw ? Number(resetDayRaw) : null;
 
     if (!source && !/^[a-z][a-z0-9_-]{1,47}$/.test(id)) {
       setLocalError("订阅 ID 须符合 ^[a-z][a-z0-9_-]{1,47}$。");
@@ -478,7 +491,26 @@ export function SubscriptionDialog({
       setLocalError("订阅 URL 必须以 https:// 开头，且不可包含内嵌用户名密码。");
       return;
     }
-    const ok = await onSubmit({ id: source ? undefined : id, name, url });
+    if (infoUrl.length > 0 && !infoUrl.startsWith("https://")) {
+      setLocalError("用量查询地址必须以 https:// 开头。");
+      return;
+    }
+    if (
+      quotaResetDay !== null &&
+      (!Number.isInteger(quotaResetDay) || quotaResetDay < 1 || quotaResetDay > 31)
+    ) {
+      setLocalError("流量重置日须为 1–31 的整数。");
+      return;
+    }
+    const ok = await onSubmit({
+      id: source ? undefined : id,
+      name,
+      alias,
+      url,
+      user_agent: userAgent || "clash.meta",
+      ...(infoUrl ? { info_url: infoUrl } : {}),
+      quota_reset_day: quotaResetDay,
+    });
     if (ok) onClose();
   }
 
@@ -505,21 +537,34 @@ export function SubscriptionDialog({
               autoComplete="off"
             />
             <p className="field-hint">
-              供各站点的 OpenWrt <code>site-sync</code> 配置中的 <code>sections</code> 映射使用。
+              自动同步至接入站点的 OpenWrt 订阅与机场列表。
             </p>
           </div>
         )}
-        <div className="field-group">
-          <label htmlFor="sub-name">显示名称</label>
-          <input
-            id="sub-name"
-            name="name"
-            required
-            maxLength={120}
-            defaultValue={source?.name ?? ""}
-            placeholder="例如：主线机场 A"
-            autoComplete="off"
-          />
+        <div className="field-split">
+          <div className="field-group">
+            <label htmlFor="sub-name">显示名称</label>
+            <input
+              id="sub-name"
+              name="name"
+              required
+              maxLength={120}
+              defaultValue={source?.name ?? ""}
+              placeholder="例如：狗狗加速"
+              autoComplete="off"
+            />
+          </div>
+          <div className="field-group">
+            <label htmlFor="sub-alias">账户备注（可选）</label>
+            <input
+              id="sub-alias"
+              name="alias"
+              maxLength={120}
+              defaultValue={source?.alias ?? ""}
+              placeholder="例如：Gmail账户"
+              autoComplete="off"
+            />
+          </div>
         </div>
         <div className="field-group">
           <label htmlFor="sub-url">HTTPS 订阅链接</label>
@@ -549,6 +594,42 @@ export function SubscriptionDialog({
           <p className="field-hint">
             入库前使用 AES-256-GCM 主密钥信封加密，保存后绝不向浏览器回显明文链接。
           </p>
+        </div>
+        <div className="field-split">
+          <div className="field-group">
+            <label htmlFor="sub-ua">User-Agent</label>
+            <input
+              id="sub-ua"
+              name="user_agent"
+              maxLength={64}
+              defaultValue={source?.user_agent ?? "clash.meta"}
+              placeholder="clash.meta"
+              autoComplete="off"
+            />
+          </div>
+          <div className="field-group">
+            <label htmlFor="sub-reset-day">流量重置日（1–31，可选）</label>
+            <input
+              id="sub-reset-day"
+              name="quota_reset_day"
+              type="number"
+              min={1}
+              max={31}
+              defaultValue={source?.quota_reset_day ?? ""}
+              placeholder="留空不设置"
+            />
+          </div>
+        </div>
+        <div className="field-group">
+          <label htmlFor="sub-info-url">独立用量查询地址（可选）</label>
+          <input
+            id="sub-info-url"
+            name="info_url"
+            type="url"
+            maxLength={2048}
+            placeholder={source?.has_info_url ? "留空则保留当前已加密用量地址" : "https://...（可选）"}
+            autoComplete="off"
+          />
         </div>
         {localError && (
           <p className="inline-error" role="alert">

@@ -1,4 +1,11 @@
-import type { Snapshot, Trend } from "../contracts.js";
+import type {
+  CommandReceipt,
+  RemoteCommand,
+  RemoteCommandKind,
+  RoutingRule,
+  Snapshot,
+  Trend,
+} from "../contracts.js";
 
 export type AuthUser = {
   email: string;
@@ -10,7 +17,12 @@ export type Site = {
   name: string;
   device_id?: string;
   revision: number;
+  config_revision?: number;
   grants: string[];
+  provider_roles?: Record<string, "primary" | "reserve">;
+  pending_commands?: RemoteCommand[];
+  command_receipts?: CommandReceipt[];
+  burst_active?: boolean;
   token_active: boolean;
   online: boolean;
   snapshot: Snapshot | null;
@@ -19,7 +31,31 @@ export type Site = {
 export type Source = {
   id: string;
   name: string;
+  alias?: string;
+  user_agent?: string;
+  quota_reset_day?: number;
+  has_info_url?: boolean;
   fingerprint: string;
+};
+
+export type SiteConfigPatch = {
+  grants?: string[];
+  provider_roles?: Record<string, "primary" | "reserve">;
+  routing_rules?: RoutingRule[];
+  automation?: {
+    enabled?: boolean;
+    selection_interval_seconds?: number;
+    subscription_refresh_enabled?: boolean;
+    subscription_refresh_interval_seconds?: number;
+  };
+  exit_selections?: Record<
+    string,
+    { mode: "automatic" | "region" | "direct"; region_id?: string }
+  >;
+  operating_mode?: {
+    mode: "netfleet" | "mihomo" | "openwrt";
+    allow_offline_disconnect?: boolean;
+  };
 };
 
 export type Verb = "GET" | "POST" | "PUT" | "DELETE";
@@ -43,6 +79,13 @@ const ERROR_MESSAGES: Record<string, string> = {
   subscription_limit: "已达到最大订阅池数量限制（64）。",
   subscription_not_found: "未找到该订阅源，或已被移除。",
   invalid_grants: "授权列表须为有效订阅 ID（单站点最多 16 条）。",
+  invalid_site_config: "站点配置参数格式无效，请检查字段范围后重试。",
+  invalid_routing_rules: "分流规则格式无效，请检查域名后缀或 CIDR 格式。",
+  invalid_automation: "自动化周期须在合法区间（选优 300–86400 秒，订阅刷新 3600–604800 秒）。",
+  invalid_exit_selection: "出口切换参数无效，请选择自动选优、可用地区或直连。",
+  invalid_operating_mode: "运行模式参数无效。",
+  invalid_action: "未知远程操作指令或参数不合法。",
+  mode_switch_cloud_unreachable_rolled_back: "切换模式后 15 秒内无法连接云端控制面，已自动回滚至原运行模式以防失联。",
   service_unavailable: "云端控制面暂时不可用，请稍后重试。",
 };
 
@@ -227,4 +270,70 @@ export function rttTier(rtt: number | undefined): "low" | "mid" | "high" | "none
 
 export function trendDomain(points: Trend[], key: "download_bps" | "upload_bps" | "rtt_ms"): number[] {
   return points.map((point) => point[key] ?? 0);
+}
+
+export function formatUserMode(mode?: string): string {
+  switch (mode) {
+    case "automatic":
+      return "自动选优";
+    case "manual_region":
+      return "手动指定地区";
+    case "direct":
+      return "直连";
+    default:
+      return "跟随策略";
+  }
+}
+
+export function formatDataPath(path?: string): string {
+  switch (path) {
+    case "automatic":
+      return "主用自动路径";
+    case "manual_region":
+      return "手动地区路径";
+    case "direct_manual":
+      return "手动直连";
+    case "direct_fallback":
+      return "直连兜底";
+    case "provider_fallback":
+      return "机场故障转移";
+    case "not_compiled":
+      return "尚未编译";
+    case "disabled":
+      return "已禁用";
+    default:
+      return path || "—";
+  }
+}
+
+export function formatCommandKind(kind: RemoteCommandKind | string): string {
+  switch (kind) {
+    case "adopt_local_subscriptions":
+      return "导入本机订阅到云端";
+    case "select_exit":
+      return "调整出口选路";
+    case "apply_policy":
+      return "应用站点策略";
+    case "refresh_subscriptions":
+      return "刷新订阅";
+    case "run_selection":
+      return "执行测速选优";
+    case "set_mode":
+      return "切换运行模式";
+    default:
+      return kind;
+  }
+}
+
+export function formatSourceDisplay(source: Pick<Source, "name" | "alias">): string {
+  return source.alias ? `${source.name} · ${source.alias}` : source.name;
+}
+
+export function hasUnadoptedLocalSubscriptions(site: Site): boolean {
+  const locals = site.snapshot?.latest.local_subscriptions ?? [];
+  if (locals.length === 0) return false;
+  return (
+    site.grants.length === 0 ||
+    site.snapshot?.latest.managed_subscriptions_mode !== "cloud"
+  );
 }

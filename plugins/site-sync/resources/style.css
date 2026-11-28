@@ -129,6 +129,40 @@
   margin-top: 8px;
 }
 
+.netfleet-sitesync-plugin .nf-ss-adopt-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid rgba(2, 132, 199, 0.35);
+  background: rgba(2, 132, 199, 0.06);
+}
+
+.netfleet-sitesync-plugin .nf-ss-receipts {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--nf-border);
+}
+
+.netfleet-sitesync-plugin .nf-ss-receipts h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.netfleet-sitesync-plugin .nf-ss-receipts ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  color: var(--nf-muted);
+}
+
+.netfleet-sitesync-plugin .nf-ss-receipt-ok { color: var(--nf-ok); font-weight: 600; }
+.netfleet-sitesync-plugin .nf-ss-receipt-err { color: var(--nf-err); font-weight: 600; }
+
 .netfleet-sitesync-plugin .nf-ss-foot {
   margin-top: 16px;
   padding-top: 12px;

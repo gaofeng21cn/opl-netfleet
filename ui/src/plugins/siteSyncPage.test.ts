@@ -147,3 +147,28 @@ it('disables enrollment controls and connected actions in read-only mode', async
   const connectedView = await setup({ readOnly: true, initiallyConnected: true });
   for (const label of actionLabels) expectDisabled(button(connectedView.container, label), true);
 });
+
+it('shows one-click adoption banner for local unadopted subscriptions and recent receipts', async () => {
+  vi.stubGlobal('E', luciElement);
+  vi.stubGlobal('document', { createElement: (tag: string) => new ElementStub(tag) });
+  const container = new ElementStub('section');
+  const richStatus = {
+    connected: true,
+    name: 'Home',
+    site_id: 'home',
+    managed_subscriptions_mode: 'local',
+    local_subscription_count: 4,
+    recent_receipts: [{ id: 'cmd_1', kind: 'select_exit', ok: true, finished_at: '2026-11-29T00:00:00Z' }],
+  };
+  const api = {
+    read: vi.fn().mockResolvedValue(richStatus),
+    call: vi.fn().mockResolvedValue({ ...richStatus, managed_subscriptions_mode: 'cloud', adopted: { adopted_ids: ['mojie'] } }),
+  };
+  await mount({ container, api, signal: new AbortController().signal, scope: { effect() {} }, readOnly: false });
+  expect(container.textContent).toContain('检测到本机有 4 个未托管订阅');
+  expect(container.textContent).toContain('select_exit');
+  expect(container.textContent).not.toMatch(/null|undefined/);
+  await button(container, '导入本机订阅到云端').dispatch('click');
+  expect(api.call).toHaveBeenCalledWith('adopt', {});
+  expect(container.textContent).toContain('云端统一托管');
+});

@@ -945,6 +945,11 @@ function providersPage(status, controller) {
 	update();
 	workspace.replaceChildren(list, inspector);
 	return [
+		controller.siteSyncStatus && controller.siteSyncStatus.connected === true &&
+			controller.siteSyncStatus.managed_subscriptions_mode === 'cloud'
+			? E('div', { 'class': 'cbi-section' }, E('p', { 'class': 'is-warning' },
+				'提示：当前站点订阅已由 OPL NetFleet Cloud 统一托管，建议在云端控制台修改授权、主备角色与规则配置。'))
+			: null,
 		E('div', { 'class': 'cbi-section netfleet-subscription-summary' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
 				E('div', {}, [
@@ -968,7 +973,7 @@ function providersPage(status, controller) {
 		]),
 		E('section', {}, [ tableTools('机场', state, update), E('p', { 'class': 'netfleet-table-caption' }, availabilityMeasured ?
 			'资源数：当前可用 / 已加载。延迟：每轮最快的有效测量。' : status.active ? '控制接口暂不可读；以下延迟为历史有效测量。' : 'NetFleet 未接管；以下延迟为历史有效测量。'), workspace ])
-	];
+	].filter(Boolean);
 }
 
 function regionsPage(status, controller) {

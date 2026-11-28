@@ -67,7 +67,12 @@ function editSubscription(controller, existing) {
 
 function loadSubscriptions(controller) {
 	if (controller.subscriptionRead) return controller.subscriptionRead;
-	controller.subscriptionRead = api.subscriptionsGet().then(function(state) {
+	const siteSyncRead = typeof api.pluginRead === 'function'
+		? api.pluginRead({ id: 'site-sync', action: 'status' }).catch(function() { return null; })
+		: Promise.resolve(null);
+	controller.subscriptionRead = Promise.all([ api.subscriptionsGet(), siteSyncRead ]).then(function(results) {
+		const state = results[0];
+		controller.siteSyncStatus = results[1] && typeof results[1] === 'object' ? results[1] : null;
 		controller.subscriptionState = state;
 		return Promise.resolve(controller.loadConfig?.()).then(function() {
 			controller.scheduleRedraw?.();
@@ -111,7 +116,10 @@ function showSubscriptions(controller, refresh) {
 							}, false, true) ]) ]);
 					}, false, true) ]) ]);
 		});
+		const cloudManaged = controller.siteSyncStatus && controller.siteSyncStatus.connected === true &&
+			controller.siteSyncStatus.managed_subscriptions_mode === 'cloud';
 		ui.showModal('管理订阅', [
+			cloudManaged ? E('p', { 'class': 'is-warning' }, '当前站点已启用 OPL NetFleet Cloud 统一托管，建议在云端控制台增删订阅与分配主备，本机临时更改会在云端下次下发版本变更时被覆盖。') : null,
 			E('p', {}, '地址与 User-Agent 修改后待更新订阅生效；名称、账户备注与重置日保存即生效。账户备注仅用于本机区分。'),
 			E('table', { 'class': 'table' }, [ E('thead', {}, E('tr', {}, [ '名称', '节点', '流量重置日', '订阅地址', '状态', '操作' ].map(function(label) { return E('th', {}, label); }))), E('tbody', {}, rows) ]),
 			E('div', { 'class': 'right' }, [ button('刷新列表', function() { return showSubscriptions(controller, true); }), ' ', button('新增订阅', function() { editSource(controller, state, null); }), ' ', button('关闭', function() {
@@ -121,7 +129,7 @@ function showSubscriptions(controller, refresh) {
 					if (controller.onboarding) controller.refreshOnboarding(); else controller.refreshData(true, true);
 				}
 			}) ])
-		]);
+		].filter(Boolean));
 	};
 	if (controller.subscriptionState && !refresh) {
 		display(controller.subscriptionState);

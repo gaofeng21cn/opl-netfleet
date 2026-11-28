@@ -76,13 +76,19 @@ class MemoryStore implements Store {
     fn: (
       catalog: Catalog,
       old: Snapshot | null,
-    ) => { result: T; snapshot?: Snapshot },
+    ) => { result: T; snapshot?: Snapshot; writeSite?: boolean },
   ) {
     const key = `${ownerId}:${siteId}`;
+    const catalog = structuredClone(this.catalogFor(ownerId));
     const result = fn(
-      structuredClone(this.catalogFor(ownerId)),
+      catalog,
       structuredClone(this.snapshotsValue.get(key) ?? null),
     );
+    if (result.writeSite && catalog.sites[siteId]) {
+      const current = this.catalogFor(ownerId);
+      current.sites[siteId] = catalog.sites[siteId];
+      this.tenants.set(ownerId, current);
+    }
     if (result.snapshot) this.snapshotsValue.set(key, result.snapshot);
     return result.result;
   }
@@ -1147,6 +1153,273 @@ test("site tokens, grants, and watchdog isolate subscription distribution and mu
     delete process.env.OPL_NETFLEET_CLOUD_MASTER_KEY_FILE;
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     delete process.env.OPL_NETFLEET_CLOUD_WATCHDOG_SECRET_FILE;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receipts, and Firestore writeSite", async () => {
+  const { validHeartbeat } = await import("../src/heartbeat.js");
+  const directory = mkdtempSync(path.join(os.tmpdir(), "netfleet-phase3-"));
+  const masterPath = path.join(directory, "master");
+  const sessionPath = path.join(directory, "session");
+  writeFileSync(masterPath, Buffer.alloc(32, 7));
+  writeFileSync(sessionPath, Buffer.alloc(32, 8));
+  process.env.OPL_NETFLEET_CLOUD_MASTER_KEY_FILE = masterPath;
+  process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE = sessionPath;
+
+  const db = new FakeFirestore();
+  const store = new FirestoreStore(db as never);
+  const app = new CloudApp(store, admin);
+  const auth = new Headers({ authorization: "Bearer approved" });
+
+  try {
+    await app.createSite(auth, { id: "home", name: "Home" });
+    const deviceToken = (await app.rotateToken(auth, "home")).body
+      .device_token as string;
+    const deviceHeaders = new Headers({
+      authorization: `Bearer ${deviceToken}`,
+    });
+
+    // Legacy v1 plain-URL encrypted subscription remains readable
+    await store.change("43", (catalog) => {
+      catalog.subscriptions["legacy_sub"] = {
+        id: "legacy_sub",
+        name: "Legacy Airport",
+        owner: "43",
+        fingerprint: sha256("https://legacy.example.invalid/sub").slice(0, 12),
+        envelope: seal(
+          "https://legacy.example.invalid/sub",
+          Buffer.alloc(32, 7),
+          "tenant:43:subscription:legacy_sub",
+        ),
+      };
+      return { result: true, write: true };
+    });
+
+    // v2 heartbeat with human-readable Chinese labels and local_subscriptions metadata
+    const hbV2 = {
+      site_id: "home",
+      applied_revision: 0,
+      mode: "netfleet",
+      managed_subscriptions_mode: "local",
+      capabilities: [
+        {
+          id: "standard",
+          name: "海外加速",
+          region: "hong_kong",
+          region_name: "🇭🇰 香港",
+          provider: "doggo_gmail",
+          provider_name: "狗狗加速.com · Gmail账户",
+          node: "node-abcdef012345",
+          node_name: "香港 IEPL 01",
+          user_mode: "automatic",
+          data_path: "preferred",
+          alive: true,
+          rtt_ms: 35,
+        },
+      ],
+      traffic: { upload_bps: 1200, download_bps: 9800, download_bytes: 50000 },
+      quotas: [
+        {
+          provider: "doggo_gmail",
+          provider_name: "狗狗加速.com · Gmail账户",
+          remaining_bytes: 9000,
+          total_bytes: 10000,
+        },
+      ],
+      available_regions: [
+        { id: "hong_kong", name: "🇭🇰 香港", available_count: 3 },
+        { id: "singapore", name: "🇸🇬 新加坡", available_count: 6 },
+      ],
+      local_subscriptions: [
+        {
+          id: "doggo_gmail",
+          name: "狗狗加速.com",
+          alias: "Gmail账户",
+          display_name: "狗狗加速.com · Gmail账户",
+          user_agent: "clash.meta",
+          quota_reset_day: 15,
+          has_url: true,
+          node_count: 40,
+        },
+      ],
+      policy_summary: {
+        revision: "a".repeat(64),
+        providers: [
+          {
+            id: "doggo_gmail",
+            section: "doggo_gmail",
+            display_name: "狗狗加速.com · Gmail账户",
+            enabled: true,
+            role: "primary",
+            billing: "subscription",
+          },
+        ],
+        capabilities: [
+          {
+            id: "standard",
+            display_name: "海外加速",
+            enabled: true,
+            mode: "automatic",
+            region_ids: ["hong_kong", "singapore"],
+          },
+        ],
+        routing_rules: [
+          { kind: "domain_suffix", value: "openai.com", capability: "standard" },
+        ],
+        automation: {
+          enabled: true,
+          selection_interval_seconds: 900,
+          subscription_refresh_enabled: true,
+          subscription_refresh_interval_seconds: 43200,
+        },
+      },
+    };
+    assert.equal(validHeartbeat(hbV2), true);
+    assert.equal(
+      validHeartbeat({
+        ...hbV2,
+        local_subscriptions: [
+          { ...hbV2.local_subscriptions[0], url: "https://leak.invalid" },
+        ],
+      }),
+      false,
+    );
+
+    const hbRes1 = await app.heartbeat(deviceHeaders, hbV2);
+    assert.equal(hbRes1.status, 200);
+    assert.equal((hbRes1.body as { poll_interval_seconds: number }).poll_interval_seconds, 60);
+
+    // Adopt local subscriptions into encrypted v2 vault and auto-grant
+    const adoptRes = await app.adoptSubscriptions(deviceHeaders, {
+      subscriptions: [
+        {
+          id: "DoggoGmail",
+          name: "狗狗加速.com",
+          alias: "Gmail账户",
+          url: "https://provider.example.invalid/doggo?tok=secret",
+          info_url: "https://provider.example.invalid/info",
+          user_agent: "mihomo",
+          quota_reset_day: 15,
+        },
+      ],
+    });
+    assert.equal(adoptRes.status, 200);
+    const adoptedBody = adoptRes.body as {
+      ok: boolean;
+      adopted_ids: string[];
+      grants: string[];
+      revision: number;
+    };
+    assert.deepEqual(adoptedBody.adopted_ids, ["doggogmail"]);
+    assert.deepEqual(adoptedBody.grants, ["doggogmail"]);
+    assert.equal(adoptedBody.revision, 1);
+
+    const listRes = (await app.listSubscriptions(auth)).body as {
+      subscriptions: {
+        id: string;
+        alias?: string;
+        has_info_url?: boolean;
+        quota_reset_day?: number;
+      }[];
+    };
+    const adoptedMeta = listRes.subscriptions.find((s) => s.id === "doggogmail");
+    assert.equal(adoptedMeta?.alias, "Gmail账户");
+    assert.equal(adoptedMeta?.has_info_url, true);
+    assert.equal(adoptedMeta?.quota_reset_day, 15);
+    assert.equal(JSON.stringify(listRes).includes("https://"), false);
+
+    // Grant both legacy + adopted and read agent subscriptions cleanly
+    const cfgRes = await app.updateSiteConfig(auth, "home", {
+      grants: ["legacy_sub", "doggogmail"],
+      provider_roles: { legacy_sub: "reserve", doggogmail: "primary" },
+      routing_rules: [
+        { kind: "domain_suffix", value: "example.com", target: "direct" },
+      ],
+      automation: { enabled: true, selection_interval_seconds: 600 },
+      exit_selections: { standard: { mode: "region", region_id: "singapore" } },
+      operating_mode: { mode: "mihomo" },
+    });
+    assert.equal(cfgRes.status, 200);
+    const queued = (cfgRes.body as { queued_commands: { id: string; kind: string }[] })
+      .queued_commands;
+    assert.deepEqual(
+      queued.map((c) => c.kind),
+      ["apply_policy", "select_exit", "set_mode"],
+    );
+
+    const agentSubs = (await app.subscriptions(deviceHeaders)).body as {
+      revision: number;
+      authoritative: boolean;
+      subscriptions: { id: string; url: string; info_url?: string; role: string }[];
+    };
+    assert.equal(agentSubs.authoritative, true);
+    assert.equal(agentSubs.subscriptions.length, 2);
+    const adoptedPull = agentSubs.subscriptions.find((s) => s.id === "doggogmail");
+    const legacyPull = agentSubs.subscriptions.find((s) => s.id === "legacy_sub");
+    assert.equal(adoptedPull?.info_url, "https://provider.example.invalid/info");
+    assert.equal(adoptedPull?.role, "primary");
+    assert.equal(legacyPull?.url, "https://legacy.example.invalid/sub");
+    assert.equal(legacyPull?.role, "reserve");
+
+    // Heartbeat picks up 5s burst poll interval and pending_commands
+    const hbRes2 = await app.heartbeat(deviceHeaders, {
+      ...hbV2,
+      applied_revision: agentSubs.revision,
+    });
+    assert.equal(hbRes2.status, 200);
+    assert.equal((hbRes2.body as { poll_interval_seconds: number }).poll_interval_seconds, 5);
+    assert.equal((hbRes2.body as { pending_commands: unknown[] }).pending_commands.length, 3);
+
+    // Direct command-receipt clears pending command, and heartbeat command_receipts clears remaining via Firestore writeSite
+    const ackRes = await app.commandReceipt(deviceHeaders, {
+      id: queued[0].id,
+      kind: "apply_policy",
+      ok: true,
+      finished_at: "2026-11-29T00:00:00Z",
+    });
+    assert.equal(ackRes.status, 200);
+    assert.equal((ackRes.body as { pending_commands: unknown[] }).pending_commands.length, 2);
+
+    const hbRes3 = await app.heartbeat(deviceHeaders, {
+      ...hbV2,
+      applied_revision: agentSubs.revision,
+      command_receipts: [
+        {
+          id: queued[1].id,
+          kind: "select_exit",
+          ok: true,
+          finished_at: "2026-11-29T00:00:02Z",
+        },
+        {
+          id: queued[2].id,
+          kind: "set_mode",
+          ok: false,
+          error: "mode_switch_cloud_unreachable_rolled_back",
+          finished_at: "2026-11-29T00:00:05Z",
+        },
+      ],
+    });
+    assert.equal(hbRes3.status, 200);
+    assert.equal((hbRes3.body as { pending_commands: unknown[] }).pending_commands.length, 0);
+
+    // Confirm overview reflects cleared pending_commands and merged receipts in Firestore
+    const overview = (await app.overview(auth)).body as {
+      sites: {
+        id: string;
+        pending_commands: unknown[];
+        command_receipts: { id: string; ok: boolean; error?: string }[];
+      }[];
+    };
+    assert.equal(overview.sites[0].pending_commands.length, 0);
+    assert.equal(overview.sites[0].command_receipts.length, 3);
+    assert.equal(
+      overview.sites[0].command_receipts.find((r) => r.id === queued[2].id)?.error,
+      "mode_switch_cloud_unreachable_rolled_back",
+    );
+  } finally {
+    delete process.env.OPL_NETFLEET_CLOUD_MASTER_KEY_FILE;
+    delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     rmSync(directory, { recursive: true, force: true });
   }
 });

@@ -54,10 +54,14 @@ const status = {
 	operating_mode: "netfleet",
 	capabilities: [{
 		id: "cap-a",
+		display_name: "海外加速",
 		enabled: true,
 		region_id: "region-a",
 		provider_id: "provider-a",
 		leaf: "private-node-name",
+		user_mode: "automatic",
+		data_path: "automatic",
+		alive: true,
 		selected_group: "group-a",
 		preferred_group: "group-a",
 		preferred_leaf: "private-node-name",
@@ -70,25 +74,58 @@ const status = {
 			delay_ms: 123
 		}
 	}],
-	providers: [{ id: "provider-a", quota: { remaining_bytes: 100, total_bytes: 200 } }],
+	regions: [{ id: "region-a", display_name: "🇭🇰 香港", available_node_count: 8 }],
+	providers: [{ id: "provider-a", display_name: "狗狗加速 · Gmail账户", quota: { remaining_bytes: 100, total_bytes: 200 } }],
 	recovery: false
 };
 
 const body = project("site-a", 4, status, { upload_bytes: 1000, download_bytes: 2000 }, null, 1000, digest, "updated");
 check(body.site_id == "site-a" && body.applied_revision == 4 && body.mode == "netfleet", "projection identity failed");
 check(body.capabilities[0].node == "node-000000000000" && body.capabilities[0].rtt_ms == 123, "projection summary failed");
+check(body.capabilities[0].name == "海外加速" && body.capabilities[0].region_name == "🇭🇰 香港" &&
+	body.capabilities[0].provider_name == "狗狗加速 · Gmail账户" && body.capabilities[0].node_name == "private-node-name",
+	"human-readable telemetry projection failed");
+check(body.capabilities[0].user_mode == "automatic" && body.capabilities[0].data_path == "automatic" && body.capabilities[0].alive == true,
+	"capability runtime fields failed");
 check(body.traffic.upload_bytes == 1000 && body.traffic.download_bytes == 2000, "traffic projection failed");
-check(body.quotas[0].provider == "provider-a" && body.quotas[0].remaining_bytes == 100, "quota projection failed");
-check(index(sprintf("%J", body), "private-node-name") < 0, "projection leaked node identity");
+check(body.quotas[0].provider == "provider-a" && body.quotas[0].provider_name == "狗狗加速 · Gmail账户" && body.quotas[0].remaining_bytes == 100, "quota projection failed");
+check(length(body.available_regions) == 1 && body.available_regions[0].name == "🇭🇰 香港" && body.available_regions[0].available_count == 8, "available_regions projection failed");
+
+const body_v2 = project("site-a", 4, status, { upload_bytes: 1000, download_bytes: 2000 }, null, 1000, digest, "updated", {
+	local_subscriptions: [{
+		id: "doggo_gmail",
+		name: "狗狗加速",
+		alias: "Gmail账户",
+		display_name: "狗狗加速 · Gmail账户",
+		url: "https://secret.example.invalid/token=123",
+		info_url: "https://secret.example.invalid/info",
+		user_agent: "clash.meta",
+		quota_reset_day: 15,
+		node_count: 24
+	}],
+	managed_subscriptions_mode: "local",
+	policy_summary: {
+		revision: digest("rev1"),
+		providers: [{ id: "doggo_gmail", section: "doggo_gmail", display_name: "狗狗加速 · Gmail账户", enabled: true, role: "primary", billing: "subscription" }],
+		capabilities: [{ id: "standard", display_name: "海外加速", enabled: true, mode: "automatic", region_ids: ["region-a"] }],
+		routing_rules: [{ kind: "domain_suffix", value: "openai.com", capability: "standard" }, { kind: "ip_cidr", value: "10.0.0.0/8", target: "direct" }],
+		automation: { enabled: true, selection_interval_seconds: 1800, subscription_refresh_enabled: true, subscription_refresh_interval_seconds: 43200, automation_paused: false }
+	},
+	command_receipts: [{ id: "cmd_0001", kind: "select_exit", ok: true, finished_at: "2026-11-29T00:00:00Z" }]
+});
+check(length(body_v2.local_subscriptions) == 1 && body_v2.local_subscriptions[0].has_url == true && body_v2.local_subscriptions[0].node_count == 24, "local_subscriptions projection failed");
+check(index(sprintf("%J", body_v2.local_subscriptions), "secret.example.invalid") < 0, "local_subscriptions leaked url");
+check(body_v2.managed_subscriptions_mode == "local" && body_v2.policy_summary.providers[0].role == "primary" && length(body_v2.policy_summary.routing_rules) == 2, "policy_summary projection failed");
+check(body_v2.command_receipts[0].id == "cmd_0001", "command_receipts projection failed");
 
 const selected = selected_sources({
 	revision: 8,
 	subscriptions: [
-		{ id: "provider-a", name: "Provider A", url: "https://provider.example.invalid/a" },
-		{ id: "provider-b", name: "Provider B", url: "https://provider.example.invalid/b" }
+		{ id: "provider-a", name: "Provider A", url: "https://provider.example.invalid/a", alias: "Alias A", role: "primary", quota_reset_day: 12 },
+		{ id: "provider-b", name: "Provider B", url: "https://provider.example.invalid/b", role: "reserve" }
 	]
 }, 8, { "provider-a": "source_a", "provider-b": "source_b" });
-check(length(selected) == 2 && selected[0].id == "source_a" && selected[1].id == "source_b", "authorized source mapping failed");
+check(length(selected) == 2 && selected[0].id == "source_a" && selected[0].alias == "Alias A" && selected[0].role == "primary" && selected[0].quota_reset_day == 12 && selected[1].id == "source_b" && selected[1].role == "reserve", "authorized source mapping failed");
 
 const auto_selected = selected_sources({
 	revision: 9,

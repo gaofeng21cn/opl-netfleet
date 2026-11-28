@@ -14,6 +14,9 @@ const ERRORS = {
   site_limit: "已达到当前账号允许纳管的云端站点数量上限。",
   unsafe_sync_storage: "路由器本地私有存储目录权限异常，请检查 /etc/opl-netfleet 权限。",
   heartbeat_failed: "云端心跳上报未成功，请检查云端地址与本机联网状态。",
+  no_adoptable_subscriptions: "本机当前没有可导入云端的 HTTPS 订阅源。",
+  adopt_failed: "订阅导入云端失败，请确认设备已接入且云端账户订阅额度未超限。",
+  subscriptions_unreadable: "无法读取本机订阅配置。",
 };
 
 const BOOLEAN_ATTRIBUTES = new Set(["disabled", "required", "open", "checked", "readonly", "selected", "hidden"]);
@@ -153,6 +156,26 @@ export async function mount(context) {
       if (context.signal.aborted) return;
       state.status = data;
       state.notice = "已完成一次云端心跳上报与订阅版本核对。";
+    } catch (err) {
+      if (context.signal.aborted) return;
+      state.error = errorText(err);
+    } finally {
+      state.busy = false;
+      if (!context.signal.aborted) render();
+    }
+  }
+
+  async function triggerAdopt() {
+    if (state.busy || context.readOnly) return;
+    clearFeedback();
+    state.busy = true;
+    render();
+    try {
+      const data = await context.api.call("adopt", {});
+      if (context.signal.aborted) return;
+      state.status = data;
+      const count = Array.isArray(data?.adopted?.adopted_ids) ? data.adopted.adopted_ids.length : null;
+      state.notice = count ? `已将本机 ${count} 个订阅导入云端并切换为云端统一托管。` : "已将本机订阅导入云端并切换为云端统一托管。";
     } catch (err) {
       if (context.signal.aborted) return;
       state.error = errorText(err);
@@ -332,13 +355,35 @@ export async function mount(context) {
     if (state.loading) {
       body = h("p", { class: "nf-ss-sub" }, "正在读取云端同步状态…");
     } else if (connected && !state.showReenroll) {
+      const hasLocalUnadopted = (s.local_subscription_count ?? 0) > 0 && s.managed_subscriptions_mode !== "cloud";
+      const receipts = Array.isArray(s.recent_receipts) ? s.recent_receipts.slice().reverse() : [];
       body = h("div", { class: "nf-ss-connected" }, [
+        ...(hasLocalUnadopted ? [h("div", { class: "nf-ss-adopt-box" }, [
+          h("div", {}, [
+            h("strong", {}, `检测到本机有 ${s.local_subscription_count} 个未托管订阅`),
+            h("p", { class: "nf-ss-sub" }, "一键导入至云端加密库后，即可在云端统一调整节点分配与配置，消除本机与云端状态割裂。"),
+          ]),
+          h("button", {
+            type: "button",
+            class: "cbi-button cbi-button-action",
+            disabled: state.busy || context.readOnly,
+            click: triggerAdopt,
+          }, state.busy ? "导入中…" : "导入本机订阅到云端"),
+        ])] : []),
         h("dl", { class: "nf-ss-grid" }, [
           h("div", {}, [h("dt", {}, "云端控制面"), h("dd", {}, h("code", {}, s.origin || "—"))]),
           h("div", {}, [h("dt", {}, "站点名称 / ID"), h("dd", {}, `${s.name || "—"} (${s.site_id || "—"})`)]),
+          h("div", {}, [h("dt", {}, "订阅托管模式"), h("dd", {}, s.managed_subscriptions_mode === "cloud" ? "云端统一托管" : "本机独立管理")]),
           h("div", {}, [h("dt", {}, "已应用 / 期望版本"), h("dd", {}, `${s.applied_revision ?? 0} / ${s.desired_revision ?? "—"}`)]),
           h("div", {}, [h("dt", {}, "最近一次心跳"), h("dd", {}, `${formatTime(s.last_attempted_at)}${s.last_error ? ` · 异常：${s.last_error}` : s.last_ok === true ? " · 正常" : ""}`)]),
         ]),
+        ...(receipts.length ? [h("div", { class: "nf-ss-receipts" }, [
+          h("h4", {}, "最近云端指令回执"),
+          h("ul", {}, receipts.map(item => h("li", {}, [
+            h("span", { class: item.ok ? "nf-ss-receipt-ok" : "nf-ss-receipt-err" }, item.ok ? "成功" : `失败(${item.error || "error"})`),
+            ` · ${item.kind} · ${item.finished_at || ""}`,
+          ]))),
+        ])] : []),
         h("div", { class: "nf-ss-actions" }, [
           h("button", {
             type: "button",

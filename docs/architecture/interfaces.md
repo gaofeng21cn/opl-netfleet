@@ -150,6 +150,10 @@ LuCI 在 `config-get` 的 `automation` 同时返回布尔开关和整数周期�
 
 ## 跨站点控制面
 
-`opl-netfleet-cloud` 提供可选的独立 Web 管理面。管理请求用 Gateway 核验身份后建立短期 Cookie 会话，数据按稳定 owner ID 分区；支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。设备通过 HTTPS 上报固定字段的聚合心跳，并按自身 Token 读取显式授权的订阅子集。订阅 URL 密文存储，管理端只返回指纹。
+`opl-netfleet-cloud` 提供可选的独立 UniFi 风格多站点 Web 控制面。管理请求用 Gateway 核验身份后建立短期 Cookie 会话，数据按稳定 owner ID 分区；支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
 
-`site-sync` 默认随平台安装并开启（未配对云端前保持静默空闲、不发起外联），由设备 supervisor 按 60 秒调度独立进程。配对与解绑可通过产品主导航的「云端」页面或 `site-sync-enroll` / `site-sync-disconnect` 命令执行。云端请求在设备网络变更锁之外运行。订阅写入服从设备 owner 的配置 revision 和网络变更锁，支持显式 `sections` 映射或 `auto_sections` 自动生成合法 UCI 节名，通过订阅写入、下载校验与编译事务更新本地来源。失败或空分发保留已生效配置。站点专属网络、DNS、业务规则和恢复配置由设备持有。
+设备通过 HTTPS 上报 Heartbeat v2：除脱敏速率、配额、运行模式与 RTT 外，同时向已认证的账号本人投影与 OpenWrt 界面一致的可读中文名称（出口能力名、地区与国旗、机场名、选中节点名与选路模式）、可用地区列表、本地订阅脱敏清单（严禁携带订阅 URL）、`policy_summary`（`providers` 主备与启用状态、能力、业务分流规则与自动化策略）及指令回执；未来若扩展免登录局域网展示面仍必须剥离真实 `node_name`。订阅池通过 AES-256-GCM 信封加密存储 `url` 与可选 `info_url`，管理端列表仅返回指纹，并支持经 `POST /api/v1/agent/adopt-subscriptions` 一键将路由器存量本地订阅导入云端池且自动授权当前站点；下发接口 `GET /api/v1/agent/subscriptions`（`authoritative: true`）同时原子同步 UCI 订阅与 `policy.json` 的启用机场集合及主备角色。
+
+云端通过 `PUT /api/v1/sites/:id/config` 与 `POST /api/v1/sites/:id/actions` 下发期望配置变更（订阅分配、机场主备、出口切区/自动/直连、分流规则、自动化策略、运行模式切换、立即刷新/选优）并在 `POST /api/v1/agent/command-receipt` 收集回执；待执行期或改配后 90 秒窗口内心跳自适应加密至 5 秒，空闲恢复 60 秒。
+
+`site-sync` 默认随平台安装并开启（未配对云端前保持静默空闲、不发起外联），由设备 supervisor（以及运行在 `mihomo`/`openwrt` 模式时由防失联机制拉起的独立轻量保活实例 `opl-netfleet-site-sync`）调度。配对与订阅收编可通过产品主导航的「云端」页面或 `site-sync-enroll` / `site-sync-adopt` / `site-sync-disconnect` 命令执行。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。

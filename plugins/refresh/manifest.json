@@ -2,7 +2,7 @@
   "schema": "opl-netfleet-service-plugin.v1",
   "id": "refresh",
   "label": "Subscription refresh",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "api_version": 1,
   "package": "opl-netfleet-plugin-refresh",
   "services": {
@@ -22,6 +22,7 @@
         "mihomo.runtime": 1,
         "models.activation": 1,
         "models.policy": 1,
+        "models.regions": 1,
         "models.subscription": 1,
         "platform.documents": 1,
         "platform.runtime": 1,

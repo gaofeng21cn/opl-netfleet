@@ -6,18 +6,26 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import type { RemoteCommandKind, RoutingRule } from "../contracts.js";
 import {
   classifySite,
   formatBps,
   formatBytes,
+  formatCommandKind,
+  formatDataPath,
   formatEvent,
   formatMode,
   formatRelativeTime,
+  formatShortTime,
+  formatSourceDisplay,
+  formatUserMode,
+  hasUnadoptedLocalSubscriptions,
   isRevisionSynced,
   rttTier,
   siteHealthLabel,
   siteMedianRtt,
   type Site,
+  type SiteConfigPatch,
   type SiteFilter,
   type Source,
   type ViewMode,
@@ -31,6 +39,7 @@ import {
   IconGrid,
   IconKey,
   IconPlus,
+  IconRefresh,
   IconSearch,
   IconTable,
   IconTrash,
@@ -40,6 +49,7 @@ import {
   ThroughputAreaChart,
   ThroughputSparkline,
 } from "./charts.js";
+import type { InspectorTarget } from "./inspector.js";
 
 export function LoginView({
   busy,
@@ -152,15 +162,25 @@ export function LoginView({
 export function OverviewView({
   sites,
   sources,
+  busy,
   onOpenSite,
   onConnectDevice,
   onOpenSubscriptions,
+  onDispatchAction,
+  onInspect,
 }: {
   sites: Site[];
   sources: Source[];
+  busy: boolean;
   onOpenSite: (id: string) => void;
   onConnectDevice: () => void;
   onOpenSubscriptions: () => void;
+  onDispatchAction: (
+    siteId: string,
+    kind: RemoteCommandKind,
+    payload?: Record<string, unknown>,
+  ) => Promise<boolean>;
+  onInspect: (target: InspectorTarget) => void;
 }) {
   const [filter, setFilter] = useState<SiteFilter>("all");
   const [search, setSearch] = useState("");
@@ -175,6 +195,7 @@ export function OverviewView({
     let activeExits = 0;
     const rttList: number[] = [];
     const attentionSites: { site: Site; health: "attention" | "offline"; reasons: string[] }[] = [];
+    const unadoptedSites: Site[] = [];
 
     for (const site of sites) {
       const classified = classifySite(site);
@@ -187,6 +208,9 @@ export function OverviewView({
           health: classified.health,
           reasons: classified.reasons,
         });
+      }
+      if (hasUnadoptedLocalSubscriptions(site)) {
+        unadoptedSites.push(site);
       }
       const latest = site.snapshot?.latest;
       if (site.online && latest) {
@@ -215,6 +239,7 @@ export function OverviewView({
       medianRtt,
       syncedCount,
       attentionSites,
+      unadoptedSites,
     };
   }, [sites]);
 
@@ -225,7 +250,15 @@ export function OverviewView({
       if (filter !== "all" && health !== filter) return false;
       if (!needle) return true;
       const caps = (site.snapshot?.latest.capabilities ?? [])
-        .flatMap((c) => [c.id, c.region, c.provider])
+        .flatMap((c) => [
+          c.id,
+          c.name,
+          c.region,
+          c.region_name,
+          c.provider,
+          c.provider_name,
+          c.node_name,
+        ])
         .filter(Boolean)
         .join(" ");
       return (
@@ -242,12 +275,12 @@ export function OverviewView({
         <div>
           <h1>多站点运行总览</h1>
           <p className="muted">
-            集中监视全部网关在线状态、选中出口与 RTT 延迟、实时上下行速率及订阅配置版本。
+            统一管理所有路由器加密订阅、真实节点与出口质量，并在云端远程下发策略变更。
           </p>
         </div>
         <div className="header-actions">
           <button type="button" className="btn secondary" onClick={onOpenSubscriptions}>
-            管理订阅池（{sources.length}）
+            加密订阅库（{sources.length}）
           </button>
           <button type="button" className="btn primary" onClick={onConnectDevice}>
             <IconPlus />
@@ -255,6 +288,51 @@ export function OverviewView({
           </button>
         </div>
       </div>
+
+      {stats.unadoptedSites.map((site) => {
+        const locals = site.snapshot?.latest.local_subscriptions ?? [];
+        const adopting = (site.pending_commands ?? []).some(
+          (cmd) => cmd.kind === "adopt_local_subscriptions",
+        );
+        const names = locals
+          .slice(0, 3)
+          .map((item) => item.display_name || (item.alias ? `${item.name} · ${item.alias}` : item.name))
+          .join("、");
+        return (
+          <section key={site.id} className="adoption-banner" aria-label="本机订阅待导入云端">
+            <div className="adoption-copy">
+              <strong>
+                「{site.name}」检测到 {locals.length} 个本机订阅尚未纳入云端统一管理
+              </strong>
+              <p className="muted">
+                {names}
+                {locals.length > 3 ? ` 等共 ${locals.length} 项` : ""}
+                {" · 导入后将自动加密入库并转为云端权威托管。"}
+              </p>
+            </div>
+            <div className="header-actions">
+              <button
+                type="button"
+                className="btn secondary btn-sm"
+                onClick={() => onOpenSite(site.id)}
+              >
+                进入站点配置
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy || adopting}
+                onClick={() =>
+                  void onDispatchAction(site.id, "adopt_local_subscriptions")
+                }
+              >
+                <IconRefresh spinning={adopting} />
+                <span>{adopting ? "正在导入云端…" : "一键导入到云端"}</span>
+              </button>
+            </div>
+          </section>
+        );
+      })}
 
       <section className="kpi-strip" aria-label="全网站点汇总指标">
         <div className="kpi-cell">
@@ -281,7 +359,7 @@ export function OverviewView({
           </span>
         </div>
         <div className="kpi-cell">
-          <span className="kpi-label">订阅池与告警</span>
+          <span className="kpi-label">订阅库与状态</span>
           <strong className="kpi-value tabular">{sources.length} 条订阅</strong>
           <span className="kpi-sub muted tabular">
             {stats.attentionCount} 个站点需关注
@@ -319,7 +397,7 @@ export function OverviewView({
                   className="btn-inline-link"
                   onClick={() => onOpenSite(site.id)}
                 >
-                  查看详情
+                  管理站点
                 </button>
               </li>
             ))}
@@ -357,7 +435,7 @@ export function OverviewView({
                 type="search"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="筛选站点、地区或出口能力…"
+                placeholder="筛选站点、地区、节点或机场…"
               />
             </div>
             <div className="view-switch" role="group" aria-label="视图切换">
@@ -389,7 +467,7 @@ export function OverviewView({
           <div className="empty-state">
             <h3>暂无已配对站点</h3>
             <p className="muted">
-              在 OpenWrt 路由器 LuCI「云端站点同步」页或终端中使用 OPL Gateway 账号密码登录后，设备将自动完成注册配对并开始上报出口延迟、吞吐曲线与配置状态。
+              在 OpenWrt 路由器 LuCI「云端」页面中使用 OPL Gateway 账号登录配对后，路由器状态与订阅管理即可无缝接入此处。
             </p>
             <button type="button" className="btn primary" onClick={onConnectDevice}>
               <IconPlus />
@@ -423,11 +501,10 @@ export function OverviewView({
                 <tr>
                   <th scope="col">站点</th>
                   <th scope="col">状态</th>
-                  <th scope="col">当前出口</th>
+                  <th scope="col">出口与节点（点击抽屉微调）</th>
                   <th scope="col">延迟</th>
                   <th scope="col">速率与趋势</th>
-                  <th scope="col">配置版本</th>
-                  <th scope="col">授权订阅</th>
+                  <th scope="col">订阅版本 / 指令</th>
                   <th scope="col" className="col-right">
                     操作
                   </th>
@@ -440,6 +517,7 @@ export function OverviewView({
                   const median = siteMedianRtt(site);
                   const tier = rttTier(median ?? undefined);
                   const synced = isRevisionSynced(site);
+                  const pendingCount = site.pending_commands?.length ?? 0;
                   return (
                     <tr key={site.id}>
                       <th scope="row" className="sticky-col">
@@ -463,18 +541,31 @@ export function OverviewView({
                             : "尚未上报"}
                         </div>
                       </td>
-                      <td data-label="当前出口">
+                      <td data-label="出口与节点">
                         {latest?.capabilities.length ? (
                           <div className="exit-chip-list">
-                            {latest.capabilities.slice(0, 2).map((cap) => (
-                              <span key={cap.id} className="exit-chip">
-                                {cap.id}
-                                {cap.region ? ` · ${cap.region}` : ""}
-                              </span>
+                            {latest.capabilities.slice(0, 3).map((cap) => (
+                              <button
+                                key={cap.id}
+                                type="button"
+                                className="exit-chip-btn"
+                                title={cap.node_name || cap.provider_name || cap.id}
+                                onClick={() =>
+                                  onInspect({ kind: "exit", siteId: site.id, capId: cap.id })
+                                }
+                              >
+                                <strong>{cap.name || cap.id}</strong>
+                                {(cap.region_name || cap.region) && (
+                                  <span> · {cap.region_name || cap.region}</span>
+                                )}
+                                {cap.node_name && (
+                                  <span className="muted"> · {cap.node_name}</span>
+                                )}
+                              </button>
                             ))}
-                            {latest.capabilities.length > 2 && (
+                            {latest.capabilities.length > 3 && (
                               <span className="mono-xs muted">
-                                +{latest.capabilities.length - 2}
+                                +{latest.capabilities.length - 3}
                               </span>
                             )}
                           </div>
@@ -501,7 +592,7 @@ export function OverviewView({
                           />
                         </div>
                       </td>
-                      <td data-label="配置版本">
+                      <td data-label="订阅版本 / 指令">
                         <span
                           className={
                             synced
@@ -511,11 +602,10 @@ export function OverviewView({
                         >
                           {latest?.applied_revision ?? "—"} / {site.revision}
                         </span>
-                      </td>
-                      <td data-label="授权订阅">
-                        <span className="tabular">{site.grants.length} 条订阅</span>
                         <div className="cell-sub muted mono-xs">
-                          {site.token_active ? "已配对 Token" : "未签发 Token"}
+                          {pendingCount > 0
+                            ? `${pendingCount} 条待执行指令`
+                            : `云端授权 ${site.grants.length} 条`}
                         </div>
                       </td>
                       <td data-label="操作" className="col-right">
@@ -524,7 +614,7 @@ export function OverviewView({
                           className="btn secondary btn-sm"
                           onClick={() => onOpenSite(site.id)}
                         >
-                          详情
+                          控制台
                         </button>
                       </td>
                     </tr>
@@ -573,6 +663,26 @@ export function OverviewView({
                     </span>
                   </div>
 
+                  {latest?.capabilities.length ? (
+                    <div className="exit-chip-list">
+                      {latest.capabilities.slice(0, 2).map((cap) => (
+                        <button
+                          key={cap.id}
+                          type="button"
+                          className="exit-chip-btn"
+                          onClick={() =>
+                            onInspect({ kind: "exit", siteId: site.id, capId: cap.id })
+                          }
+                        >
+                          <strong>{cap.name || cap.id}</strong>
+                          {(cap.region_name || cap.region) && (
+                            <span> · {cap.region_name || cap.region}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+
                   <dl className="site-card-metrics tabular">
                     <div>
                       <dt>实时速率</dt>
@@ -600,14 +710,14 @@ export function OverviewView({
 
                   <footer className="site-card-foot">
                     <span className="mono-xs muted">
-                      {reasons[0]} · 已授权 {site.grants.length} 条
+                      {reasons[0]} · 云端授权 {site.grants.length} 条
                     </span>
                     <button
                       type="button"
                       className="btn secondary btn-sm"
                       onClick={() => onOpenSite(site.id)}
                     >
-                      查看详情
+                      打开控制台
                     </button>
                   </footer>
                 </article>
@@ -620,7 +730,17 @@ export function OverviewView({
   );
 }
 
-type SiteTab = "telemetry" | "subscriptions" | "pairing";
+type SiteTab = "exits" | "subscriptions" | "routing" | "settings" | "pairing";
+type ExitSelectionDraft = Record<
+  string,
+  { mode: "automatic" | "region" | "direct"; region_id?: string }
+>;
+type AutomationDraft = {
+  enabled: boolean;
+  selection_interval_seconds: number;
+  subscription_refresh_enabled: boolean;
+  subscription_refresh_interval_seconds: number;
+};
 
 export function SiteDetailView({
   site,
@@ -628,44 +748,343 @@ export function SiteDetailView({
   busy,
   onBack,
   onRenameSite,
-  onSaveGrants,
+  onSaveSiteConfig,
+  onDispatchAction,
   onRotateToken,
   onRevokeToken,
   onDeleteSite,
   onOpenSubscriptions,
+  onInspect,
 }: {
   site: Site;
   sources: Source[];
   busy: boolean;
   onBack: () => void;
   onRenameSite: (site: Site) => void;
-  onSaveGrants: (siteId: string, grants: string[]) => Promise<boolean>;
+  onSaveSiteConfig: (siteId: string, patch: SiteConfigPatch) => Promise<boolean>;
+  onDispatchAction: (
+    siteId: string,
+    kind: RemoteCommandKind,
+    payload?: Record<string, unknown>,
+  ) => Promise<boolean>;
   onRotateToken: (site: Site) => void;
   onRevokeToken: (site: Site) => void;
   onDeleteSite: (site: Site) => void;
   onOpenSubscriptions: () => void;
+  onInspect: (target: InspectorTarget) => void;
 }) {
-  const [tab, setTab] = useState<SiteTab>("telemetry");
-  const [draftGrants, setDraftGrants] = useState<string[]>(site.grants);
+  const [tab, setTab] = useState<SiteTab>("exits");
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  useEffect(() => {
-    setDraftGrants(site.grants);
-  }, [site.id, site.grants]);
-
-  const { health, reasons } = classifySite(site);
   const latest = site.snapshot?.latest;
   const trend = site.snapshot?.trend ?? [];
+  const policySummary = latest?.policy_summary;
+  const availableRegions = latest?.available_regions ?? [];
+
+  const initialRoles = useMemo(() => {
+    const roles: Record<string, "primary" | "reserve"> = {
+      ...(site.provider_roles ?? {}),
+    };
+    for (const p of policySummary?.providers ?? []) {
+      if (!roles[p.section]) roles[p.section] = p.role;
+      if (!roles[p.id]) roles[p.id] = p.role;
+    }
+    return roles;
+  }, [site.provider_roles, policySummary]);
+
+  const initialExitSelections = useMemo(() => {
+    const out: ExitSelectionDraft = {};
+    for (const cap of latest?.capabilities ?? []) {
+      if (cap.user_mode === "direct") {
+        out[cap.id] = { mode: "direct" };
+      } else if (cap.user_mode === "manual_region" && cap.region) {
+        out[cap.id] = { mode: "region", region_id: cap.region };
+      } else {
+        out[cap.id] = { mode: "automatic" };
+      }
+    }
+    return out;
+  }, [latest?.capabilities]);
+
+  const initialAutomation = useMemo<AutomationDraft>(
+    () => ({
+      enabled: policySummary?.automation.enabled ?? true,
+      selection_interval_seconds:
+        policySummary?.automation.selection_interval_seconds ?? 1800,
+      subscription_refresh_enabled:
+        policySummary?.automation.subscription_refresh_enabled ?? true,
+      subscription_refresh_interval_seconds:
+        policySummary?.automation.subscription_refresh_interval_seconds ?? 43200,
+    }),
+    [policySummary],
+  );
+
+  const [draftGrants, setDraftGrants] = useState<string[]>(site.grants);
+  const [draftRoles, setDraftRoles] = useState<Record<string, "primary" | "reserve">>(
+    initialRoles,
+  );
+  const [draftExits, setDraftExits] = useState<ExitSelectionDraft>(
+    initialExitSelections,
+  );
+  const [draftRules, setDraftRules] = useState<RoutingRule[]>(
+    policySummary?.routing_rules ?? [],
+  );
+  const [draftAutomation, setDraftAutomation] = useState<AutomationDraft>(
+    initialAutomation,
+  );
+  const [draftMode, setDraftMode] = useState<"netfleet" | "mihomo" | "openwrt">(
+    latest?.mode === "mihomo" || latest?.mode === "openwrt"
+      ? latest.mode
+      : "netfleet",
+  );
+  const [allowOfflineDisconnect, setAllowOfflineDisconnect] = useState(false);
+
+  const [dirtySections, setDirtySections] = useState<{
+    grants: boolean;
+    roles: boolean;
+    exits: boolean;
+    rules: boolean;
+    automation: boolean;
+    mode: boolean;
+  }>({
+    grants: false,
+    roles: false,
+    exits: false,
+    rules: false,
+    automation: false,
+    mode: false,
+  });
+
+  const [newRuleKind, setNewRuleKind] = useState<"domain_suffix" | "ip_cidr">(
+    "domain_suffix",
+  );
+  const [newRuleValue, setNewRuleValue] = useState("");
+  const [newRuleTarget, setNewRuleTarget] = useState("direct");
+  const [configError, setConfigError] = useState("");
+
+  useEffect(() => {
+    setDirtySections({
+      grants: false,
+      roles: false,
+      exits: false,
+      rules: false,
+      automation: false,
+      mode: false,
+    });
+    setDraftGrants(site.grants);
+    setDraftRoles(initialRoles);
+    setDraftExits(initialExitSelections);
+    setDraftRules(policySummary?.routing_rules ?? []);
+    setDraftAutomation(initialAutomation);
+    setDraftMode(
+      latest?.mode === "mihomo" || latest?.mode === "openwrt"
+        ? latest.mode
+        : "netfleet",
+    );
+    setAllowOfflineDisconnect(false);
+    setConfigError("");
+    const firstCap = (policySummary?.capabilities ?? latest?.capabilities ?? [])[0]?.id;
+    setNewRuleTarget(firstCap || "direct");
+  }, [site.id]);
+
+  useEffect(() => {
+    if (!dirtySections.grants) setDraftGrants(site.grants);
+  }, [site.grants, dirtySections.grants]);
+
+  useEffect(() => {
+    if (!dirtySections.roles) setDraftRoles(initialRoles);
+  }, [initialRoles, dirtySections.roles]);
+
+  useEffect(() => {
+    if (!dirtySections.exits) setDraftExits(initialExitSelections);
+  }, [initialExitSelections, dirtySections.exits]);
+
+  useEffect(() => {
+    if (!dirtySections.rules) setDraftRules(policySummary?.routing_rules ?? []);
+  }, [policySummary?.routing_rules, dirtySections.rules]);
+
+  useEffect(() => {
+    if (!dirtySections.automation) setDraftAutomation(initialAutomation);
+  }, [initialAutomation, dirtySections.automation]);
+
+  useEffect(() => {
+    if (!dirtySections.mode && latest?.mode) {
+      if (
+        latest.mode === "netfleet" ||
+        latest.mode === "mihomo" ||
+        latest.mode === "openwrt"
+      ) {
+        setDraftMode(latest.mode);
+      }
+    }
+  }, [latest?.mode, dirtySections.mode]);
+
+  const { health, reasons } = classifySite(site);
   const synced = isRevisionSynced(site);
 
-  const normalizedDraft = [...new Set(draftGrants)].sort();
-  const normalizedSaved = [...new Set(site.grants)].sort();
-  const grantsDirty = normalizedDraft.join(",") !== normalizedSaved.join(",");
+  const normalizedDraftGrants = [...new Set(draftGrants)].sort();
+  const normalizedSavedGrants = [...new Set(site.grants)].sort();
+  const grantsDirty =
+    normalizedDraftGrants.join(",") !== normalizedSavedGrants.join(",");
+
+  const rolesDirty = useMemo(() => {
+    for (const id of normalizedDraftGrants) {
+      const a = draftRoles[id] ?? "primary";
+      const b = initialRoles[id] ?? "primary";
+      if (a !== b) return true;
+    }
+    return false;
+  }, [normalizedDraftGrants, draftRoles, initialRoles]);
+
+  const exitsDirty = useMemo(() => {
+    for (const [capId, sel] of Object.entries(draftExits)) {
+      const init = initialExitSelections[capId];
+      if (!init) continue;
+      if (sel.mode !== init.mode || (sel.mode === "region" && sel.region_id !== init.region_id)) {
+        return true;
+      }
+    }
+    return false;
+  }, [draftExits, initialExitSelections]);
+
+  const rulesDirty = useMemo(
+    () =>
+      JSON.stringify(draftRules) !==
+      JSON.stringify(policySummary?.routing_rules ?? []),
+    [draftRules, policySummary?.routing_rules],
+  );
+
+  const automationDirty = useMemo(
+    () =>
+      JSON.stringify(draftAutomation) !== JSON.stringify(initialAutomation),
+    [draftAutomation, initialAutomation],
+  );
+
+  const savedMode =
+    latest?.mode === "mihomo" || latest?.mode === "openwrt"
+      ? latest.mode
+      : "netfleet";
+  const modeDirty = !!latest?.mode && draftMode !== savedMode;
+
+  const dirtyCount =
+    Number(grantsDirty) +
+    Number(rolesDirty) +
+    Number(exitsDirty) +
+    Number(rulesDirty) +
+    Number(automationDirty) +
+    Number(modeDirty);
+
+  function discardChanges() {
+    setDirtySections({
+      grants: false,
+      roles: false,
+      exits: false,
+      rules: false,
+      automation: false,
+      mode: false,
+    });
+    setDraftGrants(site.grants);
+    setDraftRoles(initialRoles);
+    setDraftExits(initialExitSelections);
+    setDraftRules(policySummary?.routing_rules ?? []);
+    setDraftAutomation(initialAutomation);
+    setDraftMode(savedMode);
+    setAllowOfflineDisconnect(false);
+    setConfigError("");
+  }
+
+  async function applyAllChanges() {
+    setConfigError("");
+    if (
+      (grantsDirty || rolesDirty) &&
+      normalizedDraftGrants.length > 0 &&
+      !normalizedDraftGrants.some(
+        (id) => (draftRoles[id] ?? "primary") === "primary",
+      )
+    ) {
+      setConfigError("至少需要保留 1 个已授权订阅的主用（primary）角色。");
+      setTab("subscriptions");
+      return;
+    }
+    if (
+      automationDirty &&
+      (draftAutomation.selection_interval_seconds < 300 ||
+        draftAutomation.selection_interval_seconds > 86400 ||
+        draftAutomation.subscription_refresh_interval_seconds < 3600 ||
+        draftAutomation.subscription_refresh_interval_seconds > 604800)
+    ) {
+      setConfigError("自动化周期数值超出允许范围，请核对后再应用。");
+      setTab("settings");
+      return;
+    }
+
+    const patch: SiteConfigPatch = {};
+    if (grantsDirty) patch.grants = normalizedDraftGrants;
+    if (rolesDirty || grantsDirty) {
+      const nextRoles: Record<string, "primary" | "reserve"> = {};
+      for (const id of normalizedDraftGrants) {
+        nextRoles[id] = draftRoles[id] ?? "primary";
+      }
+      if (Object.keys(nextRoles).length > 0) patch.provider_roles = nextRoles;
+    }
+    if (exitsDirty) {
+      const nextExits: NonNullable<SiteConfigPatch["exit_selections"]> = {};
+      for (const [capId, sel] of Object.entries(draftExits)) {
+        const init = initialExitSelections[capId];
+        if (
+          !init ||
+          sel.mode !== init.mode ||
+          (sel.mode === "region" && sel.region_id !== init.region_id)
+        ) {
+          nextExits[capId] =
+            sel.mode === "region"
+              ? { mode: "region", region_id: sel.region_id }
+              : { mode: sel.mode };
+        }
+      }
+      if (Object.keys(nextExits).length > 0) patch.exit_selections = nextExits;
+    }
+    if (rulesDirty) patch.routing_rules = draftRules;
+    if (automationDirty) patch.automation = draftAutomation;
+    if (modeDirty) {
+      patch.operating_mode = {
+        mode: draftMode,
+        ...(draftMode !== "netfleet" && allowOfflineDisconnect
+          ? { allow_offline_disconnect: true }
+          : {}),
+      };
+    }
+
+    const ok = await onSaveSiteConfig(site.id, patch);
+    if (ok) discardChanges();
+  }
+
+  function addRoutingRule() {
+    setConfigError("");
+    const cleaned = newRuleValue.trim();
+    if (!cleaned || /\s/.test(cleaned) || cleaned.length > 253) {
+      setConfigError("请填写合法的域名后缀（如 openai.com）或 IP CIDR（如 10.0.0.0/8）。");
+      return;
+    }
+    const nextRule: RoutingRule =
+      newRuleTarget === "direct"
+        ? { kind: newRuleKind, value: cleaned, target: "direct" }
+        : { kind: newRuleKind, value: cleaned, capability: newRuleTarget };
+    setDirtySections((prev) => ({ ...prev, rules: true }));
+    setDraftRules((prev) => [...prev, nextRule]);
+    setNewRuleValue("");
+  }
 
   const tabs: { id: SiteTab; label: string; count?: number }[] = [
-    { id: "telemetry", label: "运行遥测" },
-    { id: "subscriptions", label: "订阅授权", count: site.grants.length },
-    { id: "pairing", label: "设备配对" },
+    { id: "exits", label: "概览与出口", count: latest?.capabilities.length },
+    { id: "subscriptions", label: "订阅与主备", count: site.grants.length },
+    {
+      id: "routing",
+      label: "分流规则",
+      count: draftRules.length,
+    },
+    { id: "settings", label: "运行与自动化" },
+    { id: "pairing", label: "设备接入" },
   ];
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, idx: number) {
@@ -681,13 +1100,16 @@ export function SiteDetailView({
     tabRefs.current[next]?.focus();
   }
 
-  function toggleGrant(sourceId: string) {
-    setDraftGrants((prev) =>
-      prev.includes(sourceId)
-        ? prev.filter((id) => id !== sourceId)
-        : [...prev, sourceId],
-    );
-  }
+  const capabilityChoices = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of policySummary?.capabilities ?? []) {
+      map.set(c.id, c.display_name || c.id);
+    }
+    for (const c of latest?.capabilities ?? []) {
+      if (!map.has(c.id)) map.set(c.id, c.name || c.id);
+    }
+    return [...map.entries()].map(([id, label]) => ({ id, label }));
+  }, [policySummary?.capabilities, latest?.capabilities]);
 
   const configExample = JSON.stringify(
     {
@@ -706,8 +1128,18 @@ export function SiteDetailView({
     2,
   );
 
+  const adopting = (site.pending_commands ?? []).some(
+    (cmd) => cmd.kind === "adopt_local_subscriptions",
+  );
+  const refreshing = (site.pending_commands ?? []).some(
+    (cmd) => cmd.kind === "refresh_subscriptions",
+  );
+  const selecting = (site.pending_commands ?? []).some(
+    (cmd) => cmd.kind === "run_selection",
+  );
+
   return (
-    <div className="page-stack">
+    <div className={dirtyCount > 0 ? "page-stack has-apply-bar" : "page-stack"}>
       <div className="page-header">
         <div className="detail-title-wrap">
           <div className="detail-title-row">
@@ -715,14 +1147,38 @@ export function SiteDetailView({
             <h1>{site.name}</h1>
             <code className="mono-pill">{site.id}</code>
             <span className={`status-pill is-${health}`}>{siteHealthLabel(health)}</span>
+            {(site.pending_commands?.length ?? 0) > 0 && (
+              <span className="poll-pill is-burst tabular">
+                {site.pending_commands?.length} 条指令执行中
+              </span>
+            )}
           </div>
           <p className="muted">
-            {reasons.join(" · ")} · 设备凭据：{site.token_active ? "已配置" : "未签发"}
+            {reasons.join(" · ")} · 运行模式：{formatMode(latest?.mode)} · 托管状态：
+            {latest?.managed_subscriptions_mode === "cloud" ? "云端统一托管" : "本机订阅"}
           </p>
         </div>
         <div className="header-actions">
           <button type="button" className="btn secondary" onClick={onBack}>
             返回总览
+          </button>
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy || selecting}
+            onClick={() => void onDispatchAction(site.id, "run_selection")}
+          >
+            <IconRefresh spinning={selecting} />
+            <span>{selecting ? "选优中…" : "立即重新选优"}</span>
+          </button>
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy || refreshing}
+            onClick={() => void onDispatchAction(site.id, "refresh_subscriptions")}
+          >
+            <IconRefresh spinning={refreshing} />
+            <span>{refreshing ? "刷新中…" : "立即刷新订阅"}</span>
           </button>
           <button
             type="button"
@@ -735,25 +1191,6 @@ export function SiteDetailView({
           </button>
           <button
             type="button"
-            className="btn primary"
-            disabled={busy}
-            onClick={() => onRotateToken(site)}
-          >
-            <IconKey />
-            <span>{site.token_active ? "轮转 Token" : "签发 Token"}</span>
-          </button>
-          {site.token_active && (
-            <button
-              type="button"
-              className="btn secondary"
-              disabled={busy}
-              onClick={() => onRevokeToken(site)}
-            >
-              吊销 Token
-            </button>
-          )}
-          <button
-            type="button"
             className="btn danger-outline"
             disabled={busy}
             onClick={() => onDeleteSite(site)}
@@ -763,6 +1200,46 @@ export function SiteDetailView({
           </button>
         </div>
       </div>
+
+      {hasUnadoptedLocalSubscriptions(site) && (
+        <section className="adoption-banner" aria-label="本机订阅导入提示">
+          <div className="adoption-copy">
+            <strong>
+              检测到本机有 {latest?.local_subscriptions?.length ?? 0} 个未统一托管的本地订阅
+            </strong>
+            <p className="muted">
+              {(latest?.local_subscriptions ?? [])
+                .map((s) => s.display_name || (s.alias ? `${s.name} · ${s.alias}` : s.name))
+                .join("、")}
+              {" · 点击一键导入将加密同步进您的云端订阅池并完成主备接管。"}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busy || adopting}
+            onClick={() =>
+              void onDispatchAction(site.id, "adopt_local_subscriptions")
+            }
+          >
+            <IconRefresh spinning={adopting} />
+            <span>{adopting ? "导入中…" : "一键导入到云端"}</span>
+          </button>
+        </section>
+      )}
+
+      {configError && (
+        <div className="callout is-danger" role="alert">
+          <span>{configError}</span>
+          <button
+            type="button"
+            className="btn-inline-link"
+            onClick={() => setConfigError("")}
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       <section className="kpi-strip is-compact" aria-label="站点实时运行指标">
         <div className="kpi-cell">
@@ -775,12 +1252,12 @@ export function SiteDetailView({
           </span>
         </div>
         <div className="kpi-cell">
-          <span className="kpi-label">配置版本</span>
+          <span className="kpi-label">订阅 / 策略版本</span>
           <strong className="kpi-value-sm tabular">
             {latest?.applied_revision ?? "—"} / {site.revision}
           </strong>
           <span className="kpi-sub muted">
-            {synced ? "设备版本与云端一致" : "等待设备下个心跳拉取"}
+            {synced ? "订阅一致" : "待拉取同步"} · 配置 #{site.config_revision ?? 0}
           </span>
         </div>
         <div className="kpi-cell">
@@ -805,7 +1282,7 @@ export function SiteDetailView({
       </section>
 
       <section className="panel">
-        <div className="tabs-header" role="tablist" aria-label="站点详情分类">
+        <div className="tabs-header" role="tablist" aria-label="站点控制台分类">
           {tabs.map((item, idx) => {
             const active = tab === item.id;
             return (
@@ -834,14 +1311,163 @@ export function SiteDetailView({
         </div>
 
         <div
-          id="panel-telemetry"
+          id="panel-exits"
           role="tabpanel"
-          aria-labelledby="tab-telemetry"
-          hidden={tab !== "telemetry"}
+          aria-labelledby="tab-exits"
+          hidden={tab !== "exits"}
           className="tab-panel"
         >
-          {tab === "telemetry" && (
+          {tab === "exits" && (
             <div className="detail-stack">
+              <div className="subpanel">
+                <div className="subpanel-head">
+                  <div>
+                    <h3 id="exits-table-heading">出口路由与真实节点</h3>
+                    <p className="muted">
+                      可直接调整选优方式并底部统一应用，或点击任意出口打开右侧详情抽屉执行快捷切换。
+                    </p>
+                  </div>
+                  <span className="count-badge tabular">
+                    {latest?.capabilities.length ?? 0}
+                  </span>
+                </div>
+                {latest?.capabilities.length ? (
+                  <div
+                    tabIndex={0}
+                    role="region"
+                    aria-labelledby="exits-table-heading"
+                    className="table-wrapper"
+                  >
+                    <table className="data-table is-compact">
+                      <thead>
+                        <tr>
+                          <th scope="col">出口能力</th>
+                          <th scope="col">选路模式</th>
+                          <th scope="col">当前地区</th>
+                          <th scope="col">承接机场</th>
+                          <th scope="col">真实选中节点</th>
+                          <th scope="col">实测延迟</th>
+                          <th scope="col" className="col-right">
+                            目标切换
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {latest.capabilities.map((cap) => {
+                          const tier = rttTier(cap.rtt_ms);
+                          const currentSel = draftExits[cap.id] ?? { mode: "automatic" };
+                          const selectVal =
+                            currentSel.mode === "region"
+                              ? `region:${currentSel.region_id ?? ""}`
+                              : currentSel.mode;
+                          const capPolicy = policySummary?.capabilities.find(
+                            (p) => p.id === cap.id,
+                          );
+                          const regionOpts = capPolicy?.region_ids.length
+                            ? availableRegions.filter((r) =>
+                                capPolicy.region_ids.includes(r.id),
+                              )
+                            : availableRegions;
+
+                          return (
+                            <tr key={cap.id}>
+                              <th scope="row" className="sticky-col">
+                                <button
+                                  type="button"
+                                  className="row-title-btn"
+                                  onClick={() =>
+                                    onInspect({
+                                      kind: "exit",
+                                      siteId: site.id,
+                                      capId: cap.id,
+                                    })
+                                  }
+                                >
+                                  <span className="row-title-text">
+                                    {cap.name || cap.id}
+                                  </span>
+                                  <span className="mono-xs muted">
+                                    {cap.id} · {formatDataPath(cap.data_path)}
+                                  </span>
+                                </button>
+                              </th>
+                              <td data-label="选路模式">
+                                <span className="exit-chip">
+                                  {formatUserMode(cap.user_mode)}
+                                </span>
+                              </td>
+                              <td data-label="当前地区">
+                                {cap.region_name || cap.region || (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                              <td data-label="承接机场">
+                                {cap.provider_name || cap.provider || (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                              <td data-label="真实选中节点">
+                                <span className="node-name-cell">
+                                  {cap.node_name || cap.node || "—"}
+                                </span>
+                              </td>
+                              <td data-label="实测延迟">
+                                {cap.rtt_ms != null ? (
+                                  <span className={`rtt-pill is-${tier} tabular`}>
+                                    {cap.rtt_ms} ms
+                                  </span>
+                                ) : (
+                                  <span className="muted">—</span>
+                                )}
+                              </td>
+                              <td data-label="目标切换" className="col-right">
+                                <select
+                                  aria-label={`修改 ${cap.name || cap.id} 出口模式`}
+                                  className="compact-select"
+                                  value={selectVal}
+                                  disabled={busy}
+                                  onChange={(event) => {
+                                    const raw = event.target.value;
+                                    setDirtySections((prev) => ({
+                                      ...prev,
+                                      exits: true,
+                                    }));
+                                    if (raw === "automatic" || raw === "direct") {
+                                      setDraftExits((prev) => ({
+                                        ...prev,
+                                        [cap.id]: { mode: raw },
+                                      }));
+                                    } else if (raw.startsWith("region:")) {
+                                      setDraftExits((prev) => ({
+                                        ...prev,
+                                        [cap.id]: {
+                                          mode: "region",
+                                          region_id: raw.slice(7),
+                                        },
+                                      }));
+                                    }
+                                  }}
+                                >
+                                  <option value="automatic">自动选优</option>
+                                  <option value="direct">直连 (DIRECT)</option>
+                                  {regionOpts.map((r) => (
+                                    <option key={r.id} value={`region:${r.id}`}>
+                                      指定地区：{r.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="muted-copy">最近一次心跳暂未上报启用的出口能力。</p>
+                )}
+              </div>
+
               <div className="chart-grid">
                 <div className="subpanel">
                   <div className="subpanel-head">
@@ -863,105 +1489,38 @@ export function SiteDetailView({
                 </div>
               </div>
 
-              <div className="detail-split">
-                <div className="subpanel">
-                  <div className="subpanel-head">
-                    <h3 id="exits-table-heading">活跃出口与策略能力</h3>
-                    <span className="count-badge tabular">
-                      {latest?.capabilities.length ?? 0}
-                    </span>
-                  </div>
-                  {latest?.capabilities.length ? (
-                    <div
-                      tabIndex={0}
-                      role="region"
-                      aria-labelledby="exits-table-heading"
-                      className="table-wrapper"
-                    >
-                      <table className="data-table is-compact">
-                        <thead>
-                          <tr>
-                            <th scope="col">能力标识</th>
-                            <th scope="col">机场来源</th>
-                            <th scope="col">地区</th>
-                            <th scope="col">节点脱敏指纹</th>
-                            <th scope="col" className="col-right">
-                              实测延迟
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {latest.capabilities.map((cap) => {
-                            const tier = rttTier(cap.rtt_ms);
-                            return (
-                              <tr key={cap.id}>
-                                <th scope="row" className="sticky-col">
-                                  <strong>{cap.id}</strong>
-                                </th>
-                                <td data-label="机场来源">
-                                  {cap.provider ?? <span className="muted">—</span>}
-                                </td>
-                                <td data-label="地区">
-                                  {cap.region ?? <span className="muted">—</span>}
-                                </td>
-                                <td data-label="节点脱敏指纹">
-                                  <code className="mono-xs">
-                                    {cap.node ?? "—"}
-                                  </code>
-                                </td>
-                                <td data-label="实测延迟" className="col-right">
-                                  {cap.rtt_ms != null ? (
-                                    <span className={`rtt-pill is-${tier} tabular`}>
-                                      {cap.rtt_ms} ms
-                                    </span>
-                                  ) : (
-                                    <span className="muted">—</span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <p className="muted-copy">最近一次心跳暂未上报启用的出口能力。</p>
-                  )}
+              <div className="subpanel">
+                <div className="subpanel-head">
+                  <h3>机场订阅剩余流量</h3>
+                  <span className="count-badge tabular">
+                    {latest?.quotas?.length ?? 0}
+                  </span>
                 </div>
-
-                <div className="subpanel">
-                  <div className="subpanel-head">
-                    <h3>机场订阅剩余流量</h3>
-                    <span className="count-badge tabular">
-                      {latest?.quotas?.length ?? 0}
-                    </span>
-                  </div>
-                  {latest?.quotas?.length ? (
-                    <ul className="quota-list">
-                      {latest.quotas.map((quota) => (
-                        <li key={quota.provider} className="quota-row">
-                          <div className="quota-row-top">
-                            <strong>{quota.provider}</strong>
-                            <span className="mono-xs tabular">
-                              剩余 {formatBytes(quota.remaining_bytes)} /{" "}
-                              {formatBytes(quota.total_bytes)}
-                            </span>
-                          </div>
-                          {quota.total_bytes != null && quota.remaining_bytes != null ? (
-                            <QuotaProgressSvg
-                              remaining={quota.remaining_bytes}
-                              total={quota.total_bytes}
-                            />
-                          ) : (
-                            <span className="mono-xs muted">该订阅未返回总量配额</span>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="muted-copy">该网关暂未上报机场剩余流量数据。</p>
-                  )}
-                </div>
+                {latest?.quotas?.length ? (
+                  <ul className="quota-list">
+                    {latest.quotas.map((quota) => (
+                      <li key={quota.provider} className="quota-row">
+                        <div className="quota-row-top">
+                          <strong>{quota.provider_name || quota.provider}</strong>
+                          <span className="mono-xs tabular">
+                            剩余 {formatBytes(quota.remaining_bytes)} /{" "}
+                            {formatBytes(quota.total_bytes)}
+                          </span>
+                        </div>
+                        {quota.total_bytes != null && quota.remaining_bytes != null ? (
+                          <QuotaProgressSvg
+                            remaining={quota.remaining_bytes}
+                            total={quota.total_bytes}
+                          />
+                        ) : (
+                          <span className="mono-xs muted">该订阅未返回总量配额</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted-copy">该网关暂未上报机场剩余流量数据。</p>
+                )}
               </div>
             </div>
           )}
@@ -978,69 +1537,485 @@ export function SiteDetailView({
             <div className="detail-stack">
               <div className="subpanel-head">
                 <div>
-                  <h3>获准下发订阅子集</h3>
+                  <h3>云端订阅下发与主备角色分配</h3>
                   <p className="muted">
-                    仅勾选的订阅源会在该站点请求 <code>/api/v1/agent/subscriptions</code> 时解密返回；保存后自动递增期望版本号。
+                    勾选的订阅将通过安全信道下发并自动同步至本站点 OpenWrt <code>policy.json</code>（至少保留 1 个主用订阅）。
                   </p>
                 </div>
                 <div className="header-actions nowrap-actions">
                   <button
                     type="button"
                     className="btn secondary"
-                    disabled={busy || !grantsDirty}
-                    onClick={() => setDraftGrants(site.grants)}
+                    disabled={busy || refreshing}
+                    onClick={() =>
+                      void onDispatchAction(site.id, "refresh_subscriptions")
+                    }
                   >
-                    重置
+                    <IconRefresh spinning={refreshing} />
+                    <span>立即刷新订阅</span>
                   </button>
                   <button
                     type="button"
-                    className="btn primary"
-                    disabled={busy || !grantsDirty}
-                    onClick={() => void onSaveGrants(site.id, normalizedDraft)}
+                    className="btn secondary"
+                    onClick={onOpenSubscriptions}
                   >
-                    <IconCheck />
-                    <span>{busy ? "保存中…" : "保存授权"}</span>
+                    打开云端订阅库
                   </button>
                 </div>
               </div>
 
               {sources.length ? (
-                <div className="grant-grid">
-                  {sources.map((source) => {
-                    const checked = draftGrants.includes(source.id);
-                    return (
-                      <label key={source.id} className="grant-card">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleGrant(source.id)}
-                        />
-                        <div className="grant-card-body">
-                          <div className="grant-card-top">
-                            <strong>{source.name}</strong>
-                            <code className="mono-xs muted">{source.fingerprint}</code>
-                          </div>
-                          <span className="mono-xs muted">{source.id}</span>
-                        </div>
-                      </label>
-                    );
-                  })}
+                <div className="table-wrapper" role="region" aria-label="站点订阅授权与主备列表">
+                  <table className="data-table is-compact">
+                    <thead>
+                      <tr>
+                        <th scope="col">授权启用</th>
+                        <th scope="col">订阅名称</th>
+                        <th scope="col">订阅标识</th>
+                        <th scope="col">机场角色</th>
+                        <th scope="col">指纹与重置日</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sources.map((source) => {
+                        const checked = draftGrants.includes(source.id);
+                        const role = draftRoles[source.id] ?? "primary";
+                        return (
+                          <tr key={source.id}>
+                            <td data-label="授权启用">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                aria-label={`向 ${site.name} 授权订阅 ${formatSourceDisplay(source)}`}
+                                onChange={() => {
+                                  setDirtySections((prev) => ({
+                                    ...prev,
+                                    grants: true,
+                                  }));
+                                  setDraftGrants((prev) =>
+                                    prev.includes(source.id)
+                                      ? prev.filter((id) => id !== source.id)
+                                      : [...prev, source.id],
+                                  );
+                                }}
+                              />
+                            </td>
+                            <th scope="row">
+                              <button
+                                type="button"
+                                className="row-title-btn"
+                                onClick={() =>
+                                  onInspect({
+                                    kind: "subscription",
+                                    sourceId: source.id,
+                                  })
+                                }
+                              >
+                                <span className="row-title-text">
+                                  {formatSourceDisplay(source)}
+                                </span>
+                              </button>
+                            </th>
+                            <td data-label="订阅标识">
+                              <code className="mono-xs">{source.id}</code>
+                            </td>
+                            <td data-label="机场角色">
+                              <select
+                                className="compact-select"
+                                aria-label={`${formatSourceDisplay(source)} 主备角色`}
+                                value={role}
+                                disabled={!checked}
+                                onChange={(event) => {
+                                  const nextRole =
+                                    event.target.value === "reserve"
+                                      ? "reserve"
+                                      : "primary";
+                                  setDirtySections((prev) => ({
+                                    ...prev,
+                                    roles: true,
+                                  }));
+                                  setDraftRoles((prev) => ({
+                                    ...prev,
+                                    [source.id]: nextRole,
+                                  }));
+                                }}
+                              >
+                                <option value="primary">主用机场</option>
+                                <option value="reserve">备用机场</option>
+                              </select>
+                            </td>
+                            <td data-label="指纹与重置日">
+                              <code className="mono-pill">{source.fingerprint}</code>
+                              {source.quota_reset_day != null && (
+                                <span className="mono-xs muted">
+                                  {" "}
+                                  · 每月 {source.quota_reset_day} 日
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               ) : (
                 <div className="empty-state">
-                  <h3>订阅池暂无订阅源</h3>
+                  <h3>云端订阅池暂无加密订阅</h3>
                   <p className="muted">
-                    请先前往「订阅与授权」页面添加 HTTPS 加密订阅源，再在此为站点勾选分配子集。
+                    如果本机路由器已有现有订阅，点击上方「一键导入到云端」即可直接同步导入；也可在此新增订阅源。
                   </p>
                   <button
                     type="button"
                     className="btn primary"
                     onClick={onOpenSubscriptions}
                   >
-                    前往订阅池
+                    前往加密订阅库
                   </button>
                 </div>
               )}
+            </div>
+          )}
+        </div>
+
+        <div
+          id="panel-routing"
+          role="tabpanel"
+          aria-labelledby="tab-routing"
+          hidden={tab !== "routing"}
+          className="tab-panel"
+        >
+          {tab === "routing" && (
+            <div className="detail-stack">
+              <div className="subpanel-head">
+                <div>
+                  <h3>业务分流规则（Domain / CIDR）</h3>
+                  <p className="muted">
+                    将特定域名后缀或 IP 网段固定指向某个出口能力或直连，编辑完成后在底部栏应用变更。
+                  </p>
+                </div>
+              </div>
+
+              <div className="rule-add-bar">
+                <select
+                  aria-label="新规则匹配类型"
+                  value={newRuleKind}
+                  onChange={(event) =>
+                    setNewRuleKind(
+                      event.target.value === "ip_cidr"
+                        ? "ip_cidr"
+                        : "domain_suffix",
+                    )
+                  }
+                >
+                  <option value="domain_suffix">域名后缀 (domain_suffix)</option>
+                  <option value="ip_cidr">IP 网段 (ip_cidr)</option>
+                </select>
+                <input
+                  type="text"
+                  aria-label="新规则匹配值"
+                  value={newRuleValue}
+                  onChange={(event) => setNewRuleValue(event.target.value)}
+                  placeholder={
+                    newRuleKind === "domain_suffix" ? "openai.com" : "10.0.0.0/8"
+                  }
+                />
+                <select
+                  aria-label="新规则目标出口"
+                  value={newRuleTarget}
+                  onChange={(event) => setNewRuleTarget(event.target.value)}
+                >
+                  {capabilityChoices.map((cap) => (
+                    <option key={cap.id} value={cap.id}>
+                      出口：{cap.label}
+                    </option>
+                  ))}
+                  <option value="direct">直连 (DIRECT)</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={addRoutingRule}
+                >
+                  <IconPlus />
+                  <span>添加规则</span>
+                </button>
+              </div>
+
+              {draftRules.length ? (
+                <div className="table-wrapper" role="region" aria-label="分流规则列表">
+                  <table className="data-table is-compact">
+                    <thead>
+                      <tr>
+                        <th scope="col">类型</th>
+                        <th scope="col">匹配内容</th>
+                        <th scope="col">目标出口</th>
+                        <th scope="col" className="col-right">
+                          操作
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {draftRules.map((rule, idx) => {
+                        const targetLabel =
+                          rule.target === "direct"
+                            ? "直连 (DIRECT)"
+                            : capabilityChoices.find(
+                                (c) => c.id === rule.capability,
+                              )?.label ?? rule.capability ?? "—";
+                        return (
+                          <tr key={`${rule.kind}-${rule.value}-${idx}`}>
+                            <td data-label="类型">
+                              <code className="mono-xs">{rule.kind}</code>
+                            </td>
+                            <td data-label="匹配内容">
+                              <code>{rule.value}</code>
+                            </td>
+                            <td data-label="目标出口">
+                              <span className="exit-chip">{targetLabel}</span>
+                            </td>
+                            <td data-label="操作" className="col-right">
+                              <button
+                                type="button"
+                                className="btn danger-outline btn-sm"
+                                onClick={() => {
+                                  setDirtySections((prev) => ({
+                                    ...prev,
+                                    rules: true,
+                                  }));
+                                  setDraftRules((prev) =>
+                                    prev.filter((_, i) => i !== idx),
+                                  );
+                                }}
+                              >
+                                <IconTrash />
+                                <span>删除</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <p className="muted">
+                    {policySummary
+                      ? "当前未配置自定义分流规则，所有流量均按基础策略组与默认出口分配。"
+                      : "等待站点上报当前 policy_summary 后将自动同步现有规则，也可直接添加规则下发。"}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div
+          id="panel-settings"
+          role="tabpanel"
+          aria-labelledby="tab-settings"
+          hidden={tab !== "settings"}
+          className="tab-panel"
+        >
+          {tab === "settings" && (
+            <div className="detail-stack">
+              <div className="subpanel">
+                <div className="subpanel-head">
+                  <div>
+                    <h3>网络运行模式（防失联护栏保护）</h3>
+                    <p className="muted">
+                      切换到原生 Mihomo 或直连 OpenWrt 时，设备会拉起独立云端保活通道并在 15 秒内校验云端连通性，若失联则自动回滚原模式。
+                    </p>
+                  </div>
+                </div>
+                <div className="segmented-group" role="group" aria-label="选择运行模式">
+                  {(
+                    [
+                      ["netfleet", "NetFleet 智能托管"],
+                      ["mihomo", "原生 Mihomo"],
+                      ["openwrt", "OpenWrt 直通"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={draftMode === val ? "seg-btn is-active" : "seg-btn"}
+                      aria-pressed={draftMode === val}
+                      onClick={() => {
+                        setDirtySections((prev) => ({ ...prev, mode: true }));
+                        setDraftMode(val);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {draftMode !== "netfleet" && (
+                  <label className="offline-guard-check">
+                    <input
+                      type="checkbox"
+                      checked={allowOfflineDisconnect}
+                      onChange={(event) =>
+                        setAllowOfflineDisconnect(event.target.checked)
+                      }
+                    />
+                    <span>
+                      允许切换后离线（仅当确认无代理时云端仍不可达、且需要强制断开托管时勾选）
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              <div className="subpanel">
+                <div className="subpanel-head">
+                  <div>
+                    <h3>自动化调度参数</h3>
+                    <p className="muted">
+                      管理自动测速选优和订阅自动更新的开关与调度周期。
+                    </p>
+                  </div>
+                </div>
+                <div className="form-grid-2">
+                  <label className="check-field">
+                    <input
+                      type="checkbox"
+                      checked={draftAutomation.enabled}
+                      onChange={(event) => {
+                        setDirtySections((prev) => ({
+                          ...prev,
+                          automation: true,
+                        }));
+                        setDraftAutomation((prev) => ({
+                          ...prev,
+                          enabled: event.target.checked,
+                        }));
+                      }}
+                    />
+                    <span>启用后台自动选优调度</span>
+                  </label>
+                  <label className="check-field">
+                    <input
+                      type="checkbox"
+                      checked={draftAutomation.subscription_refresh_enabled}
+                      onChange={(event) => {
+                        setDirtySections((prev) => ({
+                          ...prev,
+                          automation: true,
+                        }));
+                        setDraftAutomation((prev) => ({
+                          ...prev,
+                          subscription_refresh_enabled: event.target.checked,
+                        }));
+                      }}
+                    />
+                    <span>启用定时自动更新订阅</span>
+                  </label>
+                  <div className="field-group">
+                    <label htmlFor="auto-sel-interval">
+                      自动选优周期（300–86400 秒）
+                    </label>
+                    <input
+                      id="auto-sel-interval"
+                      type="number"
+                      min={300}
+                      max={86400}
+                      value={draftAutomation.selection_interval_seconds}
+                      onChange={(event) => {
+                        setDirtySections((prev) => ({
+                          ...prev,
+                          automation: true,
+                        }));
+                        setDraftAutomation((prev) => ({
+                          ...prev,
+                          selection_interval_seconds:
+                            Number(event.target.value) || 300,
+                        }));
+                      }}
+                    />
+                  </div>
+                  <div className="field-group">
+                    <label htmlFor="auto-sub-interval">
+                      订阅刷新周期（3600–604800 秒）
+                    </label>
+                    <input
+                      id="auto-sub-interval"
+                      type="number"
+                      min={3600}
+                      max={604800}
+                      value={draftAutomation.subscription_refresh_interval_seconds}
+                      onChange={(event) => {
+                        setDirtySections((prev) => ({
+                          ...prev,
+                          automation: true,
+                        }));
+                        setDraftAutomation((prev) => ({
+                          ...prev,
+                          subscription_refresh_interval_seconds:
+                            Number(event.target.value) || 3600,
+                        }));
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="subpanel">
+                <div className="subpanel-head">
+                  <h3>远程指令队列与执行回执</h3>
+                  <span className="mono-xs muted tabular">
+                    待执行 {site.pending_commands?.length ?? 0} · 历史{" "}
+                    {site.command_receipts?.length ?? 0}
+                  </span>
+                </div>
+                {(site.pending_commands?.length ?? 0) > 0 && (
+                  <ul className="receipt-list">
+                    {(site.pending_commands ?? []).map((cmd) => (
+                      <li key={cmd.id} className="receipt-row is-pending">
+                        <span className="status-dot is-warn" aria-hidden="true" />
+                        <strong>{formatCommandKind(cmd.kind)}</strong>
+                        <span className="muted mono-xs">
+                          队列中（配置 #{cmd.config_revision}）
+                        </span>
+                        <span className="mono-xs muted">
+                          {formatShortTime(cmd.created_at)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {site.command_receipts?.length ? (
+                  <ul className="receipt-list">
+                    {site.command_receipts.slice(0, 12).map((receipt) => (
+                      <li key={receipt.id} className="receipt-row">
+                        <span
+                          className={
+                            receipt.ok
+                              ? "status-dot is-online"
+                              : "status-dot is-offline"
+                          }
+                          aria-hidden="true"
+                        />
+                        <strong>{formatCommandKind(receipt.kind)}</strong>
+                        <span
+                          className={
+                            receipt.ok
+                              ? "receipt-ok mono-xs"
+                              : "receipt-err mono-xs"
+                          }
+                        >
+                          {receipt.ok ? "执行成功" : `失败 · ${receipt.error || "unknown"}`}
+                        </span>
+                        <span className="mono-xs muted">
+                          {formatShortTime(receipt.finished_at)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted-copy">暂无远程指令执行记录。</p>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1058,11 +2033,11 @@ export function SiteDetailView({
                 <div>
                   <h3>设备认证与自动配对状态</h3>
                   <p className="muted">
-                    推荐在 OpenWrt 端「云端站点同步」插件或 SSH 终端用 OPL Gateway 账号密码自动配对及续期；服务端仅保存 43 位 Bearer Token 的单向 SHA-256 哈希，轮转后旧凭据立即失效。
+                    推荐在 OpenWrt 端「云端」页面直接用 OPL Gateway 账号密码自动配对；服务端仅保存 43 位 Bearer Token 的单向 SHA-256 哈希，轮转后旧凭据立即失效。
                   </p>
                   {site.device_id && (
                     <p className="muted mono-xs">
-                      已绑定设备标识：<code>{site.device_id}</code>（重装或二次登录将自动识别并更新当前站点）
+                      已绑定设备标识：<code>{site.device_id}</code>
                     </p>
                   )}
                 </div>
@@ -1122,6 +2097,36 @@ export function SiteDetailView({
           )}
         </div>
       </section>
+
+      {dirtyCount > 0 && (
+        <div className="apply-bar" role="region" aria-label="未保存配置变更栏">
+          <div className="apply-bar-copy">
+            <strong>{dirtyCount} 项待应用配置变更</strong>
+            <span className="muted">
+              点击应用变更将生成最新期望版本与配置指令并通知路由器立即拉取。
+            </span>
+          </div>
+          <div className="header-actions">
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={discardChanges}
+            >
+              放弃修改
+            </button>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy}
+              onClick={() => void applyAllChanges()}
+            >
+              <IconCheck />
+              <span>{busy ? "应用中…" : "应用变更"}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1135,6 +2140,7 @@ export function SubscriptionsView({
   onDeleteSubscription,
   onSaveSiteGrants,
   onOpenSite,
+  onInspect,
 }: {
   sites: Site[];
   sources: Source[];
@@ -1144,6 +2150,7 @@ export function SubscriptionsView({
   onDeleteSubscription: (source: Source) => void;
   onSaveSiteGrants: (siteId: string, grants: string[]) => Promise<boolean>;
   onOpenSite: (siteId: string) => void;
+  onInspect: (target: InspectorTarget) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, string[]>>({});
 
@@ -1187,9 +2194,9 @@ export function SubscriptionsView({
     <div className="page-stack">
       <div className="page-header">
         <div>
-          <h1>订阅池与站点授权</h1>
+          <h1>云端加密订阅库与授权矩阵</h1>
           <p className="muted">
-            上游 HTTPS 订阅链接静态经 AES-256-GCM 加密保管；通过授权矩阵按站点最小权限精准下发子集。
+            上游 HTTPS 订阅链接静态经 AES-256-GCM 加密保管；统一纳管全网订阅并按站点精准下发与升级。
           </p>
         </div>
         <div className="header-actions">
@@ -1216,9 +2223,10 @@ export function SubscriptionsView({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th scope="col">名称</th>
+                  <th scope="col">名称 / 备注</th>
                   <th scope="col">订阅 ID</th>
-                  <th scope="col">链接 SHA-256 指纹</th>
+                  <th scope="col">UA / 流量重置日</th>
+                  <th scope="col">链接指纹</th>
                   <th scope="col">已授权站点数</th>
                   <th scope="col" className="col-right">
                     操作
@@ -1229,10 +2237,28 @@ export function SubscriptionsView({
                 {sources.map((source) => (
                   <tr key={source.id}>
                     <th scope="row" className="sticky-col">
-                      <strong>{source.name}</strong>
+                      <button
+                        type="button"
+                        className="row-title-btn"
+                        onClick={() =>
+                          onInspect({ kind: "subscription", sourceId: source.id })
+                        }
+                      >
+                        <span className="row-title-text">
+                          {formatSourceDisplay(source)}
+                        </span>
+                      </button>
                     </th>
                     <td data-label="订阅 ID">
                       <code>{source.id}</code>
+                    </td>
+                    <td data-label="UA / 重置日">
+                      <span className="mono-xs">
+                        {source.user_agent || "clash.meta"}
+                        {source.quota_reset_day != null
+                          ? ` · 每月 ${source.quota_reset_day} 日`
+                          : ""}
+                      </span>
                     </td>
                     <td data-label="链接指纹">
                       <code className="mono-pill">{source.fingerprint}</code>
@@ -1249,7 +2275,7 @@ export function SubscriptionsView({
                           onClick={() => onEditSubscription(source)}
                         >
                           <IconEdit />
-                          <span>编辑 / 更换链接</span>
+                          <span>编辑</span>
                         </button>
                         <button
                           type="button"
@@ -1271,7 +2297,7 @@ export function SubscriptionsView({
           <div className="empty-state">
             <h3>加密订阅池为空</h3>
             <p className="muted">
-              添加第一条 HTTPS 机场订阅源后，即可在下方矩阵为不同站点勾选分发的订阅子集。
+              添加第一条 HTTPS 订阅源或从已配对站点一键导入本机订阅后，即可在此统一管理并向全部站点授权分发。
             </p>
             <button type="button" className="btn primary" onClick={onAddSubscription}>
               <IconPlus />
@@ -1284,11 +2310,11 @@ export function SubscriptionsView({
       <section className="panel" aria-labelledby="matrix-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="matrix-heading">站点授权矩阵</h2>
+            <h2 id="matrix-heading">多站点授权矩阵</h2>
             <span className="count-badge tabular">{sites.length} 个站点</span>
           </div>
           <span className="mono-xs muted">
-            保存修改后将自动递增对应站点的期望配置版本号
+            保存修改后将自动递增对应站点的期望订阅版本号（主备角色可在对应站点控制台调整）
           </span>
         </div>
 
@@ -1305,7 +2331,7 @@ export function SubscriptionsView({
                   <th scope="col">站点</th>
                   {sources.map((source) => (
                     <th key={source.id} scope="col" className="col-center">
-                      <div>{source.name}</div>
+                      <div>{formatSourceDisplay(source)}</div>
                       <div className="mono-xs muted matrix-sub-id">{source.id}</div>
                     </th>
                   ))}
@@ -1337,7 +2363,7 @@ export function SubscriptionsView({
                         return (
                           <td
                             key={source.id}
-                            data-label={source.name}
+                            data-label={formatSourceDisplay(source)}
                             className="col-center"
                           >
                             <label className="matrix-check">
@@ -1345,10 +2371,12 @@ export function SubscriptionsView({
                                 type="checkbox"
                                 checked={checked}
                                 disabled={busy}
-                                aria-label={`允许站点 ${site.name} 拉取 ${source.name}`}
+                                aria-label={`允许站点 ${site.name} 拉取 ${formatSourceDisplay(source)}`}
                                 onChange={() => toggleCell(site, source.id)}
                               />
-                              <span className="matrix-mobile-label">{source.name}</span>
+                              <span className="matrix-mobile-label">
+                                {formatSourceDisplay(source)}
+                              </span>
                             </label>
                           </td>
                         );
@@ -1399,7 +2427,7 @@ export function SubscriptionsView({
           <div className="empty-state">
             <p className="muted">
               {sites.length === 0
-                ? "请先创建至少一个纳管站点后再分配订阅权限。"
+                ? "请先接入至少一个纳管站点后再分配订阅权限。"
                 : "请先在上方添加至少一条订阅源后再配置站点授权矩阵。"}
             </p>
           </div>
