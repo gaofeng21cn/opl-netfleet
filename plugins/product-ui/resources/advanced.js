@@ -60,7 +60,7 @@ function render(controller) {
       E('p', {}, '修改后先校验，再应用。空值表示继承 Profile 或核心默认值；来源和运行值来自最近一次设备读取。'),
       ...advancedGroups.map(group => E('section', {}, [ E('h4', {}, group), ...advancedFields.filter(field => field.group === group).map(editor) ])),
       E('button', { type: 'button', class: 'btn cbi-button', click: expertEditor }, '专家 JSON 编辑') ]) : null
-  ]);
+  ].filter(Boolean));
 }
 function preview(result) {
   const changes = result && result.changes || [];

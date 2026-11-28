@@ -251,7 +251,7 @@
         "opl-netfleet-plugin-subscriptions"
       ],
       "services": [],
-      "version": "0.10.26"
+      "version": "0.10.27"
     },
     {
       "api_version": 1,
@@ -343,7 +343,7 @@
       "services": [
         "site-sync.control"
       ],
-      "version": "0.3.1"
+      "version": "0.3.2"
     },
     {
       "api_version": 1,

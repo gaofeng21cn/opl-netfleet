@@ -358,7 +358,7 @@ function pluginPackages(controller, snapshot) {
 		rows.length ? E('div', { 'class': 'netfleet-component-table' }, E('table', { 'class': 'table' }, [
 			E('thead', {}, E('tr', {}, ['插件', '安装与候选版本', '软件包操作'].map(label => E('th', {}, label)))), E('tbody', {}, rows)
 		])) : E('p', {}, snapshot.feed.checked_at && !snapshot.feed.error ? '当前软件源没有额外插件。安装完整发行版可配置官方可选插件源。' : '检查更新后显示软件源中的独立插件。')
-	]);
+	].filter(Boolean));
 }
 
 function dashboardFailure(controller, error) {

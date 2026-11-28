@@ -417,7 +417,7 @@ function automation(controller) {
                 [ [ 21600, '6 小时' ], [ 43200, '12 小时' ], [ 86400, '24 小时' ], [ 604800, '7 天' ] ], function(event) {
                     update(controller, function(next) { next.automation.plugin_auto_update_interval_seconds = Number(event.target.value); });
                 }, !pluginUpdate.plugin_auto_update_enabled)) : null
-		])
+		].filter(Boolean))
 	]);
 }
 

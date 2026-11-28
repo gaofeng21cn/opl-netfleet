@@ -16,6 +16,25 @@ const ERRORS = {
   heartbeat_failed: "云端心跳上报未成功，请检查云端地址与本机联网状态。",
 };
 
+const BOOLEAN_ATTRIBUTES = new Set(["disabled", "required", "open", "checked", "readonly", "selected", "hidden"]);
+
+function h(tag, attrs = {}, children = []) {
+  const cleanAttrs = {};
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value == null) continue;
+    if (BOOLEAN_ATTRIBUTES.has(key.toLowerCase())) {
+      if (value) cleanAttrs[key] = "";
+    } else {
+      cleanAttrs[key] = value;
+    }
+  }
+
+  // OpenWrt LuCI stringifies nullish entries inside child arrays.
+  const cleanChildren = (Array.isArray(children) ? children : [children])
+    .filter(child => child != null && child !== false);
+  return E(tag, cleanAttrs, cleanChildren);
+}
+
 function formatTime(epochSec) {
   if (!epochSec || !Number.isFinite(epochSec)) return "尚未尝试";
   return new Date(epochSec * 1000).toLocaleString();
@@ -30,11 +49,8 @@ export async function mount(context) {
   if (context.signal.aborted) return;
 
   const resourceUrl = (name) => new URL(name, import.meta.url).href;
-  const style = document.createElement("link");
-  style.rel = "stylesheet";
-  style.href = resourceUrl("style.css");
-  const root = document.createElement("div");
-  root.className = "netfleet-sitesync-plugin";
+  const style = h("link", { rel: "stylesheet", href: resourceUrl("style.css") });
+  const root = h("div", { class: "netfleet-sitesync-plugin" });
   context.container.append(style, root);
 
   const state = {
@@ -173,11 +189,11 @@ export async function mount(context) {
   function renderForm() {
     const disabled = state.busy || context.readOnly;
     const advancedOpen = !!(state.draftCloudOrigin || state.draftOrigin);
-    return E("form", { class: "nf-ss-form", submit: submitEnroll }, [
-      E("div", { class: "nf-ss-row" }, [
-        E("label", { for: "nf-ss-email" }, "OPL Gateway 账号（邮箱）"),
-        E("div", {}, [
-          E("input", {
+    return h("form", { class: "nf-ss-form", submit: submitEnroll }, [
+      h("div", { class: "nf-ss-row" }, [
+        h("label", { for: "nf-ss-email" }, "OPL Gateway 账号（邮箱）"),
+        h("div", {}, [
+          h("input", {
             id: "nf-ss-email",
             name: "email",
             type: "email",
@@ -187,13 +203,13 @@ export async function mount(context) {
             value: state.draftEmail,
             placeholder: "name@example.com",
           }),
-          E("small", {}, "无需输入云端网址；系统将向 OPL Cloud 自动核验服务权限并下发所属 NetFleet Cloud 地址。"),
+          h("small", {}, "无需输入云端网址；系统将向 OPL Cloud 自动核验服务权限并下发所属 NetFleet Cloud 地址。"),
         ]),
       ]),
-      E("div", { class: "nf-ss-row" }, [
-        E("label", { for: "nf-ss-password" }, "密码"),
-        E("div", {}, [
-          E("input", {
+      h("div", { class: "nf-ss-row" }, [
+        h("label", { for: "nf-ss-password" }, "密码"),
+        h("div", {}, [
+          h("input", {
             id: "nf-ss-password",
             name: "password",
             type: "password",
@@ -203,32 +219,30 @@ export async function mount(context) {
             value: state.draftPassword,
             placeholder: "输入 OPL Gateway 登录密码",
           }),
-          E("small", {}, "仅用于本次在线验证并换发当前路由器专属的单站 Device Token，密码绝不写入磁盘。"),
+          h("small", {}, "仅用于本次在线验证并换发当前路由器专属的单站 Device Token，密码绝不写入磁盘。"),
         ]),
       ]),
-      state.needsTotp
-        ? E("div", { class: "nf-ss-row" }, [
-            E("label", { for: "nf-ss-totp" }, "两步验证码"),
-            E("div", {}, [
-              E("input", {
-                id: "nf-ss-totp",
-                name: "totp_code",
-                type: "text",
-                inputmode: "numeric",
-                autocomplete: "one-time-code",
-                maxlength: "16",
-                required: true,
-                disabled,
-                placeholder: "输入 6 位动态验证码",
-              }),
-              E("small", {}, "该账号启用了两步验证，请输入验证器当前显示的动态口令。"),
-            ]),
-          ])
-        : null,
-      E("div", { class: "nf-ss-row" }, [
-        E("label", { for: "nf-ss-name" }, "云端展示名称（可选）"),
-        E("div", {}, [
-          E("input", {
+      ...(state.needsTotp ? [h("div", { class: "nf-ss-row" }, [
+        h("label", { for: "nf-ss-totp" }, "两步验证码"),
+        h("div", {}, [
+          h("input", {
+            id: "nf-ss-totp",
+            name: "totp_code",
+            type: "text",
+            inputmode: "numeric",
+            autocomplete: "one-time-code",
+            maxlength: "16",
+            required: true,
+            disabled,
+            placeholder: "输入 6 位动态验证码",
+          }),
+          h("small", {}, "该账号启用了两步验证，请输入验证器当前显示的动态口令。"),
+        ]),
+      ])] : []),
+      h("div", { class: "nf-ss-row" }, [
+        h("label", { for: "nf-ss-name" }, "云端展示名称（可选）"),
+        h("div", {}, [
+          h("input", {
             id: "nf-ss-name",
             name: "name",
             type: "text",
@@ -237,16 +251,16 @@ export async function mount(context) {
             value: state.draftName,
             placeholder: state.status?.hostname || "OpenWrt",
           }),
-          E("small", {}, "留空则默认使用当前路由器主机名；连接后也可随时在云端控制台重命名。"),
+          h("small", {}, "留空则默认使用当前路由器主机名；连接后也可随时在云端控制台重命名。"),
         ]),
       ]),
-      E("details", { class: "nf-ss-advanced", ...(advancedOpen ? { open: "" } : {}) }, [
-        E("summary", {}, "高级设置（自建 OPL Cloud / 私有 NetFleet Cloud 地址，可选）"),
-        E("div", { class: "nf-ss-advanced-body" }, [
-          E("div", { class: "nf-ss-row" }, [
-            E("label", { for: "nf-ss-cloud-origin" }, "OPL Cloud 发现入口（可选）"),
-            E("div", {}, [
-              E("input", {
+      h("details", { class: "nf-ss-advanced", open: advancedOpen }, [
+        h("summary", {}, "高级设置（自建 OPL Cloud / 私有 NetFleet Cloud 地址，可选）"),
+        h("div", { class: "nf-ss-advanced-body" }, [
+          h("div", { class: "nf-ss-row" }, [
+            h("label", { for: "nf-ss-cloud-origin" }, "OPL Cloud 发现入口（可选）"),
+            h("div", {}, [
+              h("input", {
                 id: "nf-ss-cloud-origin",
                 name: "cloud_origin",
                 type: "url",
@@ -254,13 +268,13 @@ export async function mount(context) {
                 value: state.draftCloudOrigin,
                 placeholder: "https://cloud.medopl.com",
               }),
-              E("small", {}, "仅当使用自建 OPL Cloud 控制面时填写（仅 HTTPS，不含末尾斜杠）。"),
+              h("small", {}, "仅当使用自建 OPL Cloud 控制面时填写（仅 HTTPS，不含末尾斜杠）。"),
             ]),
           ]),
-          E("div", { class: "nf-ss-row" }, [
-            E("label", { for: "nf-ss-origin" }, "直连私有控制面（可选）"),
-            E("div", {}, [
-              E("input", {
+          h("div", { class: "nf-ss-row" }, [
+            h("label", { for: "nf-ss-origin" }, "直连私有控制面（可选）"),
+            h("div", {}, [
+              h("input", {
                 id: "nf-ss-origin",
                 name: "origin",
                 type: "url",
@@ -268,25 +282,23 @@ export async function mount(context) {
                 value: state.draftOrigin,
                 placeholder: "https://your-self-hosted-netfleet-cloud",
               }),
-              E("small", {}, "仅自建独立部署且不经 OPL Cloud 下发地址时填写；填写后将跳过统一服务发现。"),
+              h("small", {}, "仅自建独立部署且不经 OPL Cloud 下发地址时填写；填写后将跳过统一服务发现。"),
             ]),
           ]),
         ]),
       ]),
-      E("div", { class: "nf-ss-actions" }, [
-        state.showReenroll
-          ? E("button", {
-              type: "button",
-              class: "cbi-button cbi-button-reset",
-              disabled: state.busy,
-              click: () => {
-                clearSensitiveDraft();
-                state.showReenroll = false;
-                render();
-              },
-            }, "取消")
-          : null,
-        E("button", {
+      h("div", { class: "nf-ss-actions" }, [
+        ...(state.showReenroll ? [h("button", {
+          type: "button",
+          class: "cbi-button cbi-button-reset",
+          disabled: state.busy,
+          click: () => {
+            clearSensitiveDraft();
+            state.showReenroll = false;
+            render();
+          },
+        }, "取消")] : []),
+        h("button", {
           type: "submit",
           class: "cbi-button cbi-button-action",
           disabled,
@@ -300,41 +312,41 @@ export async function mount(context) {
     const s = state.status;
     const connected = s?.connected === true;
 
-    const header = E("div", { class: "nf-ss-head" }, [
-      E("div", {}, [
-        E("h3", {}, "云端站点同步（OPL NetFleet Cloud）"),
-        E("p", { class: "nf-ss-sub" }, "仅需输入 OPL Gateway 账号密码即可自动发现并认领本路由器，集中监视出口质量并按授权子集同步订阅。"),
+    const header = h("div", { class: "nf-ss-head" }, [
+      h("div", {}, [
+        h("h3", {}, "云端站点同步（OPL NetFleet Cloud）"),
+        h("p", { class: "nf-ss-sub" }, "仅需输入 OPL Gateway 账号密码即可自动发现并认领本路由器，集中监视出口质量并按授权子集同步订阅。"),
       ]),
-      E("span", { class: connected ? "nf-ss-badge is-ok" : "nf-ss-badge" }, connected ? "已接入" : "未接入"),
+      h("span", { class: connected ? "nf-ss-badge is-ok" : "nf-ss-badge" }, connected ? "已接入" : "未接入"),
     ]);
 
     const feedback = [];
     if (state.error) {
-      feedback.push(E("div", { class: "nf-ss-alert is-error", role: "alert" }, state.error));
+      feedback.push(h("div", { class: "nf-ss-alert is-error", role: "alert" }, state.error));
     }
     if (state.notice) {
-      feedback.push(E("div", { class: "nf-ss-alert is-ok", role: "status" }, state.notice));
+      feedback.push(h("div", { class: "nf-ss-alert is-ok", role: "status" }, state.notice));
     }
 
     let body;
     if (state.loading) {
-      body = E("p", { class: "nf-ss-sub" }, "正在读取云端同步状态…");
+      body = h("p", { class: "nf-ss-sub" }, "正在读取云端同步状态…");
     } else if (connected && !state.showReenroll) {
-      body = E("div", { class: "nf-ss-connected" }, [
-        E("dl", { class: "nf-ss-grid" }, [
-          E("div", {}, [E("dt", {}, "云端控制面"), E("dd", {}, E("code", {}, s.origin || "—"))]),
-          E("div", {}, [E("dt", {}, "站点名称 / ID"), E("dd", {}, `${s.name || "—"} (${s.site_id || "—"})`)]),
-          E("div", {}, [E("dt", {}, "已应用 / 期望版本"), E("dd", {}, `${s.applied_revision ?? 0} / ${s.desired_revision ?? "—"}`)]),
-          E("div", {}, [E("dt", {}, "最近一次心跳"), E("dd", {}, `${formatTime(s.last_attempted_at)}${s.last_error ? ` · 异常：${s.last_error}` : s.last_ok === true ? " · 正常" : ""}`)]),
+      body = h("div", { class: "nf-ss-connected" }, [
+        h("dl", { class: "nf-ss-grid" }, [
+          h("div", {}, [h("dt", {}, "云端控制面"), h("dd", {}, h("code", {}, s.origin || "—"))]),
+          h("div", {}, [h("dt", {}, "站点名称 / ID"), h("dd", {}, `${s.name || "—"} (${s.site_id || "—"})`)]),
+          h("div", {}, [h("dt", {}, "已应用 / 期望版本"), h("dd", {}, `${s.applied_revision ?? 0} / ${s.desired_revision ?? "—"}`)]),
+          h("div", {}, [h("dt", {}, "最近一次心跳"), h("dd", {}, `${formatTime(s.last_attempted_at)}${s.last_error ? ` · 异常：${s.last_error}` : s.last_ok === true ? " · 正常" : ""}`)]),
         ]),
-        E("div", { class: "nf-ss-actions" }, [
-          E("button", {
+        h("div", { class: "nf-ss-actions" }, [
+          h("button", {
             type: "button",
             class: "cbi-button cbi-button-action",
             disabled: state.busy || context.readOnly,
             click: triggerSyncNow,
           }, state.busy ? "执行中…" : "立即同步一次"),
-          E("button", {
+          h("button", {
             type: "button",
             class: "cbi-button cbi-button-neutral",
             disabled: state.busy || context.readOnly,
@@ -344,7 +356,7 @@ export async function mount(context) {
               render();
             },
           }, "重新登录配对"),
-          E("button", {
+          h("button", {
             type: "button",
             class: "cbi-button cbi-button-negative",
             disabled: state.busy || context.readOnly,
@@ -356,7 +368,7 @@ export async function mount(context) {
       body = renderForm();
     }
 
-    const boundary = E("div", { class: "nf-ss-foot" },
+    const boundary = h("div", { class: "nf-ss-foot" },
       "安全边界：云端断网或响应异常时设备自动 Fail-Open 保留当前订阅与分流策略，不暴露局域网客户端或订阅原文。");
 
     root.replaceChildren(header, ...feedback, body, boundary);
