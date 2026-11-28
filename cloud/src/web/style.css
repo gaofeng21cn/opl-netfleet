@@ -2063,6 +2063,9 @@ dialog::backdrop {
   .mobile-menu-btn {
     display: inline-flex;
   }
+  .breadcrumbs {
+    display: none;
+  }
   .sidebar {
     position: fixed;
     left: 0;
@@ -2070,10 +2073,15 @@ dialog::backdrop {
     bottom: 0;
     width: 248px;
     transform: translateX(-100%);
-    transition: transform 0.2s ease;
+    visibility: hidden;
+    pointer-events: none;
+    transition: none;
   }
   .sidebar.is-open {
     transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform 0.2s ease;
   }
   .collapse-toggle {
     display: none;
@@ -2438,5 +2446,28 @@ dialog::backdrop {
   }
   .receipt-row {
     grid-template-columns: 10px 1fr;
+  }
+  .site-switcher-wrap {
+    margin-left: 0;
+    min-width: 0;
+    flex: 1;
+    max-width: 220px;
+  }
+  .site-switcher {
+    width: 100%;
+    height: 32px;
+    line-height: 30px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 600px) {
+  .poll-pill {
+    display: none;
+  }
+  .site-switcher-wrap {
+    max-width: 156px;
   }
 }
