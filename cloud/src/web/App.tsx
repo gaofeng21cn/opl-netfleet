@@ -15,7 +15,7 @@ import {
 } from "./api.js";
 import {
   BrandMark,
-  IconChevronRight,
+  IconClose,
   IconMenu,
   IconMonitor,
   IconMoon,
@@ -43,6 +43,7 @@ type Route =
   | { page: "subscriptions" }
   | { page: "site"; siteId: string };
 
+const NARROW_MEDIA_QUERY = "(max-width: 720px)";
 const THEME_STORAGE_KEY = "opl-netfleet-cloud-theme";
 
 const THEME_LABELS: Record<ThemeMode, string> = {
@@ -83,8 +84,32 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isNarrow, setIsNarrow] = useState(() => window.matchMedia(NARROW_MEDIA_QUERY).matches);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const media = window.matchMedia(NARROW_MEDIA_QUERY);
+    const updateLayout = ({ matches }: MediaQueryList | MediaQueryListEvent) => {
+      setIsNarrow(matches);
+      if (!matches) setMobileNavOpen(false);
+    };
+
+    media.addEventListener("change", updateLayout);
+    updateLayout(media);
+    return () => media.removeEventListener("change", updateLayout);
+  }, []);
+
+  useEffect(() => {
+    if (isNarrow && mobileNavOpen) drawerCloseRef.current?.focus({ preventScroll: true });
+  }, [isNarrow, mobileNavOpen]);
+
+  const closeMobileNav = useCallback(() => {
+    setMobileNavOpen(false);
+    sidebarToggleRef.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => {
     const onPointerDown = (event: globalThis.MouseEvent) => {
@@ -94,9 +119,9 @@ export function App() {
       }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && accountMenuRef.current?.open) {
-        accountMenuRef.current.open = false;
-      }
+      if (event.key !== "Escape") return;
+      if (accountMenuRef.current?.open) accountMenuRef.current.open = false;
+      if (mobileNavOpen) closeMobileNav();
     };
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -104,7 +129,7 @@ export function App() {
       document.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [closeMobileNav, mobileNavOpen]);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -158,8 +183,8 @@ export function App() {
       window.location.hash = targetHash;
     }
     setRoute(next);
-    setMobileNavOpen(false);
-  }, []);
+    if (mobileNavOpen) closeMobileNav();
+  }, [closeMobileNav, mobileNavOpen]);
 
   useEffect(() => {
     if (!toast) return;
@@ -173,6 +198,7 @@ export function App() {
 
   const signedOut = useCallback(() => {
     setAuth("signed-out");
+    setMobileNavOpen(false);
     setUser(null);
     setSites([]);
     setSources([]);
@@ -541,6 +567,7 @@ export function App() {
     );
   }
 
+  const drawerOpen = isNarrow && mobileNavOpen;
   const onlineSites = sites.filter((s) => s.online).length;
   const syncedSites = sites.filter(isRevisionSynced).length;
 
@@ -550,16 +577,17 @@ export function App() {
         sidebarCollapsed ? "app-shell is-sidebar-collapsed" : "app-shell"
       }
     >
-      {mobileNavOpen && (
+      {drawerOpen && (
         <button
           type="button"
           className="drawer-backdrop"
           aria-label="关闭导航菜单"
-          onClick={() => setMobileNavOpen(false)}
+          tabIndex={-1}
+          onClick={closeMobileNav}
         />
       )}
 
-      <aside className={mobileNavOpen ? "sidebar is-open" : "sidebar"}>
+      <aside id="main-sidebar" className={drawerOpen ? "sidebar is-open" : "sidebar"}>
         <div className="sidebar-head">
           <button
             type="button"
@@ -568,6 +596,15 @@ export function App() {
           >
             <BrandMark />
             <span className="brand-text">NetFleet Cloud</span>
+          </button>
+          <button
+            ref={drawerCloseRef}
+            type="button"
+            className="icon-btn drawer-close-btn"
+            aria-label="关闭导航菜单"
+            onClick={closeMobileNav}
+          >
+            <IconClose />
           </button>
         </div>
 
@@ -631,29 +668,24 @@ export function App() {
             </div>
           </div>
         </nav>
-
-        <div className="sidebar-foot">
-          <button
-            type="button"
-            className="nav-item collapse-toggle"
-            onClick={() => setSidebarCollapsed((prev) => !prev)}
-          >
-            <IconChevronRight />
-            <span className="nav-label">
-              {sidebarCollapsed ? "展开侧栏" : "收起侧栏"}
-            </span>
-          </button>
-        </div>
       </aside>
 
       <div className="workspace">
         <header className="topbar">
           <div className="topbar-left">
             <button
+              ref={sidebarToggleRef}
               type="button"
-              className="icon-btn mobile-menu-btn"
-              aria-label="打开导航菜单"
-              onClick={() => setMobileNavOpen(true)}
+              className="icon-btn sidebar-toggle-btn"
+              aria-controls="main-sidebar"
+              aria-expanded={isNarrow ? mobileNavOpen : !sidebarCollapsed}
+              aria-label={isNarrow
+                ? (mobileNavOpen ? "关闭导航菜单" : "打开导航菜单")
+                : (sidebarCollapsed ? "展开导航侧栏" : "收起导航侧栏")}
+              onClick={() => {
+                if (isNarrow) setMobileNavOpen((prev) => !prev);
+                else setSidebarCollapsed((prev) => !prev);
+              }}
             >
               <IconMenu />
             </button>
