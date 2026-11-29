@@ -1,5 +1,7 @@
 #!/usr/bin/ucode
 
+import * as fs from "fs";
+
 import {
 	default_site_name,
 	project,
@@ -7,6 +9,8 @@ import {
 	valid_dispatched_origin,
 	valid_origin
 } from "../plugins/site-sync/lib/projection.uc";
+
+const create_control = loadfile(replace(sourcepath(), /[^/]+$/, "../plugins/site-sync/lib/control.uc"))();
 
 function check(value, message) {
 	if (!value) die(message);
@@ -150,4 +154,114 @@ check(selected_sources({ revision: 8, subscriptions: [{ id: "provider-a", name: 
 	{ "provider-a": "source_a" }) == null, "insecure source accepted");
 check(selected_sources({ revision: 8, subscriptions: [{ id: "provider-a", name: "Provider A", url: "https://provider.example.invalid/a" }] }, 8, {}) == null,
 	"unmapped source accepted");
+
+const tmp_root = fs.mkdtemp("/tmp/netfleet-site-sync-test.XXXXXX");
+check(tmp_root != null, "failed to create temp dir for control test");
+const cfg_dir = tmp_root + "/etc";
+const run_dir = tmp_root + "/run";
+function cleanup_tmp() {
+	for (let p in [
+		cfg_dir + "/config.json",
+		cfg_dir + "/applied.json",
+		cfg_dir + "/receipts.json",
+		run_dir + "/receipt.json",
+		run_dir + "/poll.json"
+	]) fs.unlink(p);
+	fs.rmdir(cfg_dir);
+	fs.rmdir(run_dir);
+	fs.rmdir(tmp_root);
+}
+let ctrl_err = null;
+try {
+	fs.chmod(tmp_root, 0700);
+	fs.mkdir(cfg_dir, 0700);
+	fs.mkdir(run_dir, 0700);
+	const files_to_seed = {
+		[cfg_dir + "/config.json"]: {
+			enabled: true,
+			origin: "https://netfleet.example.invalid",
+			site_id: "home",
+			name: "Home",
+			token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		},
+		[cfg_dir + "/applied.json"]: {
+			origin: "https://netfleet.example.invalid",
+			site_id: "home",
+			revision: 2
+		},
+		[cfg_dir + "/receipts.json"]: [
+			{ id: "cmd_0001", kind: "select_exit", ok: true, finished_at: "2026-11-29T00:00:00Z" }
+		],
+		[run_dir + "/receipt.json"]: {
+			ok: true,
+			desired_revision: 2,
+			attempted_at: 1000
+		},
+		[run_dir + "/poll.json"]: {
+			interval_seconds: 60,
+			until: 0
+		}
+	};
+	for (let p, obj in files_to_seed) {
+		check(fs.writefile(p, sprintf("%J", obj)) != null, `failed to seed ${p}`);
+		fs.chmod(p, 0600);
+	}
+	const mock_ctx = {
+		root: "/usr/libexec/opl-netfleet",
+		site_sync_dir: cfg_dir,
+		site_sync_runtime: run_dir,
+		use: function(name) {
+			if (name == "platform.process") {
+				return {
+					shell_quote: s => "'" + replace(s, "'", "'\\''") + "'",
+					capture: () => ({ status: 1, output: "" }),
+					capture_json: cmd => index(cmd, "subscriptions-get") >= 0
+						? { ok: true, result: { sources: [{ id: "sub_a", name: "Sub A", url: "https://sub.example.invalid/a", has_url: true }] } }
+						: null
+				};
+			}
+			if (name == "platform.storage") {
+				return {
+					sha256_text: v => digest(v),
+					read_json: p => {
+						const raw = fs.readfile(p);
+						if (raw == null) return null;
+						try { return json(raw); } catch (e) { return null; }
+					}
+				};
+			}
+			if (name == "platform.files") {
+				return {
+					private_directory: p => {
+						const s = fs.lstat(p);
+						return s?.type == "directory" && (s.mode & 077) == 0;
+					},
+					private_file: p => {
+						const s = fs.lstat(p);
+						return s?.type == "file" && (s.mode & 077) == 0;
+					},
+					write_private: (p, txt) => fs.writefile(p, txt) != null && fs.chmod(p, 0600),
+					atomic_json: (p, obj) => fs.writefile(p, sprintf("%J", obj)) != null && fs.chmod(p, 0600)
+				};
+			}
+			if (name == "events.store") return { read_events: () => ({ events: [] }) };
+			if (name == "mihomo.controller") return { traffic_totals: () => ({}) };
+			if (name == "platform.credentials") return { api_secret: () => null };
+			if (name == "refresh.control") return { sync_sources: () => ({ ok: true }) };
+			return {};
+		}
+	};
+	const ctrl = create_control(mock_ctx);
+	const st = ctrl.command_status();
+	check(st?.ok == true, "control command_status failed");
+	check(st.result?.connected == true && st.result.applied_revision == 2, "control status identity/revision failed");
+	check(st.result.last_ok == true && st.result.poll_interval_seconds == 60, "control status read receipt/poll failed");
+	check(length(st.result.recent_receipts) == 1 && st.result.recent_receipts[0]?.id == "cmd_0001", "control status read receipts failed");
+	check(st.result.local_subscription_count == 1, "control status local subscription count failed");
+} catch (err) {
+	ctrl_err = err;
+}
+cleanup_tmp();
+if (ctrl_err != null) die(sprintf("site_sync control test failed: %s", ctrl_err));
+
 print("site_sync_contract_ok\n");

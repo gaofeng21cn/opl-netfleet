@@ -22,8 +22,8 @@ return function(context) {
 	const sync_sources = context.use("refresh.control").sync_sources;
 	const main = context.root + "/main.uc";
 	const parent_dir = "/etc/opl-netfleet";
-	const base = parent_dir + "/site-sync";
-	const runtime = "/var/run/opl-netfleet-site-sync";
+	const base = context.site_sync_dir ?? (parent_dir + "/site-sync");
+	const runtime = context.site_sync_runtime ?? "/var/run/opl-netfleet-site-sync";
 	const config_file = base + "/config.json";
 	const state_file = base + "/applied.json";
 	const device_file = base + "/device-id";
@@ -69,7 +69,7 @@ return function(context) {
 	}
 
 	function configuration() {
-		if (!files.private_directory(base) || !files.private_file(config_file) || fs.stat(config_file).size > 16384) return null;
+		if (!files.private_directory(base) || !files.private_file(config_file) || (fs.stat(config_file)?.size ?? 16385) > 16384) return null;
 		const config = storage.read_json(config_file);
 		if (config?.enabled != true || !valid_origin(config.origin) ||
 			type(config.token) != "string" || !match(config.token, /^[A-Za-z0-9_-]{43}$/) ||
@@ -106,6 +106,10 @@ return function(context) {
 	function request(config, path, body) {
 		const res = http_request(config.origin, path, body, config.token);
 		return res.status_code == 200 ? res.payload : null;
+	}
+
+	function read(path) {
+		return files.private_file(path) ? storage.read_json(path) : null;
 	}
 
 	function now_iso(epoch) {
