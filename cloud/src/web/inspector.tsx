@@ -2,7 +2,11 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   formatCommandKind,
   formatDataPath,
+  formatReceiptTime,
+  formatRegionName,
+  formatSiteOptionLabel,
   formatSourceDisplay,
+  formatUserAgent,
   formatUserMode,
   rttTier,
   type Site,
@@ -97,6 +101,13 @@ export function InspectorDrawer({
   const selectableRegions = capPolicy?.region_ids.length
     ? regions.filter((r) => capPolicy.region_ids.includes(r.id))
     : regions;
+  const usableRegions = selectableRegions.filter(
+    (r) => r.available_count == null || r.available_count > 0,
+  );
+  const emptyRegions = selectableRegions.filter((r) => r.available_count === 0);
+  const exitReceipts = (site?.command_receipts ?? [])
+    .filter((item) => item.kind === "select_exit" || item.kind === "run_selection")
+    .slice(0, 5);
 
   const grantedSites = source
     ? sites.filter((item) => item.grants.includes(source.id))
@@ -119,9 +130,7 @@ export function InspectorDrawer({
           <header className="inspector-head">
             <div>
               <h2 id="inspector-title">{cap.name || cap.id}</h2>
-              <p className="muted mono-xs">
-                {site.name} · {cap.id}
-              </p>
+              <p className="muted mono-xs">{site.name}</p>
             </div>
             <button
               type="button"
@@ -156,7 +165,11 @@ export function InspectorDrawer({
             </div>
             <div>
               <dt>当前地区</dt>
-              <dd>{cap.region_name || cap.region || "—"}</dd>
+              <dd>
+                {cap.region_name || cap.region
+                  ? formatRegionName(cap.region_name, cap.region)
+                  : "—"}
+              </dd>
             </div>
             <div>
               <dt>承接机场</dt>
@@ -173,8 +186,10 @@ export function InspectorDrawer({
                   <span className={`rtt-pill is-${rttTier(cap.rtt_ms)} tabular`}>
                     {cap.rtt_ms} ms
                   </span>
+                ) : cap.user_mode === "manual_region" ? (
+                  <span className="muted">—（手动地区不测速）</span>
                 ) : (
-                  "—"
+                  <span className="muted">—</span>
                 )}
               </dd>
             </div>
@@ -183,7 +198,7 @@ export function InspectorDrawer({
           <section className="inspector-section">
             <h3>快速出口控制</h3>
             <p className="field-hint">
-              通过指令队列下发至路由器并触发 5 秒快速状态回传。
+              点击后立即下发至路由器并触发 5 秒快速状态回传。
             </p>
             <div className="inspector-actions">
               <button
@@ -233,12 +248,29 @@ export function InspectorDrawer({
                     value={selectedRegion}
                     onChange={(event) => setSelectedRegion(event.target.value)}
                   >
-                    {selectableRegions.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                        {r.available_count != null ? ` (${r.available_count} 节点)` : ""}
-                      </option>
-                    ))}
+                    {usableRegions.length > 0 && (
+                      <optgroup label="可用地区">
+                        {usableRegions.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {formatRegionName(r.name, r.id)}
+                            {r.available_count != null ? ` (${r.available_count} 节点)` : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {emptyRegions.length > 0 && (
+                      <optgroup label="暂无可用节点">
+                        {emptyRegions.map((r) => (
+                          <option
+                            key={r.id}
+                            value={r.id}
+                            disabled={selectedRegion !== r.id}
+                          >
+                            {formatRegionName(r.name, r.id)}（暂无节点）
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                   <button
                     type="button"
@@ -259,16 +291,20 @@ export function InspectorDrawer({
             )}
           </section>
 
-          {site.command_receipts && site.command_receipts.length > 0 && (
+          {exitReceipts.length > 0 && (
             <section className="inspector-section">
-              <h3>最近控制指令回执</h3>
+              <h3>最近出口操作记录</h3>
               <ul className="receipt-mini-list">
-                {site.command_receipts.slice(0, 5).map((item) => (
+                {exitReceipts.map((item) => (
                   <li key={item.id}>
                     <span className={item.ok ? "receipt-ok" : "receipt-err"}>
                       {item.ok ? "成功" : `失败 (${item.error || "error"})`}
                     </span>
                     <span> · {formatCommandKind(item.kind)}</span>
+                    <span className="muted mono-xs">
+                      {" "}
+                      · {formatReceiptTime(item.finished_at)}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -282,7 +318,9 @@ export function InspectorDrawer({
           <header className="inspector-head">
             <div>
               <h2 id="inspector-title">{formatSourceDisplay(source)}</h2>
-              <p className="muted mono-xs">{source.id}</p>
+              <p className="muted mono-xs">
+                {source.alias ? `备注：${source.alias}` : "云端加密订阅"}
+              </p>
             </div>
             <button
               type="button"
@@ -304,14 +342,8 @@ export function InspectorDrawer({
               <dd>{source.alias || "—"}</dd>
             </div>
             <div>
-              <dt>SHA-256 指纹</dt>
-              <dd>
-                <code className="mono-pill">{source.fingerprint}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>User-Agent</dt>
-              <dd>{source.user_agent || "clash.meta"}</dd>
+              <dt>客户端伪装 (UA)</dt>
+              <dd>{formatUserAgent(source.user_agent)}</dd>
             </div>
             <div>
               <dt>月流量重置日</dt>
@@ -321,7 +353,31 @@ export function InspectorDrawer({
               <dt>独立用量查询</dt>
               <dd>{source.has_info_url ? "已加密保存" : "未设置"}</dd>
             </div>
+            <div>
+              <dt>加密存储状态</dt>
+              <dd>已加密保管（不回传明文）</dd>
+            </div>
           </dl>
+
+          <details className="advanced-box">
+            <summary>技术信息（标识与校验指纹）</summary>
+            <div className="advanced-body">
+              <dl className="inspector-facts tabular">
+                <div>
+                  <dt>订阅标识</dt>
+                  <dd>
+                    <code className="mono-pill">{source.id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>链接校验指纹</dt>
+                  <dd>
+                    <code className="mono-pill">{source.fingerprint}</code>
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </details>
 
           <section className="inspector-section">
             <h3>已授权站点（{grantedSites.length}）</h3>
@@ -337,7 +393,7 @@ export function InspectorDrawer({
                         onOpenSite(s.id);
                       }}
                     >
-                      {s.name} ({s.id})
+                      {formatSiteOptionLabel(s, sites)}
                     </button>
                     <span className="exit-chip">
                       {s.provider_roles?.[source.id] === "reserve" ? "备用" : "主用"}

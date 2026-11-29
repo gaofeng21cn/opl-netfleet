@@ -176,11 +176,11 @@ export function formatShortTime(iso: string | undefined): string {
 export function formatMode(mode: string | undefined): string {
   switch (mode) {
     case "netfleet":
-      return "NetFleet 原生";
+      return "NetFleet 智能托管";
     case "mihomo":
-      return "Mihomo";
+      return "原生 Mihomo";
     case "openwrt":
-      return "OpenWrt";
+      return "OpenWrt 直通";
     case "unknown":
       return "未知模式";
     default:
@@ -288,19 +288,20 @@ export function formatUserMode(mode?: string): string {
 export function formatDataPath(path?: string): string {
   switch (path) {
     case "automatic":
+    case "preferred":
       return "主用自动路径";
     case "manual_region":
-      return "手动地区路径";
+      return "手动指定地区";
     case "direct_manual":
       return "手动直连";
     case "direct_fallback":
       return "直连兜底";
     case "provider_fallback":
-      return "机场故障转移";
+      return "备用机场接管";
     case "not_compiled":
-      return "尚未编译";
+      return "等待编译";
     case "disabled":
-      return "已禁用";
+      return "已停用";
     default:
       return path || "—";
   }
@@ -323,6 +324,136 @@ export function formatCommandKind(kind: RemoteCommandKind | string): string {
     default:
       return kind;
   }
+}
+
+export function shouldShowSiteId(
+  site: Pick<Site, "id" | "name">,
+  sites: Pick<Site, "id" | "name">[],
+): boolean {
+  const key = site.name.trim().toLowerCase();
+  let count = 0;
+  for (const item of sites) {
+    if (item.name.trim().toLowerCase() === key) count += 1;
+    if (count > 1) return true;
+  }
+  return false;
+}
+
+export function formatSiteOptionLabel(
+  site: Pick<Site, "id" | "name">,
+  sites: Pick<Site, "id" | "name">[],
+): string {
+  return shouldShowSiteId(site, sites) ? `${site.name} · ${site.id}` : site.name;
+}
+
+const REGION_FLAGS: Record<string, string> = {
+  hong_kong: "🇭🇰",
+  taiwan: "🇹🇼",
+  singapore: "🇸🇬",
+  japan: "🇯🇵",
+  south_korea: "🇰🇷",
+  united_states: "🇺🇸",
+  germany: "🇩🇪",
+  france: "🇫🇷",
+  netherlands: "🇳🇱",
+  united_kingdom: "🇬🇧",
+  canada: "🇨🇦",
+  australia: "🇦🇺",
+  india: "🇮🇳",
+  vietnam: "🇻🇳",
+  thailand: "🇹🇭",
+  malaysia: "🇲🇾",
+  indonesia: "🇮🇩",
+  philippines: "🇵🇭",
+  switzerland: "🇨🇭",
+};
+
+function isoCodeToFlag(code: string): string {
+  if (code === "UK") return "🇬🇧";
+  if (!/^[A-Z]{2}$/.test(code)) return code;
+  return String.fromCodePoint(
+    0x1f1e6 + code.charCodeAt(0) - 65,
+    0x1f1e6 + code.charCodeAt(1) - 65,
+  );
+}
+
+export function formatRegionName(name?: string, id?: string): string {
+  const raw = (name ?? "").trim();
+  if (raw) {
+    const asciiMatch = /^([A-Z]{2})\s+(.+)$/.exec(raw);
+    if (asciiMatch) {
+      return `${isoCodeToFlag(asciiMatch[1])} ${asciiMatch[2].trim()}`;
+    }
+    if (/^[\u{1F1E6}-\u{1F1FF}]{2}/u.test(raw)) {
+      return raw;
+    }
+    if (id && REGION_FLAGS[id]) {
+      return `${REGION_FLAGS[id]} ${raw}`;
+    }
+    return raw;
+  }
+  if (id && REGION_FLAGS[id]) return `${REGION_FLAGS[id]} ${id}`;
+  return id || "—";
+}
+
+export function formatRuleKind(kind: string): string {
+  switch (kind) {
+    case "domain_suffix":
+      return "域名后缀";
+    case "ip_cidr":
+      return "IP 网段";
+    default:
+      return kind;
+  }
+}
+
+export function formatDurationSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0 秒";
+  const rounded = Math.round(seconds);
+  if (rounded >= 86400 && rounded % 86400 === 0) {
+    return `${rounded / 86400} 天`;
+  }
+  if (rounded >= 3600) {
+    const hours = Math.floor(rounded / 3600);
+    const mins = Math.round((rounded % 3600) / 60);
+    if (mins === 0) return `${hours} 小时`;
+    if (mins === 60) return `${hours + 1} 小时`;
+    return `${hours} 小时 ${mins} 分钟`;
+  }
+  if (rounded >= 60) {
+    const mins = Math.floor(rounded / 60);
+    const secs = rounded % 60;
+    return secs === 0 ? `${mins} 分钟` : `${mins} 分 ${secs} 秒`;
+  }
+  return `${rounded} 秒`;
+}
+
+export function formatReceiptTime(iso: string | undefined): string {
+  if (!iso) return "—";
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  const now = new Date();
+  const timePart = parsed.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  if (
+    parsed.getFullYear() === now.getFullYear() &&
+    parsed.getMonth() === now.getMonth() &&
+    parsed.getDate() === now.getDate()
+  ) {
+    return `今天 ${timePart}`;
+  }
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+  return `${month}-${day} ${timePart}`;
+}
+
+export function formatUserAgent(ua?: string): string {
+  const trimmed = (ua ?? "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "clash.meta") return "Clash.Meta";
+  return trimmed;
 }
 
 export function formatSourceDisplay(source: Pick<Source, "name" | "alias">): string {

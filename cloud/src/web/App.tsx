@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommandKind } from "../contracts.js";
 import {
   api,
   ApiError,
   classifySite,
   formatCommandKind,
+  formatSiteOptionLabel,
   isRevisionSynced,
   type AuthUser,
   type Site,
@@ -83,6 +84,27 @@ export function App() {
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const onPointerDown = (event: globalThis.MouseEvent) => {
+      const details = accountMenuRef.current;
+      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
+        details.open = false;
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && accountMenuRef.current?.open) {
+        accountMenuRef.current.open = false;
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -380,15 +402,20 @@ export function App() {
     return !!created;
   }
 
+  function siteLabelById(id: string): string {
+    return sites.find((s) => s.id === id)?.name ?? id;
+  }
+
   async function handleSaveSiteConfig(
     siteId: string,
     patch: SiteConfigPatch,
   ): Promise<boolean> {
+    const label = siteLabelById(siteId);
     const res = await mutate(
       `/sites/${siteId}/config`,
       "PUT",
       patch,
-      `站点「${siteId}」配置变更已下发队列，正在等待设备回执。`,
+      `站点「${label}」配置变更已加入下发队列，正在等待设备同步。`,
     );
     return !!res;
   }
@@ -418,9 +445,9 @@ export function App() {
       return;
     }
     setConfirmState({
-      title: `轮转设备 Token · ${site.id}`,
+      title: `轮转设备凭据 · ${site.name}`,
       message:
-        "轮转后将生成新的一次性设备凭据，路由器当前使用的旧 Token 会立即失效。确定继续？",
+        "轮转后将生成新的一次性设备凭据，路由器当前使用的旧凭据会立即失效。确定继续？",
       confirmLabel: "确认轮转",
       danger: true,
       action: async () => {
@@ -436,9 +463,9 @@ export function App() {
 
   function requestRevokeToken(site: Site) {
     setConfirmState({
-      title: `吊销设备 Token · ${site.id}`,
+      title: `吊销设备凭据 · ${site.name}`,
       message:
-        "吊销后该路由器将立即无法上报心跳或拉取订阅更新，直到重新签发并写入新 Token。",
+        "吊销后该路由器将立即停止云端状态上报与订阅同步，直到重新签发并写入新凭据。",
       confirmLabel: "确认吊销",
       danger: true,
       action: async () => {
@@ -446,7 +473,7 @@ export function App() {
           `/sites/${site.id}/token`,
           "DELETE",
           undefined,
-          `已吊销站点 ${site.id} 的设备 Token。`,
+          `已吊销站点「${site.name}」的设备凭据。`,
         );
         setConfirmState(null);
       },
@@ -456,7 +483,7 @@ export function App() {
   function requestDeleteSite(site: Site) {
     setConfirmState({
       title: `删除站点 · ${site.name}`,
-      message: `删除「${site.id}」将永久清除其设备凭据、订阅授权与历史遥测快照，确定继续？`,
+      message: `删除「${site.name}」（标识 ${site.id}）将永久清除其设备凭据、订阅授权与历史快照，确定继续？`,
       confirmLabel: "删除站点",
       danger: true,
       action: async () => {
@@ -464,7 +491,7 @@ export function App() {
           `/sites/${site.id}`,
           "DELETE",
           undefined,
-          `已删除站点 ${site.id}。`,
+          `已删除站点「${site.name}」。`,
         );
         setConfirmState(null);
         if (ok && route.page === "site" && route.siteId === site.id) {
@@ -477,7 +504,7 @@ export function App() {
   function requestDeleteSubscription(source: Source) {
     setConfirmState({
       title: `删除订阅 · ${source.name}`,
-      message: `删除「${source.id}」会从所有已授权站点移除该订阅，并递增对应站点的期望配置版本号。`,
+      message: `删除「${source.name}」会从所有已授权站点移除该订阅，并同步更新设备订阅列表。`,
       confirmLabel: "确认删除",
       danger: true,
       action: async () => {
@@ -485,7 +512,7 @@ export function App() {
           `/subscriptions/${source.id}`,
           "DELETE",
           undefined,
-          `已移除订阅 ${source.id}。`,
+          `已移除订阅「${source.name}」。`,
         );
         setConfirmState(null);
       },
@@ -563,7 +590,7 @@ export function App() {
             onClick={() => navigate({ page: "subscriptions" })}
           >
             <IconSubscriptions />
-            <span className="nav-label">订阅与授权</span>
+            <span className="nav-label">订阅库</span>
             <span className="count-badge tabular">{sources.length}</span>
           </button>
 
@@ -592,7 +619,9 @@ export function App() {
                       className={`status-dot is-${health}`}
                       aria-hidden="true"
                     />
-                    <span className="nav-site-name">{site.name}</span>
+                    <span className="nav-site-name">
+                      {formatSiteOptionLabel(site, sites)}
+                    </span>
                   </button>
                 );
               })}
@@ -628,27 +657,10 @@ export function App() {
             >
               <IconMenu />
             </button>
-            <nav className="breadcrumbs" aria-label="页面路径">
-              <button
-                type="button"
-                className="crumb-btn"
-                onClick={() => navigate({ page: "overview" })}
-              >
-                多站点
-              </button>
-              <IconChevronRight />
-              <span className="crumb-current">
-                {route.page === "overview"
-                  ? "总览"
-                  : route.page === "subscriptions"
-                    ? "订阅与授权"
-                    : activeSite?.name ?? route.siteId}
-              </span>
-            </nav>
-            {sites.length > 0 && (
+            {sites.length > 0 ? (
               <div className="site-switcher-wrap">
                 <label htmlFor="unifi-site-switcher" className="sr-only">
-                  快速切换纳管站点
+                  切换站点视图
                 </label>
                 <select
                   id="unifi-site-switcher"
@@ -660,27 +672,48 @@ export function App() {
                     else navigate({ page: "overview" });
                   }}
                 >
-                  <option value="">全部站点总览 ({sites.length})</option>
+                  <option value="">全部站点 ({sites.length})</option>
                   {sites.map((site) => (
                     <option key={site.id} value={site.id}>
-                      {site.online ? "● " : "○ "}
-                      {site.name} ({site.id})
+                      {formatSiteOptionLabel(site, sites)}
+                      {site.online ? "" : "（离线）"}
                     </option>
                   ))}
                 </select>
+                {route.page === "subscriptions" && (
+                  <span className="topbar-context-pill">订阅库</span>
+                )}
               </div>
+            ) : (
+              <span className="crumb-current">
+                {route.page === "subscriptions" ? "订阅库" : "全部站点"}
+              </span>
             )}
           </div>
 
           <div className="topbar-right">
-            <span
+            <button
+              type="button"
               className={
-                hasBurstOrPending ? "poll-pill is-burst tabular" : "poll-pill tabular"
+                hasBurstOrPending
+                  ? "sync-status-btn is-burst tabular"
+                  : "sync-status-btn tabular"
               }
-              title="云端自动刷新周期"
+              disabled={busy}
+              aria-label="立即刷新状态"
+              title={
+                lastUpdated
+                  ? `点击立即刷新 · 最近更新 ${lastUpdated}`
+                  : "点击立即刷新"
+              }
+              onClick={() => void load().catch(report)}
             >
-              {hasBurstOrPending ? "指令跟踪 · 3s" : "实时监视 · 15s"}
-            </span>
+              <IconRefresh spinning={busy} />
+              <span className="sync-status-label">
+                {hasBurstOrPending ? "3s 跟踪" : "15s 同步"}
+              </span>
+            </button>
+
             <button
               type="button"
               className="search-trigger"
@@ -690,47 +723,65 @@ export function App() {
               <span className="search-trigger-label">快速搜索…</span>
               <kbd className="kbd-pill">⌘K</kbd>
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="刷新全网遥测"
-              title={lastUpdated ? `最近更新：${lastUpdated}` : "刷新数据"}
-              disabled={busy}
-              onClick={() => void load().catch(report)}
-            >
-              <IconRefresh spinning={busy} />
-            </button>
-            <button
-              type="button"
-              className="theme-btn"
-              onClick={cycleTheme}
-              aria-label={`切换主题（当前：${THEME_LABELS[theme]}）`}
-              title={`外观主题：${THEME_LABELS[theme]}`}
-            >
-              {theme === "light" ? (
-                <IconSun />
-              ) : theme === "dark" ? (
-                <IconMoon />
-              ) : (
-                <IconMonitor />
-              )}
-              <span className="theme-label">{THEME_LABELS[theme]}</span>
-            </button>
-            {user?.email && (
-              <span className="user-badge hide-xs mono-xs" title={user.email}>
-                {user.email}
-              </span>
-            )}
-            <button
-              type="button"
-              className="btn secondary btn-sm"
-              disabled={busy}
-              aria-label="退出登录"
-              onClick={() => void handleLogout()}
-            >
-              <IconSignOut />
-              <span className="hide-xs">退出登录</span>
-            </button>
+
+            <details ref={accountMenuRef} className="account-menu">
+              <summary
+                className="account-menu-trigger"
+                aria-label="账户与外观设置"
+              >
+                <span className="account-avatar" aria-hidden="true">
+                  {(user?.email?.[0] ?? "U").toUpperCase()}
+                </span>
+                <span className="account-email hide-xs">
+                  {user?.email || "账户"}
+                </span>
+              </summary>
+              <div className="account-menu-popover">
+                {user?.email && (
+                  <div className="account-menu-head">
+                    <span className="muted">当前登录账号</span>
+                    <strong className="mono-xs">{user.email}</strong>
+                  </div>
+                )}
+                <div className="account-theme-block">
+                  <span className="muted">外观主题</span>
+                  <div className="account-theme-row" role="group" aria-label="选择外观主题">
+                    {(["system", "light", "dark"] as ThemeMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={
+                          theme === mode ? "pill-btn is-active" : "pill-btn"
+                        }
+                        aria-pressed={theme === mode}
+                        onClick={() => setTheme(mode)}
+                      >
+                        {mode === "light" ? (
+                          <IconSun />
+                        ) : mode === "dark" ? (
+                          <IconMoon />
+                        ) : (
+                          <IconMonitor />
+                        )}
+                        <span>{THEME_LABELS[mode]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn danger-outline btn-sm account-logout-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    if (accountMenuRef.current) accountMenuRef.current.open = false;
+                    void handleLogout();
+                  }}
+                >
+                  <IconSignOut />
+                  <span>退出登录</span>
+                </button>
+              </div>
+            </details>
           </div>
         </header>
 
@@ -764,9 +815,9 @@ export function App() {
           {route.page === "site" && activeSite && (
             <SiteDetailView
               site={activeSite}
+              sites={sites}
               sources={sources}
               busy={busy}
-              onBack={() => navigate({ page: "overview" })}
               onRenameSite={(target) => setRenameSiteTarget(target)}
               onSaveSiteConfig={handleSaveSiteConfig}
               onDispatchAction={handleDispatchAction}
@@ -795,7 +846,7 @@ export function App() {
                   `/sites/${siteId}/grants`,
                   "PUT",
                   { subscription_ids },
-                  `已保存站点 ${siteId} 的订阅授权配置。`,
+                  `已保存站点「${siteLabelById(siteId)}」的订阅授权。`,
                 ))
               }
               onOpenSite={(siteId) => navigate({ page: "site", siteId })}

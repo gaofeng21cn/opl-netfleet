@@ -20,6 +20,16 @@ import {
   OplGatewayIdentityProvider,
 } from "../src/identity.js";
 import { FirestoreStore, SqliteStore } from "../src/store.js";
+import {
+  formatDataPath,
+  formatDurationSeconds,
+  formatMode,
+  formatRegionName,
+  formatRuleKind,
+  formatSiteOptionLabel,
+  formatUserAgent,
+  shouldShowSiteId,
+} from "../src/web/api.js";
 
 class MemoryStore implements Store {
   tenants = new Map<string, Catalog>();
@@ -1422,4 +1432,43 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("web UX formatters hide duplicate-free site slugs, translate paths/rules, and render flags", () => {
+  const uniqueSites = [
+    { id: "home", name: "Home" },
+    { id: "lab", name: "Lab" },
+  ];
+  assert.equal(shouldShowSiteId(uniqueSites[0], uniqueSites), false);
+  assert.equal(formatSiteOptionLabel(uniqueSites[0], uniqueSites), "Home");
+
+  const dupSites = [
+    { id: "home", name: "Home" },
+    { id: "home-2", name: "home " },
+  ];
+  assert.equal(shouldShowSiteId(dupSites[0], dupSites), true);
+  assert.equal(formatSiteOptionLabel(dupSites[0], dupSites), "Home · home");
+
+  assert.equal(formatDataPath("preferred"), "主用自动路径");
+  assert.equal(formatDataPath("manual_region"), "手动指定地区");
+  assert.equal(formatMode("netfleet"), "NetFleet 智能托管");
+  assert.equal(formatMode("mihomo"), "原生 Mihomo");
+  assert.equal(formatMode("openwrt"), "OpenWrt 直通");
+
+  assert.equal(formatRegionName("VN 越南", "vietnam"), "🇻🇳 越南");
+  assert.equal(formatRegionName("TH 泰国", "thailand"), "🇹🇭 泰国");
+  assert.equal(formatRegionName("ID 印度尼西亚", "indonesia"), "🇮🇩 印度尼西亚");
+  assert.equal(formatRegionName("PH 菲律宾", "philippines"), "🇵🇭 菲律宾");
+  assert.equal(formatRegionName("UK 英国", "united_kingdom"), "🇬🇧 英国");
+  assert.equal(formatRegionName("🇭🇰 香港", "hong_kong"), "🇭🇰 香港");
+  assert.equal(formatRegionName("新加坡", "singapore"), "🇸🇬 新加坡");
+
+  assert.equal(formatRuleKind("domain_suffix"), "域名后缀");
+  assert.equal(formatRuleKind("ip_cidr"), "IP 网段");
+  assert.equal(formatDurationSeconds(1800), "30 分钟");
+  assert.equal(formatDurationSeconds(43200), "12 小时");
+  assert.equal(formatDurationSeconds(86400), "1 天");
+  assert.equal(formatUserAgent("clash.meta"), "Clash.Meta");
+  assert.equal(formatUserAgent(undefined), "Clash.Meta");
+  assert.equal(formatUserAgent("sing-box/1.10"), "sing-box/1.10");
 });

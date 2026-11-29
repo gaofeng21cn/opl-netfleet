@@ -7,7 +7,14 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import type { Site, Source, ThemeMode } from "./api.js";
+import {
+  formatSiteOptionLabel,
+  formatSourceDisplay,
+  isRevisionSynced,
+  type Site,
+  type Source,
+  type ThemeMode,
+} from "./api.js";
 import { IconCheck, IconClose, IconCopy, IconEye, IconSearch } from "./charts.js";
 
 function ModalDialog({
@@ -386,7 +393,7 @@ export function RenameSiteDialog({
   return (
     <ModalDialog
       open={open && !!site}
-      title={site ? `重命名站点 · ${site.id}` : "重命名站点"}
+      title={site ? `重命名站点 · ${site.name}` : "重命名站点"}
       labelledBy="rename-site-title"
       initialFocusRef={inputRef}
       onClose={onClose}
@@ -517,7 +524,7 @@ export function SubscriptionDialog({
   return (
     <ModalDialog
       open={open}
-      title={source ? `编辑订阅 · ${source.id}` : "添加加密订阅"}
+      title={source ? `编辑订阅 · ${formatSourceDisplay(source)}` : "添加加密订阅"}
       labelledBy="sub-dialog-title"
       onClose={onClose}
       className="modal-md"
@@ -830,16 +837,16 @@ export function CommandPaletteDialog({
       ...sites.map((site) => ({
         id: `site-${site.id}`,
         group: "纳管站点" as const,
-        title: site.name,
-        meta: `${site.id} · 版本 ${site.snapshot?.latest.applied_revision ?? "—"}/${site.revision}`,
+        title: formatSiteOptionLabel(site, sites),
+        meta: `${isRevisionSynced(site) ? "已同步" : "待同步"} · 授权 ${site.grants.length} 条订阅`,
         badge: site.online ? "在线" : "离线",
         run: () => onNavigateSite(site.id),
       })),
       ...sources.map((src) => ({
         id: `sub-${src.id}`,
         group: "订阅源" as const,
-        title: src.name,
-        meta: `${src.id} · 摘要 ${src.fingerprint}`,
+        title: formatSourceDisplay(src),
+        meta: `校验摘要 ${src.fingerprint}`,
         run: onNavigateSubscriptions,
       })),
       {
