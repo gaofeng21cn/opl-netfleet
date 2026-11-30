@@ -23,4 +23,4 @@ export function disney_verdict(body, status) {
 	if (status == 200 && !length(errors ?? []) && session?.inSupportedLocation === true && country != null)
 		return { eligibility: 'supported', country, ok: true, reason: null };
 	return unknown;
-}
+};
