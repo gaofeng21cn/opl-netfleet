@@ -84,7 +84,7 @@ NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 
 3. **地区切换**：“重新选优”、后台周期选优与订阅自动更新在当前地区代表仍合格时，只有替代地区代表满足 `current_delay_ms - alternative_delay_ms >= selection.region_switch_margin_ms`（默认 150）才切换；当前地区没有合格代表时直接选最快合格地区。业务 status 只决定是否合格，不参与差值。
 4. **机场与节点**：地区确定后，在当前故障层的合格 `(provider,node)` 中按 `delay_ms` 升序；只有 delay 完全相同才读取显式 quota tie-break（已知剩余量大的优先），再按稳定 provider ID、node ID 排序。`subscription|buyout` 不得覆盖真实 delay；`primary|reserve` 只决定当前候选层，primary 阶段无合格结果时才进入 reserve，不能把 reserve 当成隐含速度权重。
 5. **能力组合**：每个 capability 先按自己的授权范围和门槛过滤候选。automatic capability 形成一个无环依赖图：允许存在多个独立自动根能力（不声明 `prefer_region_from`），各根能力先按各自候选与业务实测选择；跟随能力在根能力所选节点对自身仍合格时复用同一节点及同一份延迟；该节点不合格时选择自身同轮最快合格候选，不因旧地区的切换门槛滞留。依赖来自 `prefer_region_from`，engine 不按 `standard`、AI、地区或机场名称分支。
-6. **回退**：automatic 选择中 primary 候选全部失败后才进入 reserve。运行时当前优选失去 guard probe 健康状态后，Mihomo 依次使用 manifest 列出的 primary tier、reserve tier 和该出口的故障终点。必要资格出口固定到已通过检查的节点。显式 enable/select 事务失败则先把 active capability guard 切到 `DIRECT`，以 selector/runtime readback 建立即时安全护栏，再恢复 Recovery Profile owner/runtime，原生恢复失败才进入所选后端 passthrough。保护域名结果始终独立报告。任何选择写入失败或业务回读失败都先恢复此前健康 selector，否则走同一事务恢复顺序。
+6. **回退**：automatic 选择中 primary 候选全部失败后才进入 reserve。采用原生 fallback 的出口在当前优选失去 guard probe 健康状态后，Mihomo 依次使用 manifest 列出的 primary tier、reserve tier 和该出口的故障终点。必要资格出口固定到已通过检查的节点。显式 enable/select 事务失败则先按出口策略设置活动护栏（允许直连用 `DIRECT`，仅代理用 `REJECT`），以 selector/runtime readback 建立即时安全护栏，再恢复 Recovery Profile owner/runtime，原生恢复失败才进入所选后端 passthrough。保护域名结果始终独立报告。任何选择写入失败或业务回读失败都先恢复此前健康 selector，否则走同一事务恢复顺序。
 
 若 delay 全部不可用但业务仍可达，NetFleet 不宣称“最快”并保持当前路径。测速失败不是 quota exhausted，也不能触发隐藏的第二测量方法。
 

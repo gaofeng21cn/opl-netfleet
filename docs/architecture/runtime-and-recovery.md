@@ -45,7 +45,7 @@ compiler 是无后台状态的一次性转换：
 
 1. 读取 policy、Policy Source、Recovery Profile 身份和所选后端已落盘缓存；
 2. 保留 Policy Source 的规则顺序和未绑定组；设备 DNS 继续由所选后端的 Profile/mixin owner 提供，订阅明确指定的节点解析按下述规则投影。内置 bundle 不声明普通 DNS。target-local `routing_rules` 在开头连续的管理链路直连规则之后、其他分类规则之前投影为 Mihomo 规则：域名后缀生成 `DOMAIN-SUFFIX`，IPv4/IPv6 CIDR 分别生成 `IP-CIDR`/`IP-CIDR6` 并带 `no-resolve`；目标由 capability ID 解析为可见 selector，或明确指定 `DIRECT`。它们只存在于生成 Profile，不进入后端全局 mixin 或 Recovery Profile。随后把每个 `entry` 的规则目标及组引用改写到 capability 可见 selector，删除旧入口及仅由该入口可达、现已 caller-zero 的旧 Auto/地区闭包；不依赖 `hidden` 维持用户界面正确性；
-3. 每个 capability 生成一个由 `display_name` 命名的可见 selector，成员固定为“本能力自动选优 / 共享地区出口 / DIRECT”。根能力拥有唯一一套可见地区出口；声明 `prefer_region_from` 的跟随能力复用上游能力的地区出口，并按自身允许/排除地区过滤，不再生成只差能力前缀的重复可见地区组。跟随能力仍保留自身 automatic 候选链，以维持独立资格和自动决策。每个 `policy` 业务组保留原名并使用其绑定能力的相同成员，Policy Source 以 `DIRECT` 为首项时只调整默认顺序，不直接暴露机场叶子。这些中文模板以及“主用机场 / 备用机场 / 当前优选 / 自动选优”是当前生成 Profile 的合同，由 compiler 拥有，不是 UI i18n，也不是 policy 字段。地区名称由 policy 的 `flag + display_name` 生成，机场名称来自所选后端 subscription metadata；稳定 ID 只保留在 manifest；
+3. 每个 capability 生成一个以显示名命名的可见 selector。它包含适用的自动入口、获准手动选择的地区以及该出口的故障终点。具名业务组引用父出口。允许直连的业务组另有 `DIRECT` 选项，沿用来源的默认顺序。仅代理组只引用父出口。用户手动选区及其恢复方式见[选路合同](selection.md#手动保持地区)。地区名称取自 policy，机场名称取自订阅 metadata。
 4. Mihomo provider `exclude-filter` 只做通用输入卫生，正则是 compiler 常量 `PSEUDO_PROXY_FILTER`，不是 policy 字段，也不决定 automatic 资格；automatic 模式的 Provider 级 fallback 还必须使用该 Provider 全部已授权 `provider_regions` filter 的并集，未映射节点、未知地区和订阅元数据不得进入 automatic 或机场回退；
 5. 校验引用完整性、循环、重复稳定身份和 `mihomo -t`；
 6. 原子写入 staged JSON 与同批 manifest，建立并回读所选后端根目录稳定入口；入口、内部 artifact 摘要和 `mihomo -t` 必须同时一致。
@@ -74,13 +74,17 @@ refresh 复用现有编译、应用、探针及失败回滚；内容及节点 DN
 已运行的旧 Profile 缺少当前订阅 DNS 投影时，成功刷新后自动重新编译并应用一次，
 不要求修改订阅地址或制造策略变更；后续无变化刷新不再重新应用。
 
-Provider/地区候选组使用 `checks.latency` 的 Mihomo 原生 `url-test` 负责同目标 delay 和叶子切换；同地区聚合入口先在 primary Provider/地区候选中按同目标 delay 选择，再进入 reserve，最后按出口的故障动作直连或阻断。手动地区聚合组继续使用 `path_probe_id` 的业务健康合同，不拿测速目标冒充兜底资格；`automatic` 能力的单层 `自动选优` `fallback` 及其内部自动 Provider 组、Provider tier 组（`主用机场`/`备用机场`）统一使用 `guard_probe_id`，确保 Mihomo 按 URL 分桶的健康缓存、多节点组内切换、周期热备与外层 `fallback` 判定一致。全部生成 `url-test` 组（地区候选、地区聚合层、Provider 组与 Provider tier 组）显式继承 `fail_open.healthcheck.interval_seconds`，不留空退回 Mihomo 默认的 300 秒重测间隔；`automatic` 能力的叶子级 Provider 组使用 `lazy: false`，保持跨机场备用池周期热备；复合的 Provider tier 组（`主用机场`/`备用机场`）、单层 `自动选优` `fallback` 组以及地区候选与地区聚合层保持 `lazy: true`，避免冷启动时外层组在 `file:` provider 完成加载前抢跑导致提前落入 `NetFleet · 直连护栏`；激活与选路回读阶段先对 `当前优选` 按 `path_probe_id` 确认代理路径，当 `guard_probe_id` 与 `path_probe_id` URL 或 HEAD 预期状态不同时再对 `当前优选` 按 `guard_probe_id` 确认，随后探测 `自动选优` 并对仍处于 `REJECT` 或未就绪的备用 Provider 组及 Provider tier 组按 `guard_probe_id` 执行有界 best-effort 预热。`自动选优` 直接作为单层 `fallback`（使用 `guard_probe_id` 与 `max-failed-times: healthcheck.max_failed_times`），按序包含 `当前优选`、primary tier、reserve tier 以及终端 `NetFleet · 直连护栏`，避免双层 `fallback` 间的异步健康检查竞态导致未穷尽备用机场即提前跳到直连；当某梯队（primary/reserve 或手动地区层）包含多个成员组时，外层 `fallback`（`自动选优`或手动地区聚合组）在对应的 tier/层 `url-test` 之后按序追加该梯队的全部独立成员组，再进入下一梯队或 `NetFleet · 直连护栏`，确保即使该 tier `url-test` 仍缓存刚失效成员，Mihomo `fallback` 也能顺序穷尽同梯队其余健康机场。手动地区聚合组仍保留 `max-failed-times: healthcheck.max_failed_times * (layer_count + 1)`。automatic 模式的每个 Provider 组必须同时应用该 Provider 已生成地区组的授权 filter 并集，不能退回未过滤的机场全集；因此 preferred 与 primary/reserve tier 共享同一地区授权边界。compiler 生成 `visible capability selector -> automatic path | shared region aggregate | DIRECT`；automatic path 固定为 `当前优选 -> primary provider tier -> reserve provider tier -> DIRECT`，每个 tier 内由 Mihomo 在该层精确列出的 provider group 中选择健康路径。买断机场是否作为兜底只由其 provider `role=reserve` 表达。策略来源中的 `policy` 业务组会展开为同一 capability 的自动出口、全部合规共享地区和 DIRECT；原始组以 DIRECT 为首项时继续以直连为默认，否则以自动出口为默认，从而允许国内媒体、Steam、Xbox、PlayStation 和 Nintendo Switch 等业务在 Zashboard 临时改路但不改变其重启后的默认策略。Profile 顺序固定为 capability 出口、策略来源顺序中的 `policy` 业务组、其他保留组和 NetFleet 内部组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部组仍设置 hidden 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。生成物引用节点、订阅、Policy Source 和 Recovery Profile，DNS 仅投影上文的节点解析声明。`DIRECT` 是明确的终端数据面逃生路径。`fail_open.probes` 是 enable/select 的成功条件；DIRECT、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。artifact manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存稳定 ID、entry/policy 映射、全部显示组、精确有序的 Fail-Open stages、provider section、runtime source path 和 policy digest。
+Provider/地区候选组通过 Mihomo 的 `url-test` 对 `checks.latency` 测速。兼容的候选组共享测量。声明必要业务探针的出口另建独立 selector，将已验证的节点固定在该出口。自动和地区入口从 `REJECT` 起步。资格、缓存及提交条件见[选路合同](selection.md#必要业务资格)。
 
-内置 bundle 的业务分类只引用同一上游 commit 的锁定 MRS，不维护第二份按域名手抄的服务清单。Mihomo 按规则数组首条命中，因此顺序固定为：Tailscale/管理链路直连、target-local `routing_rules`、私网 domain/IP、AI、Netflix、YouTube、Gmail、Google Drive、Telegram、社交媒体、Steam/Xbox/PlayStation/Nintendo、Microsoft/Apple/Google、国内媒体、CN domain/IP、`geolocation-!cn`、`MATCH`。其中 `Gmail` 与 `Google Drive` 使用极少量稳定官方域覆盖上游未独立拆出的邮件与网盘流量并默认走 `海外加速`；更具体业务必须在更宽泛的厂商、CN 或非 CN 分类之前；IP 规则使用 `no-resolve`，避免为了匹配规则额外解析。没有当前真实分类规则的“下载”等分组不得存在；需要临时改路的现有业务组统一由 compiler 展开为自动出口、共享地区出口和 DIRECT 的排列组合。
+对于采用原生 fallback 的出口，地区内依次考虑主用、备用和该出口的故障终点。手动地区聚合使用 `path_probe_id`，自动 Provider、梯队和最外层 fallback 使用 `guard_probe_id`。它们显式继承健康检查间隔。自动 Provider 组使用 `lazy: false` 预热机场池，地区候选与复合组使用 `lazy: true`。激活先验证当前优选的 path，guard 合同独立时再验证 guard。备用组可按 guard 有界预热。多成员梯队在聚合成员后追加独立成员，以便健康缓存滞后时继续尝试同一梯队。手动地区聚合保留按层数扩展的失败次数。机场组只纳入已授权的地区和节点，备用身份取自 `role=reserve`。
+
+Profile 顺序固定为 capability 出口、策略来源顺序中的 `policy` 业务组、其他保留组和 NetFleet 内部组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部组仍设置 hidden 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。生成物引用节点、订阅、Policy Source 和 Recovery Profile，DNS 仅投影上文的节点解析声明。允许直连的出口可以进入 `DIRECT`。`fail_open.probes` 是 enable/select 的成功条件；DIRECT、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。artifact manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存稳定 ID、entry/policy 映射、全部显示组、精确有序的 Fail-Open stages、provider section、runtime source path 和 policy digest。
+
+内置 bundle 的业务分类只引用同一上游 commit 的锁定 MRS，不维护第二份按域名手抄的服务清单。Mihomo 按规则数组首条命中，因此顺序固定为：Tailscale/管理链路直连、target-local `routing_rules`、私网 domain/IP、AI、Netflix、YouTube、Gmail、Google Drive、Telegram、社交媒体、Steam/Xbox/PlayStation/Nintendo、Microsoft/Apple/Google、国内媒体、CN domain/IP、`geolocation-!cn`、`MATCH`。其中 `Gmail` 与 `Google Drive` 使用极少量稳定官方域覆盖上游未独立拆出的邮件与网盘流量并默认走 `海外加速`；更具体业务必须在更宽泛的厂商、CN 或非 CN 分类之前；IP 规则使用 `no-resolve`，避免为了匹配规则额外解析。没有当前真实分类规则的“下载”等分组不得存在；具名业务组按绑定跟随父出口，来源默认直连的分类保留其默认选择。
 
 显示证据的持久化和可比性见[显示证据](evidence.md)；它不参与编译或选择。
 
-手动和自动模式都生成 Provider 级 URLTest 组；自动模式的 Provider 级组只包含已授权地区映射，作为数据面机场回退，另生成 Provider/地区 URLTest 候选组供一次 `select auto` 比较。编译仍只引用已接受的订阅 cache，不复制订阅，也不允许未映射节点通过机场回退绕过 automatic 资格。
+采用原生 fallback 的手动和自动出口生成 Provider 级 URLTest 组；自动模式的 Provider 级组只包含已授权地区映射，作为数据面机场回退，另生成 Provider/地区 URLTest 候选组供一次 `select auto` 比较。编译仍只引用已接受的订阅 cache，不复制订阅，也不允许未映射节点通过机场回退绕过 automatic 资格。
 
 一个全局、隐藏、只含 `DIRECT` 的直连护栏组专门承接 path/guard 健康检查。保护探针的 delay 只写入该内部组历史，最终数据路径仍为 `DIRECT`，但不得污染 Mihomo 内置 `DIRECT` 在 Zashboard 中的节点延迟。用户可见策略的手工直连仍直接选择内置 `DIRECT`。
 
@@ -131,8 +135,8 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 - enable 要求所选后端当前 Profile 仍是 RecoveryProfileRef，且 staged 中 Policy Source、Recovery Profile、policy 和 artifact 身份均未变化；`kind=profile` 还回读原入口 selector 供事件解释，`kind=bundle` 不要求 Recovery Profile 存在同名组，失败恢复始终切回完整 Recovery Profile；
 - 恢复原生 Profile 时，运行身份回读只计入编译器创建的组。Mihomo 自带的 DIRECT 和 REJECT 在任何 Profile 都存在，使用它们的业务组仍按自己的组名核验。
 - enable 先安装完整 artifact，再调用所选后端 Profile 切换与 restart；
-- enable 后先给所选后端与 Mihomo 一个有界的 owner-readiness grace，确认 capability group 已发布且包含目标成员后只写一次 selector，再等待所选 provider/地区组出现真实叶子并回读 owner 状态和所有 target-local protected probes；所有 `automatic` capability 的可见 selector 必须最终精确回读为其“自动选优”成员，实际数据路径必须是优选或自动 fallback，不能把 `manual DIRECT` 当作启用成功；选定路径后只对该候选组执行一次 Mihomo 原生路径健康确认，刷新组级健康状态，不再并行遍历全部可见分支，结果不参与候选排名或延迟统计。未使用分支或祖先组在重启收敛期暂时报告 `alive=false`，不能推翻已绑定真实叶子、实际链和事务探针的成功 readback；grace 内只等待启动和 provider 收敛，不重试 selector 或健康确认；超时仍恢复原 Profile；
-- enable、select 或其异常处理在 active artifact 上失败时，先把全部 active capability guard 切到 DIRECT 并逐一回读，再只执行一次保护探针，随后恢复 Recovery Profile。原生 owner/runtime 恢复成功就停止 mutation，并把保护探针结果独立返回，不能因为远端业务探针失败而关闭一个健康的原生 owner；runtime 恢复失败时才调用所选后端 stop/cleanup 进入 passthrough，绝不重新启用已失败的 NetFleet Profile；
+- enable 后先给所选后端与 Mihomo 一个有界的 owner-readiness grace，确认 capability group 已发布且包含目标成员后只写一次 selector，再等待所选 provider/地区组出现真实叶子并回读 owner 状态和所有 target-local protected probes；逐个回读已保存的手动意图或自动入口。正常服务时确认优选或有效备用的真实叶子，局部阻断时单独记录出口状态；选定路径后只对该候选组执行一次 Mihomo 原生路径健康确认，刷新组级健康状态，不再并行遍历全部可见分支，结果不参与候选排名或延迟统计。未使用分支或祖先组在重启收敛期暂时报告 `alive=false`，不能推翻已绑定真实叶子、实际链和事务探针的成功 readback；grace 内只等待启动和 provider 收敛，不重试 selector 或健康确认；超时仍恢复原 Profile；
+- enable、select 或其异常处理在 active artifact 上失败时，按各出口的故障终点设置活动护栏并逐一回读，再只执行一次保护探针，随后恢复 Recovery Profile。原生 owner/runtime 恢复成功就停止 mutation，并把保护探针结果独立返回，不能因为远端业务探针失败而关闭一个健康的原生 owner；runtime 恢复失败时才调用所选后端 stop/cleanup 进入 passthrough，绝不重新启用已失败的 NetFleet Profile；
 - disable 先恢复 RecoveryProfileRef 并验证原生 owner/runtime；恢复成功即完成关闭，`business_ok` 单独返回。只有原生 runtime 无法恢复时才调用所选后端 stop/cleanup；`safe && persistent` 即可完成 passthrough，两项前提任一无法证明时拒绝卸载；
 - 原生后端完全停止时，显式 `enable` 和 `config_apply` 先校验候选，再由现有恢复 owner
   启动 Recovery Profile、验证运行与保护探针，随后应用候选。启动失败返回已关闭的
@@ -174,31 +178,27 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 
 ## Fail-Open
 
-Fail-Open 的终点是数据面可脱离代理，而不是“所有业务探针都必须成功”。active guard、原生恢复和 passthrough 都把数据面/readback 与 `business_ok` 分开：`DIRECT` guard 以 selector/runtime readback 为安全条件；原生恢复以 `runtime_ok` 为安全条件；passthrough 以 `safe && persistent` 为安全条件。`safe` 表示所选后端 cleanup 已停止其 Mihomo、撤销其持有的网络接管及所创建资源；`persistent` 表示下次后端启动不会再次选择失败的 NetFleet artifact；`business_ok` 表示保护探针结果，可为 `true`、`false` 或 `null`（未执行/无法判定）。远端业务失败不能推翻已经成立的数据面安全终点，也不得触发重启、重新启用或伪造业务成功。
+活动 Profile 内的退路按出口生效。允许直连的出口使用 `DIRECT` 作为护栏，仅代理出口使用 `REJECT`。需要业务资格的自动与地区入口先阻断，选路事务验证具体节点后才开放。资格失效时可以独立探测备用，合格后重新开放该出口。
 
-数据面退路顺序固定为：
+使用原生 fallback 的出口由 Mihomo 按当前优选、主用梯队、备用梯队、出口故障终点的顺序处理新连接。自动梯队使用 guard，手动地区聚合使用 path。故障瞬间的请求可能失败，后续新连接使用健康成员。NetFleet supervisor 负责定期选优和进程失联后的恢复。
 
-```text
-preferred -> primary provider tier -> reserve provider tier -> DIRECT
-```
-
-Mihomo 仍运行时，代理组自行沿该链路选择，`DIRECT` 是明确的终端出口。单层 `自动选优` `fallback` 与其内部自动 Provider 组、Provider tier 组统一按 `guard_probe_id` 判定健康；手动地区聚合组按 `path_probe_id` 判定健康。`自动选优` 按顺序优先使用当前优选组，失效后先在全部主用机场中切换，主用层全部失效后进入备用机场，最后由外层兜底进入 DIRECT。激活阶段先以 `path_probe_id` 确认 `当前优选` 的代理路径，独立护栏时再以 `guard_probe_id` 确认 `当前优选` 与 `自动选优`。全部由 Mihomo 按 policy 的 interval 和失败次数运行。NetFleet supervisor 只调度跨地区轮次和进程失联 grace，不轮询业务 URL，也不介入 Mihomo 数据面 fallback。Fallback 不会重放已经失败的同一个连接：故障瞬间允许一个请求失败，后续连接才使用新的成员。Recovery Profile 不在 active Profile 内复制；它只在事务失败、disable、supervisor recovery 或用户显式切回原始 Profile 时恢复整个 owner。Mihomo 或运行后端本身异常，或事务回退无法证明 Recovery Profile 可用时，NetFleet 只调用所选后端 `stop`/cleanup 进入 passthrough；增强策略层不自行删除平台网络资源或进程；清理由所选后端的唯一生命周期 owner 执行。业务探针结果不是 cleanup 或持久化的门槛，也不允许伪造成功。
+整机恢复由后端接管。`runtime_ok` 表示原生运行身份通过回读。`safe` 表示已清理后端接管和自有资源，`persistent` 表示下次启动能避开失败的产物。`business_ok` 单独报告业务探针结果，无法判定时为 `null`。Recovery Profile 不在 active Profile 内复制；它只在事务失败、disable、supervisor recovery 或用户显式切回原始 Profile 时恢复整个 owner。Mihomo 或运行后端本身异常，或事务回退无法证明 Recovery Profile 可用时，NetFleet 只调用所选后端 `stop`/cleanup 进入 passthrough；增强策略层不自行删除平台网络资源或进程；清理由所选后端的唯一生命周期 owner 执行。业务探针结果不是 cleanup 或持久化的门槛，也不允许伪造成功。
 
 | 故障 | Owner 动作 |
 | --- | --- |
 | 安装/compile/staged 校验失败或平台上游不可用 | 当前后端 Profile、网络接入和服务完全不变 |
-| enable、owner readback 或 protected probe 失败 | active guard 先切 DIRECT 建立即时安全护栏，再恢复 Recovery Profile owner/runtime；runtime 失败才调用所选后端 stop/cleanup。保护探针失败单独报告，绝不重新启用失败的 NetFleet Profile |
-| 手动 select 后 protected probe 失败 | 恢复原 selector；selector 回退失败则先切 active guard 到 DIRECT，再恢复 Recovery Profile，原生 runtime 失败才进入后端 passthrough |
+| enable、owner readback 或 protected probe 失败 | 先应用各出口的活动护栏，再恢复 Recovery Profile owner/runtime；runtime 失败才调用所选后端 stop/cleanup。保护探针失败单独报告，绝不重新启用失败的 NetFleet Profile |
+| 手动 select 后 protected probe 失败 | 恢复原 selector；selector 回退失败则先应用各出口的活动护栏，再恢复 Recovery Profile，原生 runtime 失败才进入后端 passthrough |
 | 软件包生命周期重启 Mihomo | 恢复原 preferred 与可见 selector。原为自动选优时尽力预热其 path 与 guard 健康状态，再用有界的启动保护探针确认恢复。健康的备用路径可以通过最终验证 |
 | 单节点或同地区单 provider 失败 | connection refused 立即、其他错误按 `max_failed_times`/timeout 窗口触发原生 health-check；当前叶子失活后下一次选路换叶子，健康叶子只有替代项严格快超过 `leaf_switch_margin_ms` 才换 |
 | 当前地区仍可用但替代地区 proxy-path delay 优势小于 `selection.region_switch_margin_ms`（默认 150） | 保持当前地区 |
 | 当前地区无合格叶子，或替代地区 proxy-path delay 至少快该门槛 | 选择最快合格地区 |
 | Provider 明确 quota exhausted | 下一次 enable、显式或定期 automatic 轮次中排除；不建立独立 quota 轮询。若耗尽造成当前优选链实际失败，Mihomo fallback 先用其余合格 primary，全部失败后才进入 reserve。必要业务资格出口在重新验证前阻断，仅代理出口故障终点为 REJECT |
-| 当前地区所有 primary 失败 | 在 manifest 已声明的 primary provider tier 内使用其他健康路径 |
-| 全部 primary 失败 | 选择 reserve |
-| preferred 地区链失败 | Mihomo 原生 fallback 先使用精确列出的 primary provider tier，再使用 reserve provider tier，最后使用 DIRECT；NetFleet 进程和 UI 不参与 |
-| preferred 仍通过速度 URL，但 path/guard protected probe 失败 | 激活阶段若 `path_probe_id` 或 `guard_probe_id` 任一确认失败即拒绝提交；运行期 Mihomo 按统一 `guard_probe_id` 在 primary/reserve provider tier 间切换，全部失败时进入 DIRECT；定期重排仍按自己的周期运行，不由这次业务失败创建第二轮 |
-| 显式轮次全部候选失败 | 当前保护路径健康则保持实际 fallback；否则按 active guard DIRECT -> Recovery Profile -> 后端 passthrough 恢复 |
+| 原生 fallback 出口当前地区所有 primary 失败 | 在 manifest 已声明的 primary provider tier 内使用其他健康路径 |
+| 原生 fallback 出口全部 primary 失败 | 选择 reserve |
+| 原生 fallback 出口的 preferred 地区链失败 | Mihomo 原生 fallback 先使用精确列出的 primary provider tier，再使用 reserve provider tier，最后使用该出口的故障终点；NetFleet 进程和 UI 不参与 |
+| preferred 仍通过速度 URL，但 path/guard protected probe 失败 | 激活阶段若 `path_probe_id` 或 `guard_probe_id` 任一确认失败即拒绝提交；运行期 Mihomo 按统一 `guard_probe_id` 在 primary/reserve provider tier 间切换，全部失败时使用该出口的故障终点；定期重排仍按自己的周期运行，不由这次业务失败创建第二轮 |
+| 显式轮次全部候选失败 | 当前保护路径健康则保持实际 fallback；否则按各出口的活动护栏 -> Recovery Profile -> 后端 passthrough 恢复 |
 | supervisor 或 UI 失败 | UI 失败不改变运行意图；宿主异常时由平台监督机制保留或安全撤销自身运行资源，不能用旧显示宣称仍在运行 |
 | 运行后端/Mihomo 连续失联，或平台接管链失效且可能残留 | `scheduler.control` 超过运行 grace 后调用 `recovery.control`；进程/controller 故障先尝试 Recovery Profile，平台接入故障直接调用所选后端 stop/cleanup；锁忙时下一轮继续尝试，调度服务不自行清理平台网络资源 |
 | disable/uninstall 原生恢复失败 | 不重新启用 NetFleet；调用所选后端 stop/cleanup。若 `safe && persistent`，关闭/卸载可以成功，即使 `business_ok` 为 `false`/`null`；否则拒绝删除并保留 artifact |
