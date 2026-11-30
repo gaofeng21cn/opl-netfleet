@@ -23,6 +23,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
     regions: Object.fromEntries(draft.regions.map(item => [item.id, { display_name: item.displayName, mode: item.mode }])),
     capabilities: Object.fromEntries(draft.capabilities.map(item => [item.id, {
       display_name: item.displayName, enabled: item.enabled, mode: item.mode, region_ids: item.regionIds,
+      ...(item.scope !== undefined ? { scope: item.scope } : {}),
       ...(item.proxyOnly !== undefined ? { proxy_only: item.proxyOnly } : {}),
       prefer_region_from: item.preferRegionFrom ?? null, entry_group: item.entryGroup, policy_groups: item.policyGroups,
     }])),
@@ -39,6 +40,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       region_switch_margin_ms: draft.safety.regionSwitchMarginMs,
       leaf_switch_margin_ms: draft.safety.leafSwitchMarginMs,
       runtime_grace_seconds: draft.safety.runtimeGraceSeconds,
+      ...(draft.safety.healthcheckIntervalSeconds !== undefined ? { healthcheck_interval_seconds: draft.safety.healthcheckIntervalSeconds } : {}),
       latency_url: draft.safety.latencyUrl, path_probe_url: draft.safety.pathProbeUrl,
       guard_probe_url: draft.safety.guardProbeUrl,
     },

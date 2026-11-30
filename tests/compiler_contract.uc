@@ -114,6 +114,18 @@ const providers = {
 	backup: { path: "/tmp/backup.yaml", runtime_path: "/tmp/backup.yaml", display_name: "Backup机场", profile: { proxies: [{ name: "far-1" }] } }
 };
 const result = compile(profile, policy, "source", "recovery", "policy", providers);
+const scoped = json(sprintf("%J", policy));
+scoped.capabilities.standard.scope = { regions: { manual_only: ["far"] }, providers: { allow: ["alpha"] },
+	nodes: { alpha: { exclude: ["near.2"], manual_only: ["near-3"] } } };
+const scoped_result = compile(profile, scoped, "source", "recovery", "policy", providers);
+const scoped_entry = scoped_result.manifest?.generated_groups?.standard;
+const manual_far = filter(scoped_entry?.region_groups ?? [], item => item.region == "far")[0];
+if (!scoped_result.ok || length(scoped_entry.candidate_groups) != 1 || !manual_far ||
+	scoped_entry.candidate_groups[0].provider != "alpha" || scoped_entry.candidate_groups[0].region != "near" ||
+	index(scoped_entry.candidate_groups[0].filter, "near-3") < 0 || index(manual_far.candidate_groups[0].filter, "near-3") >= 0 ||
+	index(scoped_entry.candidate_groups[0].filter, "near\\.2") < 0) die("resource scope leaks manual-only or excluded nodes");
+scoped.capabilities.standard.scope.providers.exclude = ["alpha"];
+if (validate(scoped).ok) die("conflicting provider scope accepted");
 // Account DNS is derived from each accepted cache, never a shared suffix credential.
 const dns_providers = json(sprintf('%J', providers));
 dns_providers.alpha.profile = { proxies: [{ name: 'near-1', server: 'A.nodes.test' }, { name: 'near-ip', server: '192.0.2.1' }],

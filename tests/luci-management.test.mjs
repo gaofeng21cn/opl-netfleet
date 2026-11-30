@@ -1441,9 +1441,11 @@ test('region choice uses capability authority and live readback', async () => {
   owner.chooseRegion(null, 'sg');
   assert.equal(modal.title, '指定地区');
   assert.deepEqual(all(modal.content, n => n.tag === 'select')[0].children.map(n => n.attrs.value), ['standard']);
-  assert(text(modal.content).includes('整轮后台自动选优暂停'));
+  const reconnect = all(modal.content, n => n.tag === 'input' && n.attrs.type === 'checkbox')[0];
+  assert(reconnect);
+  reconnect.attrs.change({target: {checked: true}});
   await fire(button(modal.content, '确认切换'));
-  assert.deepEqual(calls, [['standard', 'sg']]);
+  assert.deepEqual(calls, [['standard', 'sg', true]]);
   assert.equal(owner.refreshes, 1);
   assert.equal(owner.status.capabilities[0].user_mode, 'manual_region');
   owner.chooseRegion('standard');

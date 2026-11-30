@@ -39,6 +39,7 @@ export interface CapabilityDraft {
   policyGroups: string[];
   regionIds: string[];
   proxyOnly?: boolean;
+  scope?: DeviceConfigSnapshot["capabilities"][number]["scope"];
   preferRegionFrom?: string | null;
 }
 
@@ -75,6 +76,7 @@ export interface ConfigDraft {
     regionSwitchMarginMs: number;
     leafSwitchMarginMs: number;
     runtimeGraceSeconds: number;
+    healthcheckIntervalSeconds?: number;
     latencyUrl: string;
     pathProbeUrl: string;
     guardProbeUrl: string;
@@ -143,6 +145,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     capabilities: config.capabilities.map((capability) => ({
       id: capability.id, displayName: capability.display_name, enabled: capability.enabled, mode: capability.mode,
       entryGroup: capability.entry_group || null, policyGroups: capability.policy_groups.slice(), regionIds: capability.region_ids.slice(),
+      scope: capability.scope,
       proxyOnly: capability.proxy_only,
       preferRegionFrom: capability.prefer_region_from,
     })),
@@ -163,6 +166,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       regionSwitchMarginMs: config.safety.region_switch_margin_ms,
       leafSwitchMarginMs: config.safety.leaf_switch_margin_ms,
       runtimeGraceSeconds: config.safety.runtime_grace_seconds,
+      healthcheckIntervalSeconds: config.safety.healthcheck_interval_seconds,
       latencyUrl: config.safety.latency_url,
       pathProbeUrl: config.safety.path_probe_url,
       guardProbeUrl: config.safety.guard_probe_url,

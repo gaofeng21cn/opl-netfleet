@@ -190,7 +190,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       </div>
     </>}
     {view === 'events' && <p className="nf-desktop-read-status" role="status">{connected ? '服务连接正常' : '服务连接失败'} · 最近读取 {fetchedAt ? new Date(fetchedAt * 1000).toLocaleTimeString('zh-CN') : '尚未读取'}</p>}
-    {selection && status && <RegionSelectionDialog snapshot={status} initialCapability={selection.capability} initialRegion={selection.region} blockedReason={selectionBlocked} onCancel={() => setSelection(null)} onConfirm={(capability, region) => { setSelection(null); void run('切换并保持地区', () => client.selectRegion(capability, region)); }} />}
+    {selection && status && <RegionSelectionDialog snapshot={status} initialCapability={selection.capability} initialRegion={selection.region} blockedReason={selectionBlocked} onCancel={() => setSelection(null)} onConfirm={(capability, region, reconnect) => { setSelection(null); void run('切换并保持地区', () => client.selectRegion(capability, region, reconnect)); }} />}
     {confirmAutomatic && <ConfirmDialog {...automatic} busy={!readyToSelect || !automaticId} onCancel={() => setConfirmAutomatic(false)} onConfirm={() => { if (!automaticId || !readyToSelect) return; setConfirmAutomatic(false); void run(automatic.title, () => client.selectAuto(automaticId)); }} />}
   </Shell>;
 }

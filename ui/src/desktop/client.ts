@@ -95,7 +95,7 @@ export class DesktopNetFleetClient implements BusinessClient {
   enable() { return this.action('enable', { authorize: true }); }
   disable() { return this.action('disable'); }
   selectAuto(capability: string) { return this.action('select-auto', { capability }); }
-  selectRegion(capability: string, region: string) { return this.action('select-region', { capability, region }); }
+  selectRegion(capability: string, region: string, reconnect = false) { return this.action('select-region', { capability, region, reconnect }); }
   serviceProbe(capability?: string) { return this.action<ServiceHealthSummary>('service-probe', capability ? { capability } : {}); }
   refresh() { return this.action('refresh'); }
   logs() { return this.action<{ text: string }>('logs'); }
