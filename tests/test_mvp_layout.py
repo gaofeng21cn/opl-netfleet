@@ -319,9 +319,19 @@ class MvpLayoutTests(unittest.TestCase):
         groups = {group["name"]: group for group in baseline["proxy-groups"]}
         self.assertTrue(set(policy["bindings"]).issubset(groups))
 
-        for group, exit_group in {"YouTube": "海外加速", "谷歌服务": "AI 出口"}.items():
+        for group, exit_group in {
+            "YouTube": "海外加速",
+            "Gmail": "海外加速",
+            "Google Drive": "海外加速",
+            "谷歌服务": "AI 出口",
+        }.items():
             self.assertEqual(exit_group, groups[group]["proxies"][0])
             self.assertEqual(policy["bindings"][exit_group]["capability"], policy["bindings"][group]["capability"])
+        self.assertEqual(["gmail-imap", "gmail-smtp", "ai-gemini", "ai-openai"], [item["id"] for item in policy.get("service_probes", [])])
+        for probe in policy.get("service_probes", []):
+            self.assertEqual("required", probe["mode"])
+            if probe["kind"] == "http":
+                self.assertTrue(probe["url"].startswith("https://"))
 
         game_defaults = {
             "Steam": "DIRECT",
@@ -354,6 +364,10 @@ class MvpLayoutTests(unittest.TestCase):
             "RULE-SET,ai-domain,AI 出口",
             "RULE-SET,netflix-domain,Netflix",
             "RULE-SET,youtube-domain,YouTube",
+            "DOMAIN-SUFFIX,gmail.com,Gmail",
+            "DOMAIN,mail.google.com,Gmail",
+            "DOMAIN,drive.google.com,Google Drive",
+            "DOMAIN,docs.google.com,Google Drive",
             "RULE-SET,telegram-domain,Telegram",
             "RULE-SET,social-domain,社交媒体",
             "RULE-SET,steam-domain,Steam",
@@ -421,6 +435,8 @@ class MvpLayoutTests(unittest.TestCase):
         self.assertIn('"onboarding_get":{}', rpcd)
         self.assertIn('"onboarding_apply":{"request":{}}', rpcd)
         self.assertIn('"probe":{}', rpcd)
+        self.assertIn('"service_probe":{"capability":"String"}', rpcd)
+        self.assertIn('respond_owner ucode "$main" service-probe', rpcd)
         self.assertIn('config_request onboarding-apply 1', rpcd)
         self.assertIn('respond_owner ucode "$main" onboarding-get', rpcd)
         self.assertIn('respond_owner ucode "$main" probe', rpcd)
@@ -480,6 +496,10 @@ class MvpLayoutTests(unittest.TestCase):
         self.assertIn("dashboard_get", acl["luci-app-netfleet"]["read"]["ubus"]["opl-netfleet"])
         self.assertIn(
             "probe",
+            acl["luci-app-netfleet"]["read"]["ubus"]["opl-netfleet"],
+        )
+        self.assertIn(
+            "service_probe",
             acl["luci-app-netfleet"]["read"]["ubus"]["opl-netfleet"],
         )
 

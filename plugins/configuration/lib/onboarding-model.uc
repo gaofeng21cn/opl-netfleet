@@ -193,6 +193,60 @@ derive = function(input, require_runtime, builtin) {
 	};
 };
 
+function builtin_service_probes() {
+	return [
+		{
+			id: "gmail-imap",
+			label: "Gmail IMAP",
+			capability: "standard",
+			enabled: true,
+			mode: "required",
+			kind: "tls",
+			host: "imap.gmail.com",
+			port: 993,
+			verify_cert: true,
+			timeout_ms: 5000
+		},
+		{
+			id: "gmail-smtp",
+			label: "Gmail SMTP",
+			capability: "standard",
+			enabled: true,
+			mode: "required",
+			kind: "tls",
+			host: "smtp.gmail.com",
+			port: 465,
+			verify_cert: true,
+			timeout_ms: 5000
+		},
+		{
+			id: "ai-gemini",
+			label: "Gemini API",
+			capability: "ai-compatible",
+			enabled: true,
+			mode: "required",
+			kind: "http",
+			url: "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
+			method: "GET",
+			expected_status: 400,
+			expected_body_contains: "API_KEY_INVALID",
+			timeout_ms: 5000
+		},
+		{
+			id: "ai-openai",
+			label: "OpenAI API",
+			capability: "ai-compatible",
+			enabled: true,
+			mode: "required",
+			kind: "http",
+			url: "https://api.openai.com/v1/models",
+			method: "GET",
+			expected_status: 401,
+			timeout_ms: 5000
+		}
+	];
+}
+
 // Drafting inspects configuration and caches only; activation still uses the
 // strict runtime discovery and existing target-local enable preconditions.
 // The bundled profile owns classification; onboarding owns the default exits.
@@ -211,6 +265,9 @@ apply_builtin = function(policy, profile) {
 		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic",
 			excluded_regions: policy.regions.hong_kong != null ? ["hong_kong"] : null, prefer_region_from: "standard" }
 	};
+	if (type(policy.service_probes) != "array" || length(policy.service_probes) == 0) {
+		policy.service_probes = builtin_service_probes();
+	}
 	return policy;
 };
 function draft_builtin(input, profile) { return { ...derive(input, false, profile), readiness: "configuration" }; }

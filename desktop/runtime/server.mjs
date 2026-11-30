@@ -530,6 +530,11 @@ async function action(input) {
     }
     case 'select-auto': return ucode('select', [input.capability ?? 'standard', 'auto']);
     case 'select-region': assert(typeof input.region === 'string', 'region_required'); return ucode('select', [input.capability ?? 'standard', input.region, 'desktop', 'region']);
+    case 'service-probe': {
+      const capability = typeof input.capability === 'string' && input.capability.length > 0 ? [input.capability] : [];
+      if (capability.length > 0) assert(/^[A-Za-z0-9._-]+$/.test(capability[0]), 'invalid_capability');
+      return ucode('service-probe', capability);
+    }
     case 'refresh': {
       if (!await readJSON(path.join(stateDir, 'policy.json'))) {
         const entry = Object.entries(state.subscriptions).find(([, item]) => item.enabled && item.url);

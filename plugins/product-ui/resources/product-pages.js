@@ -286,6 +286,8 @@ const productController = {
 		];
 		if ([ 'overview', 'exits', 'regions' ].includes(this.currentView) && actions.can_select_auto === true)
 			buttons.push(E('button', buttonAttrs({ 'class': 'btn cbi-button cbi-button-action', 'click': function() { self.confirmAction('select'); } }, true), this.status.selection?.automation_paused ? '恢复自动选优' : '重新选优'));
+		if ([ 'overview', 'exits' ].includes(this.currentView) && this.status.active && this.status.runtime?.mihomo_running && this.status.runtime?.controller_available && typeof netfleet.serviceProbe === 'function')
+			buttons.push(E('button', buttonAttrs({ 'class': 'btn cbi-button', 'click': function() { self.runServiceProbe(); } }, true), '业务实测'));
 		if (this.currentView === 'providers' && actions.can_refresh === true)
 			buttons.push(E('button', buttonAttrs({ 'class': 'btn cbi-button cbi-button-action', 'click': function() { self.confirmAction('refresh'); } }, true), '立即更新订阅'));
 
@@ -724,6 +726,45 @@ const productController = {
 				} }, copy[2])
 			])
 		]);
+	},
+
+	runServiceProbe: function(capabilityId) {
+		const self = this;
+		if (this.busy || !this.liveDataReady) return Promise.resolve();
+		this.busy = true;
+		ui.showModal('业务实测', [ E('p', { 'class': 'spinning' }, '正在通过当前代理通道执行实测探针…') ]);
+		return netfleet.serviceProbe(capabilityId || '').then(function(result) {
+			const rows = (result.results || []).map(function(item) {
+				const spec = item.kind === 'tls' ? 'TLS' + (item.tls_verified === true ? ' 证书有效' : item.tls_verified === false ? ' 证书异常' : '') :
+					'HTTP' + (item.status_code ? ' ' + String(item.status_code) : '');
+				return E('tr', {}, [
+					E('td', {}, item.label || item.id),
+					E('td', {}, capabilityName((self.status.capabilities || []).find(function(cap) { return cap.id === item.capability; }) || { id: item.capability })),
+					E('td', {}, spec),
+					E('td', { 'class': item.ok ? 'is-ok' : 'is-warning' }, item.ok ? '通过' : ('失败' + (item.reason ? ' (' + item.reason + ')' : ''))),
+					E('td', {}, finite(item.delay_ms) ? String(item.delay_ms) + ' ms' : '未记录')
+				]);
+			});
+			const summary = result.count === 0 ? '当前未配置启用的业务实测探针。' :
+				(result.required_ok && !result.degraded ? '必选门禁全部通过（' : '存在未通过探针（') +
+				String(result.passed_count ?? 0) + '/' + String(result.count ?? 0) + ' 通过）。';
+			ui.showModal('业务实测结果', [
+				E('p', {}, summary),
+				E('div', { 'class': 'table cbi-section-table' }, [
+					E('table', { 'class': 'table' }, [
+						E('thead', {}, E('tr', {}, [ '探针', '所属出口', '类型', '结果', '耗时' ].map(function(h) { return E('th', {}, h); }))),
+						E('tbody', {}, rows.length ? rows : [ E('tr', {}, E('td', { 'colspan': 5 }, '暂无探针')) ])
+					])
+				]),
+				E('div', { 'class': 'right' }, E('button', { 'class': 'btn', 'click': ui.hideModal }, '关闭'))
+			]);
+		}).catch(function(error) {
+			ui.hideModal();
+			managed.notify(null, E('p', {}, '业务实测失败：' + text(error && error.message, '设备未返回可用结果')), 'error');
+		}).finally(function() {
+			self.busy = false;
+			self.redraw();
+		});
 	},
 
 	runAction: function(action) {

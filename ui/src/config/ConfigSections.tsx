@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, CircleAlert, Files, Gauge, Network, Plus, RefreshCw, Route, ShieldCheck, Trash2, Waypoints } from 'lucide-react';
 import type { ConfigDraft, ConfigSectionId, RoutingRuleDraft } from './model';
-import type { StatusSnapshot } from '../types';
+import type { ServiceProbeConfig, StatusSnapshot } from '../types';
 import { regionalDisplayName } from '../lib/format';
 import { configSectionsFor } from '../lib/vocabulary';
 import { SubscriptionsPreview } from './SubscriptionsPreview';
@@ -221,12 +221,76 @@ export function AutomationSection({ draft, onChange }: SectionProps) {
   </section>;
 }
 
+function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | 'onChange'>) {
+  const [probeKind, setProbeKind] = useState<'http' | 'tls'>('http');
+  const [probeId, setProbeId] = useState('');
+  const [probeLabel, setProbeLabel] = useState('');
+  const [probeCapability, setProbeCapability] = useState('');
+  const [probeMode, setProbeMode] = useState<'required' | 'advisory'>('required');
+  const [probeUrl, setProbeUrl] = useState('');
+  const [probeStatus, setProbeStatus] = useState('200');
+  const [probeBody, setProbeBody] = useState('');
+  const [probeHost, setProbeHost] = useState('');
+  const [probePort, setProbePort] = useState('465');
+  const targetCap = draft.capabilities.some((item) => item.id === probeCapability) ? probeCapability : draft.capabilities[0]?.id || 'standard';
+  const capabilityName = (id: string) => draft.capabilities.find((item) => item.id === id)?.displayName || id;
+  const parseCodes = (raw: string) => {
+    const parts = raw.split(',').map((item) => Number(item.trim())).filter((code) => Number.isInteger(code) && code >= 100 && code <= 599);
+    if (!parts.length) return null;
+    return parts.length === 1 ? parts[0] : parts.slice(0, 8);
+  };
+  const canAddProbe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probeId) &&
+    !draft.serviceProbes.some((item) => item.id === probeId) &&
+    draft.serviceProbes.length < 16 &&
+    (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null));
+
+  return <>
+    <div className="nf-config-section-heading"><h3>业务实测探针</h3><p>自动选优切换出口时实测关键业务；仅“门禁”探针全部通过才优先采用候选节点，全部不通过时按 L1 降级而不回退。</p></div>
+    <div className="nf-table-wrap nf-config-table">
+      <table><thead><tr><th>名称 / ID</th><th>所属出口</th><th>协议</th><th>目标</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
+        <tbody>{draft.serviceProbes.length > 0 ? draft.serviceProbes.map((probe, index) => <tr key={probe.id}>
+          <td><strong>{probe.label || probe.id}</strong><small>{probe.id}</small></td>
+          <td>{capabilityName(probe.capability)}</td>
+          <td>{probe.kind === 'tls' ? 'TLS' : 'HTTPS'}</td>
+          <td>{probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
+          <td><select aria-label={`${probe.id} 策略`} value={probe.mode} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { mode: event.target.value as 'required' | 'advisory' }) })}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
+          <td><input type="checkbox" aria-label={`启用 ${probe.id}`} checked={probe.enabled !== false} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { enabled: event.target.checked }) })} /></td>
+          <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td>
+        </tr>) : <tr><td colSpan={7}>未配置业务实测探针</td></tr>}</tbody>
+      </table>
+    </div>
+    <div className="nf-inline-add nf-rule-add">
+      <input aria-label="探针 ID" value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
+      <input aria-label="探针名称" value={probeLabel} placeholder="显示名称（可选）" onChange={(event) => setProbeLabel(event.target.value)} />
+      <select aria-label="探针所属出口" value={targetCap} onChange={(event) => setProbeCapability(event.target.value)}>{draft.capabilities.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select>
+      <select aria-label="探针协议" value={probeKind} onChange={(event) => setProbeKind(event.target.value as 'http' | 'tls')}><option value="http">HTTPS</option><option value="tls">TLS 端口</option></select>
+      <select aria-label="探针策略" value={probeMode} onChange={(event) => setProbeMode(event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select>
+      {probeKind === 'tls' ? <>
+        <input aria-label="TLS 主机" value={probeHost} placeholder="smtp.gmail.com" onChange={(event) => setProbeHost(event.target.value.trim())} />
+        <input aria-label="TLS 端口" type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
+      </> : <>
+        <input aria-label="HTTPS 地址" value={probeUrl} placeholder="https://api.example.com/health" onChange={(event) => setProbeUrl(event.target.value.trim())} />
+        <input aria-label="预期状态码" value={probeStatus} placeholder="200 或 400,401" onChange={(event) => setProbeStatus(event.target.value.trim())} />
+        <input aria-label="预期正文" value={probeBody} placeholder="正文包含（可选）" onChange={(event) => setProbeBody(event.target.value)} />
+      </>}
+      <button type="button" disabled={!canAddProbe} onClick={() => {
+        const entry: ServiceProbeConfig = probeKind === 'tls'
+          ? { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'tls', timeout_ms: 5000, host: probeHost, port: Number(probePort), verify_cert: true }
+          : { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'http', timeout_ms: 5000, url: probeUrl, method: 'GET', expected_status: parseCodes(probeStatus)!, ...(probeBody.trim() ? { expected_body_contains: probeBody.trim() } : {}) };
+        onChange({ ...draft, serviceProbes: [...draft.serviceProbes, entry] });
+        setProbeId(''); setProbeLabel(''); setProbeUrl(''); setProbeBody(''); setProbeHost('');
+      }}><Plus aria-hidden="true" />添加探针</button>
+    </div>
+  </>;
+}
+
 export function SafetySection({ draft, onChange }: SectionProps) {
   return <section className="nf-config-section">
     <SectionHeading title="安全与恢复" description="默认值适合日常使用；只有明确需要时才调整高级门槛和检查地址。" />
     <div className="nf-safety-summary">
       <ShieldCheck aria-hidden="true" /><div><strong>优先恢复：{draft.recoveryProfile.displayName} 原生配置</strong><p>只有原生配置恢复失败时，最终退路才是停止 {draft.backendDisplayName} 并恢复网络直通。</p></div>
     </div>
+    <ServiceProbesEditor draft={draft} onChange={onChange} />
     <details className="nf-advanced-settings">
       <summary>高级设置</summary>
       <div className="nf-form-rows">

@@ -15,6 +15,49 @@ export interface FailOpenStage {
   provider_ids?: string[];
 }
 
+export interface ServiceProbeConfig {
+  id: string;
+  label?: string;
+  capability: string;
+  enabled?: boolean;
+  mode: 'required' | 'advisory';
+  kind: 'http' | 'tls';
+  timeout_ms?: number;
+  url?: string;
+  method?: 'GET' | 'HEAD';
+  expected_status?: number | number[];
+  expected_body_contains?: string;
+  reject_body_contains?: string;
+  host?: string;
+  port?: number;
+  sni?: string;
+  verify_cert?: boolean;
+}
+
+export interface ServiceProbeResult {
+  id: string;
+  label?: string;
+  capability: string;
+  mode: 'required' | 'advisory' | string;
+  kind: 'http' | 'tls' | string;
+  ok: boolean;
+  delay_ms: number | null;
+  status_code?: number | null;
+  tls_verified?: boolean | null;
+  reason?: string | null;
+}
+
+export interface ServiceHealthSummary {
+  sampled_at: number;
+  required_ok: boolean;
+  degraded: boolean;
+  count: number;
+  required_count: number;
+  passed_count: number;
+  failed_required_ids: string[];
+  results: ServiceProbeResult[];
+}
+
 export interface CapabilityReason {
   kind: string;
   sampled_at?: number;
@@ -55,6 +98,8 @@ export interface Capability {
   fail_open_stages?: FailOpenStage[];
   region_switch_margin_ms?: number;
   leaf_switch_margin_ms?: number;
+  automation_paused?: boolean;
+  service_health?: ServiceHealthSummary | null;
   reason?: CapabilityReason;
 }
 
@@ -181,6 +226,7 @@ export interface DeviceConfigSnapshot {
   region_options: Array<{ id: string; code: string; display_name: string; display_order: number }>;
   capabilities: Array<{ id: string; display_name: string; enabled: boolean; mode: 'automatic' | 'manual'; region_ids: string[]; prefer_region_from?: string | null; entry_group?: string | null; policy_groups: string[]; base_groups?: string[] }>;
   routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; capability?: string; target?: 'direct' }>;
+  service_probes?: ServiceProbeConfig[];
   automation: { enabled: boolean; selection_interval_seconds: number; subscription_refresh_enabled: boolean; subscription_refresh_interval_seconds: number; rule_refresh_enabled?: boolean; rule_refresh_interval_seconds?: number; plugin_auto_update_enabled?: boolean; plugin_auto_update_interval_seconds?: number };
   health_probes_shared?: boolean;
   safety: { region_switch_margin_ms: number; leaf_switch_margin_ms: number; runtime_grace_seconds: number; latency_url: string; path_probe_url: string; guard_probe_url: string };
@@ -242,6 +288,8 @@ export interface StatusSnapshot {
   selection?: {
     automatic_capability_id?: string | null;
     automatic_capability_ids?: string[];
+    automatic_root_ids?: string[];
+    paused_capability_ids?: string[];
     automation_paused?: boolean;
     region_switch_margin_ms?: number;
     leaf_switch_margin_ms?: number;
@@ -369,6 +417,7 @@ export interface NetFleetClient {
   diagnostics(): Promise<DiagnosticsSnapshot>;
   enable(): Promise<unknown>;
   selectAuto(capability: string): Promise<unknown>;
+  serviceProbe?(capability?: string): Promise<ServiceHealthSummary>;
   refresh(): Promise<unknown>;
   disable(): Promise<unknown>;
 }

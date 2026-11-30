@@ -2,11 +2,12 @@
 
 return function(context) {
 // Bind the service functions before assigning closures that may reference them.
-let require_protected_probes, protected_probes_after_restart, protected_probes_bounded, command_probe;
+let require_protected_probes, protected_probes_after_restart, protected_probes_bounded, run_service_probes, command_probe, command_service_probe;
 
 const fail = context.use("events.output").fail;
 const ok = context.use("events.output").ok;
 const protected_probes = context.use("mihomo.controller").protected_probes;
+const service_probes = context.use("mihomo.controller")?.service_probes;
 const load_policy = context.use("platform.documents").load_policy;
 const POLICY_PATH = context.use("platform.paths").POLICY_PATH;
 
@@ -52,6 +53,13 @@ protected_probes_bounded = function(policy, attempts, limit_seconds) {
 	return result;
 };
 
+run_service_probes = function(policy, capability, options) {
+	if (type(service_probes) != "function") {
+		return { ok: true, required_ok: true, degraded: false, count: 0, required_count: 0, passed_count: 0, failed_required_ids: [], sampled_at: int(time()), results: [] };
+	}
+	return service_probes(policy, capability, options);
+};
+
 command_probe = function(argv) {
 	const policy = load_policy();
 	if (policy == null) fail(argv[0], "policy_unreadable", POLICY_PATH);
@@ -60,5 +68,15 @@ command_probe = function(argv) {
 	ok("probe", result);
 };
 
-return { require_protected_probes, protected_probes_after_restart, protected_probes_bounded, command_probe };
+command_service_probe = function(argv) {
+	const policy = load_policy();
+	if (policy == null) fail(argv[0], "policy_unreadable", POLICY_PATH);
+	const capability = type(argv[1]) == "string" && length(argv[1]) > 0 ? argv[1] : null;
+	if (capability != null && policy?.capabilities?.[capability] == null) {
+		fail("service-probe", "unknown_capability", capability);
+	}
+	ok("service-probe", run_service_probes(policy, capability));
+};
+
+return { require_protected_probes, protected_probes_after_restart, protected_probes_bounded, run_service_probes, command_probe, command_service_probe };
 };

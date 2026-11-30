@@ -325,6 +325,27 @@ for (let bad in [
 	}
 }
 
+const sp_req = json(sprintf("%J", request));
+sp_req.service_probes = [
+	{ id: "smtp-check", label: "SMTP", capability: "standard", enabled: true, mode: "required", kind: "tls", host: "smtp.example.invalid", port: 465, verify_cert: true, timeout_ms: 5000 },
+	{ id: "ai-check", label: "AI API", capability: "ai", enabled: true, mode: "advisory", kind: "http", url: "https://api.example.invalid/v1/models", method: "GET", expected_status: 401, timeout_ms: 5000 }
+];
+const sp_res = apply(policy, sp_req, resources);
+const sp_proj = project(sp_res.policy, resources);
+const sp_changes = changes(policy, sp_res.policy, resources);
+if (!sp_res.ok || !validate_policy(sp_res.policy).ok ||
+	length(sp_proj.service_probes) != 2 || sp_proj.service_probes[0].id != "smtp-check" ||
+	length(filter(sp_changes, item => item.field == "service_probes")) != 1) {
+	print("service_probes_config_apply_failed\n");
+	exit(1);
+}
+const bad_sp_req = json(sprintf("%J", sp_req));
+bad_sp_req.service_probes[0].capability = "missing-cap";
+if (validate_request(policy, bad_sp_req, resources).ok || apply(policy, bad_sp_req, resources).ok) {
+	print("invalid_service_probe_config_accepted\n");
+	exit(1);
+}
+
 print("config_contract_ok\n");
 
 release_services();

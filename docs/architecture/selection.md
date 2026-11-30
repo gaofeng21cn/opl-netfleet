@@ -13,6 +13,7 @@
 | --- | --- | --- | --- |
 | 延迟 | enable、显式 `select auto` 或 supervisor 到期轮次先记录各 Provider/地区 URLTest 的历史尾部，排除配额已明确为 `exhausted` 的 Provider 后，按 `checks.provider_healthcheck_timeout_ms` 并发触发每个合格 provider 一次 Mihomo 原生 health-check，并对未覆盖的候选集合执行整组 delay（全部启用的 provider 均有配额时通过 capability group delay；存在 `exhausted` provider 时仅对非耗尽候选组以有界并发批次执行 `measure_groups`，整组 HTTP 等待预算统一使用 `checks.provider_healthcheck_timeout_ms`），同源同叶子的后续出口复用本轮快照；selector 结果未覆盖的组，只接受本轮后历史时间戳确实变化、delay 大于 0 且组和叶子仍健康的结果。单个 provider 失败只使其候选失去本轮证据 | 每个返回项为 `status=ok,delay_ms=<正整数>`，缺失项为 `unavailable`；最终叶子必须在所选组的本轮成功结果中 | 用单节点 delay timeout 提前终止整机场批量检查、向已明确 `exhausted` 的 provider 发起测速、supervisor 自建第二扫描算法、旧 URLTest 历史补位、逐候选 shell 串行请求、直接 ping 共享入口、业务探针耗时或历史平均值；不带期望状态接收任意响应 |
 | 候选健康 | 同轮读取 Mihomo Provider/地区组和真实叶子的测速 URL 独立健康记录与身份 | `available=true|false` 和稳定叶子身份；缺失、失败及无本轮 delay 分别记录原因 | 使用全局 alive 覆盖指定测速 URL 的结果；把业务 URL 耗时、入口 ping 或旧历史当作候选健康 |
+| 业务实测健康（`service_probes`） | 激活或选优循环中在 L1 路径确认后，经本机 Mihomo 显式代理对目标 capability 的启用业务探针并发执行 HTTP/TLS 实测 | 每个探针返回 `ok`、耗时和脱敏断点原因，汇总 `required_ok` 与 `degraded` | 将业务探针耗时混入速度排序、另建高频后台业务轮询 daemon，或因业务探针失败触发整机 Fail-Open 退直连 |
 | 运行期业务健康 | 手动地区聚合组使用 `fail_open.healthcheck.path_probe_id`，`automatic` 能力的单层 `自动选优` fallback 及其内部自动 Provider 组/Provider tier 组统一使用 `guard_probe_id` 引用的 protected probe，并复用同一 timeout、interval 和失败次数 | 自动链路在 preferred/primary tier/reserve tier/DIRECT 间按同一 `guard_probe_id` 桶逐级恢复，手动地区在本地层与 DIRECT 间兜底 | 把 protected probe 耗时写入排序、另建 NetFleet 轮询 daemon、用一个速度 URL 冒充关键业务健康 |
 | 配额 | 读取当前后端 subscription metadata；不发额外业务请求 | `available`、`exhausted` 或 `unknown`，可带 `remaining_bytes`；手工月重置日仅供 UI 参考，见[订阅对象](domain-model.md#后端与订阅归属) | 把 ping 不通判为耗尽，把 unknown 判为耗尽，按参考日期清零用量，或假定买断一定无限量 |
 
@@ -25,9 +26,9 @@ compiler 不为每个 Provider/地区组创建独立 interval；速度测量来�
 
 关键业务 URL 和预期 status 属于 target-local `fail_open.probes`。`expected_status` 验证事务 GET；可选的 `head_expected_status` 验证 Mihomo URLTest 使用的 HEAD，未设置时沿用 `expected_status`。候选测速、所选链刷新和持续 fallback 健康检查均使用 HEAD；编译与即时刷新必须使用相同的 HEAD 预期值。HEAD 状态必须来自目标端点的实测合同，不能从 GET 成功推断，也不能自动接受 404；事务 GET 验收继续独立执行。`fail_open.healthcheck` 以 `path_probe_id`、`guard_probe_id` 引用其中两项，并统一声明 `timeout_ms`、`interval_seconds` 和 `max_failed_times`。实际业务域名只存在于设备私有 policy 或 Nikki mixin，公开 bundle 和 engine 不包含实例域名常量。事务探针必须通过当前 Mihomo 显式代理端口并使用所选后端认证配置，不能用路由器本机直连替代；生成 Profile 中手动地区聚合组使用 path probe，automatic 能力的自动 Provider 组、Provider tier 组与外层 `自动选优` 统一使用 guard probe，最终都允许进入 DIRECT。两项 probe 可以引用同一 ID，但都必须显式存在；它们不参与候选速度排序。
 
-选路提交前，activation 先对已选 preferred selector 使用 path probe 确认代理路径，当 guard probe 与 path probe 的 URL 或 HEAD 预期状态不同时再对 preferred selector 使用 guard probe 刷新同桶健康状态，随后探测 `自动选优`（guard probe）并对未就绪的自动备用 Provider 组和 Provider tier 组按 guard probe 预热，再回读完整优选路径。如果所选地区组的全局健康标志为失败，activation 用同一 guard probe 对该组当前路径做一次 HEAD 验证，再从控制器回读；业务验证通过且实际叶子仍与本轮选定身份一致时才提交。`selection.algorithm` 按同层确定排序生成最多 3 个不同候选组的有序候选序列（primary tier 优先于 reserve tier，`rank_automatic`）；当第 1 候选在激活阶段因候选自身路径或业务校验失败（`selected_business_path_probe_failed`、`selected_leaf_unavailable`、`preferred_path_unavailable`）时，`activation` 与 `selection` 复用同一轮测量快照顺序尝试后续次优候选而不重新测速，跟随能力（`prefer_region_from`）按根能力实际激活成功的结果在同轮缓存上重新排序；全部候选均失败才进入原事务恢复。选优提交与非重启场景的选路恢复保护探针遇到瞬时传输或 5xx 状态（空响应/`000`/`502`/`503`/`504`）允许间隔 1 秒重试一次，遇到明确 4xx 或配置缺失立即失败。测速 URL 的成功不能替代业务 URL 的健康事实。提交条件只由所选路径与事务保护探针决定。备用组的预热结果不参与提交或排序，NetFleet 不固定 fallback；Mihomo 单个 delay 响应可能带有数值却未满足预期 HTTP status，因此必须同时回读该 URL 的独立健康记录。不足 1 ms 的成功 URLTest 可能被核心取整为零并由 delay API 返回 503；只有该请求前后对应 URL 的最新历史时间发生变化、`alive=true` 且最新 delay 为零时，才接受这一特例；旧健康记录不能证明本次成功。任一层验证失败保留具体错误并走原事务恢复。
+选路提交前，activation 先对已选 preferred selector 使用 path probe 确认代理路径，当 guard probe 与 path probe 的 URL 或 HEAD 预期状态不同时再对 preferred selector 使用 guard probe 刷新同桶健康状态，随后探测 `自动选优`（guard probe）并对未就绪的自动备用 Provider 组和 Provider tier 组按 guard probe 预热，再回读完整优选路径。如果所选地区组的全局健康标志为失败，activation 用同一 guard probe 对该组当前路径做一次 HEAD 验证，再从控制器回读；路径与实际叶子仍与本轮选定身份一致时，若该 capability 声明了启用的 `service_probes`，即并发执行所属 HTTP/TLS 业务实测。`selection.algorithm` 按同层确定排序生成最多 6 个不同候选组的有序候选序列（primary tier 优先于 reserve tier，`rank_automatic`）；当某候选在激活阶段因候选自身路径/叶子失败（`selected_business_path_probe_failed`、`selected_leaf_unavailable`、`preferred_path_unavailable`）或所属 `required` 业务探针未通过时，`activation` 与 `selection` 复用同一轮测量快照顺序尝试后续次优候选而不重新测速，跟随能力（`prefer_region_from`）按根能力实际激活成功的结果在同轮缓存上重新排序。`advisory` 探针失败只记录诊断，不淘汰候选。若全部最多 6 个候选均通过或均未通过 `required` 业务探针：存在通过 L1 通道检查的候选时，选路重排若原路径 L1 与 `required` 业务探针均健康则保留原路径，否则激活最快 L1 候选并标记 `service_degraded`，绝不因远端业务或端口封禁触发 Recovery Profile 回滚或退直连；只有全部候选连 L1 路径/叶子校验都失败时才进入原事务恢复。选优提交与非重启场景的选路恢复保护探针遇到瞬时传输或 5xx 状态（空响应/`000`/`502`/`503`/`504`）允许间隔 1 秒重试一次，遇到明确 4xx 或配置缺失立即失败。测速 URL 的成功不能替代业务与协议健康事实；`service_probes` 也不替代 `fail_open.probes` 对核心通道的保护。备用组的预热结果不参与提交或排序，NetFleet 不固定 fallback；Mihomo 单个 delay 响应可能带有数值却未满足预期 HTTP status，因此必须同时回读该 URL 的独立健康记录。不足 1 ms 的成功 URLTest 可能被核心取整为零并由 delay API 返回 503；只有该请求前后对应 URL 的最新历史时间发生变化、`alive=true` 且最新 delay 为零时，才接受这一特例；旧健康记录不能证明本次成功。任一层基础验证失败保留具体错误并走原事务恢复。
 
-当前 source 不提供逐候选 capability 业务探测。AI automatic 的地区资格来自显式 allowed/excluded 地区，最终业务资格由 Policy Source 的 AI 分类规则和事务 protected probe 验证；protected probe 失败时整笔多 capability 事务按同一 Fail-Open 路径恢复。若未来必须在写 selector 前逐候选验证 AI 业务资格，必须先证明平台可以在不增加常驻代理和第二证据库的情况下完成。
+当前 source 在显式或定期选择及 `enable` 时按 capability 的 `service_probes` 逐候选（最多前 6 个）实测业务与协议资格，不扫描全量候选，也不增加常驻代理或第二节点排名库。`advisory` 与 `required` 探针由 target-local policy 声明，公开内置基线仅包含 Gmail（IMAP 993 / SMTP 465）及主流 AI（Gemini / OpenAI）的最小通用探针；私有业务域名探针只留在设备私有 policy。
 
 配额只读所选后端已有 metadata。只有 metadata 明确报告剩余量为零或官方 exhausted 标记时才排除候选；`unknown` 仍可通过可用性和 delay 参与候选，但不能凭 unknown 获得优先级。测量结果只作为一次命令的临时对象输出，不保存 LKG、排名、generation 或“最佳”结论，比较器不得读取历史记录。
 
@@ -78,7 +79,7 @@ NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 
 2. **地区代表**：每个授权地区取本轮 `available=true` 且 `latency=ok` 候选中最小 `delay_ms` 的叶子；同地区代表的同速比较复用下述 quota 与稳定身份顺序；跨地区比较在同速时还比较稳定 region ID，具体确定顺序由 `selection.algorithm` 服务的 `best_region` 定义。
 3. **地区切换**：“重新选优”、后台周期选优与订阅自动更新在当前地区代表仍合格时，只有替代地区代表满足 `current_delay_ms - alternative_delay_ms >= selection.region_switch_margin_ms`（默认 150）才切换；当前地区没有合格代表时直接选最快合格地区。业务 status 只决定是否合格，不参与差值。
 4. **机场与节点**：地区确定后，在当前故障层的合格 `(provider,node)` 中按 `delay_ms` 升序；只有 delay 完全相同才读取显式 quota tie-break（已知剩余量大的优先），再按稳定 provider ID、node ID 排序。`subscription|buyout` 不得覆盖真实 delay；`primary|reserve` 只决定当前候选层，primary 阶段无合格结果时才进入 reserve，不能把 reserve 当成隐含速度权重。
-5. **能力组合**：每个 capability 先按自己的授权范围和门槛过滤候选。automatic capability 形成一个无环依赖图：唯一根能力先选择；跟随能力在根能力所选节点对自身仍合格时复用同一节点及同一份延迟；该节点不合格时选择自身同轮最快合格候选，不因旧地区的切换门槛滞留。依赖来自 `prefer_region_from`，engine 不按 `standard`、AI、地区或机场名称分支。
+5. **能力组合**：每个 capability 先按自己的授权范围和门槛过滤候选。automatic capability 形成一个无环依赖图：允许存在多个独立自动根能力（不声明 `prefer_region_from`），各根能力先按各自候选与业务实测选择；跟随能力在根能力所选节点对自身仍合格时复用同一节点及同一份延迟；该节点不合格时选择自身同轮最快合格候选，不因旧地区的切换门槛滞留。依赖来自 `prefer_region_from`，engine 不按 `standard`、AI、地区或机场名称分支。
 6. **回退**：automatic 选择中 primary 候选全部失败后才进入 reserve。运行时当前优选失去 guard probe 健康状态后，Mihomo 依次使用 manifest 列出的 primary tier、reserve tier 和 `DIRECT`。显式 enable/select 事务失败则先把 active capability guard 切到 `DIRECT`，以 selector/runtime readback 建立即时安全护栏，再恢复 Recovery Profile owner/runtime，原生恢复失败才进入所选后端 passthrough。保护域名结果始终独立报告。任何选择写入失败或业务回读失败都先恢复此前健康 selector，否则走同一事务恢复顺序。
 
 若 delay 全部不可用但业务仍可达，NetFleet 不宣称“最快”并保持当前路径。测速失败不是 quota exhausted，也不能触发隐藏的第二测量方法。
@@ -98,8 +99,8 @@ Provider/地区和 Provider 代理组在过滤后为空时使用 `REJECT` 作为
 共享地区出口的 manifest 同时携带该地区的候选身份，跟随能力按共享链回读 provider、
 地区和真实叶子，不能拿自身 automatic 组名匹配上游地区路径。
 选择保存在 Mihomo 当前运行态，不写持久 policy；重新应用配置或启用时重新按策略决定。
-任一自动 capability 处于手动地区或直连时，整轮后台自动选优暂停，其他出口保持当前选择。
-“恢复自动选优”显式恢复整轮 automatic capability；“重新选优”遵守地区切换门槛，
+某个自动 capability 处于手动地区或直连时，仅暂停该能力及其显式 `prefer_region_from` 跟随链的后台自动选优，其他独立自动根能力继续参与后台选优。
+“恢复自动选优”显式恢复对应自动根及其跟随链的选优；“重新选优”遵守地区切换门槛，
 较快的测量不自动构成切换理由。指定地区不受跨地区切换门槛限制。
 
 ### 配置如何保持可替换

@@ -7,6 +7,7 @@ let object, nonempty, stable_id, clone, has, sorted_names, known_keys, option_ex
 const validate_policy = context.use("models.policy").validate;
 const ordered_regions = context.use("models.policy").ordered_regions;
 const validate_routing_rules = context.use("models.policy").validate_routing_rules;
+const validate_service_probes = context.use("models.policy").validate_service_probes;
 
 object = function(value) {
 	return type(value) == "object";
@@ -235,6 +236,7 @@ project = function(policy, resources) {
 		})),
 		capabilities: capabilities,
 		routing_rules: clone(policy?.routing_rules ?? []),
+		service_probes: clone(policy?.service_probes ?? []),
 		health_probes_shared: healthcheck.path_probe_id == healthcheck.guard_probe_id,
 		automation: {
 			enabled: policy?.automation?.enabled == true,
@@ -261,7 +263,7 @@ project = function(policy, resources) {
 validate_request = function(policy, request, resources) {
 	const errors = [];
 	if (!known_keys(request, ["revision", "policy_source", "recovery_profile_ref", "providers", "regions",
-		"capabilities", "routing_rules", "automation", "safety"], errors, "request")) {
+		"capabilities", "routing_rules", "service_probes", "automation", "safety"], errors, "request")) {
 		return { ok: false, errors: errors };
 	}
 	const requested_source = object(request.policy_source) ? request.policy_source : {};
@@ -377,6 +379,10 @@ validate_request = function(policy, request, resources) {
 	} else push(errors, "capabilities must be an object");
 	if (type(request.routing_rules) != "array") push(errors, "routing_rules must be an array");
 	else validate_routing_rules(request.routing_rules, request.capabilities, errors);
+	if (has(request, "service_probes")) {
+		if (type(request.service_probes) != "array") push(errors, "service_probes must be an array");
+		else validate_service_probes(request.service_probes, request.capabilities, errors);
+	}
 	if (known_keys(request.automation, ["enabled", "selection_interval_seconds", "subscription_refresh_enabled",
 		"subscription_refresh_interval_seconds", "rule_refresh_enabled", "rule_refresh_interval_seconds",
 		"plugin_auto_update_enabled", "plugin_auto_update_interval_seconds"], errors, "automation")) {
@@ -509,6 +515,9 @@ apply = function(policy, request, resources) {
 			next.bindings[requested.policy_groups[j]] = { capability: id, kind: "policy" };
 	}
 	next.routing_rules = clone(request.routing_rules);
+	if (has(request, "service_probes")) {
+		next.service_probes = clone(request.service_probes);
+	}
 	next.automation.enabled = request.automation.enabled;
 	next.automation.selection_interval_seconds = request.automation.selection_interval_seconds;
 	next.automation.subscription_refresh_enabled = request.automation.subscription_refresh_enabled;
@@ -574,6 +583,7 @@ changes = function(before, after, resources) {
 		}
 	}
 	add_change(result, "policy", null, "routing_rules", left.routing_rules, right.routing_rules);
+	add_change(result, "policy", null, "service_probes", left.service_probes, right.service_probes);
 	const groups = ["automation", "safety"];
 	for (let i = 0; i < length(groups); i++) {
 		const fields = keys(left[groups[i]]);

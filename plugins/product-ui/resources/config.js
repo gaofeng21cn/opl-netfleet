@@ -472,9 +472,49 @@ function routing(controller) {
 	]);
 }
 
+function parseExpectedStatusInput(raw) {
+	const parts = String(raw || '').split(',').map(function(part) { return Number(part.trim()); }).filter(function(code) {
+		return Number.isInteger(code) && code >= 100 && code <= 599;
+	});
+	if (!parts.length) return null;
+	return parts.length === 1 ? parts[0] : parts.slice(0, 8);
+}
+
 function safety(controller) {
 	const value = controller.configDraft.safety;
 	const sharedProbe = controller.configDraft.health_probes_shared === true;
+	const probes = controller.configDraft.service_probes || [];
+	const capabilityOptions = (controller.configDraft.capabilities || []).map(function(item) {
+		return [ item.id, item.display_name || item.id ];
+	});
+	const capabilityName = function(id) {
+		const found = (controller.configDraft.capabilities || []).find(function(item) { return item.id === id; });
+		return found ? (found.display_name || found.id) : id;
+	};
+	const probeRows = probes.map(function(probe, index) {
+		const targetText = probe.kind === 'tls'
+			? String(probe.host || '') + ':' + String(probe.port || '')
+			: String(probe.url || '') + ' (' + (Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : String(probe.expected_status || '')) + ')';
+		return E('tr', {}, [
+			E('td', {}, [ E('strong', {}, probe.label || probe.id), E('small', {}, probe.id) ]),
+			E('td', {}, capabilityName(probe.capability)),
+			E('td', {}, probe.kind === 'tls' ? 'TLS' : 'HTTPS'),
+			E('td', {}, [ E('span', {}, targetText), probe.expected_body_contains ? E('small', {}, '含 "' + probe.expected_body_contains + '"') : null ].filter(Boolean)),
+			E('td', {}, select(probe.mode, [ [ 'required', '门禁（required）' ], [ 'advisory', '观测（advisory）' ] ], function(event) {
+				update(controller, function(next) { next.service_probes[index].mode = event.target.value; });
+			})),
+			E('td', {}, checkbox(probe.enabled !== false, probe.enabled !== false ? '启用' : '停用', function(event) {
+				update(controller, function(next) { next.service_probes[index].enabled = event.target.checked; });
+			})),
+			E('td', {}, compactButton('移除', function() {
+				update(controller, function(next) { next.service_probes.splice(index, 1); });
+			}, true))
+		]);
+	});
+	const draftProbe = controller._newServiceProbe || (controller._newServiceProbe = {
+		id: '', label: '', capability: capabilityOptions[0] ? capabilityOptions[0][0] : 'standard',
+		mode: 'required', kind: 'http', url: '', expected_status: '200', expected_body_contains: '', host: '', port: '465'
+	});
 	function numberField(field, min, max) {
 		return E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': min, 'max': max, 'value': value[field], 'change': function(event) {
 			update(controller, function(next) { next.safety[field] = Number(event.target.value); });
@@ -494,6 +534,74 @@ function safety(controller) {
 			E('strong', {}, '优先恢复：' + controller.configDraft.recovery_profile.display_name + ' 原生配置'),
 			E('p', {}, '最终退路：原生配置恢复失败时，停止 ' + controller.configDraft.backend.display_name + ' 并恢复网络直通。')
 		]),
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			E('h3', {}, '业务实测探针'),
+			E('p', {}, '自动选优切换出口时实测关键业务；仅“门禁”探针全部通过才优先采用候选节点，全部不通过时按 L1 降级而不回退。')
+		]),
+		E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table' }, [
+			E('table', {}, [
+				E('thead', {}, E('tr', {}, [ '名称 / ID', '所属出口', '协议', '目标与期望', '策略', '启用', '操作' ].map(function(label) { return E('th', {}, label); }))),
+				E('tbody', {}, probeRows.length ? probeRows : [ E('tr', {}, E('td', { 'colspan': 7 }, '未配置业务实测探针')) ])
+			])
+		]),
+		E('div', { 'class': 'netfleet-inline-add netfleet-service-probe-add' }, [
+			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '稳定 ID，如 my-api', 'value': draftProbe.id, 'input': function(event) { draftProbe.id = event.target.value.trim(); } }),
+			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '显示名称（可选）', 'value': draftProbe.label, 'input': function(event) { draftProbe.label = event.target.value; } }),
+			select(draftProbe.capability, capabilityOptions.length ? capabilityOptions : [ [ 'standard', '常规出口' ] ], function(event) { draftProbe.capability = event.target.value; }),
+			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ] ], function(event) { draftProbe.kind = event.target.value; controller.redraw(); }),
+			select(draftProbe.mode, [ [ 'required', '门禁' ], [ 'advisory', '观测' ] ], function(event) { draftProbe.mode = event.target.value; }),
+			draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
+				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'https://api.example.com/health', 'value': draftProbe.url, 'input': function(event) { draftProbe.url = event.target.value.trim(); } }),
+			draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
+				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '状态码，如 200 或 401', 'value': draftProbe.expected_status, 'input': function(event) { draftProbe.expected_status = event.target.value.trim(); } }),
+			draftProbe.kind === 'http' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '正文包含（可选）', 'value': draftProbe.expected_body_contains, 'input': function(event) { draftProbe.expected_body_contains = event.target.value; } }) : null,
+			compactButton('添加探针', function() {
+				if (!stableId(draftProbe.id) || probes.some(function(item) { return item.id === draftProbe.id; })) {
+					ui.addNotification(null, E('p', {}, '请填写唯一且合法的探针稳定 ID。'), 'warning');
+					return;
+				}
+				if (probes.length >= 16) {
+					ui.addNotification(null, E('p', {}, '最多支持 16 条业务实测探针。'), 'warning');
+					return;
+				}
+				const entry = {
+					id: draftProbe.id,
+					label: draftProbe.label.trim() || draftProbe.id,
+					capability: draftProbe.capability,
+					enabled: true,
+					mode: draftProbe.mode,
+					kind: draftProbe.kind,
+					timeout_ms: 5000
+				};
+				if (draftProbe.kind === 'tls') {
+					const port = Number(draftProbe.port);
+					if (!draftProbe.host || !Number.isInteger(port) || port < 1 || port > 65535) {
+						ui.addNotification(null, E('p', {}, 'TLS 探针需要填写有效主机名和 1-65535 端口。'), 'warning');
+						return;
+					}
+					entry.host = draftProbe.host;
+					entry.port = port;
+					entry.verify_cert = true;
+				} else {
+					const expected = parseExpectedStatusInput(draftProbe.expected_status);
+					if (!draftProbe.url.startsWith('https://') || expected === null) {
+						ui.addNotification(null, E('p', {}, 'HTTPS 探针需要填写 https:// 地址与合法状态码（如 200 或 400,401）。'), 'warning');
+						return;
+					}
+					entry.url = draftProbe.url;
+					entry.method = 'GET';
+					entry.expected_status = expected;
+					if (draftProbe.expected_body_contains.trim()) entry.expected_body_contains = draftProbe.expected_body_contains.trim();
+				}
+				controller._newServiceProbe = {
+					id: '', label: '', capability: draftProbe.capability, mode: draftProbe.mode,
+					kind: draftProbe.kind, url: '', expected_status: '200', expected_body_contains: '', host: '', port: '465'
+				};
+				update(controller, function(next) {
+					next.service_probes = (next.service_probes || []).concat([ entry ]);
+				});
+			})
+		].filter(Boolean)),
 		E('details', { 'class': 'netfleet-advanced' }, [
 			E('summary', {}, '高级设置'),
 			E('div', { 'class': 'netfleet-config-rows' }, [
@@ -545,6 +653,7 @@ function request(config, projection = config) {
 		regions: regions,
 		capabilities: capabilities,
 		routing_rules: clone(config.routing_rules || []),
+		service_probes: clone(config.service_probes || []),
 		automation: automation,
 		safety: clone(config.safety)
 	};
@@ -655,7 +764,7 @@ function changeText(change, controller) {
 	const labels = {
 		enabled: '启用状态', role: '故障层级', billing: '计费方式', mode: '运行方式', display_name: '显示名称',
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
-		entry_group: '默认出口组', policy_groups: '业务分类', prefer_region_from: '地区协同', routing_rules: '域名规则',
+		entry_group: '默认出口组', policy_groups: '业务分类', prefer_region_from: '地区协同', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',
 		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', plugin_auto_update_enabled: '自动更新安全插件', plugin_auto_update_interval_seconds: '插件自动更新周期', region_switch_margin_ms: '地区切换门槛',
 		leaf_switch_margin_ms: '节点切换门槛', runtime_grace_seconds: '运行失联保护', latency_url: '测速地址',

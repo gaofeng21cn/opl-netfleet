@@ -17,7 +17,7 @@ const READ_ONLY_COMMANDS = {
 	"dashboard-get": true, "components-get": true, "components-plugin-plan": true,
 	"components-operation": true, "plugins-list": true, "plugins-system-get": true,
 	"plugins-system-validate": true, "plugin-read": true, "plugin-package-ready": true,
-	"probe": true, "native-gateway-preview": true, "native-gateway-status": true,
+	"probe": true, "service-probe": true, "native-gateway-preview": true, "native-gateway-status": true,
 	"migration-get": true, "native-setup-get": true, "subscriptions-get": true,
 	"onboarding-get": true, "desktop-discover": true, "desktop-sources": true,
 	"desktop-snapshot": true

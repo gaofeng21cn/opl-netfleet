@@ -2,7 +2,7 @@
   "schema": "opl-netfleet-service-plugin.v1",
   "id": "mihomo",
   "label": "Mihomo backend",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "api_version": 1,
   "package": "opl-netfleet-plugin-mihomo",
   "services": {
@@ -144,6 +144,11 @@
     "probe": {
       "service": "mihomo.probes",
       "method": "command_probe",
+      "access": "read"
+    },
+    "service-probe": {
+      "service": "mihomo.probes",
+      "method": "command_service_probe",
       "access": "read"
     },
     "native-gateway-prepare": {

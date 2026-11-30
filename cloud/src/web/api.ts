@@ -346,9 +346,11 @@ export function formatSiteOptionLabel(
   return shouldShowSiteId(site, sites) ? `${site.name} · ${site.id}` : site.name;
 }
 
+const TAIWAN_ICON = "🏝️";
+
 const REGION_FLAGS: Record<string, string> = {
   hong_kong: "🇭🇰",
-  taiwan: "🇹🇼",
+  taiwan: TAIWAN_ICON,
   singapore: "🇸🇬",
   japan: "🇯🇵",
   south_korea: "🇰🇷",
@@ -370,6 +372,7 @@ const REGION_FLAGS: Record<string, string> = {
 
 function isoCodeToFlag(code: string): string {
   if (code === "UK") return "🇬🇧";
+  if (code === "TW") return TAIWAN_ICON;
   if (!/^[A-Z]{2}$/.test(code)) return code;
   return String.fromCodePoint(
     0x1f1e6 + code.charCodeAt(0) - 65,
@@ -380,6 +383,10 @@ function isoCodeToFlag(code: string): string {
 export function formatRegionName(name?: string, id?: string): string {
   const raw = (name ?? "").trim();
   if (raw) {
+    if (raw.startsWith("🇹🇼")) {
+      const rest = raw.slice("🇹🇼".length).trim();
+      return rest ? `${TAIWAN_ICON} ${rest}` : TAIWAN_ICON;
+    }
     const asciiMatch = /^([A-Z]{2})\s+(.+)$/.exec(raw);
     if (asciiMatch) {
       return `${isoCodeToFlag(asciiMatch[1])} ${asciiMatch[2].trim()}`;

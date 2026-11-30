@@ -1,4 +1,4 @@
-import type { DeviceConfigSnapshot, StatusSnapshot } from '../types';
+import type { DeviceConfigSnapshot, ServiceProbeConfig, StatusSnapshot } from '../types';
 
 export type ConfigSectionId = 'foundation' | 'network' | 'providers' | 'regions' | 'exits' | 'routing' | 'automation' | 'safety' | 'files';
 
@@ -61,6 +61,7 @@ export interface ConfigDraft {
   regionOptions: RegionOption[];
   capabilities: CapabilityDraft[];
   routingRules: RoutingRuleDraft[];
+  serviceProbes: ServiceProbeConfig[];
   automation: {
     enabled: boolean;
     selectionIntervalSeconds: number;
@@ -96,6 +97,7 @@ export function configChanges(before: ConfigDraft, after: ConfigDraft): string[]
     }
   }
   if (different(before.routingRules, after.routingRules)) result.push(`业务规则已修改：${before.routingRules.length} 条 → ${after.routingRules.length} 条`);
+  if (different(before.serviceProbes, after.serviceProbes)) result.push(`业务实测探针已修改：${before.serviceProbes.length} 条 → ${after.serviceProbes.length} 条`);
   if (different(before.platformFeatures, after.platformFeatures)) result.push('平台能力已修改');
   return result;
 }
@@ -143,6 +145,10 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       preferRegionFrom: capability.prefer_region_from,
     })),
     routingRules: config.routing_rules.map((item) => ({ ...item })),
+    serviceProbes: (config.service_probes ?? []).map((item) => ({
+      ...item,
+      ...(Array.isArray(item.expected_status) ? { expected_status: item.expected_status.slice() } : {}),
+    })),
     automation: {
       enabled: config.automation.enabled,
       selectionIntervalSeconds: config.automation.selection_interval_seconds,
@@ -208,6 +214,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       preferRegionFrom: capability.prefer_region_from,
     })),
     routingRules: [],
+    serviceProbes: [],
     automation: {
       enabled: automation?.enabled !== false,
       selectionIntervalSeconds: automation?.selection_interval_seconds || 1800,
@@ -241,6 +248,20 @@ export function validateConfigDraft(draft: ConfigDraft): string[] {
   if (draft.routingRules.some((rule) => rule.kind === 'domain_suffix' && (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])$/.test(rule.value) || !rule.value.includes('.')))) errors.push('域名规则必须是纯域名后缀。');
   if (draft.routingRules.some((rule) => rule.kind === 'ip_cidr' && !validCidr(rule.value))) errors.push('IP 规则必须是有效的 IPv4 或 IPv6 CIDR。');
   if (draft.routingRules.some((rule) => rule.target === 'direct' ? Boolean(rule.capability) : !draft.capabilities.some((item) => item.id === rule.capability))) errors.push('每条规则需要选择一个有效出口或直连。');
+  if (draft.serviceProbes.length > 16) errors.push('最多支持 16 条业务实测探针。');
+  const probeIds = new Set<string>();
+  for (const probe of draft.serviceProbes) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probe.id) || probeIds.has(probe.id)) errors.push(`探针 ID 无效或重复：${probe.id || '空'}`);
+    probeIds.add(probe.id);
+    if (!draft.capabilities.some((item) => item.id === probe.capability)) errors.push(`探针 ${probe.id} 必须关联有效出口。`);
+    if (probe.kind === 'http') {
+      if (!probe.url?.startsWith('https://')) errors.push(`HTTPS 探针 ${probe.id} 必须使用 https:// 地址。`);
+      const codes = Array.isArray(probe.expected_status) ? probe.expected_status : [probe.expected_status];
+      if (!codes.length || codes.some((code) => !Number.isInteger(code) || Number(code) < 100 || Number(code) > 599)) errors.push(`探针 ${probe.id} 预期状态码无效。`);
+    } else if (probe.kind === 'tls') {
+      if (!probe.host?.trim() || !Number.isInteger(probe.port) || Number(probe.port) < 1 || Number(probe.port) > 65535) errors.push(`TLS 探针 ${probe.id} 需要有效主机名和端口。`);
+    }
+  }
   if (draft.regions.some((region) => !region.displayName.trim())) errors.push('地区显示名称不能为空。');
   if (draft.automation.enabled && draft.automation.selectionIntervalSeconds < 300) errors.push('周期选优不能短于 5 分钟。');
   if (draft.safety.regionSwitchMarginMs < 0 || draft.safety.leafSwitchMarginMs < 0) errors.push('切换门槛不能为负数。');

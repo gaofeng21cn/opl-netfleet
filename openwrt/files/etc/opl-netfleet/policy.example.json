@@ -29,6 +29,14 @@
       "capability": "standard",
       "kind": "policy"
     },
+    "Gmail": {
+      "capability": "standard",
+      "kind": "policy"
+    },
+    "Google Drive": {
+      "capability": "standard",
+      "kind": "policy"
+    },
     "Steam": {
       "capability": "standard",
       "kind": "policy"
@@ -183,5 +191,56 @@
         "expected_status": 204
       }
     ]
-  }
+  },
+  "service_probes": [
+    {
+      "id": "gmail-imap",
+      "label": "Gmail IMAP",
+      "capability": "standard",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "imap.gmail.com",
+      "port": 993,
+      "verify_cert": true,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "gmail-smtp",
+      "label": "Gmail SMTP",
+      "capability": "standard",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "smtp.gmail.com",
+      "port": 465,
+      "verify_cert": true,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "ai-gemini",
+      "label": "Gemini API",
+      "capability": "ai-compatible",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
+      "method": "GET",
+      "expected_status": 400,
+      "expected_body_contains": "API_KEY_INVALID",
+      "timeout_ms": 5000
+    },
+    {
+      "id": "ai-openai",
+      "label": "OpenAI API",
+      "capability": "ai-compatible",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "url": "https://api.openai.com/v1/models",
+      "method": "GET",
+      "expected_status": 401,
+      "timeout_ms": 5000
+    }
+  ]
 }

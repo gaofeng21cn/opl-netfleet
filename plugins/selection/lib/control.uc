@@ -19,7 +19,7 @@ const select_proxy = context.use("mihomo.controller").select;
 const reset_candidate_groups = context.use("mihomo.paths").reset_candidate_groups;
 const measure_providers = context.use("mihomo.latency").measure_providers;
 const selection_group = context.use("mihomo.paths").selection_group;
-const activate_preferred_choice = context.use("mihomo.paths").activate_preferred_choice;
+const activate_verified_candidate = context.use("mihomo.paths")?.activate_verified_candidate;
 const restore_runtime_selections = context.use("mihomo.paths").restore_runtime_selections;
 const activate_manual_choice = context.use("mihomo.paths").activate_manual_choice;
 const refresh_data_fallback = context.use("mihomo.paths").refresh_data_fallback;
@@ -27,6 +27,9 @@ const is_active = context.use("models.activation").is_active;
 const selection_snapshot = context.use("models.evidence").selection_snapshot;
 const measurement_identity = context.use("models.evidence").measurement_identity;
 const automatic_capability_order = context.use("models.ordering").automatic_capability_order;
+const automatic_roots = context.use("models.ordering")?.automatic_roots;
+const automatic_subtree = context.use("models.ordering")?.automatic_subtree;
+const active_automatic_capabilities = context.use("models.ordering")?.active_automatic_capabilities;
 const automatic_provider_sources = context.use("models.ordering").automatic_provider_sources;
 const automatic_mode_active = context.use("models.ordering").automatic_mode_active;
 const public_candidates = context.use("models.selection-view").public_candidates;
@@ -42,13 +45,20 @@ const guarded_mutation = context.use("recovery.control").guarded_mutation;
 const automatic_round = context.use("selection.round").automatic_round;
 const provider_quotas = context.use("subscriptions.facts")?.provider_quotas;
 
-automatic_select_action = function(policy, capability, evidence, trigger, initiator) {
+automatic_select_action = function(policy, capability, evidence, trigger, initiator, target_names) {
 	const current = current_profile();
 	if (!is_active(current)) fail("select", "profile_not_active", current);
 	const manifest = load_manifest();
-	const automatic_names = automatic_capability_order(policy, manifest);
-	if (length(automatic_names) == 0 || capability != automatic_names[0]) {
-		fail("select", "automatic_root_required", automatic_names[0] ?? null);
+	const all_automatic = automatic_capability_order(policy, manifest);
+	const roots = type(automatic_roots) == "function" ? automatic_roots(policy, manifest) :
+		(length(all_automatic) > 0 ? [all_automatic[0]] : []);
+	if (type(target_names) != "array" && (length(roots) == 0 || index(roots, capability) < 0)) {
+		fail("select", "automatic_root_required", roots[0] ?? null);
+	}
+	const automatic_names = type(target_names) == "array" ? target_names :
+		(type(automatic_subtree) == "function" ? automatic_subtree(policy, manifest, capability) : all_automatic);
+	if (length(automatic_names) == 0) {
+		fail("select", "automatic_root_required", roots[0] ?? null);
 	}
 	operation_update("checking", { subject: "机场健康检查", total: length(automatic_names), completed: 0 });
 	for (let i = 0; i < length(automatic_names); i++) {
@@ -93,8 +103,9 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 	}
 	const results = {};
 	const activations = {};
+	const service_health = {};
+	const service_degraded = {};
 	const attempted_choices = {};
-	const retryable_errors = ["selected_business_path_probe_failed", "selected_leaf_unavailable", "preferred_path_unavailable"];
 	for (let i = 0; i < length(automatic_names); i++) {
 		const name = automatic_names[i];
 		const entry = manifest.generated_groups[name];
@@ -132,28 +143,18 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		}
 		operation_update("applying", { subject: name, total: length(automatic_names), completed: i });
 		const choices = type(result.choices) == "array" && length(result.choices) > 0 ? result.choices : [result.decision];
-		let activation = null;
-		let accepted_choice = null;
-		attempted_choices[name] = [];
-		for (let c = 0; c < length(choices); c++) {
-			const choice = choices[c];
-			activation = activate_preferred_choice(secret, entry, choice.group, policy, false, false, choice);
-			push(attempted_choices[name], {
-				group: choice.group,
-				provider_id: choice.provider_id,
-				region_id: choice.region_id,
-				ok: activation.ok == true,
-				error: activation.error ?? null
-			});
-			if (activation.ok) {
-				accepted_choice = choice;
-				break;
-			}
-			if (index(retryable_errors, activation.error) < 0) {
-				break;
-			}
-		}
-		if (accepted_choice == null || !activation?.ok) {
+		const verified = type(activate_verified_candidate) == "function" ?
+			activate_verified_candidate(secret, entry, name, choices, policy, {
+				after_restart: false,
+				previous_preferred: before_groups[name]?.visible == entry.automatic_name ? before_groups[name]?.preferred : null,
+				candidates: result.candidates,
+				preferred_region: preferred_region
+			}) :
+			{ ok: false, error: "activate_verified_candidate_missing" };
+		attempted_choices[name] = verified.attempted ?? [];
+		const activation = verified.activation;
+		const accepted_choice = verified.choice;
+		if (!verified.ok || accepted_choice == null || !activation?.ok) {
 			const restored = baseline_probes.ok &&
 				restore_runtime_selections(secret, manifest, before_groups, policy);
 			if (restored) {
@@ -162,7 +163,7 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 					attempted_choices: attempted_choices[name], restored: true
 				});
 			}
-			const fallback = restore_recovery_with_probes(policy, activation?.error ?? "automatic_selection_failed");
+			const fallback = restore_recovery_with_probes(policy, activation?.error ?? verified.error ?? "automatic_selection_failed");
 			if (!fallback.ok) fail("select", "rollback_failed", { capability: name, activation: activation, fallback: fallback });
 			fail("select", "automatic_selection_failed", {
 				capability: name, activation: activation,
@@ -171,6 +172,8 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		}
 		result.decision = accepted_choice;
 		activations[name] = activation;
+		service_health[name] = verified.service_health ?? null;
+		service_degraded[name] = verified.service_degraded == true;
 	}
 	operation_update("verifying", { subject: null, total: length(automatic_names), completed: length(automatic_names) });
 	const activation_probes = type(protected_probes_bounded) == "function" ?
@@ -191,12 +194,14 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		const result = results[name];
 		next_evidence = selection_snapshot(next_evidence, result.candidates, name,
 			result.decision, activation_probes, measurement_identity(policy, manifest),
-			manifest.generated_groups[name].candidate_groups);
+			manifest.generated_groups[name].candidate_groups, service_health[name]);
 		selections[name] = {
 			decision: result.decision,
 			selected_group: result.decision.group,
 			selected_leaf: activations[name].leaf,
 			data_path: activations[name].data_path,
+			service_health: service_health[name],
+			service_degraded: service_degraded[name],
 			candidates: public_candidates(result.candidates),
 			trigger: trigger ?? "manual"
 		};
@@ -295,13 +300,16 @@ maintain_action = function(policy, evidence) {
 	}
 	const manifest = load_manifest();
 	const automatic_names = automatic_capability_order(policy, manifest);
-	const root = automatic_names[0] ?? null;
+	const root = (type(automatic_roots) == "function" ? automatic_roots(policy, manifest)[0] : null) ?? automatic_names[0] ?? null;
 	const secret = api_secret();
 	const state = secret ? proxies(secret, 2) : null;
 	if (root == null || state?.proxies == null) {
 		fail("maintain", "runtime_unavailable", { root_capability: root });
 	}
-	if (!automatic_mode_active(manifest, automatic_names, state)) {
+	const active_names = type(active_automatic_capabilities) == "function" ?
+		active_automatic_capabilities(policy, manifest, state) :
+		(automatic_mode_active(manifest, automatic_names, state) ? automatic_names : []);
+	if (length(active_names) == 0) {
 		ok("maintain", {
 			state: "paused",
 			reason: "manual_choice_active",
@@ -309,8 +317,8 @@ maintain_action = function(policy, evidence) {
 		});
 		return;
 	}
-	operation_begin("selection", "preparing", { subject: root, total: length(automatic_names), completed: 0, parent_id: ARGV[3] });
-	automatic_select_action(policy, root, evidence, ARGV[1] ?? "scheduled", ARGV[2] ?? "supervisor");
+	operation_begin("selection", "preparing", { subject: active_names[0], total: length(active_names), completed: 0, parent_id: ARGV[3] });
+	automatic_select_action(policy, active_names[0], evidence, ARGV[1] ?? "scheduled", ARGV[2] ?? "supervisor", active_names);
 };
 
 command_select = function(argv) {
