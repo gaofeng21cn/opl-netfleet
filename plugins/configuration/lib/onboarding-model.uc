@@ -246,7 +246,7 @@ function builtin_service_probes(streaming) {
 		}
 	];
 	if (streaming) push(probes, { id: "disney-region", label: "Disney+ 地区资格", capability: "streaming",
-		enabled: true, mode: "advisory", kind: "disney_region", timeout_ms: 6500 });
+		enabled: true, mode: "required", kind: "disney_region", timeout_ms: 6500 });
 	return probes;
 }
 
@@ -269,7 +269,7 @@ apply_builtin = function(policy, profile) {
 		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic", proxy_only: true }
 	};
 	if (policy.bindings["Disney+"] != null)
-		policy.capabilities.streaming = { display_name: "流媒体", display_order: 30, enabled: true, mode: "automatic" };
+		policy.capabilities.streaming = { display_name: "流媒体", display_order: 30, enabled: true, mode: "automatic", proxy_only: true };
 	if (type(policy.service_probes) != "array" || length(policy.service_probes) == 0) {
 		policy.service_probes = builtin_service_probes(policy.capabilities.streaming != null);
 	}

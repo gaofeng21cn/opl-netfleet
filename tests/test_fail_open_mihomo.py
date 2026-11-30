@@ -48,7 +48,7 @@ def _resolve_ucode() -> tuple[str, str]:
 
 
 class FailOpenRealMihomoTests(unittest.TestCase):
-    def _run_fail_open_scenario(self, *, probe_mode: str, multi_alpha_leaf: bool = False, proxy_only: bool = False):
+    def _run_fail_open_scenario(self, *, probe_mode: str, multi_alpha_leaf: bool = False, proxy_only: bool = False, qualified: bool = False):
         mihomo_bin = _find_mihomo()
         if not mihomo_bin:
             self.skipTest("mihomo binary unavailable")
@@ -234,6 +234,9 @@ class FailOpenRealMihomoTests(unittest.TestCase):
                     ],
                 },
             }
+            if qualified:
+                policy["service_probes"] = [dict(id="region", label="Region", capability="ai-compatible",
+                    enabled=True, mode="required", kind="http", url="https://service.invalid/probe", expected_status=204)]
             provider_profiles = {
                 "alpha": {"path": str(provider_files["alpha"]), "runtime_path": str(provider_files["alpha"]), "display_name": "Alpha", "profile": {"proxies": alpha_proxies}},
                 "beta": {"path": str(provider_files["beta"]), "runtime_path": str(provider_files["beta"]), "display_name": "Beta", "profile": {"proxies": [{"name": "SG BETA"}]}},
@@ -246,6 +249,7 @@ class FailOpenRealMihomoTests(unittest.TestCase):
             compile_script.write_text(f"""
 import * as fs from "fs";
 import {{ use, release }} from "{ROOT}/tests/services.uc";
+import {{ stage_qualification }} from "{ROOT}/plugins/mihomo/lib/qualification.uc";
 const compile = use("compilation.compiler").compile;
 const res = compile(
   json(fs.readfile({json.dumps(str(work / "base.json"))})),
@@ -253,6 +257,7 @@ const res = compile(
   "{"a"*64}", "{"b"*64}", "{"c"*64}",
   json(fs.readfile({json.dumps(str(work / "providers.json"))}))
 );
+if (res.ok && !stage_qualification(res.profile, res.manifest.generated_groups)) exit(1);
 release();
 if (!res.ok) {{ warn(sprintf("%J\\n", res.errors)); exit(1); }}
 fs.writefile({json.dumps(str(compiled_out))}, sprintf("%J\\n", res.profile));
@@ -287,7 +292,7 @@ fs.writefile({json.dumps(str(manifest_out))}, sprintf("%J\\n", res.manifest));
             # Verify compiled group probes: automatic tiers & provider groups share guard_url.
             compiled_by_name = {g["name"]: g for g in compiled.get("proxy-groups", [])}
             self.assertNotIn("AI 出口 · 代理路径", compiled_by_name)
-            for auto_group in ("AI 出口 · 自动选优", "AI 出口 · 主用机场", "AI 出口 · 备用机场", "AI 出口 · Alpha", "AI 出口 · Beta", "AI 出口 · Reserve"):
+            for auto_group in () if qualified else ("AI 出口 · 自动选优", "AI 出口 · 主用机场", "AI 出口 · 备用机场", "AI 出口 · Alpha", "AI 出口 · Beta", "AI 出口 · Reserve"):
                 self.assertEqual(guard_url, compiled_by_name[auto_group]["url"], auto_group)
 
             activate_script = work / "activate.uc"
@@ -299,6 +304,9 @@ const manifest = json(fs.readfile({json.dumps(str(manifest_out))}));
 const entry = manifest.generated_groups["ai-compatible"];
 const services = {{}};
 services["platform.runtime"] = {{ API: {json.dumps(f"http://127.0.0.1:{ctrl_port}")}, RUN_DIR: {json.dumps(str(work))} }};
+services["platform.runtime"].PLATFORM = {json.dumps("macos" if os.uname().sysname == "Darwin" else "openwrt")};
+services["platform.storage"] = {{ read_json: file => json(fs.readfile(file)) }};
+services["mihomo.profile-storage"] = {{ ARTIFACT_PATH: {json.dumps(str(compiled_cfg))} }};
 services["platform.credentials"] = {{ api_secret: () => "fixture", proxy_authentication: () => null }};
 services["platform.process"] = {{ shell_quote: value => "'" + replace(`${{value}}`, "'", "'\\\\''") + "'" }};
 const ctx = {{ use: name => services[name] }};
@@ -380,6 +388,38 @@ printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decis
                 self.assertTrue(excluded)
                 self.assertTrue(all(c["reason"] == "quota_exhausted" for c in excluded))
                 # Drive activation through real mihomo.paths.activate_preferred_choice + real mihomo.latency.measure
+                if qualified:
+                    qualified_script = work / "qualified.uc"
+                    qualified_script.write_text(bootstrap + """
+services["mihomo.probes"].run_service_probes = (policy, id, options) => {
+    const groups = ctrl.proxies("fixture").proxies;
+    if (groups[entry.automatic_name].now != "REJECT" ||
+        groups[entry.probe_selector].now != choice || !options.proxy_context?.auth) die("qualification was not isolated");
+    return { required_ok: true, count: 1, sampled_at: int(time()) };
+};
+const candidate = entry.candidate_groups[0];
+const leaf = ctrl.proxies("fixture").proxies[choice].now;
+const impl = loadfile(`${plugins}/mihomo/lib/paths.uc`)()(ctx);
+const result = impl.activate_verified_candidate("fixture", entry, "ai-compatible", [{
+    group:choice, candidate_id:leaf, provider_id:"alpha", region_id:"japan"
+}], policy, {});
+if (!result.ok) die(sprintf("%J", result));
+print(sprintf("%J", result.activation.runtime));
+""")
+                    runtime = json.loads(run_ucode(qualified_script))
+                    self.assertEqual("preferred", runtime["data_path"])
+                    self.assertEqual("JP ALPHA", runtime["leaf"])
+                    healthy["pref"] = False
+                    for _ in range(3):
+                        connection = http.client.HTTPConnection("127.0.0.1", mixed_port, timeout=2)
+                        try:
+                            connection.request("GET", f"http://127.0.0.1:{probe_port}/traffic")
+                            self.assertNotEqual(204, connection.getresponse().status, "unqualified standby or DIRECT served traffic")
+                        except (OSError, http.client.HTTPException):
+                            pass
+                        finally:
+                            connection.close()
+                    return
                 act_out = run_ucode(activate_script)
                 act_res = json.loads(act_out.strip().splitlines()[-1])
                 self.assertEqual("preferred", act_res["data_path"])
@@ -506,6 +546,9 @@ printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decis
             finally:
                 proc.terminate()
                 proc.communicate(timeout=5)
+
+    def test_required_service_pins_only_the_qualified_leaf(self):
+        self._run_fail_open_scenario(probe_mode="shared", proxy_only=True, qualified=True)
 
     def test_proxy_only_blocks_direct_when_all_proxies_fail(self):
         self._run_fail_open_scenario(probe_mode="shared", proxy_only=True)

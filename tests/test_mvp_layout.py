@@ -323,7 +323,7 @@ class MvpLayoutTests(unittest.TestCase):
             "YouTube": "海外加速",
             "Gmail": "海外加速",
             "Google Drive": "海外加速",
-            "谷歌服务": "AI 出口",
+            "谷歌服务": "海外加速",
         }.items():
             self.assertEqual(exit_group, groups[group]["proxies"][0])
             self.assertEqual(policy["bindings"][exit_group]["capability"], policy["bindings"][group]["capability"])

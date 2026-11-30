@@ -74,7 +74,7 @@
       "kind": "policy"
     },
     "谷歌服务": {
-      "capability": "ai-compatible",
+      "capability": "standard",
       "kind": "policy"
     },
     "国内媒体": {
@@ -146,13 +146,15 @@
       "display_name": "AI 出口",
       "display_order": 20,
       "enabled": true,
-      "mode": "automatic"
+      "mode": "automatic",
+      "proxy_only": true
     },
     "streaming": {
       "display_name": "流媒体",
       "display_order": 30,
       "enabled": true,
-      "mode": "automatic"
+      "mode": "automatic",
+      "proxy_only": true
     }
   },
   "selection": {
@@ -206,7 +208,7 @@
       "label": "Disney+ 地区资格",
       "capability": "streaming",
       "enabled": true,
-      "mode": "advisory",
+      "mode": "required",
       "kind": "disney_region",
       "timeout_ms": 6500
     },
