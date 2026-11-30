@@ -77,7 +77,7 @@ Mihomo fallback 使用对应 URL 的健康记录选路，单次 URLTest 失败�
 
 ### 一轮比较的确定顺序
 
-NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 到期时执行同一个有界轮次；运行期故障由生成 Profile 内同属 Mihomo 的 lazy fallback 处理：automatic 能力的单层 `自动选优` fallback 及其内部自动 Provider 组/Provider tier 组统一使用 `guard_probe_id`，手动地区聚合组使用 `path_probe_id`。supervisor 不读取 fallback 结果作为下一次排序证据。每轮复用同一批标准化对象，不为地区、provider、节点重试：
+NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 到期时执行同一个有界轮次；运行期故障由生成 Profile 内同属 Mihomo 的 lazy fallback 处理：automatic 能力的单层 `自动选优` fallback 及其内部自动 Provider 组/Provider tier 组统一使用 `guard_probe_id`，手动地区聚合组使用 `path_probe_id`。supervisor 不读取 fallback 结果作为下一次排序证据。相同授权成员、探测合同及故障终点的机场组或地区组共享底层实例。同一轮内对共享候选组只重置一次。每轮复用同一批标准化对象，不为地区、provider、节点重试：
 
 1. **资格过滤**：先排除 capability 不匹配、未获授权地区、组内 latency URLTest 未通过、没有真实叶子身份的候选和明确 `exhausted` 的候选；Mihomo 按真实类型确认的 `compatible/direct/reject/global/pass/block` 控制面终端不是叶子；不得按节点显示名判断类型。叶子必须属于当前组成员，并在 manifest 绑定 source 的 `/providers/proxies` 中唯一存在且对测速 URL 健康。若 source 的该 URL 叶子失败记录早于候选组同 URL 的成功记录，以较新的组成功为准：两条记录须有可比较的 UTC 时间，组最新记录须有非负 delay；同时间或更晚的叶子失败、缺失时间及其他 URL 的成功均不能被覆盖。delay `unavailable` 不能伪装成通过；delay API 返回数值仍须由该 URL 的健康记录确认，历史补齐也只读取该 URL 的本轮新记录。保护业务 check 在变更前后验证当前路径，并在 active artifact 内继续作为 fallback 健康目标，但不把业务 URL 的耗时或状态混入速度排序。
 2. **地区代表**：每个授权地区取本轮 `available=true` 且 `latency=ok` 候选中最小 `delay_ms` 的叶子；同地区代表的同速比较复用下述 quota 与稳定身份顺序；跨地区比较在同速时还比较稳定 region ID，具体确定顺序由 `selection.algorithm` 服务的 `best_region` 定义。
@@ -91,7 +91,15 @@ NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 
 调度、启动等待、运行失联和事务恢复统一由[运行与恢复](runtime-and-recovery.md)定义；
 本文件只定义每轮输入与选择。配置结构由[产品对象](domain-model.md#配置解耦合同)定义。
 
+选路事务确认新线路之后读取控制器的现存连接，仅处理能唯一归属到本出口且终点违反仅代理约束的连接。控制器按连接 UUID 关闭并回读。测速优化保留原有合规连接。
+
+### 候选路径隔离
+
+选路使用同一 Mihomo 核心中的专用回环 HTTP 入口。监听器强制指向隐藏的探测选择器，并使用本次编译生成的独立凭据。控制器验证监听器和控制端口由同一个进程持有，按候选组读取实际叶子。必要探针失败或叶子身份变化时丢弃该候选。完成检查后，控制器提交通过的线路并回读。人工发起的 service_probe 仍通过当前在线业务规则验证实际使用路径。
+
 ### 手动保持地区
+
+设备在选择事务中按出口 ID 持久保存用户指定的地区 ID 或直连意图。成功切回自动时清除该出口的手动意图。重新启用或应用配置时，先用编译后的授权范围核对手动选择，再按新组名恢复。地区失去授权或出口改为仅代理时，申请与现有手动选择冲突的配置会返回出口和选择原因。自动轮次不能覆盖独立保存的手动选择。
 
 用户指定地区复用 `select` 的已授权地区选择事务：仅改变指定 capability 的可见 selector，
 地区内节点仍由 Mihomo 选择；提交需真实叶子与保护探针回读，失败恢复此前健康选择。
@@ -102,7 +110,6 @@ Provider/地区和 Provider 代理组在过滤后为空时使用 `REJECT` 作为
 最后回读地区 fallback 的真实叶子；不能仅测外层 fallback 就假定嵌套组已收敛。
 共享地区出口的 manifest 同时携带该地区的候选身份，跟随能力按共享链回读 provider、
 地区和真实叶子，不能拿自身 automatic 组名匹配上游地区路径。
-选择保存在 Mihomo 当前运行态，不写持久 policy；重新应用配置或启用时重新按策略决定。
 某个自动 capability 处于手动地区或直连时，仅暂停该能力及其显式 `prefer_region_from` 跟随链的后台自动选优，其他独立自动根能力继续参与后台选优。
 “恢复自动选优”显式恢复对应自动根及其跟随链的选优；“重新选优”遵守地区切换门槛，
 较快的测量不自动构成切换理由。指定地区不受跨地区切换门槛限制。

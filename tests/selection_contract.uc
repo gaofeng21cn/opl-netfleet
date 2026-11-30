@@ -332,7 +332,7 @@ print("selection_contract_ok\n");
 
 {
 const factory = loadstring(readfile(replace(sourcepath(), /[^/]+$/, "../plugins/selection/lib/control.uc")))();
-let writes=0, restored=0, failed=false, out=null;
+let writes=0, restored=0, failed=false, out=null, intents={};
 const policy={main:{enabled:true},capabilities:{standard:{enabled:true}}};
 const entry={name:"Exit",mode:"automatic",region_groups:[{name:"Singapore",region:"sg"}],candidate_groups:[{}]};
 const manifest={generated_groups:{standard:entry}};
@@ -345,11 +345,12 @@ const services={
  "mihomo.paths":{activate_manual_choice:()=>{writes++;return failed?{ok:false,error:"protected_probe_failed"}:{ok:true,leaf:"node",data_path:"manual_region"};},refresh_data_fallback:()=>true},
  "models.activation":{is_active:()=>true},
  "selection.algorithm":use("selection.algorithm"),
+ "platform.documents":{load_choices:()=>json(sprintf("%J",intents)),save_choices:value=>{ intents=value; return true; }},
  "platform.profile":{current_profile:()=>"active"},
  "platform.credentials":{api_secret:()=>"fixture"},
 };
 function run(region) { return factory({argv:["select","standard",region,"luci","region"],use:name=>services[name]??{}}).select_action(policy,{}); }
-run("sg"); if(writes!=1 || out.selected!="Singapore")die("manual region not activated");
+run("sg"); if(writes!=1 || out.selected!="Singapore" || intents.standard?.region!="sg")die("manual region not activated");
 for(let region in ["auto","DIRECT","Singapore","missing"]) { let denied=false;try{run(region);}catch(e){denied=true;} if(!denied||writes!=1)die("unauthorized write"); }
 failed=true;try{run("sg");}catch(e){} if(restored!=1)die("failed activation not restored");
 policy.capabilities.standard.enabled=false;try{run("sg");}catch(e){}if(writes!=2)die("disabled capability written");
@@ -417,7 +418,7 @@ const topk_services = {
 	"models.evidence": { selection_snapshot: ev => ev, measurement_identity: () => ({}) },
 	"models.ordering": { automatic_capability_order: () => ["standard", "ai-compatible"], automatic_provider_sources: () => ["SRC1"] },
 	"models.selection-view": { public_candidates: items => items },
-	"platform.documents": { write_evidence: () => true },
+	"platform.documents": { load_choices: () => ({}), write_evidence: () => true },
 	"platform.profile": { current_profile: () => "active" },
 	"platform.credentials": { api_secret: () => "fixture" },
 	"subscriptions.facts": { provider_quotas: () => ({ p1: { state: "available" } }) },

@@ -16,6 +16,19 @@ export function projectProfile(profile, state, runtimeDir, networkMode = state.n
   // the core at its own pinned assets, and the TUN session copies them into
   // root-owned state before the privileged core serves them.
   if (typeof dashboardDir === 'string' && dashboardDir.length > 0) config['external-ui'] = dashboardDir;
+  if (state.profile === 'file:OPL-NetFleet.json') {
+    const name = 'NetFleet · 候选验证';
+    const item = profile.listeners?.find(listener => listener.name === name);
+    if (item) {
+      const account = item.users?.[0];
+      assert(item.listen === '127.0.0.1' && item.type === 'http' && item.proxy === name &&
+        Number.isInteger(item.port) && item.port >= 30000 && item.port < 50000 &&
+        !Object.values(state.ports).includes(item.port) && account?.username === 'probe' &&
+        /^[a-f0-9]{48}$/.test(account.password), 'invalid_qualification_listener');
+      config.listeners = [{ name, type: 'http', listen: '127.0.0.1', port: item.port, proxy: name,
+        users: [{ username: 'probe', password: account.password }] }];
+    }
+  }
   config['mixed-port'] = state.ports.mixed;
   config['bind-address'] = '127.0.0.1'; config['allow-lan'] = false;
   config['external-controller'] = `127.0.0.1:${state.ports.controller}`; config.secret = state.controllerSecret;

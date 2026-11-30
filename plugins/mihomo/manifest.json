@@ -2,7 +2,7 @@
   "schema": "opl-netfleet-service-plugin.v1",
   "id": "mihomo",
   "label": "Mihomo backend",
-  "version": "0.9.24",
+  "version": "0.9.25",
   "api_version": 1,
   "package": "opl-netfleet-plugin-mihomo",
   "services": {
@@ -22,7 +22,9 @@
       "requires": {
         "platform.runtime": 1,
         "platform.process": 1,
-        "platform.credentials": 1
+        "platform.credentials": 1,
+        "platform.storage": 1,
+        "mihomo.profile-storage": 1
       }
     },
     "mihomo.latency": {

@@ -127,7 +127,7 @@ function test_operating_mode() {
 		"mihomo.readback": { state_has_netfleet: () => state.present },
 		"platform.storage": { read_json: () => ({}) },
 		"platform.credentials": { api_secret: () => "fixture" },
-		"platform.documents": { load_policy: () => policy, load_evidence: () => ({}) },
+		"platform.documents": { load_choices: () => ({}), load_policy: () => policy, load_evidence: () => ({}) },
 		"platform.service": {
 			service_state: () => ({ ...state.supervisor }),
 			set_service_state: (desired) => {
@@ -357,6 +357,15 @@ function test_path_activation() {
 	splice(unfixed_groups, 0, length(unfixed_groups));
 	check(reset_paths.reset_candidate_groups('fixture', { candidate_groups: [{ name: 'c-dead', provider: 'p1' }] }, {}, null, { p1: { state: 'exhausted' } }) &&
 		length(unfixed_groups) == 0, 'reset_candidate_groups succeeds without requests when all providers are exhausted');
+	const reset_seen = {};
+	let attempts = 0;
+	controller.unfix = () => ++attempts > 1;
+	const retry_paths = factory({ use: name => services[name] });
+	const same = { candidate_groups: [{ name: 'shared', provider: 'p2' }] };
+	check(!retry_paths.reset_candidate_groups('fixture', same, {}, null, {}, reset_seen) &&
+		retry_paths.reset_candidate_groups('fixture', same, {}, null, {}, reset_seen) &&
+		retry_paths.reset_candidate_groups('fixture', same, {}, null, {}, reset_seen) &&
+		attempts == 2, 'failure remains retryable and successful shared reset is idempotent');
 	controller.unfix = orig_unfix;
 
 	// Bounded selection probe retries once on transient transport/5xx errors, not on 4xx.

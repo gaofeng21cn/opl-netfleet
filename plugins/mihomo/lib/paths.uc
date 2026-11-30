@@ -271,157 +271,65 @@ activate_preferred_choice = function(secret, entry, choice, policy, after_restar
 };
 
 activate_verified_candidate = function(secret, entry, capability_id, choices, policy, options) {
-	const retryable_errors = ["selected_business_path_probe_failed", "selected_leaf_unavailable", "preferred_path_unavailable"];
-	const after_restart = options?.after_restart == true;
-	const probe_runner = options?.probe_runner;
-	const has_service_probes = type(capability_service_probes) == "function" &&
-		type(run_service_probes) == "function" &&
-		length(capability_service_probes(policy, capability_id)) > 0;
+	const probes = capability_service_probes(policy, capability_id);
 	const attempted = [];
-	const l2_failed_groups = {};
-	let last_activation = null;
-	let last_l1_group = null;
-	let best_l1 = null;
-
-	for (let c = 0; c < length(choices); c++) {
-		const choice = choices[c];
-		const activation = activate_preferred_choice(secret, entry, choice.group, policy, after_restart, false, choice);
-		last_activation = activation;
-		if (!activation.ok) {
-			push(attempted, {
-				group: choice.group,
-				provider_id: choice.provider_id,
-				region_id: choice.region_id,
-				ok: false,
-				error: activation.error ?? null
-			});
-			if (index(retryable_errors, activation.error) < 0) break;
+	const context_for_probe = length(probes) && entry.probe_selector ?
+		context.use("mihomo.controller").candidate_proxy_context() : null;
+	if (length(probes) && !context_for_probe)
+		return { ok: false, error: "qualification_listener_unavailable", attempted, untouched: true };
+	const health = policy.fail_open?.healthcheck;
+	const path = find_probe(policy, health?.path_probe_id);
+	const ordered = slice(choices, 0, 6);
+	const previous = options?.previous_preferred;
+	if (previous && !length(filter(ordered, c => c.group == previous))) {
+		const current = filter(options?.candidates ?? [], c => c.group == previous && c.available == true &&
+			c.latency?.status == "ok" && c.reason == null && c.quota?.state != "exhausted")[0];
+		if (current) {
+			if (length(ordered) >= 6) pop(ordered);
+			push(ordered, { ...current, ok: true, layer: current.role, delay_ms: current.latency.delay_ms,
+				reason: "kept_previous_service_healthy", changed_region: false });
+		}
+	}
+	for (let choice in ordered) {
+		const attempt = { group: choice.group, provider_id: choice.provider_id, region_id: choice.region_id, ok: false };
+		push(attempted, attempt);
+		const leaf = () => provider_group_leaf(proxies(secret)?.proxies, proxy_providers(secret, 1)?.providers,
+			provider_source_for_group(entry, choice.group), choice.group, policy.checks.latency.url);
+		if (!choice.candidate_id || leaf() != choice.candidate_id) {
+			attempt.error = "selected_leaf_unavailable";
 			continue;
 		}
-		last_l1_group = choice.group;
-		if (!has_service_probes) {
-			push(attempted, {
-				group: choice.group,
-				provider_id: choice.provider_id,
-				region_id: choice.region_id,
-				ok: true,
-				error: null
-			});
-			return {
-				ok: true,
-				choice: choice,
-				activation: activation,
-				service_health: null,
-				service_degraded: false,
-				attempted: attempted
-			};
+		if (path != null && !test_group_path(secret, choice.group, { latency: { url: path.url,
+			expected_status: path.head_expected_status ?? path.expected_status, timeout_ms: health.timeout_ms } })) {
+			attempt.error = "selected_business_path_probe_failed";
+			continue;
 		}
-		const sp = run_service_probes(policy, capability_id, probe_runner != null ? { runner: probe_runner } : null);
-		if (sp.required_ok == true) {
-			push(attempted, {
-				group: choice.group,
-				provider_id: choice.provider_id,
-				region_id: choice.region_id,
-				ok: true,
-				error: null
-			});
-			return {
-				ok: true,
-				choice: choice,
-				activation: activation,
-				service_health: sp,
-				service_degraded: false,
-				attempted: attempted
-			};
+		let sp = null;
+		if (context_for_probe != null) {
+			if (!select_proxy(secret, entry.probe_selector, choice.group) ||
+				proxies(secret)?.proxies?.[entry.probe_selector]?.now != choice.group)
+				return { ok: false, error: "qualification_selector_unavailable", attempted, untouched: true };
+			try {
+				sp = run_service_probes(policy, capability_id, { proxy_context: context_for_probe });
+			} catch (error) { sp = null; }
+			if (!select_proxy(secret, entry.probe_selector, "REJECT"))
+				return { ok: false, error: "qualification_selector_reset_failed", attempted, untouched: true };
+			if (sp?.required_ok != true) {
+				attempt.error = "service_probe_failed";
+				attempt.failed_probes = sp?.failed_required_ids ?? [];
+				continue;
+			}
 		}
-		l2_failed_groups[choice.group] = true;
-		push(attempted, {
-			group: choice.group,
-			provider_id: choice.provider_id,
-			region_id: choice.region_id,
-			ok: false,
-			error: "service_probe_failed",
-			failed_probes: sp.failed_required_ids ?? []
-		});
-		if (best_l1 == null) {
-			best_l1 = { choice: choice, activation: activation, service_health: sp };
+		if (leaf() != choice.candidate_id) {
+			attempt.error = "selected_leaf_unavailable";
+			continue;
 		}
+		const activation = activate_preferred_choice(secret, entry, choice.group, policy, options?.after_restart, false, choice);
+		attempt.ok = activation.ok;
+		attempt.error = activation.error;
+		return { ok: activation.ok, error: activation.error, activation, choice, service_health: sp, service_degraded: false, attempted };
 	}
-
-	if (best_l1 != null) {
-		const prev_group = options?.previous_preferred;
-		if (type(prev_group) == "string" && l2_failed_groups[prev_group] != true) {
-			let prev_choice = null;
-			for (let cand in options?.candidates ?? []) {
-				if (cand?.group == prev_group && cand?.available == true && cand?.latency?.status == "ok") {
-					prev_choice = {
-						ok: true,
-						region_id: cand.region_id,
-						group: cand.group,
-						candidate_id: cand.candidate_id,
-						provider_id: cand.provider_id,
-						delay_ms: cand.latency.delay_ms,
-						layer: cand.role,
-						changed_region: false,
-						reason: "kept_previous_service_healthy",
-						preferred_region: options?.preferred_region ?? null
-					};
-					break;
-				}
-			}
-			if (prev_choice != null) {
-				const prev_act = activate_preferred_choice(secret, entry, prev_choice.group, policy, after_restart, false, prev_choice);
-				if (prev_act.ok) {
-					last_l1_group = prev_choice.group;
-					const prev_sp = run_service_probes(policy, capability_id, probe_runner != null ? { runner: probe_runner } : null);
-					if (prev_sp.required_ok == true) {
-						push(attempted, {
-							group: prev_choice.group,
-							provider_id: prev_choice.provider_id,
-							region_id: prev_choice.region_id,
-							ok: true,
-							error: null
-						});
-						return {
-							ok: true,
-							choice: prev_choice,
-							activation: prev_act,
-							service_health: prev_sp,
-							service_degraded: false,
-							attempted: attempted
-						};
-					}
-				}
-			}
-		}
-		if (last_l1_group != best_l1.choice.group) {
-			const restored_best = activate_preferred_choice(secret, entry, best_l1.choice.group, policy, after_restart, false, best_l1.choice);
-			if (!restored_best.ok) {
-				return {
-					ok: false,
-					error: restored_best.error ?? "preferred_path_unavailable",
-					activation: restored_best,
-					attempted: attempted
-				};
-			}
-			best_l1.activation = restored_best;
-		}
-		return {
-			ok: true,
-			choice: best_l1.choice,
-			activation: best_l1.activation,
-			service_health: best_l1.service_health,
-			service_degraded: true,
-			attempted: attempted
-		};
-	}
-
-	return {
-		ok: false,
-		error: last_activation?.error ?? "automatic_selection_failed",
-		activation: last_activation,
-		attempted: attempted
-	};
+	return { ok: false, error: "no_qualified_candidate", attempted, untouched: true };
 };
 
 region_for_choice = function(entry, choice) {
@@ -552,7 +460,7 @@ candidate_group_names = function(entry, quotas) {
 	return result;
 };
 
-reset_candidate_groups = function(secret, entry, detail, progress, quotas) {
+reset_candidate_groups = function(secret, entry, detail, progress, quotas, visited) {
 	const all_groups = entry?.candidate_groups ?? [];
 	if (length(all_groups) == 0) {
 		if (detail != null) detail.error = "candidate_groups_missing";
@@ -569,7 +477,9 @@ reset_candidate_groups = function(secret, entry, detail, progress, quotas) {
 	}
 	for (let i = 0; i < length(names); i++) {
 		if (progress != null) progress({ completed: i, total: length(names) });
+		if (visited?.[names[i]] == true) continue;
 		if (!unfix_proxy(secret, names[i], detail)) return false;
+		if (visited != null) visited[names[i]] = true;
 	}
 	if (progress != null) progress({ completed: length(names), total: length(names) });
 	return true;

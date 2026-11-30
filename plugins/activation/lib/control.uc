@@ -44,6 +44,7 @@ const automatic_provider_sources = context.use("models.ordering").automatic_prov
 const automatic_selectors_ready = context.use("models.ordering").automatic_selectors_ready;
 const automation_config = context.use("models.policy").automation;
 const load_policy = context.use("platform.documents").load_policy;
+const load_choices = context.use("platform.documents").load_choices;
 const load_evidence = context.use("platform.documents").load_evidence;
 const current_profile = context.use("platform.profile").current_profile;
 const upstream_ready = context.use("platform.device").upstream_ready;
@@ -106,7 +107,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	}
 	const manifest = load_manifest();
 	const capability_names = sorted_keys(manifest?.generated_groups ?? {});
-	const automatic_names = automatic_capability_order(policy, manifest);
+	let automatic_names = automatic_capability_order(policy, manifest);
 	if (length(capability_names) == 0) {
 		fail("enable", "compiled_groups_missing", null);
 	}
@@ -117,6 +118,18 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	if (length(automatic_names) != expected_automatic) {
 		fail("enable", "automatic_dependency_invalid", null);
 	}
+	const intents = load_choices();
+	if (intents == null) fail("enable", "manual_choices_unreadable", null);
+	const pinned = {};
+	for (let capability, intent in intents) {
+		const entry = manifest.generated_groups[capability];
+		if (entry == null) continue;
+		const member = intent.mode == "direct" ? (entry.proxy_only ? null : entry.direct_name) :
+			filter(entry.region_groups ?? [], item => item.region == intent.region)[0]?.name;
+		if (member == null) fail("enable", "manual_choice_conflict", { capability, intent });
+		pinned[capability] = member;
+	}
+	automatic_names = filter(automatic_names, name => pinned[name] == null);
 	const recovery_profile_ref = policy.recovery_profile.ref;
 	const precondition = enable_precondition(stopped || replacing_active == true ? recovery_profile_ref : current, recovery_profile_ref, manifest);
 	if (!precondition.ok) {
@@ -182,7 +195,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		const entry = manifest.generated_groups[capability];
 		progress("initializing_exits", { subject: capability, total: length(capability_names), completed: i });
 		const first_choice = initial_choice(manifest, capability);
-		const user_choice = initial_user_choice(entry, first_choice);
+		const user_choice = pinned[capability] ?? initial_user_choice(entry, first_choice);
 		if (!entry?.name || !first_choice || !user_choice ||
 			!wait_for_group_member(secret, entry.name, user_choice, initialization_grace)) {
 			reject("initialization_failed", {
@@ -192,8 +205,8 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 			});
 		}
 		if (entry.mode == "automatic" && type(entry.selector_name) == "string") {
-			const remembered = evidence?.capabilities?.[capability]?.selected_group;
-			if (type(remembered) == "string" && length(filter(entry.candidate_groups ?? [], item => item.group == remembered)) > 0)
+			const remembered = evidence?.capabilities?.[capability]?.decision?.group;
+			if (type(remembered) == "string" && length(filter(entry.candidate_groups ?? [], item => item.name == remembered)) > 0)
 				controller_select(secret, entry.selector_name, remembered);
 		}
 		selections[capability] = {
@@ -209,11 +222,12 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	const provider_measurement_ok = length(automatic_names) == 0 ? null :
 		length(sources) == 0 ? true : measure_providers(secret, sources, policy.checks);
 	const shared = {entries: {}, prepared: true, quotas: quotas};
+	const reset_groups = {};
 	for (let capability in automatic_names) {
 		progress("resetting_candidates", { subject: capability });
 		const detail = { capability };
 		if (!reset_candidate_groups(secret, manifest.generated_groups[capability], detail,
-			counts => progress("resetting_candidates", { subject: capability, ...counts }), quotas))
+			counts => progress("resetting_candidates", { subject: capability, ...counts }), quotas, reset_groups))
 			reject("candidate_group_reset_failed", detail);
 	}
 	for (let i = 0; i < length(automatic_names); i++) {
@@ -264,7 +278,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	for (let i = 0; i < length(capability_names); i++) {
 		const capability = capability_names[i];
 		const entry = manifest.generated_groups[capability];
-		if (entry.mode == "automatic") continue;
+		if (entry.mode == "automatic" && pinned[capability] == null) continue;
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i });
 		const activation = activate_manual_choice(secret, entry, selections[capability].user_choice, policy, false);
 		if (!activation.ok) {
@@ -274,6 +288,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 				activation: activation
 			});
 		}
+		selections[capability].selected_group = selections[capability].user_choice;
 		selections[capability].selected_leaf = activation.leaf;
 		selections[capability].data_path = activation.data_path;
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i + 1 });
@@ -291,6 +306,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	if (!readback.mihomo_running || !readback.mihomo_config_valid ||
 		!readback.state_available || !readback.runtime_identity_ok ||
 		!automatic_selectors_ready(readback, manifest, automatic_names) ||
+		length(filter(keys(pinned), id => readback?.selected?.[manifest.generated_groups[id].name] != pinned[id])) > 0 ||
 		current_profile() != COMPILED_PROFILE) {
 		reject("owner_readback_failed", { readback: readback });
 	}
@@ -306,6 +322,8 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	const event_entries = [];
 	for (let i = 0; i < length(capability_names); i++) {
 		const capability = capability_names[i];
+		if (manifest.generated_groups[capability].proxy_only == true)
+			selections[capability].connection_cleanup = context.use("mihomo.controller").close_direct_violations(secret, manifest.generated_groups[capability]);
 		push(event_entries, decision_event("enable", capability,
 			previous_choices[capability]?.choice, selections[capability], automatic_results[capability], ARGV[1]));
 	}

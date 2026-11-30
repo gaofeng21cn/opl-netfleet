@@ -232,18 +232,11 @@ if (!result.ok || sprintf("%J", result.profile?.dns) != sprintf("%J", profile.dn
 	groups["NetFleet · 直连护栏"]?.proxies?.[0] != "DIRECT" ||
 	length(groups["NetFleet · 直连护栏"]?.proxies ?? []) != 1 ||
 	groups["NetFleet · 直连护栏"]?.hidden != true ||
-	groups.Claude?.proxies?.[0] != "AI 出口 · 自动选优" ||
-	groups.Claude?.proxies?.[1] != "常规出口 · 🇯🇵 日本" ||
-	groups.Claude?.proxies?.[2] != "DIRECT" ||
-	length(groups.Claude?.proxies ?? []) != 3 ||
-	groups.Streaming?.proxies?.[0] != "常规出口 · 自动选优" ||
-	groups.Streaming?.proxies?.[1] != "常规出口 · 🇯🇵 日本" ||
-	groups.Streaming?.proxies?.[3] != "DIRECT" ||
-	groups.DirectFirst?.proxies?.[0] != "DIRECT" ||
-	groups.DirectFirst?.proxies?.[1] != "常规出口 · 自动选优" ||
+	join(",", groups.Claude.proxies) != "AI 出口,DIRECT" ||
+	join(",", groups.Streaming.proxies) != "常规出口,DIRECT" ||
+	join(",", groups.DirectFirst.proxies) != "DIRECT,常规出口" ||
 	result.manifest.generated_groups.standard.business_routes?.[1]?.name != "DirectFirst" ||
 	result.manifest.generated_groups.standard.business_routes?.[1]?.default_route != "direct" ||
-	groups.DirectFirst?.proxies?.[2] != "常规出口 · 🇯🇵 日本" ||
 	index(groups.Streaming?.proxies ?? [], "provider-raw") >= 0 ||
 	groups.Parked?.proxies?.[0] != "DIRECT" || groups.Other?.proxies?.[0] != "DIRECT" ||
 	groups.Auto != null || groups.NearLegacy != null ||
@@ -307,11 +300,11 @@ if (!result.ok || sprintf("%J", result.profile?.dns) != sprintf("%J", profile.dn
 		groups["AI 出口 · 自动选优"]?.proxies?.[3] != "NetFleet · 直连护栏" ||
 		length(groups["AI 出口 · 自动选优"]?.proxies ?? []) != 4 ||
 		groups["AI 出口"]?.proxies?.[0] != "AI 出口 · 自动选优" ||
-		groups["AI 出口"]?.proxies?.[1] != "常规出口 · 🇯🇵 日本" ||
+		groups["AI 出口"]?.proxies?.[1] != "AI 出口 · 🇯🇵 日本" ||
 		groups["AI 出口"]?.proxies?.[2] != "DIRECT" ||
 		length(groups["AI 出口"]?.proxies ?? []) != 3 ||
-		groups["AI 出口 · 🇯🇵 日本"] != null ||
-		result.manifest.generated_groups["ai-compatible"].region_groups?.[0]?.name != "常规出口 · 🇯🇵 日本" ||
+		groups["AI 出口 · 🇯🇵 日本"] == null ||
+		result.manifest.generated_groups["ai-compatible"].region_groups?.[0]?.name != "AI 出口 · 🇯🇵 日本" ||
 		groups["NETFLEET-NATIVE-standard"] != null ||
 		groups["NETFLEET-NATIVE-ai-compatible"] != null ||
 	result.manifest.generated_groups.standard.region_switch_margin_ms != 150 ||
@@ -351,7 +344,7 @@ const default_display_order_result = compile(profile, default_display_order_poli
 	"source", "recovery", "policy", providers);
 if (!default_display_order_result.ok ||
 	default_display_order_result.manifest.generated_groups["ai-compatible"]?.region_groups?.[0]?.name !=
-		"常规出口 · 🇯🇵 日本") {
+		"AI 出口 · 🇯🇵 日本") {
 	print("capability_generation_dependency_order_failed\n");
 	exit(1);
 }

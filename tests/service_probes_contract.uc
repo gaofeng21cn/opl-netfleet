@@ -188,7 +188,8 @@ const entry = {
 		{ name: "g-jp", provider: "alpha", region: "jp", role: "primary" }
 	]
 };
-let active_group = null;
+entry.probe_selector = "probe";
+let active_group = null, staged = null;
 let sp_policy = json(sprintf("%J", base_policy));
 sp_policy.service_probes = [
 	{ id: "gmail-smtp", label: "Gmail SMTP", capability: "standard", enabled: true, mode: "required", kind: "tls", host: "smtp.gmail.com", port: 465, verify_cert: true },
@@ -205,6 +206,7 @@ const mock_services = {
 	"mihomo.controller": {
 		proxies: () => ({
 			proxies: {
+				probe: { now: staged },
 				"海外加速 · 当前优选": { alive: true, all: ["g-hk", "g-tw", "g-jp"], now: active_group },
 				"海外加速": { alive: true, all: ["海外加速 · 自动选优"], now: "海外加速 · 自动选优" },
 				"g-hk": { alive: true },
@@ -215,7 +217,8 @@ const mock_services = {
 		proxy_providers: () => ({ providers: {} }),
 		unfix: () => true,
 		test_group_path: () => true,
-		select: (s, grp, mem) => { if (grp == "海外加速 · 当前优选") active_group = mem; return true; },
+		candidate_proxy_context: () => ({ port: 34001 }),
+		select: (s, grp, mem) => { if (grp == "probe") staged = mem; if (grp == "海外加速 · 当前优选") active_group = mem; return true; },
 		protected_probes: () => ({ ok: true })
 	},
 	"mihomo.latency": { measure: () => ({ results: {} }) },
@@ -223,8 +226,8 @@ const mock_services = {
 		protected_probes_after_restart: () => ({ ok: true }),
 		protected_probes_bounded: () => ({ ok: true }),
 		run_service_probes: (p, cap) => {
-			push(probe_calls, active_group);
-			const out = l2_outcomes[active_group] ?? { smtp: false, yt: false };
+			push(probe_calls, staged);
+			const out = l2_outcomes[staged] ?? { smtp: false, yt: false };
 			return {
 				ok: out.smtp == true,
 				required_ok: out.smtp == true,
@@ -283,7 +286,7 @@ const degraded = paths_mod.activate_verified_candidate("secret", entry, "standar
 	candidates: candidates,
 	preferred_region: null
 });
-check(degraded.ok == true && degraded.choice.group == "g-hk" && degraded.service_degraded == true && degraded.service_health.degraded == true && active_group == "g-hk", "all L2 failed gracefully degrades to fastest L1");
+check(degraded.ok == false && degraded.error == "no_qualified_candidate" && active_group == "g-jp" && staged == "REJECT", "failed probes leave the online choice untouched");
 
 print("service_probes_contract_ok\n");
 release_services();

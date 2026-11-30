@@ -149,12 +149,9 @@ legacy_closure = function(original_groups, entry_group, entry_groups) {
 	return result;
 };
 
-normalize_policy_group = function(original, members, proxy_only) {
-	const ordered = [];
-	if (!proxy_only && original?.proxies?.[0] == "DIRECT") push(ordered, "DIRECT");
-	for (let i = 0; i < length(members); i++) {
-		if (index(ordered, members[i]) < 0) push(ordered, members[i]);
-	}
+normalize_policy_group = function(original, parent, proxy_only) {
+	const direct_first = original?.proxies?.[0] == "DIRECT";
+	const ordered = proxy_only ? [parent] : direct_first ? ["DIRECT", parent] : [parent, "DIRECT"];
 	const result = {
 		name: original.name,
 		type: "select",
@@ -216,7 +213,7 @@ standardize_profile = function(compiled, original_groups, enabled_bindings, enab
 		if (original_group && (entry_groups[group?.name] != null || legacy_groups[group?.name] == true)) continue;
 		const capability = policy_groups[group?.name];
 		if (capability != null) {
-			push(standardized, normalize_policy_group(group, generated_groups[capability].user_members, generated_groups[capability].proxy_only));
+			push(standardized, normalize_policy_group(group, generated_groups[capability].name, generated_groups[capability].proxy_only));
 		} else {
 			push(standardized, rewrite_group_members(group, replacements));
 		}
@@ -521,6 +518,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 
 	const generated_groups = {};
 	const shared_candidates = {};
+	const health_groups = {};
+	const region_catalog = {};
 	for (let binding_index = 0; binding_index < length(generation_capabilities); binding_index++) {
 		const capability = generation_capabilities[binding_index];
 		const proxy_only = policy.capabilities[capability]?.proxy_only == true;
@@ -551,8 +550,21 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			return { ok: false, errors: [`capability must have exactly one entry binding: ${capability}`] };
 		}
 		const base_group = binding.base_group;
-		if (policy.policy_source.ref == "bundle:base-v1" && index(profile.rules ?? [], `RULE-SET,ai-domain,${base_group}`) >= 0)
-			push(business_routes, { name: "AI 域名规则（含 Gemini、ChatGPT 和 Claude）", default_route: "capability" });
+		const seen_routes = {};
+		for (let route in policy.routing_rules ?? []) {
+			if (route.capability == capability) {
+				push(business_routes, { name: route.value, default_route: "capability", source: "override" });
+				seen_routes[lc(route.value)] = true;
+			}
+		}
+		for (let rule in profile.rules ?? []) {
+			const parts = split(rule, ",");
+			if (parts[rule_target(parts)] != base_group) continue;
+			const label = parts[0] == "MATCH" ? "其余流量" : parts[1];
+			if (label == null || seen_routes[lc(label)]) continue;
+			push(business_routes, { name: label, default_route: "capability", source: parts[0] });
+			seen_routes[lc(label)] = true;
+		}
 		const base_index = binding.base_index;
 		const original = groups[base_index];
 
@@ -631,8 +643,10 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			}
 			if (length(authorized_filters) == 0) continue;
 
-			const group_name = provider_group_name(capability_name, source_display);
-			if (group_index(compiled_groups, group_name) >= 0) {
+			const key = sprintf("%J", [source.source_name, authorized_filters, automatic_probe.url,
+				automatic_probe.head_expected_status ?? automatic_probe.expected_status, leaf_tolerance, automatic]);
+			const group_name = health_groups[key] ?? provider_group_name(capability_name, source_display);
+			if (health_groups[key] == null && group_index(compiled_groups, group_name) >= 0) {
 				return { ok: false, errors: [`generated provider group identity already exists: ${group_name}`] };
 			}
 			generated_providers[provider_name] = clone(source);
@@ -641,6 +655,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			push(provider_groups_by_role[provider.role], group_name);
 			push(provider_ids_by_role[provider.role], provider_name);
 			if (provider.role == "primary") primary_provider_count++;
+			if (health_groups[key] != null) continue;
+			health_groups[key] = group_name;
 			push(compiled_groups, {
 				name: group_name,
 				type: "url-test",
@@ -667,24 +683,18 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		const capability_members = [];
 		for (let i = 0; i < length(candidate_groups); i++) push(capability_members, candidate_groups[i].group);
 		const region_groups = [];
-		const follow = policy.capabilities[capability]?.prefer_region_from;
-		const shared_region_capability = follow != null && (policy.capabilities[follow]?.proxy_only == true) == proxy_only ? follow : null;
-		const shared_regions = shared_region_capability == null ? null : generated_groups[shared_region_capability]?.region_groups;
-		if (shared_region_capability != null && type(shared_regions) != "array") {
-			return { ok: false, errors: [`shared region capability was not generated: ${shared_region_capability}`] };
-		}
-		for (let i = 0; shared_region_capability != null && i < length(shared_regions); i++) {
-			if (capability_allows_region(policy, capability, shared_regions[i]?.region, automatic)) {
-				push(region_groups, clone(shared_regions[i]));
-			}
-		}
-		const region_names = shared_region_capability == null ? ordered_regions(policy) : [];
+		const region_names = ordered_regions(policy);
 		for (let i = 0; i < length(region_names); i++) {
 			const region_id = region_names[i];
 			const layers = candidates_by_region[region_id];
 			if (layers == null || length(layers.primary) + length(layers.reserve) == 0) continue;
 			const region_display = region_display_name(policy, region_id);
 			const aggregate = region_aggregate_name(capability_name, region_display);
+			const key = sprintf("%J", [region_id, layers.primary, layers.reserve, terminal]);
+			if (region_catalog[key] != null) {
+				push(region_groups, clone(region_catalog[key]));
+				continue;
+			}
 			const aggregate_members = [];
 			const layer_names = {};
 			let layer_count = 0;
@@ -739,6 +749,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				reserve_name: layer_names.reserve ?? null,
 				members: aggregate_members
 			});
+			region_catalog[key] = region_groups[length(region_groups) - 1];
 		}
 		if (length(capability_members) == 0 || length(region_groups) == 0) {
 			return { ok: false, errors: [`no selectable members were generated: ${capability}`] };
@@ -821,6 +832,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		});
 		generated_groups[capability] = {
 			name: capability_name,
+			probe_selector: length(filter(policy.service_probes ?? [], probe => probe.enabled != false && probe.capability == capability)) ? "NetFleet · 候选验证" : null,
 			automatic_name: automatic_group,
 			selector_name: preferred_group,
 			base_type: original.type,

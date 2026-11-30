@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { stage_qualification, qualification_context } from "./qualification.uc";
 import { disney_verdict } from "./disney-region.uc";
 import { request as http_request } from "./http.uc";
 
@@ -155,6 +156,31 @@ connections = function(secret, timeout_seconds) {
 	const payload = api_json(secret, "/connections", timeout_seconds);
 	return payload == null ? null : project_connections(payload, 50);
 };
+
+function close_direct_violations(secret, entry) {
+	if (entry?.proxy_only != true) return { ok: true, closed: 0 };
+	const snapshot = api_json(secret, "/connections", 3);
+	if (type(snapshot?.connections) != "array") return { ok: false, error: "connection_table_unavailable" };
+	const targets = {};
+	const routes = [entry.name, ...(entry.base_groups ?? [])];
+	for (let row in snapshot.connections) {
+		if (type(row.chains) != "array" || row.chains[0] != "DIRECT" ||
+			!length(filter(routes, route => route != null && index(row.chains, route) >= 0)) ||
+			!match(row.id ?? "", /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/)) continue;
+		targets[row.id] = true;
+	}
+	const ids = keys(targets);
+	if (!length(ids)) return { ok: true, closed: 0 };
+	for (let id in ids) {
+		const response = http_request(API, { method: "DELETE", path: "/connections/" + id,
+			headers: { Authorization: "Bearer " + secret }, connect_timeout_ms: 1000, timeout_ms: 2000, discard_body: true });
+		if (!response?.ok || (response.status != 204 && response.status != 404)) break;
+	}
+	const after = api_json(secret, "/connections", 3);
+	if (type(after?.connections) != "array") return { ok: false, error: "connection_readback_unavailable" };
+	const remaining = length(filter(after.connections, row => targets[row.id] == true));
+	return { ok: remaining == 0, closed: length(ids) - remaining, remaining };
+}
 
 function traffic_totals(secret, timeout_seconds) {
 	if (!secret) return null;
@@ -602,5 +628,10 @@ service_probes = function(policy, capability, options) {
 	return out;
 };
 
-return { test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };
+function candidate_proxy_context() {
+	const backend = context.use("mihomo.profile-storage");
+	const profile = context.use("platform.storage").read_json(backend.ARTIFACT_PATH);
+	return qualification_context(profile, API, context.use("platform.runtime").PLATFORM);
+}
+return { close_direct_violations, stage_qualification, candidate_proxy_context, test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };
 };

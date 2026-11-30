@@ -12,6 +12,7 @@ const ok = context.use("events.output").ok;
 const resolve_profile = context.use("mihomo.backend").resolve_profile;
 const prepare_provider_links = context.use("mihomo.backend").prepare_provider_links;
 const remove_provider_links = context.use("mihomo.backend").remove_provider_links;
+const stage_qualification = context.use("mihomo.controller").stage_qualification;
 const test_profile_object = context.use("mihomo.backend").test_profile_object;
 const install_artifact = context.use("mihomo.backend").install_artifact;
 const ARTIFACT_PATH = context.use("mihomo.backend").ARTIFACT_PATH;
@@ -61,6 +62,7 @@ compile_result = function(policy, allow_active, validate_only) {
 	if (!result.ok) {
 		return { ok: false, error: "compile_rejected", detail: result.errors };
 	}
+	if (!stage_qualification(result.profile, result.manifest.generated_groups)) return { ok: false, error: "qualification_listener_invalid" };
 	if (validate_only)
 		return test_profile_object(result.profile) ? { ok: true } : { ok: false, error: "staged_profile_test_failed" };
 	if (!prepare_provider_links(provider_profiles)) {

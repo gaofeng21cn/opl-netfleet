@@ -11,7 +11,7 @@
         "activation.control",
         "activation.mode"
       ],
-      "version": "0.7.12"
+      "version": "0.7.13"
     },
     {
       "api_version": 1,
@@ -24,7 +24,7 @@
         "compilation.compiler",
         "compilation.control"
       ],
-      "version": "0.7.12"
+      "version": "0.7.13"
     },
     {
       "api_version": 1,
@@ -139,7 +139,7 @@
         "mihomo.readback",
         "mihomo.runtime"
       ],
-      "version": "0.9.24"
+      "version": "0.9.25"
     },
     {
       "api_version": 1,
@@ -227,7 +227,7 @@
         "platform.files",
         "platform.storage"
       ],
-      "version": "0.8.5"
+      "version": "0.8.6"
     },
     {
       "api_version": 1,
@@ -301,7 +301,7 @@
         "selection.control",
         "selection.round"
       ],
-      "version": "0.8.12"
+      "version": "0.8.13"
     },
     {
       "api_version": 1,

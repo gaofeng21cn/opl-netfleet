@@ -113,9 +113,12 @@ make_json = function(profile) {
 	return sprintf("%J", profile);
 };
 
+function private_artifact_directory() {
+	return mkdir(ARTIFACT_DIR) && fs.chmod(ARTIFACT_DIR, 0700);
+}
 test_profile_object = function(profile) {
 	const text = make_json(profile);
-	if (text == null || !mkdir(ARTIFACT_DIR) || !write_text(`${ARTIFACT_DIR}/.test.json`, text)) {
+	if (text == null || !private_artifact_directory() || !write_text(`${ARTIFACT_DIR}/.test.json`, text)) {
 		return false;
 	}
 	const result = system(`mihomo -d ${shell_quote(RUN_DIR)} -f ${shell_quote(`${ARTIFACT_DIR}/.test.json`)} -t >/dev/null 2>&1`) == 0;
@@ -125,7 +128,7 @@ test_profile_object = function(profile) {
 
 install_artifact = function(profile, manifest, detail) {
 	const profile_text_value = make_json(profile);
-	if (profile_text_value == null || type(manifest) != "object" || !mkdir(ARTIFACT_DIR)) {
+	if (profile_text_value == null || type(manifest) != "object" || !private_artifact_directory()) {
 		return false;
 	}
 	const entry_info = fs.lstat(PROFILE_ENTRY_PATH);

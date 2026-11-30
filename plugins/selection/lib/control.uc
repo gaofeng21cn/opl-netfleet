@@ -35,6 +35,8 @@ const automatic_mode_active = context.use("models.ordering").automatic_mode_acti
 const public_candidates = context.use("models.selection-view").public_candidates;
 const manual_member = context.use("selection.algorithm").manual_member;
 const load_policy = context.use("platform.documents").load_policy;
+const load_choices = context.use("platform.documents").load_choices;
+const save_choices = context.use("platform.documents").save_choices;
 const load_evidence = context.use("platform.documents").load_evidence;
 const current_profile = context.use("platform.profile").current_profile;
 const api_secret = context.use("platform.credentials").api_secret;
@@ -55,8 +57,11 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 	if (type(target_names) != "array" && (length(roots) == 0 || index(roots, capability) < 0)) {
 		fail("select", "automatic_root_required", roots[0] ?? null);
 	}
-	const automatic_names = type(target_names) == "array" ? target_names :
+	let automatic_names = type(target_names) == "array" ? target_names :
 		(type(automatic_subtree) == "function" ? automatic_subtree(policy, manifest, capability) : all_automatic);
+	const intents = load_choices();
+	if (intents == null) fail("select", "manual_choices_unreadable", null);
+	automatic_names = filter(automatic_names, name => intents[name] == null || (trigger == "manual" && name == capability));
 	if (length(automatic_names) == 0) {
 		fail("select", "automatic_root_required", roots[0] ?? null);
 	}
@@ -95,10 +100,11 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 	const sources = automatic_provider_sources(manifest, automatic_names, quotas);
 	const provider_measurement_ok = length(sources) == 0 ? true : measure_providers(secret, sources, policy.checks);
 	const shared = { entries: {}, prepared: true, quotas: quotas };
+	const reset_groups = {};
 	for (let name in automatic_names) {
 		const detail = { capability: name };
 		if (!reset_candidate_groups(secret, manifest.generated_groups[name], detail,
-			counts => operation_update("resetting_candidates", { subject: name, ...counts }), quotas))
+			counts => operation_update("resetting_candidates", { subject: name, ...counts }), quotas, reset_groups))
 			fail("select", "candidate_group_reset_failed", detail);
 	}
 	const results = {};
@@ -155,6 +161,8 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		const activation = verified.activation;
 		const accepted_choice = verified.choice;
 		if (!verified.ok || accepted_choice == null || !activation?.ok) {
+			if (verified.untouched && i == 0 && baseline_probes.ok)
+				fail("select", verified.error, { capability: name, attempted_choices: attempted_choices[name], unchanged: true });
 			const restored = baseline_probes.ok &&
 				restore_runtime_selections(secret, manifest, before_groups, policy);
 			if (restored) {
@@ -186,6 +194,13 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		if (!fallback.ok) fail("select", "rollback_failed", { probes: activation_probes, fallback: fallback });
 		fail("select", "protected_probe_failed", { probes: activation_probes, fallback: fallback });
 	}
+	if (trigger == "manual" && intents[capability] != null) {
+		delete intents[capability];
+		if (!save_choices(intents)) {
+			const restored = restore_runtime_selections(secret, manifest, before_groups, policy);
+			fail("select", "manual_choice_write_failed", { capability, restored });
+		}
+	}
 	let next_evidence = evidence;
 	const selections = {};
 	const event_entries = [];
@@ -196,6 +211,8 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 			result.decision, activation_probes, measurement_identity(policy, manifest),
 			manifest.generated_groups[name].candidate_groups, service_health[name]);
 		selections[name] = {
+			connection_cleanup: manifest.generated_groups[name].proxy_only == true ?
+				context.use("mihomo.controller").close_direct_violations(secret, manifest.generated_groups[name]) : null,
 			decision: result.decision,
 			selected_group: result.decision.group,
 			selected_leaf: activations[name].leaf,
@@ -240,6 +257,8 @@ select_action = function(policy, evidence) {
 	const manifest = load_manifest();
 	if (ARGV[4] == "region" && (policy.capabilities?.[capability]?.enabled != true || !length(filter(manifest?.generated_groups?.[capability]?.region_groups ?? [],
 		entry => entry.region == choice)))) fail("select", "region_not_authorized", null);
+	const intents = load_choices();
+	if (intents == null) fail("select", "manual_choices_unreadable", null);
 	const allowed = manual_member(manifest, capability, choice);
 	if (!allowed.ok) {
 		fail("select", allowed.error, null);
@@ -260,6 +279,13 @@ select_action = function(policy, evidence) {
 	const activation = secret && manifest_entry ?
 		activate_manual_choice(secret, manifest_entry, allowed.choice, policy, true) :
 		{ ok: false, error: "selector_write_failed" };
+	if (activation.ok) {
+		intents[capability] = allowed.mode == "direct" ? { mode: "direct" } : { mode: "manual_region", region: allowed.region };
+		if (!save_choices(intents)) {
+			activation.ok = false;
+			activation.error = "manual_choice_write_failed";
+		}
+	}
 	if (!activation.ok) {
 		let restored = false;
 		if (before != null && secret && select_proxy(secret, allowed.group, before)) {
@@ -283,6 +309,7 @@ select_action = function(policy, evidence) {
 	}, null, ARGV[3])]);
 	ok("select", {
 		capability: capability,
+		connection_cleanup: manifest_entry.proxy_only == true ? context.use("mihomo.controller").close_direct_violations(secret, manifest_entry) : null,
 		group: allowed.group,
 		selected: allowed.choice,
 		selected_leaf: activation.leaf,
