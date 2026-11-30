@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { disney_verdict } from "./disney-region.uc";
 import { request as http_request } from "./http.uc";
 
 return function(context) {
@@ -313,7 +314,8 @@ function build_service_probe_command(cfg_path, entry) {
 	const timeout_ms = type(entry.timeout_ms) == "int" ? entry.timeout_ms : 5000;
 	const max_time = int((timeout_ms + 999) / 1000);
 	const connect_time = max_time < 4 ? max_time : 4;
-	const base = `curl -4 -q -K ${shell_quote(cfg_path)} -sS --connect-timeout ${connect_time} --max-time ${max_time}`;
+	const base = `curl -q -4 -K ${shell_quote(cfg_path)} -sS --connect-timeout ${connect_time} --max-time ${max_time}`;
+	if (entry.kind == "disney_region") return disney_probe_command(base);
 	if (entry.kind == "tls") {
 		const sni = entry.sni ?? entry.host;
 		const url = `https://${sni}:${entry.port}`;
@@ -326,6 +328,26 @@ function build_service_probe_command(cfg_path, entry) {
 	const method_flag = !want_body && entry.method == "HEAD" ? " -I" : "";
 	const output_flag = want_body ? "" : " -o /dev/null";
 	return `${base}${method_flag}${output_flag} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' ${shell_quote(entry.url)}`;
+}
+
+// A service-owner-issued client token is optional and is read only on the target.
+// Without it the public player may still provide an explicit unavailable redirect.
+function disney_probe_command(base) {
+	const root = context.use("platform.runtime").ROOT_DIR;
+	const header_path = `${root}/disney-region.client`;
+	const info = fs.lstat(header_path);
+	let header = null;
+	if (info?.type == "file" && (info.mode & 077) == 0 && info.size <= 1024)
+		header = trim(fs.readfile(header_path) ?? "");
+	if (type(header) != "string" || !match(header, /^Authorization: Bearer [A-Za-z0-9_.+=\/-]+$/))
+		return `${base} --proto '=https' -o /dev/null -w '__NF_DISNEY_WEB__%{http_code} %{redirect_url}\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' https://www.disneyplus.com/home`;
+	const payload = { operationName: "registerDevice",
+		query: "mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}",
+		variables: { input: { deviceFamily: "browser", applicationRuntime: "browser", deviceProfile: "browser",
+			deviceLanguage: "en", attributes: { operatingSystem: "Linux", operatingSystemVersion: "0",
+				browserName: "NetFleet", browserVersion: "1", manufacturer: "NetFleet",
+				model: "Network probe", brand: "NetFleet", osDeviceIds: [] } } } };
+	return `${base} --proto '=https' -H ${shell_quote("@" + header_path)} -H 'Content-Type: application/json' --max-filesize 65536 --data-binary ${shell_quote(sprintf("%J", payload))} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' 'https://disney.api.edge.bamgrid.com/graph/v1/device/graphql'`;
 }
 
 function parse_seconds_ms(raw) {
@@ -350,7 +372,7 @@ function evaluate_service_probe(entry, raw) {
 		kind: entry.kind
 	};
 	if (pos < 0) {
-		return { ...base, ok: false, delay_ms: null, reason: "probe_transport_failed" };
+		return { ...base, ...(entry.kind == "disney_region" ? { eligibility: "unknown", country: null } : {}), ok: false, delay_ms: null, reason: "probe_transport_failed" };
 	}
 	const meta = split(trim(substr(raw, pos + length(marker))), / +/);
 	if (entry.kind == "tls") {
@@ -381,6 +403,15 @@ function evaluate_service_probe(entry, raw) {
 	const delay_ms = parse_seconds_ms(meta[1]).ms;
 	const exitcode = int(meta[2] ?? -1);
 	const body = substr(raw, 0, pos > 16384 ? 16384 : pos);
+	if (entry.kind == "disney_region") {
+		let verdict = { ok: false, eligibility: "unknown", country: null, reason: "disney_session_unknown" };
+		if (exitcode == 0 && index(body, "__NF_DISNEY_WEB__") == 0) {
+			if (status_code >= 300 && status_code < 400 && match(trim(body), /^__NF_DISNEY_WEB__[0-9]+ https:\/\/www\.disneyplus\.com\/welcome\/unavailable([?#].*)?$/))
+				verdict = { ...verdict, eligibility: "restricted", reason: "disney_location_restricted" };
+			else verdict.reason = "disney_guest_session_needed";
+		} else if (exitcode == 0) verdict = disney_verdict(substr(raw, 0, pos), status_code);
+		return { ...base, ...verdict, status_code: status_code || null, delay_ms: delay_ms };
+	}
 	let ok = exitcode == 0 && status_code >= 100;
 	let reason = null;
 	if (!ok) {

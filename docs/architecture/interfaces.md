@@ -30,7 +30,7 @@ owner 的读取时间给出新鲜、过期或不可用状态，超过 15 秒的�
 [macOS 本机接口](../platform/macos.md#本机接口)。
 
 `status`、`events`、`probe`、`service-probe`、`compile`、`enable`、`disable`、`select`、`refresh` 路由到
-同一组业务服务。读取不测速或选路；`probe` 是通道保护探针的显式有界探测；`service-probe` 对已启用的 HTTP/TLS 业务实测探针（可按 capability 筛选）通过本机代理并发实测并返回脱敏结果，只读不写配置或切换选路；`compile` 只生成候选；
+同一组业务服务。读取不测速或选路；`probe` 是通道保护探针的显式有界探测；`service-probe` 对已启用的 HTTP、TLS 及 Disney+ 地区资格探针（可按 capability 筛选）通过本机代理并发实测并返回脱敏结果，只读不写配置或切换选路；`compile` 只生成候选；
 enable 和 select 需完成真实运行与业务回读；disable 按恢复合同退出增强。
 refresh 的下载范围和运行应用由共享刷新事务决定，不接受界面自行生成的节点或 Profile。
 

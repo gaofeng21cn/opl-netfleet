@@ -119,9 +119,9 @@ NetFleet 自有 policy、platform、ruleset lock、evidence、manifest 和 artif
 
 内置 `base-v1` 在海外分流前先将 Tailscale 控制/中继域名、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
 
-新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `base-v1` 草拟，订阅仅贡献节点、地区和额度。默认生成“海外加速”与“AI 出口”两个 capability，AI 排除已发现的香港地区，并优先使用海外加速当前地区（仍须满足自身资格）。YouTube、Gmail 与 Google Drive 优先匹配独立规则并默认走“海外加速”；Google 搜索和其他命中“谷歌服务”的域名默认走“AI 出口”，Gemini 和 Antigravity 的已知 AI 接口也使用该出口。同时默认生成针对 Gmail（IMAP/SMTP TLS）、Gemini 与 OpenAI 的业务实测探针。完整机场配置只作为独立的 Recovery Profile。显式导入已有 Profile 的接管流程仍保留其规则。
+新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `base-v1` 草拟，订阅仅贡献节点、地区和额度。默认生成海外加速、AI 出口和流媒体三个独立选路的 capability，共享已发现地区。AI 出口使用 Gemini 和 OpenAI 的业务探针约束候选。流媒体入口接管 Disney+ 的网站、设备会话和播放域名。YouTube、Gmail 与 Google Drive 优先匹配独立规则并默认走“海外加速”；Google 搜索和其他命中“谷歌服务”的域名默认走“AI 出口”，Gemini 和 Antigravity 的已知 AI 接口也使用该出口。同时默认生成针对 Gmail（IMAP/SMTP TLS）、Gemini 与 OpenAI 的业务实测探针。完整机场配置只作为独立的 Recovery Profile。显式导入已有 Profile 的接管流程仍保留其规则。
 
-切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、组绑定和两个默认出口的定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
+切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、组绑定和默认出口的定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 
 ### RecoveryProfileRef
 
@@ -140,9 +140,10 @@ NetFleet 自有 policy、platform、ruleset lock、evidence、manifest 和 artif
 capability 是通用的 policy 对象，包含稳定 ID、`enabled`、`manual|automatic`、可选允许/排除地区和可选选择门槛；engine 不按 ID 分支。当前产品配置先提供：
 
 - `standard`：普通代理出口；
-- `ai-compatible`：AI 分类出口；通过 `excluded_regions` 排除香港，并以 `prefer_region_from` 优先跟随海外加速的合规地区。
+- `ai-compatible` 处理 AI 分类流量，候选资格取决于已配置的服务实测。未认证 API 的响应只证明到达对应鉴权层。
+- `streaming` 处理 Disney+ 流量，单独记录服务端地区资格。Netflix 和 YouTube 保留各自的分类。设备管理员仍可明确限制任一出口的候选地区。
 
-当前 Policy Source 已有 OpenAI/Claude 分类组和对应规则，因此 `ai-compatible` 可以作为第二个 automatic capability；它与根能力共用同一个 one-shot selection/activation owner，不增加后台循环或第二证据库。只有真实出口合同不同且现有能力无法表达时，才增加 capability 配置；增加配置不需要新增代码模块。
+这些出口共用同一个 one-shot selection/activation owner。只有真实出口合同不同且现有能力无法表达时，才增加 capability 配置；增加配置不需要新增代码模块。
 
 ### RegionPolicy
 
@@ -166,7 +167,7 @@ target-local 配置只保留下列 owner 分区：
 - `checks`：Mihomo delay 与 quota 适配合同；
 - `evidence`：唯一固定路径，仅保存有界显示证据；
 - `fail_open`：protected probe 列表，以及 path/guard probe ID、timeout、interval 和失败次数组成的 Mihomo fallback healthcheck；
-- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。它只通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
+- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls|disney_region`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。`disney_region` 使用当前出口查询官方播放器入口；后端私有根目录有权限为 0600 的 `disney-region.client`（单行 `Authorization: Bearer …`，由设备所有者提供获授权的 Disney 客户端身份）时查询匿名设备会话。普通网页可达或通用 HTTP 403 返回未知，播放器明确跳转至地区不可用页可报告受限，仅保存资格（`supported|restricted|unknown`）、服务端地区码与耗时。匿名鉴权或传输失败记作未知，首次安装使用观测模式。探针通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
 
 不创建 `ProviderBinding` 与 `ProviderPolicy` 两套存储，不提交订阅 URL、token、节点、resolver 或完整配置。跨设备安装所需的订阅凭据、target-local `routing_rules`、provider bootstrap DNS mixin 和 `platform.json` 属于用户私有 OPL Instance 所生成的 deployment bundle；只有稳定 section ID 被 policy 引用。deployment bundle 中的 mixin 只投影确有设备证据的 provider 入口 DNS 例外，不能重新拥有规则、策略组或全局平台值；设备独立网络 owner 的高级配置则按[管理合同](management.md)持有本平台私有覆写，不能回写为业务 policy；platform 不是 engine 配置，也不能成为算法分支。未知组、未知能力、歧义引用和未授权地区必须在 compile 阶段拒绝或排除；地区排除由 capability 配置决定。provider source、生成文件和运行快照留在设备私有 state，Git 只保存脱敏合同、机场无关规则与真正被 caller 消费的实现。
 

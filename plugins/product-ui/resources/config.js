@@ -492,7 +492,7 @@ function safety(controller) {
 		return found ? (found.display_name || found.id) : id;
 	};
 	const probeRows = probes.map(function(probe, index) {
-		const targetText = probe.kind === 'tls'
+		const targetText = probe.kind === 'disney_region' ? 'Disney+ 匿名地区资格' : probe.kind === 'tls'
 			? String(probe.host || '') + ':' + String(probe.port || '')
 			: String(probe.url || '') + ' (' + (Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : String(probe.expected_status || '')) + ')';
 		return E('tr', {}, [
@@ -548,11 +548,11 @@ function safety(controller) {
 			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '稳定 ID，如 my-api', 'value': draftProbe.id, 'input': function(event) { draftProbe.id = event.target.value.trim(); } }),
 			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '显示名称（可选）', 'value': draftProbe.label, 'input': function(event) { draftProbe.label = event.target.value; } }),
 			select(draftProbe.capability, capabilityOptions.length ? capabilityOptions : [ [ 'standard', '常规出口' ] ], function(event) { draftProbe.capability = event.target.value; }),
-			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ] ], function(event) { draftProbe.kind = event.target.value; controller.redraw(); }),
+			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ], [ 'disney_region', 'Disney+ 地区资格' ] ], function(event) { draftProbe.kind = event.target.value; if (draftProbe.kind === 'disney_region') draftProbe.mode = 'advisory'; controller.redraw(); }),
 			select(draftProbe.mode, [ [ 'required', '门禁' ], [ 'advisory', '观测' ] ], function(event) { draftProbe.mode = event.target.value; }),
-			draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
+			draftProbe.kind === 'disney_region' ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
 				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'https://api.example.com/health', 'value': draftProbe.url, 'input': function(event) { draftProbe.url = event.target.value.trim(); } }),
-			draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
+			draftProbe.kind === 'disney_region' ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
 				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '状态码，如 200 或 401', 'value': draftProbe.expected_status, 'input': function(event) { draftProbe.expected_status = event.target.value.trim(); } }),
 			draftProbe.kind === 'http' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '正文包含（可选）', 'value': draftProbe.expected_body_contains, 'input': function(event) { draftProbe.expected_body_contains = event.target.value; } }) : null,
 			compactButton('添加探针', function() {
@@ -582,7 +582,7 @@ function safety(controller) {
 					entry.host = draftProbe.host;
 					entry.port = port;
 					entry.verify_cert = true;
-				} else {
+				} else if (draftProbe.kind === 'http') {
 					const expected = parseExpectedStatusInput(draftProbe.expected_status);
 					if (!draftProbe.url.startsWith('https://') || expected === null) {
 						ui.addNotification(null, E('p', {}, 'HTTPS 探针需要填写 https:// 地址与合法状态码（如 200 或 400,401）。'), 'warning');

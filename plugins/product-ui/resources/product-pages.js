@@ -741,7 +741,7 @@ const productController = {
 					E('td', {}, item.label || item.id),
 					E('td', {}, capabilityName((self.status.capabilities || []).find(function(cap) { return cap.id === item.capability; }) || { id: item.capability })),
 					E('td', {}, spec),
-					E('td', { 'class': item.ok ? 'is-ok' : 'is-warning' }, item.ok ? '通过' : ('失败' + (item.reason ? ' (' + item.reason + ')' : ''))),
+					E('td', { 'class': item.ok ? 'is-ok' : 'is-warning' }, item.eligibility === 'unknown' ? '资格未知' : item.eligibility === 'restricted' ? '地区受限' : item.eligibility === 'supported' ? ('地区资格通过 ' + (item.country || '')) : item.ok ? '通过' : ('失败' + (item.reason ? ' (' + item.reason + ')' : ''))),
 					E('td', {}, finite(item.delay_ms) ? String(item.delay_ms) + ' ms' : '未记录')
 				]);
 			});

@@ -186,6 +186,10 @@ function service_probes_summary(sp) {
 			capability: item.capability,
 			mode: item.mode,
 			kind: item.kind,
+			...(item.kind == "disney_region" ? {
+				eligibility: index(["supported", "restricted"], item.eligibility) >= 0 ? item.eligibility : "unknown",
+				country: type(item.country) == "string" && match(item.country, /^[A-Z]{2}$/) ? item.country : null
+			} : {}),
 			ok: item.ok == true,
 			delay_ms: type(item.delay_ms) == "int" ? item.delay_ms : null,
 			status_code: type(item.status_code) == "int" ? item.status_code : null,

@@ -98,6 +98,17 @@ for (let mutate in [
 
 // 2. evaluate_service_probe contract: HTTP status/body & TLS rc/cert/latency edge cases.
 const gemini_probe = base_policy.service_probes[1];
+const disney = { id: "disney-region", capability: "streaming", kind: "disney_region", mode: "advisory" };
+function disney_result(body, code) {
+	return evaluate_service_probe(disney, body + "\n__NF_PROBE__" + code + " 0.2 0");
+}
+check(disney_result('{"extensions":{"sdk":{"session":{"location":{"countryCode":"SG"},"inSupportedLocation":true}}}}', 200).eligibility == "supported", "guest session confirms country eligibility");
+check(disney_result('{"errors":[{"message":"upstream: Oidp description \'Forbidden location\'"}]}', 200).eligibility == "restricted", "HTTP success carrying a Disney location refusal");
+check(disney_result('{"errors":[{"extensions":{"code":"forbidden-location"}}]}', 403).eligibility == "restricted", "service location error");
+check(disney_result('__NF_DISNEY_WEB__302 https://www.disneyplus.com/welcome/unavailable', 302).eligibility == "restricted", "explicit player redirect");
+check(disney_result('__NF_DISNEY_WEB__200 ', 200).eligibility == "unknown", "player shell gives no eligibility");
+check(disney_result('{}', 403).eligibility == "unknown", "undifferentiated denial is inconclusive");
+
 const gemini_ok = evaluate_service_probe(gemini_probe, '{"error":{"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}\n__NF_PROBE__400 0.145 0');
 check(gemini_ok.ok == true && gemini_ok.status_code == 400 && gemini_ok.delay_ms == 145, "HTTP 400 with API_KEY_INVALID passes");
 

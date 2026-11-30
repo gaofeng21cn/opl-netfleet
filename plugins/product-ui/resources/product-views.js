@@ -701,7 +701,7 @@ function capabilityPanel(status, capability, controller) {
 			E('ul', { 'class': 'netfleet-business-list' }, capability.service_health.results.map(function(probe) {
 				const detail = [
 					probe.label || probe.id,
-					probe.ok ? '通过' : '失败',
+					probe.eligibility === 'unknown' ? '资格未知' : probe.eligibility === 'restricted' ? '地区受限' : probe.eligibility === 'supported' ? ('地区资格通过 ' + (probe.country || '')) : probe.ok ? '通过' : '失败',
 					finite(probe.delay_ms) ? String(probe.delay_ms) + ' ms' : null,
 					probe.status_code ? 'HTTP ' + String(probe.status_code) : null,
 					probe.reason || null

@@ -21,7 +21,7 @@ export interface ServiceProbeConfig {
   capability: string;
   enabled?: boolean;
   mode: 'required' | 'advisory';
-  kind: 'http' | 'tls';
+  kind: 'http' | 'tls' | 'disney_region';
   timeout_ms?: number;
   url?: string;
   method?: 'GET' | 'HEAD';
@@ -44,6 +44,8 @@ export interface ServiceProbeResult {
   delay_ms: number | null;
   status_code?: number | null;
   tls_verified?: boolean | null;
+  eligibility?: 'supported' | 'restricted' | 'unknown';
+  country?: string | null;
   reason?: string | null;
 }
 

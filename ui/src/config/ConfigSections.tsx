@@ -222,7 +222,7 @@ export function AutomationSection({ draft, onChange }: SectionProps) {
 }
 
 function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | 'onChange'>) {
-  const [probeKind, setProbeKind] = useState<'http' | 'tls'>('http');
+  const [probeKind, setProbeKind] = useState<ServiceProbeConfig['kind']>('http');
   const [probeId, setProbeId] = useState('');
   const [probeLabel, setProbeLabel] = useState('');
   const [probeCapability, setProbeCapability] = useState('');
@@ -242,7 +242,7 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
   const canAddProbe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probeId) &&
     !draft.serviceProbes.some((item) => item.id === probeId) &&
     draft.serviceProbes.length < 16 &&
-    (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null));
+    (probeKind === 'disney_region' || (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
 
   return <>
     <div className="nf-config-section-heading"><h3>业务实测探针</h3><p>自动选优切换出口时实测关键业务；仅“门禁”探针全部通过才优先采用候选节点，全部不通过时按 L1 降级而不回退。</p></div>
@@ -252,7 +252,7 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
           <td><strong>{probe.label || probe.id}</strong><small>{probe.id}</small></td>
           <td>{capabilityName(probe.capability)}</td>
           <td>{probe.kind === 'tls' ? 'TLS' : 'HTTPS'}</td>
-          <td>{probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
+          <td>{probe.kind === 'disney_region' ? 'Disney+ 匿名地区资格' : probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
           <td><select aria-label={`${probe.id} 策略`} value={probe.mode} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { mode: event.target.value as 'required' | 'advisory' }) })}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
           <td><input type="checkbox" aria-label={`启用 ${probe.id}`} checked={probe.enabled !== false} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { enabled: event.target.checked }) })} /></td>
           <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td>
@@ -263,9 +263,9 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
       <input aria-label="探针 ID" value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
       <input aria-label="探针名称" value={probeLabel} placeholder="显示名称（可选）" onChange={(event) => setProbeLabel(event.target.value)} />
       <select aria-label="探针所属出口" value={targetCap} onChange={(event) => setProbeCapability(event.target.value)}>{draft.capabilities.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select>
-      <select aria-label="探针协议" value={probeKind} onChange={(event) => setProbeKind(event.target.value as 'http' | 'tls')}><option value="http">HTTPS</option><option value="tls">TLS 端口</option></select>
+      <select aria-label="探针协议" value={probeKind} onChange={(event) => { setProbeKind(event.target.value as ServiceProbeConfig['kind']); if (event.target.value === 'disney_region') setProbeMode('advisory'); }}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="disney_region">Disney+ 地区资格</option></select>
       <select aria-label="探针策略" value={probeMode} onChange={(event) => setProbeMode(event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select>
-      {probeKind === 'tls' ? <>
+      {probeKind === 'disney_region' ? null : probeKind === 'tls' ? <>
         <input aria-label="TLS 主机" value={probeHost} placeholder="smtp.gmail.com" onChange={(event) => setProbeHost(event.target.value.trim())} />
         <input aria-label="TLS 端口" type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
       </> : <>
@@ -274,7 +274,9 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
         <input aria-label="预期正文" value={probeBody} placeholder="正文包含（可选）" onChange={(event) => setProbeBody(event.target.value)} />
       </>}
       <button type="button" disabled={!canAddProbe} onClick={() => {
-        const entry: ServiceProbeConfig = probeKind === 'tls'
+        const entry: ServiceProbeConfig = probeKind === 'disney_region'
+          ? { id: probeId, label: probeLabel.trim() || 'Disney+ 地区资格', capability: targetCap, enabled: true, mode: probeMode, kind: probeKind, timeout_ms: 6500 }
+          : probeKind === 'tls'
           ? { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'tls', timeout_ms: 5000, host: probeHost, port: Number(probePort), verify_cert: true }
           : { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'http', timeout_ms: 5000, url: probeUrl, method: 'GET', expected_status: parseCodes(probeStatus)!, ...(probeBody.trim() ? { expected_body_contains: probeBody.trim() } : {}) };
         onChange({ ...draft, serviceProbes: [...draft.serviceProbes, entry] });

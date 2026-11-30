@@ -193,8 +193,8 @@ derive = function(input, require_runtime, builtin) {
 	};
 };
 
-function builtin_service_probes() {
-	return [
+function builtin_service_probes(streaming) {
+	const probes = [
 		{
 			id: "gmail-imap",
 			label: "Gmail IMAP",
@@ -245,6 +245,9 @@ function builtin_service_probes() {
 			timeout_ms: 5000
 		}
 	];
+	if (streaming) push(probes, { id: "disney-region", label: "Disney+ 地区资格", capability: "streaming",
+		enabled: true, mode: "advisory", kind: "disney_region", timeout_ms: 6500 });
+	return probes;
 }
 
 // Drafting inspects configuration and caches only; activation still uses the
@@ -254,19 +257,21 @@ apply_builtin = function(policy, profile) {
 	policy.policy_source = { kind: "bundle", ref: "bundle:base-v1" };
 	policy.bindings = {};
 	for (let group in profile["proxy-groups"]) {
+		const is_streaming = group.name == "Disney+";
 		const uses_ai = group.name == "AI 出口" || index(group.proxies ?? [], "AI 出口") >= 0;
 		policy.bindings[group.name] = {
-			capability: uses_ai ? "ai-compatible" : "standard",
-			kind: group.name == "海外加速" || group.name == "AI 出口" ? "entry" : "policy"
+			capability: is_streaming ? "streaming" : (uses_ai ? "ai-compatible" : "standard"),
+			kind: is_streaming || group.name == "海外加速" || group.name == "AI 出口" ? "entry" : "policy"
 		};
 	}
 	policy.capabilities = {
 		standard: { display_name: "海外加速", display_order: 10, enabled: true, mode: "automatic" },
-		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic",
-			excluded_regions: policy.regions.hong_kong != null ? ["hong_kong"] : null, prefer_region_from: "standard" }
+		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic" }
 	};
+	if (policy.bindings["Disney+"] != null)
+		policy.capabilities.streaming = { display_name: "流媒体", display_order: 30, enabled: true, mode: "automatic" };
 	if (type(policy.service_probes) != "array" || length(policy.service_probes) == 0) {
-		policy.service_probes = builtin_service_probes();
+		policy.service_probes = builtin_service_probes(policy.capabilities.streaming != null);
 	}
 	return policy;
 };

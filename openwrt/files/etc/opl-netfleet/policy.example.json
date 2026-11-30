@@ -17,6 +17,10 @@
       "capability": "standard",
       "kind": "entry"
     },
+    "Disney+": {
+      "capability": "streaming",
+      "kind": "entry"
+    },
     "Netflix": {
       "capability": "standard",
       "kind": "policy"
@@ -142,9 +146,13 @@
       "display_name": "AI 出口",
       "display_order": 20,
       "enabled": true,
-      "mode": "automatic",
-      "excluded_regions": ["hong_kong"],
-      "prefer_region_from": "standard"
+      "mode": "automatic"
+    },
+    "streaming": {
+      "display_name": "流媒体",
+      "display_order": 30,
+      "enabled": true,
+      "mode": "automatic"
     }
   },
   "selection": {
@@ -193,6 +201,15 @@
     ]
   },
   "service_probes": [
+    {
+      "id": "disney-region",
+      "label": "Disney+ 地区资格",
+      "capability": "streaming",
+      "enabled": true,
+      "mode": "advisory",
+      "kind": "disney_region",
+      "timeout_ms": 6500
+    },
     {
       "id": "gmail-imap",
       "label": "Gmail IMAP",

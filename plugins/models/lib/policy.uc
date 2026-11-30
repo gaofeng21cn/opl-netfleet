@@ -204,10 +204,14 @@ validate_service_probes = function(probes, capabilities, errors) {
 			add_error(errors, `service_probes.${i}.enabled must be boolean`);
 		if (!valid_mode(entry.mode, ["required", "advisory"]))
 			add_error(errors, `service_probes.${i}.mode must be required or advisory`);
-		if (!valid_mode(entry.kind, ["http", "tls"]))
-			add_error(errors, `service_probes.${i}.kind must be http or tls`);
+		if (!valid_mode(entry.kind, ["http", "tls", "disney_region"]))
+			add_error(errors, `service_probes.${i}.kind must be http, tls or disney_region`);
 		if (entry.timeout_ms != null && (type(entry.timeout_ms) != "int" || entry.timeout_ms < 1000 || entry.timeout_ms > 15000))
 			add_error(errors, `service_probes.${i}.timeout_ms must be between 1000 and 15000`);
+		if (entry.kind == "disney_region") {
+			for (let field in [...http_only, ...tls_only])
+				if (has(entry, field)) add_error(errors, `service_probes.${i} disney_region has a fixed endpoint`);
+		}
 		if (entry.kind == "http") {
 			for (let j = 0; j < length(tls_only); j++) {
 				if (has(entry, tls_only[j]))
