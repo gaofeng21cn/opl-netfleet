@@ -8,4 +8,6 @@
 
 ## 提案列表
 
+- [统一出口与业务选路](egress-policy.md) 定义候选纳排、隔离探测、连接切换、故障动作和验收顺序。
+
 - [`opl-netfleet-cloud.md`](opl-netfleet-cloud.md)：跨多站点集中性能监视与加密机场订阅子集下发的云端控制面（`opl-netfleet-cloud`）及设备同步插件方案。
