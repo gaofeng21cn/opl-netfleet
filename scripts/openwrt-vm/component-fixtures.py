@@ -158,7 +158,7 @@ def build(candidate, output, baseline=None):
             root.mkdir()
             run("--allow-untrusted", "extract", "--destination", root, archive)
             if name == "opl-netfleet":
-                system = json.loads((root / "usr/share/opl-netfleet/system.json").read_text())
+                system = json.loads((root / "usr/share/opl-netfleet/releases" / manifest["package_version"] / "share/system.json").read_text())
                 product_packages = sorted({"opl-netfleet", "luci-app-netfleet", *system["product_packages"]})
             script_args = []
             for kind, content in metadata.get("scripts", {}).items():
