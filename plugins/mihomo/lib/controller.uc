@@ -1,4 +1,4 @@
-import { popen, open, unlink, chmod, mkdtemp, rmdir } from "fs";
+import * as fs from "fs";
 import { request as http_request } from "./http.uc";
 
 return function(context) {
@@ -8,6 +8,7 @@ let test_profile, test_runtime, api_json, url_path_segment, proxies, controller_
 const RUN_DIR = context.use("platform.runtime").RUN_DIR;
 const API = context.use("platform.runtime").API;
 const shell_quote = context.use("platform.process").shell_quote;
+const mkdtemp = context.use("platform.process").mkdtemp ?? ((t) => type(fs.mkdtemp) == "function" ? fs.mkdtemp(t) : null);
 const proxy_authentication = context.use("platform.credentials").proxy_authentication;
 const api_secret = context.use("platform.credentials").api_secret;
 
@@ -238,7 +239,7 @@ probe = function(policy, entry, through_proxy, limit_seconds, proxy_context) {
 	const max_time = type(limit_seconds) == "int" && limit_seconds > 0 ? limit_seconds : 8;
 	const connect_time = max_time < 3 ? max_time : 3;
 	command += ` --connect-timeout ${connect_time} --max-time ${max_time} -o /dev/null -w '%{http_code}' ${shell_quote(entry.url)}`;
-	const process = popen(command);
+	const process = fs.popen(command);
 	if (!process) {
 		return null;
 	}
@@ -482,14 +483,14 @@ service_probes = function(policy, capability, options) {
 		}
 		const handles = [];
 		try {
-			const fp = open(cfg_path, "w", 0600);
+			const fp = fs.open(cfg_path, "w", 0600);
 			if (fp == null) die("service_probe_cfg_failed");
 			fp.write(join("\n", lines) + "\n");
 			fp.close();
-			chmod(cfg_path, 0600);
+			fs.chmod(cfg_path, 0600);
 			for (let i = 0; i < length(active); i++) {
 				const cmd = build_service_probe_command(cfg_path, active[i]);
-				push(handles, { entry: active[i], proc: popen(`${cmd} 2>/dev/null`, "r") });
+				push(handles, { entry: active[i], proc: fs.popen(`${cmd} 2>/dev/null`, "r") });
 			}
 			for (let i = 0; i < length(handles); i++) {
 				const handle = handles[i];
@@ -509,8 +510,8 @@ service_probes = function(policy, capability, options) {
 				}
 			}
 		}
-		try { unlink(cfg_path); } catch (e) {}
-		try { rmdir(tmp_dir); } catch (e) {}
+		try { fs.unlink(cfg_path); } catch (e) {}
+		try { fs.rmdir(tmp_dir); } catch (e) {}
 	}
 	let passed_count = 0;
 	const seen_results = {};
