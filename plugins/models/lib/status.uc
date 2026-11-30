@@ -354,7 +354,11 @@ resolve_runtime = function(entry, state) {
 	let selected_group = length(path) > 1 ? path[1] : null;
 	let selected_candidate = null;
 
-	if (direct) {
+	const blocked = entry?.proxy_only == true && path[length(path) - 1] == "REJECT";
+	if (blocked) {
+		data_path = "blocked";
+		selected_group = "REJECT";
+	} else if (direct) {
 		// A terminal DIRECT member is deliberately independent of failed proxy
 		// ancestors.  It is the last available data-plane path, not a proxy leaf.
 		data_path = user_mode == "direct" ? "direct_manual" : "direct_fallback";
@@ -395,7 +399,7 @@ resolve_runtime = function(entry, state) {
 	// provider group already resolves to a manifest-bound leaf. The healthy
 	// terminal URLTest group is the authoritative current-path readback; stale
 	// ancestor or provider-inventory health must not override it.
-	const alive = direct ? true : length(path) > 1 && leaf != null;
+	const alive = !blocked && (direct || (length(path) > 1 && leaf != null));
 	return {
 		data_path: data_path,
 		user_mode: user_mode,
@@ -660,6 +664,8 @@ build = function(policy, manifest, state, evidence, owner) {
 				preferred_provider_id: runtime.preferred_provider_id,
 				preferred_region_id: runtime.preferred_region_id
 			};
+		} else if (owner.active && runtime.data_path == "blocked") {
+			reason = { kind: "blocked" };
 		} else if (owner.active && runtime.data_path == "direct_fallback") {
 			reason = {
 				kind: "direct_fallback",
@@ -725,6 +731,7 @@ build = function(policy, manifest, state, evidence, owner) {
 			excluded_regions: capability_policy.excluded_regions ?? [],
 			prefer_region_from: capability_policy.prefer_region_from ?? null,
 			fail_open_stages: entry?.fail_open_stages ?? [],
+			proxy_only: entry?.proxy_only == true,
 			region_switch_margin_ms: type(entry?.region_switch_margin_ms) == "int" ?
 				entry.region_switch_margin_ms : region_switch_margin(policy, name),
 			leaf_switch_margin_ms: type(entry?.leaf_switch_margin_ms) == "int" ?

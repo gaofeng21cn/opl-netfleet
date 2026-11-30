@@ -129,7 +129,7 @@ function runtimeFallback(capability) {
 		'当前优选',
 		primary && (primary.provider_ids || []).length ? '主用机场' : '主用机场（未配置）',
 		reserve && (reserve.provider_ids || []).length ? '备用机场' : '备用机场（未配置）',
-		'直连'
+		stages.some(function(stage) { return stage.kind === 'reject'; }) ? '阻断此出口' : '直连'
 	];
 }
 
@@ -185,6 +185,7 @@ function reasonText(status, capability) {
 	}
 	return ({
 		provider_fallback: '当前优选不可用，Mihomo 已进入机场退路层。',
+		blocked: '当前代理不可用，此出口已阻断。',
 		direct_fallback: '代理路径不可用，Mihomo 已切换到直连退路。',
 		direct_manual: '用户已选择直连，周期选优暂停。',
 		passthrough: '代理后端已停止，网络已恢复直通。',
@@ -439,6 +440,7 @@ function currentRegionPlan(status) {
 }
 
 function currentRegion(status, capability) {
+	if (capability.data_path === 'blocked') return '已阻断';
 	if (capability.data_path === 'passthrough') return '直连';
 	if (capability.data_path === 'native_profile')
 		return '原生配置';

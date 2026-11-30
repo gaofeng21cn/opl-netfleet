@@ -38,6 +38,7 @@ export interface CapabilityDraft {
   entryGroup: string | null;
   policyGroups: string[];
   regionIds: string[];
+  proxyOnly?: boolean;
   preferRegionFrom?: string | null;
 }
 
@@ -142,6 +143,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     capabilities: config.capabilities.map((capability) => ({
       id: capability.id, displayName: capability.display_name, enabled: capability.enabled, mode: capability.mode,
       entryGroup: capability.entry_group || null, policyGroups: capability.policy_groups.slice(), regionIds: capability.region_ids.slice(),
+      proxyOnly: capability.proxy_only,
       preferRegionFrom: capability.prefer_region_from,
     })),
     routingRules: config.routing_rules.map((item) => ({ ...item })),
@@ -211,6 +213,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       entryGroup: capability.base_groups?.[0] || capability.base_group || null,
       policyGroups: capability.base_groups?.slice(1) || [],
       regionIds: visibleRegions.map((region) => region.id).filter((id) => !(capability.excluded_regions || []).includes(id)),
+      proxyOnly: capability.proxy_only,
       preferRegionFrom: capability.prefer_region_from,
     })),
     routingRules: [],

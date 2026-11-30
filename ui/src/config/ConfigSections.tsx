@@ -161,7 +161,7 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
             <button type="button" className={capability.mode === 'manual' ? 'is-active' : ''} disabled={!capability.enabled} onClick={() => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { mode: 'manual' }) })}>手动选择</button>
           </div></div>
           <div><span className="nf-form-label">默认出口组</span><select value={capability.entryGroup || ''} disabled={!capability.enabled} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { entryGroup: event.target.value || null }) })}><option value="">请选择</option>{draft.policyGroups.map((group) => <option key={group} value={group} disabled={usedGroups(capability.id).has(group)}>{group}</option>)}</select></div>
-          <div><span className="nf-form-label">业务分类</span><div className="nf-region-checks">{draft.policyGroups.filter((group) => group !== capability.entryGroup).map((group) => <label key={group}><input type="checkbox" checked={capability.policyGroups.includes(group)} disabled={!capability.enabled || usedGroups(capability.id).has(group)} onChange={(event) => {
+          <div><span className="nf-form-label">额外绑定的业务组</span><div className="nf-region-checks">{draft.policyGroups.filter((group) => group !== capability.entryGroup).map((group) => <label key={group}><input type="checkbox" checked={capability.policyGroups.includes(group)} disabled={!capability.enabled || usedGroups(capability.id).has(group)} onChange={(event) => {
             const policyGroups = event.target.checked ? [...capability.policyGroups, group] : capability.policyGroups.filter((item) => item !== group);
             onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { policyGroups }) });
           }} />{group}</label>)}</div></div>
@@ -173,6 +173,7 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
               onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { regionIds }) });
             }} />{regionalDisplayName(region.displayName)}</label>)}
           </div></div>
+          <label><span className="nf-form-label">代理全部失效时</span><select value={capability.proxyOnly ? 'block' : 'direct'} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { proxyOnly: event.target.value === 'block' }) })}><option value="block">阻断此出口，等待代理恢复</option><option value="direct">允许直连</option></select></label>
           <div><span className="nf-form-label">地区协同</span><select value={capability.preferRegionFrom || ''} disabled={!capability.enabled || capability.mode !== 'automatic'} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { preferRegionFrom: event.target.value || null }) })}><option value="">独立选择</option>{draft.capabilities.filter((item) => item.id !== capability.id && item.enabled && item.mode === 'automatic').map((item) => <option value={item.id} key={item.id}>跟随 {item.displayName}</option>)}</select>{capability.preferRegionFrom && <p className="nf-config-follow">优先跟随“{capabilityName(capability.preferRegionFrom)}”的合规地区；该地区不合规时独立选择。</p>}</div>
         </div>
       </article>)}

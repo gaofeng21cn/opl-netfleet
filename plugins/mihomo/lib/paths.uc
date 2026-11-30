@@ -491,7 +491,7 @@ activate_manual_choice = function(secret, entry, choice, policy, verify_probes) 
 
 activate_direct_fallback = function(secret, entry) {
 	const guard = entry?.name;
-	const direct = entry?.direct_name ?? "DIRECT";
+	const direct = entry?.proxy_only == true ? "REJECT" : (entry?.direct_name ?? "DIRECT");
 	if (type(secret) != "string" || length(secret) == 0 ||
 		type(guard) != "string" || type(direct) != "string" ||
 		!wait_for_group_member(secret, guard, direct) ||
@@ -500,6 +500,10 @@ activate_direct_fallback = function(secret, entry) {
 	}
 	const state = proxies(secret);
 	const runtime = resolve_runtime(entry, state);
+	if (entry?.proxy_only == true) {
+		const blocked = runtime?.data_path == "blocked" && runtime?.alive == false;
+		return { ok: blocked, runtime_ok: blocked, business_ok: false, mode: "blocked", runtime };
+	}
 	if ((runtime?.data_path != "direct_fallback" && runtime?.data_path != "direct_manual") ||
 		runtime?.leaf != direct) {
 		return { ok: false, runtime_ok: false, business_ok: null, error: "direct_readback_failed", runtime: runtime };

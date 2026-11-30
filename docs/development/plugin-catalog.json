@@ -24,7 +24,7 @@
         "compilation.compiler",
         "compilation.control"
       ],
-      "version": "0.7.11"
+      "version": "0.7.12"
     },
     {
       "api_version": 1,
@@ -54,7 +54,7 @@
         "configuration.onboarding",
         "configuration.onboarding-model"
       ],
-      "version": "0.7.13"
+      "version": "0.7.14"
     },
     {
       "api_version": 1,
@@ -139,7 +139,7 @@
         "mihomo.readback",
         "mihomo.runtime"
       ],
-      "version": "0.9.23"
+      "version": "0.9.24"
     },
     {
       "api_version": 1,
@@ -161,7 +161,7 @@
         "models.subscription",
         "models.subscriptions"
       ],
-      "version": "0.7.23"
+      "version": "0.7.24"
     },
     {
       "api_version": 1,
@@ -251,7 +251,7 @@
         "opl-netfleet-plugin-subscriptions"
       ],
       "services": [],
-      "version": "0.10.30"
+      "version": "0.10.31"
     },
     {
       "api_version": 1,
@@ -313,7 +313,7 @@
       "services": [
         "selection.algorithm"
       ],
-      "version": "0.8.7"
+      "version": "0.8.8"
     },
     {
       "api_version": 1,

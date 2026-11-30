@@ -266,7 +266,7 @@ apply_builtin = function(policy, profile) {
 	}
 	policy.capabilities = {
 		standard: { display_name: "海外加速", display_order: 10, enabled: true, mode: "automatic" },
-		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic" }
+		"ai-compatible": { display_name: "AI 出口", display_order: 20, enabled: true, mode: "automatic", proxy_only: true }
 	};
 	if (policy.bindings["Disney+"] != null)
 		policy.capabilities.streaming = { display_name: "流媒体", display_order: 30, enabled: true, mode: "automatic" };

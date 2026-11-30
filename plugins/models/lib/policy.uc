@@ -664,6 +664,8 @@ validate = function(policy) {
 		if (!is_object(capability)) {
 			continue;
 		}
+		if (capability.proxy_only != null && type(capability.proxy_only) != "bool")
+			add_error(errors, `capabilities.${name}.proxy_only must be boolean`);
 		validate_region_list(capability.allowed_regions,
 			`capabilities.${name}.allowed_regions`, regions, errors);
 		validate_region_list(capability.excluded_regions,

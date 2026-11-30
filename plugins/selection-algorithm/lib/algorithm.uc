@@ -9,7 +9,7 @@ manual_member = function(manifest, capability, choice) {
 		return { ok: false, error: "unknown capability" };
 	}
 	const direct = entry?.direct_name ?? "DIRECT";
-	if (choice == direct) {
+	if (choice == direct && entry?.proxy_only != true) {
 		return { ok: true, group: entry.name, choice: direct, mode: "direct" };
 	}
 	const regions = entry?.region_groups ?? [];

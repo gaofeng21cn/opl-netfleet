@@ -311,7 +311,10 @@ function capabilities(controller) {
 				})), function(event) {
 					update(controller, function(next) { next.capabilities.find(function(item) { return item.id === capability.id; }).entry_group = event.target.value || null; });
 				}, !capability.enabled)),
-				fieldRow('业务分类', '这些组仍保持原规则语义，但默认使用此出口。', E('div', { 'class': 'netfleet-region-checks' }, groups.filter(function(group) {
+				fieldRow('代理全部失效时', null, select(capability.proxy_only ? 'block' : 'direct', [ [ 'block', '阻断此出口，等待代理恢复' ], [ 'direct', '允许直连' ] ], function(event) {
+					update(controller, function(next) { next.capabilities.find(function(item) { return item.id === capability.id; }).proxy_only = event.target.value === 'block'; });
+				})),
+				fieldRow('额外绑定的业务组', '域名规则也可直接命中出口。', E('div', { 'class': 'netfleet-region-checks' }, groups.filter(function(group) {
 					return group !== capability.entry_group;
 				}).map(function(group) {
 					const owner = groupOwner(group, capability.id);
@@ -636,7 +639,7 @@ function request(config, projection = config) {
 	const regions = {};
 	(config.regions || []).forEach(function(item) { regions[item.id] = { display_name: item.display_name, mode: item.mode }; });
 	const capabilities = {};
-	(config.capabilities || []).forEach(function(item) { capabilities[item.id] = { display_name: item.display_name, enabled: item.enabled, mode: item.mode, region_ids: item.region_ids.slice(), prefer_region_from: item.prefer_region_from || null, entry_group: item.entry_group || null, policy_groups: (item.policy_groups || []).slice() }; });
+	(config.capabilities || []).forEach(function(item) { capabilities[item.id] = { display_name: item.display_name, enabled: item.enabled, mode: item.mode, region_ids: item.region_ids.slice(), ...(typeof item.proxy_only === "boolean" ? { proxy_only: item.proxy_only } : {}), prefer_region_from: item.prefer_region_from || null, entry_group: item.entry_group || null, policy_groups: (item.policy_groups || []).slice() }; });
 	const automation = clone(config.automation);
 	const pluginUpdate = pluginAutoUpdate(config, projection);
 	if (pluginUpdate) {

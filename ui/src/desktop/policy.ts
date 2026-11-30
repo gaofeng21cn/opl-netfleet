@@ -23,6 +23,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
     regions: Object.fromEntries(draft.regions.map(item => [item.id, { display_name: item.displayName, mode: item.mode }])),
     capabilities: Object.fromEntries(draft.capabilities.map(item => [item.id, {
       display_name: item.displayName, enabled: item.enabled, mode: item.mode, region_ids: item.regionIds,
+      ...(item.proxyOnly !== undefined ? { proxy_only: item.proxyOnly } : {}),
       prefer_region_from: item.preferRegionFrom ?? null, entry_group: item.entryGroup, policy_groups: item.policyGroups,
     }])),
     routing_rules: draft.routingRules,

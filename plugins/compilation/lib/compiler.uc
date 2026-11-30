@@ -135,7 +135,7 @@ legacy_closure = function(original_groups, entry_group, entry_groups) {
 	const result = {};
 	const members = known[entry_group]?.proxies ?? [];
 	for (let i = 0; i < length(members); i++) {
-		if (known[members[i]] != null && entry_groups[members[i]] != true) push(pending, members[i]);
+		if (known[members[i]] != null && entry_groups[members[i]] == null) push(pending, members[i]);
 	}
 	while (length(pending) > 0) {
 		const name = shift(pending);
@@ -143,15 +143,15 @@ legacy_closure = function(original_groups, entry_group, entry_groups) {
 		result[name] = true;
 		const members = known[name]?.proxies ?? [];
 		for (let i = 0; i < length(members); i++) {
-			if (known[members[i]] != null && entry_groups[members[i]] != true) push(pending, members[i]);
+			if (known[members[i]] != null && entry_groups[members[i]] == null) push(pending, members[i]);
 		}
 	}
 	return result;
 };
 
-normalize_policy_group = function(original, members) {
+normalize_policy_group = function(original, members, proxy_only) {
 	const ordered = [];
-	if (original?.proxies?.[0] == "DIRECT") push(ordered, "DIRECT");
+	if (!proxy_only && original?.proxies?.[0] == "DIRECT") push(ordered, "DIRECT");
 	for (let i = 0; i < length(members); i++) {
 		if (index(ordered, members[i]) < 0) push(ordered, members[i]);
 	}
@@ -159,18 +159,18 @@ normalize_policy_group = function(original, members) {
 		name: original.name,
 		type: "select",
 		proxies: ordered,
-		"empty-fallback": "DIRECT"
+		"empty-fallback": proxy_only ? "REJECT" : "DIRECT"
 	};
 	if (type(original.icon) == "string" && length(original.icon) > 0) result.icon = original.icon;
 	return result;
 };
 
-entry_alias = function(name, target) {
+entry_alias = function(name, target, proxy_only) {
 	return {
 		name: name,
 		type: "select",
 		proxies: [target],
-		"empty-fallback": "DIRECT",
+		"empty-fallback": proxy_only ? "REJECT" : "DIRECT",
 		hidden: true
 	};
 };
@@ -183,7 +183,7 @@ standardize_profile = function(compiled, original_groups, enabled_bindings, enab
 		const binding = enabled_bindings[i];
 		const capability_name = generated_groups[binding.capability]?.name;
 		if (binding.kind == "entry") {
-			entry_groups[binding.base_group] = true;
+			entry_groups[binding.base_group] = binding.capability;
 			replacements[binding.base_group] = capability_name;
 		} else {
 			policy_groups[binding.base_group] = binding.capability;
@@ -213,10 +213,10 @@ standardize_profile = function(compiled, original_groups, enabled_bindings, enab
 	for (let i = 0; i < length(source_groups); i++) {
 		const group = source_groups[i];
 		const original_group = i < length(original_groups);
-		if (original_group && (entry_groups[group?.name] == true || legacy_groups[group?.name] == true)) continue;
+		if (original_group && (entry_groups[group?.name] != null || legacy_groups[group?.name] == true)) continue;
 		const capability = policy_groups[group?.name];
 		if (capability != null) {
-			push(standardized, normalize_policy_group(group, generated_groups[capability].user_members));
+			push(standardized, normalize_policy_group(group, generated_groups[capability].user_members, generated_groups[capability].proxy_only));
 		} else {
 			push(standardized, rewrite_group_members(group, replacements));
 		}
@@ -225,7 +225,7 @@ standardize_profile = function(compiled, original_groups, enabled_bindings, enab
 		const name = entries[i];
 		const target = replacements[name];
 		if (type(target) == "string" && name != target) {
-			push(entry_alias_groups, entry_alias(name, target));
+			push(entry_alias_groups, entry_alias(name, target, generated_groups[entry_groups[name]].proxy_only));
 		}
 	}
 
@@ -523,6 +523,9 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 	const shared_candidates = {};
 	for (let binding_index = 0; binding_index < length(generation_capabilities); binding_index++) {
 		const capability = generation_capabilities[binding_index];
+		const proxy_only = policy.capabilities[capability]?.proxy_only == true;
+		const terminal = proxy_only ? "REJECT" : "DIRECT";
+		const fallback_guard = proxy_only ? "REJECT" : direct_guard;
 		const capability_bindings = bindings_by_capability[capability] ?? [];
 		let binding = null;
 		let entry_count = 0;
@@ -540,7 +543,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				push(policy_groups, item.base_group);
 				push(business_routes, {
 					name: item.base_group,
-					default_route: groups[item.base_index]?.proxies?.[0] == "DIRECT" ? "direct" : "capability"
+					default_route: !proxy_only && groups[item.base_index]?.proxies?.[0] == "DIRECT" ? "direct" : "capability"
 				});
 			}
 		}
@@ -548,6 +551,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			return { ok: false, errors: [`capability must have exactly one entry binding: ${capability}`] };
 		}
 		const base_group = binding.base_group;
+		if (policy.policy_source.ref == "bundle:base-v1" && index(profile.rules ?? [], `RULE-SET,ai-domain,${base_group}`) >= 0)
+			push(business_routes, { name: "AI 域名规则（含 Gemini、ChatGPT 和 Claude）", default_route: "capability" });
 		const base_index = binding.base_index;
 		const original = groups[base_index];
 
@@ -612,6 +617,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 					type: "url-test",
 					use: [source.source_name],
 					filter: filter,
+					"exclude-type": "Direct|Compatible|Pass|Reject|RejectDrop",
 					"empty-fallback": "REJECT",
 					url: latency_check.url,
 					"expected-status": latency_check.expected_status,
@@ -640,6 +646,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				type: "url-test",
 				use: [source.source_name],
 				filter: join("`", authorized_filters),
+				"exclude-type": "Direct|Compatible|Pass|Reject|RejectDrop",
 				"empty-fallback": "REJECT",
 				url: automatic_probe.url,
 				"expected-status": automatic_probe.head_expected_status ?? automatic_probe.expected_status,
@@ -660,7 +667,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		const capability_members = [];
 		for (let i = 0; i < length(candidate_groups); i++) push(capability_members, candidate_groups[i].group);
 		const region_groups = [];
-		const shared_region_capability = policy.capabilities[capability]?.prefer_region_from;
+		const follow = policy.capabilities[capability]?.prefer_region_from;
+		const shared_region_capability = follow != null && (policy.capabilities[follow]?.proxy_only == true) == proxy_only ? follow : null;
 		const shared_regions = shared_region_capability == null ? null : generated_groups[shared_region_capability]?.region_groups;
 		if (shared_region_capability != null && type(shared_regions) != "array") {
 			return { ok: false, errors: [`shared region capability was not generated: ${shared_region_capability}`] };
@@ -691,7 +699,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 					name: layer_name,
 					type: "url-test",
 					proxies: layers[layer],
-					"empty-fallback": "DIRECT",
+					"empty-fallback": terminal,
 					url: latency_check.url,
 					"expected-status": latency_check.expected_status,
 					timeout: latency_check.timeout_ms,
@@ -708,12 +716,12 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 					for (let m = 0; m < length(layers[layer]); m++) push(aggregate_members, layers[layer][m]);
 				}
 			}
-			push(aggregate_members, direct_guard);
+			push(aggregate_members, fallback_guard);
 			push(compiled_groups, {
 				name: aggregate,
 				type: "fallback",
 				proxies: aggregate_members,
-				"empty-fallback": "DIRECT",
+				"empty-fallback": terminal,
 				url: path_probe.url,
 				"expected-status": path_probe.head_expected_status ?? path_probe.expected_status,
 				timeout: healthcheck.timeout_ms,
@@ -740,7 +748,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			name: preferred_group,
 			type: "select",
 			proxies: capability_members,
-			"empty-fallback": "DIRECT",
+			"empty-fallback": terminal,
 			url: latency_check.url,
 			"expected-status": latency_check.expected_status,
 			timeout: latency_check.timeout_ms,
@@ -761,7 +769,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				name: tier_name,
 				type: "url-test",
 				proxies: members,
-				"empty-fallback": "DIRECT",
+				"empty-fallback": terminal,
 				url: automatic_probe.url,
 				"expected-status": automatic_probe.head_expected_status ?? automatic_probe.expected_status,
 				timeout: healthcheck.timeout_ms,
@@ -782,16 +790,16 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				provider_ids: clone(provider_ids_by_role[role])
 			});
 		}
-		push(fail_open_stages, { kind: "direct", group: direct_guard, provider_ids: [] });
+		push(fail_open_stages, { kind: proxy_only ? "reject" : "direct", group: fallback_guard, provider_ids: [] });
 		const automatic_members = [];
 		if (automatic) {
 			for (let i = 0; i < length(proxy_members); i++) push(automatic_members, proxy_members[i]);
-			push(automatic_members, direct_guard);
+			push(automatic_members, fallback_guard);
 			push(compiled_groups, {
 				name: automatic_group,
 				type: "fallback",
 				proxies: automatic_members,
-				"empty-fallback": "DIRECT",
+				"empty-fallback": terminal,
 				url: guard_probe.url,
 				"expected-status": guard_probe.head_expected_status ?? guard_probe.expected_status,
 				timeout: healthcheck.timeout_ms,
@@ -804,12 +812,12 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		const user_members = [];
 		if (automatic) push(user_members, automatic_group);
 		for (let i = 0; i < length(region_groups); i++) push(user_members, region_groups[i].name);
-		push(user_members, "DIRECT");
+		push(user_members, terminal);
 		push(compiled_groups, {
 			name: capability_name,
 			type: "select",
 			proxies: user_members,
-			"empty-fallback": "DIRECT"
+			"empty-fallback": terminal
 		});
 		generated_groups[capability] = {
 			name: capability_name,
@@ -828,7 +836,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			fallback_members: automatic_members,
 			fail_open_stages: fail_open_stages,
 			direct_name: "DIRECT",
-			direct_guard_name: direct_guard,
+			direct_guard_name: proxy_only ? null : direct_guard,
+			proxy_only: proxy_only,
 			providers: generated_providers,
 			mode: automatic ? "automatic" : "manual",
 			prefer_region_from: policy.capabilities[capability]?.prefer_region_from ?? null,

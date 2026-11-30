@@ -94,7 +94,7 @@ export interface Capability {
   role?: string | null;
   leaf?: string | null;
   alive: boolean;
-  prefer_region_from?: string | null;
+  proxy_only?: boolean; prefer_region_from?: string | null;
   allowed_regions?: string[];
   excluded_regions?: string[];
   fail_open_stages?: FailOpenStage[];
@@ -226,7 +226,7 @@ export interface DeviceConfigSnapshot {
   provider_options: Array<{ id: string; section: string; display_name: string; region_ids: string[] }>;
   regions: Array<{ id: string; flag?: string | null; display_name: string; display_order?: number | null; mode: 'automatic' | 'manual_only' }>;
   region_options: Array<{ id: string; code: string; display_name: string; display_order: number }>;
-  capabilities: Array<{ id: string; display_name: string; enabled: boolean; mode: 'automatic' | 'manual'; region_ids: string[]; prefer_region_from?: string | null; entry_group?: string | null; policy_groups: string[]; base_groups?: string[] }>;
+  capabilities: Array<{ id: string; display_name: string; enabled: boolean; mode: 'automatic' | 'manual'; region_ids: string[]; proxy_only?: boolean; prefer_region_from?: string | null; entry_group?: string | null; policy_groups: string[]; base_groups?: string[] }>;
   routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; capability?: string; target?: 'direct' }>;
   service_probes?: ServiceProbeConfig[];
   automation: { enabled: boolean; selection_interval_seconds: number; subscription_refresh_enabled: boolean; subscription_refresh_interval_seconds: number; rule_refresh_enabled?: boolean; rule_refresh_interval_seconds?: number; plugin_auto_update_enabled?: boolean; plugin_auto_update_interval_seconds?: number };

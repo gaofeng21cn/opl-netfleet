@@ -407,6 +407,27 @@ if (!validate(bundle_policy).ok ||
 	print("bundle_policy_source_rejected\n");
 	exit(1);
 }
+const strictPolicy = json(sprintf("%J", policy));
+strictPolicy.capabilities["ai-compatible"].proxy_only = true;
+const strictResult = compile(profile, strictPolicy, "source", "recovery", "policy", providers);
+if (!strictResult.ok) die("strict policy compilation failed");
+const strictGroups = {};
+for (let group in strictResult.profile["proxy-groups"]) strictGroups[group.name] = group;
+const pending = ["AI", "AI 出口", "Claude"];
+const visited = {};
+while (length(pending)) {
+	const name = pop(pending);
+	if (name == "DIRECT") die("strict path reached DIRECT");
+	if (visited[name] || strictGroups[name] == null) continue;
+	visited[name] = true;
+	const group = strictGroups[name];
+	if (group["empty-fallback"] != "REJECT") die("strict empty group can bypass proxy");
+	for (let member in group.proxies ?? []) push(pending, member);
+}
+if (!visited["AI 出口"] || !visited["Claude"] ||
+    strictResult.manifest.generated_groups["ai-compatible"].fail_open_stages[-1].kind != "reject")
+	die("strict exit guard missing");
+
 const invalid_bundle_policy = json(sprintf("%J", bundle_policy));
 invalid_bundle_policy.policy_source.ref = "bundle:../escape";
 if (validate(invalid_bundle_policy).ok) {

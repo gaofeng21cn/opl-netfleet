@@ -95,6 +95,7 @@ export function quotaResetLabel(day?: number | null): string {
 
 const stageName = (snapshot: StatusSnapshot, stage: FailOpenStage) => {
   if (stage.kind === 'preferred') return '当前优选';
+  if (stage.kind === 'reject') return '阻断此出口';
   if (stage.kind === 'direct') return '直连';
   const configured = (stage.provider_ids || []).length > 0;
   return `${stage.role === 'reserve' ? '备用机场' : '主用机场'}${configured ? '' : '（未配置）'}`;
@@ -102,7 +103,7 @@ const stageName = (snapshot: StatusSnapshot, stage: FailOpenStage) => {
 
 export function failOpenOrder(snapshot: StatusSnapshot, capability: Capability) {
   const stages = (capability.fail_open_stages || []).map((stage) => stageName(snapshot, stage));
-  const directIndex = stages.indexOf('直连');
+  const directIndex = stages.findIndex(stage => stage === '直连' || stage === '阻断此出口');
   if (!stages.some((stage) => stage.startsWith('备用机场'))) {
     stages.splice(directIndex >= 0 ? directIndex : stages.length, 0, '备用机场（未配置）');
   }
@@ -154,6 +155,7 @@ export function reasonText(snapshot: StatusSnapshot, capability: Capability): st
     return `${choice}；${reason.changed_region ? '已切换地区' : '保持当前地区'}；保护探针${reason.protected_probes_ok ? '通过' : '未记录'}。`;
   }
   if (reason.kind === 'provider_fallback') return '当前优选不可用，Mihomo 已进入机场回退层。';
+  if (reason.kind === 'blocked') return '当前代理不可用，此出口已阻断。';
   if (reason.kind === 'direct_fallback') return '代理路径不可用，Mihomo 已切换到直连退路。';
   if (reason.kind === 'direct_manual') return '用户已选择直连，周期选优暂停。';
   if (reason.kind === 'manual_region') return `手动保持 ${regionName(snapshot, reason.region_id)}，地区内健康切换仍由 Mihomo 负责。`;

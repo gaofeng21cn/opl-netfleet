@@ -193,6 +193,7 @@ project = function(policy, resources) {
 			display_name: capability.display_name ?? id,
 			enabled: capability.enabled == true,
 			mode: capability.mode,
+			proxy_only: capability.proxy_only == true,
 			region_ids: allowed_region_ids(policy, capability),
 			prefer_region_from: capability.prefer_region_from ?? null,
 			entry_group: entry_group,
@@ -343,9 +344,10 @@ validate_request = function(policy, request, resources) {
 			const id = names[i];
 			const value = request.capabilities[names[i]];
 			if (!stable_id(id)) push(errors, `capability id is invalid: ${id}`);
-			if (known_keys(value, ["display_name", "enabled", "mode", "region_ids", "prefer_region_from", "entry_group", "policy_groups"], errors, `capabilities.${id}`)) {
+			if (known_keys(value, ["display_name", "enabled", "mode", "region_ids", "proxy_only", "prefer_region_from", "entry_group", "policy_groups"], errors, `capabilities.${id}`)) {
 				if (!nonempty(value.display_name) || length(trim(value.display_name)) > 80)
 					push(errors, `capabilities.${id}.display_name is invalid`);
+				if (has(value, "proxy_only") && type(value.proxy_only) != "bool") push(errors, `capabilities.${id}.proxy_only must be boolean`);
 				if (type(value.enabled) != "bool") push(errors, `capabilities.${names[i]}.enabled must be boolean`);
 				if (value.mode != "automatic" && value.mode != "manual") push(errors, `capabilities.${names[i]}.mode is invalid`);
 				array_of_known_ids(value.region_ids, requested_regions, errors, `capabilities.${names[i]}.region_ids`);
@@ -505,6 +507,7 @@ apply = function(policy, request, resources) {
 		capability.display_name = trim(requested.display_name);
 		capability.enabled = requested.enabled;
 		capability.mode = requested.mode;
+		if (has(requested, "proxy_only")) capability.proxy_only = requested.proxy_only;
 		capability.prefer_region_from = requested.prefer_region_from;
 		capability.allowed_regions = null;
 		capability.excluded_regions = length(excluded) > 0 ? excluded : null;

@@ -48,7 +48,7 @@ def _resolve_ucode() -> tuple[str, str]:
 
 
 class FailOpenRealMihomoTests(unittest.TestCase):
-    def _run_fail_open_scenario(self, *, probe_mode: str, multi_alpha_leaf: bool = False):
+    def _run_fail_open_scenario(self, *, probe_mode: str, multi_alpha_leaf: bool = False, proxy_only: bool = False):
         mihomo_bin = _find_mihomo()
         if not mihomo_bin:
             self.skipTest("mihomo binary unavailable")
@@ -213,6 +213,7 @@ class FailOpenRealMihomoTests(unittest.TestCase):
                 "capabilities": {
                     "ai-compatible": {
                         "display_name": "AI 出口",
+                        "proxy_only": proxy_only,
                         "display_order": 10,
                         "enabled": True,
                         "mode": "automatic",
@@ -472,17 +473,23 @@ printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decis
                 self.assertEqual("US RESERVE", chain3[-1])
                 self.assertEqual([204], send_traffic())
 
-                # Stage 4: All providers dead -> escalates to NetFleet · 直连护栏 -> DIRECT
+                # All proxies fail. Use an otherwise reachable target to distinguish a leak.
                 healthy["reserve"] = False
-                deadline = time.monotonic() + 18.0
-                chain4 = trace()
-                while time.monotonic() < deadline and chain4[-1] != "DIRECT":
-                    send_traffic(6)
-                    time.sleep(0.6)
+                if proxy_only:
+                    for _ in range(5):
+                        self.assertNotIn("DIRECT", trace())
+                        self.assertNotIn(204, send_traffic(2))
+                    self.assertEqual(204, urllib.request.urlopen(probe_url_traffic, timeout=2).status)
+                else:
+                    deadline = time.monotonic() + 18.0
                     chain4 = trace()
-                self.assertIn("NetFleet · 直连护栏", chain4)
-                self.assertEqual("DIRECT", chain4[-1])
-                self.assertEqual([204], send_traffic())
+                    while time.monotonic() < deadline and chain4[-1] != "DIRECT":
+                        send_traffic(6)
+                        time.sleep(0.6)
+                        chain4 = trace()
+                    self.assertIn("NetFleet · 直连护栏", chain4)
+                    self.assertEqual("DIRECT", chain4[-1])
+                    self.assertEqual([204], send_traffic())
 
                 # Stage 5 (recovery re-activation): preferred recovers -> re-running activate_preferred_choice restores 当前优选 -> JP ALPHA
                 healthy["pref"] = True
@@ -499,6 +506,9 @@ printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decis
             finally:
                 proc.terminate()
                 proc.communicate(timeout=5)
+
+    def test_proxy_only_blocks_direct_when_all_proxies_fail(self):
+        self._run_fail_open_scenario(probe_mode="shared", proxy_only=True)
 
     def test_four_stage_escalation_with_shared_probe(self):
         self._run_fail_open_scenario(probe_mode="shared")

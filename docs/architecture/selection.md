@@ -71,6 +71,10 @@ Mihomo fallback 使用对应 URL 的健康记录选路，单次 URLTest 失败�
 
 `latency adapter` 只负责采样和聚合；`quota adapter` 只负责 metadata 映射；`qualification` 只判断 capability、地区授权、Mihomo 健康和 quota 排除；`comparator` 只按显式 policy 排序；`compiler` 只把 protected probe 引用投影到 Mihomo fallback；`activation owner` 只负责把选出的稳定组安全写回并回读叶子与事务探针。任何适配器失败都必须返回有区别的 `unavailable`/`unknown`，不能把缺失值转换成零或成功。
 
+### 仅代理出口
+
+`proxy_only` 约束当前活动 Profile 中该出口的自动链、手动地区、业务分类和事务保护。启动、重新选优和无可用代理时，这些路径都不能选择直连。故障时请求可能失败，后续新连接可以使用恢复的代理。同轮仍可复用节点测速；只有故障策略一致的出口才能共用手动地区链。显式退出管理或整机进入恢复配置后，流量按该配置执行。
+
 ### 一轮比较的确定顺序
 
 NetFleet 自动选择在 enable 初次决定、用户明确触发或 supervisor 到期时执行同一个有界轮次；运行期故障由生成 Profile 内同属 Mihomo 的 lazy fallback 处理：automatic 能力的单层 `自动选优` fallback 及其内部自动 Provider 组/Provider tier 组统一使用 `guard_probe_id`，手动地区聚合组使用 `path_probe_id`。supervisor 不读取 fallback 结果作为下一次排序证据。每轮复用同一批标准化对象，不为地区、provider、节点重试：
