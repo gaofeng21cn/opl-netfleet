@@ -53,7 +53,7 @@ function test_activation_model() {
 			standard: {
 				name: "常规出口", automatic_name: "常规出口 · 自动选优",
 				selector_name: "常规出口 · 当前优选",
-				user_members: ["常规出口 · 自动选优", "常规出口 · 🇭🇰 香港", "DIRECT"],
+				user_members: ["常规出口 · 自动选优", "常规出口 · 🇭🇰 香港", "DIRECT", "REJECT"],
 				direct_name: "DIRECT", direct_guard_name: "NetFleet · 直连护栏",
 				region_groups: [{ name: "常规出口 · 🇭🇰 香港", primary_name: "常规出口 · 🇭🇰 香港 · 主用" }],
 				providers: { alpha: { group: "常规出口 · Alpha 机场" } },
@@ -61,7 +61,7 @@ function test_activation_model() {
 			}
 		}
 	});
-	if (index(runtime_groups, "DIRECT") >= 0 ||
+	if (index(runtime_groups, "DIRECT") >= 0 || index(runtime_groups, "REJECT") >= 0 ||
 		index(runtime_groups, "NetFleet · 直连护栏") < 0 ||
 		index(runtime_groups, "常规出口 · 自动选优") < 0 ||
 		index(runtime_groups, "常规出口 · 🇭🇰 香港 · Alpha 机场") < 0) {

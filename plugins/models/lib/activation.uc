@@ -50,7 +50,7 @@ preferred_runtime_ready = function(runtime, choice) {
 };
 
 add_runtime_group = function(result, seen, value) {
-	if (type(value) != "string" || length(value) == 0 || value == "DIRECT" || seen[value] == true) {
+	if (type(value) != "string" || length(value) == 0 || value == "DIRECT" || value == "REJECT" || seen[value] == true) {
 		return;
 	}
 	seen[value] = true;

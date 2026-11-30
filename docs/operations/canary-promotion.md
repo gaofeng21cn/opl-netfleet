@@ -146,6 +146,7 @@ python3 scripts/update-openwrt-plugins.py <ssh-target> \
 
 1. 在符合[软件包支持边界](../architecture/packaging.md)的可本地恢复空白设备安装签名包，
    确认安装本身不接管网络；已有设备升级则恢复升级前的运行状态。
+   若新版改变生成拓扑，先用旧版正式关闭增强并核对原生运行，再安装、重编和启用；后台选路只在与该版本匹配的配置上运行。
 2. 按对应接入路径核对 staged JSON、manifest、引用与真实 `mihomo -t`；active 状态不直接 compile。
 3. 显式 enable 后回读所选后端 effective Profile、Mihomo 当前链、DNS、透明代理、IPv4/IPv6 和业务。
 4. 验证手动与自动选择、关闭、恢复配置、持久化及卸载的拒绝或安全退出；原生模式在 Nikki
