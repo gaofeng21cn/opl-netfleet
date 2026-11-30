@@ -289,7 +289,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		const entry = manifest.generated_groups[capability];
 		if (entry.mode == "automatic" && pinned[capability] == null) continue;
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i });
-		const activation = activate_manual_choice(secret, entry, selections[capability].user_choice, policy, false);
+		const activation = activate_manual_choice(secret, entry, selections[capability].user_choice, policy, false, quotas);
 		if (!activation.ok) {
 			reject(activation.error, {
 				capability: capability,

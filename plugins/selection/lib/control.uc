@@ -290,7 +290,7 @@ select_action = function(policy, evidence) {
 	}
 	operation_update("selecting", { subject: capability, total: 1, completed: 0 });
 	const activation = secret && manifest_entry ?
-		activate_manual_choice(secret, manifest_entry, allowed.choice, policy, true) :
+		activate_manual_choice(secret, manifest_entry, allowed.choice, policy, true, manifest_entry.qualified ? provider_quotas(policy) : null) :
 		{ ok: false, error: "selector_write_failed" };
 	if (activation.ok) {
 		intents[capability] = allowed.mode == "direct" ? { mode: "direct" } : { mode: "manual_region", region: allowed.region };

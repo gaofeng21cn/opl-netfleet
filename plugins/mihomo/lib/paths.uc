@@ -357,13 +357,13 @@ region_for_choice = function(entry, choice) {
 	return null;
 };
 
-activate_manual_choice = function(secret, entry, choice, policy, verify_probes) {
+activate_manual_choice = function(secret, entry, choice, policy, verify_probes, quotas) {
 	const visible = entry?.name;
 	const direct = entry?.direct_name ?? "DIRECT";
 	if (entry.qualified && choice != direct) {
 		const region = filter(entry.region_groups, item => item.name == choice)[0];
 		if (!region) return { ok: false, error: "manual_choice_conflict" };
-		const quotas = context.use("subscriptions.facts").provider_quotas(policy);
+		if (type(quotas) != "object") return { ok: false, error: "provider_quota_readback_unavailable" };
 		const groups = filter(region.candidate_groups, candidate => quotas?.[candidate.provider]?.state != "exhausted");
 		const round = context.use("mihomo.latency").measure_groups(secret, map(groups, c => c.name), policy.checks);
 		const state = proxies(secret), providers = proxy_providers(secret, 1)?.providers;
