@@ -150,7 +150,7 @@ measure_groups = function(secret, groups, checks) {
 			push(specs, {
 				target: API,
 				method: "GET",
-				path: `/group/${url_path_segment(group_name)}/delay${query}`,
+				path: `/proxies/${url_path_segment(group_name)}/delay${query}`,
 				headers: { Authorization: `Bearer ${secret}` },
 				connect_timeout_ms: 2000,
 				timeout_ms: http_timeout_ms
@@ -169,28 +169,13 @@ measure_groups = function(secret, groups, checks) {
 			} catch (error) {
 				result = null;
 			}
-			if (type(result) != "object") continue;
-			const names = keys(result);
-			for (let k = 0; k < length(names); k++) {
-				const name = names[k];
-				const delay = result[name];
-				if (type(delay) == "int" && delay > 0) {
-					measured[name] = {
-						method: "mihomo_delay",
-						status: "ok",
-						delay_ms: delay,
-						target: url,
-						expected_status: expected_status
-					};
-				}
-			}
-			// Record group delay directly when Mihomo returns node-keyed or empty delay maps
-			// only if the group name itself carried a positive integer delay above.
-			if (measured[group_name] == null && type(result[group_name]) == "int" && result[group_name] > 0) {
+			// Testing the proxy group itself measures its selected path and updates
+			// the group's URL history. /group/.../delay measures its members.
+			if (type(result?.delay) == "int" && result.delay > 0) {
 				measured[group_name] = {
 					method: "mihomo_delay",
 					status: "ok",
-					delay_ms: result[group_name],
+					delay_ms: result.delay,
 					target: url,
 					expected_status: expected_status
 				};

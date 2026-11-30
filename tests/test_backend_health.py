@@ -233,12 +233,18 @@ class BackendHealthTests(unittest.TestCase):
                             self.end_headers()
                     elif self.path.startswith('/group/') and '/delay?' in self.path:
                         group_name = self.path[len('/group/'):].split('/delay?', 1)[0]
-                        if group_name == 'fail-group':
+                        body = json.dumps({f"{group_name}-leaf": 37}).encode()
+                        self.send_response(200)
+                        self.send_header('Content-Length', str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path.startswith(('/proxies/g', '/proxies/fail-group/')) and '/delay?' in self.path:
+                        if self.path.startswith('/proxies/fail-group/'):
                             self.send_response(503)
-                            body = b'{"message":"down"}\n'
+                            body = b'{"message":"down"}'
                         else:
-                            body = json.dumps({group_name: 42, f"{group_name}-leaf": 37}).encode('utf-8')
                             self.send_response(200)
+                            body = b'{"delay":42}'
                         self.send_header('Content-Length', str(len(body)))
                         self.send_header('Connection', 'close')
                         self.end_headers()

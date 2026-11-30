@@ -290,7 +290,7 @@ fs.writefile({json.dumps(str(manifest_out))}, sprintf("%J\\n", res.manifest));
                 self.assertEqual(guard_url, compiled_by_name[auto_group]["url"], auto_group)
 
             activate_script = work / "activate.uc"
-            activate_script.write_text(f"""
+            bootstrap = f"""
 import * as fs from "fs";
 const plugins = "{ROOT}/plugins";
 const policy = json(fs.readfile({json.dumps(str(work / "policy.json"))}));
@@ -314,6 +314,8 @@ const paths = loadfile(`${{plugins}}/mihomo/lib/paths.uc`)()(ctx);
 const choice = "AI 出口 · 🇯🇵 日本 · Alpha";
 const ctrl = services["mihomo.controller"];
 const latency = services["mihomo.latency"];
+"""
+            activate_script.write_text(bootstrap + f"""
 const sources = map(values(entry.providers), provider => provider.source_name);
 if (!latency.measure_providers("fixture", sources, policy.checks)) {{
     warn("provider measurement failed\\n"); exit(1);
@@ -328,6 +330,22 @@ if (leaf == null) {{ warn("latency measurement did not include the selected leaf
 const res = paths.activate_preferred_choice("fixture", entry, choice, policy, false, false, {{ group: choice, candidate_id: leaf }});
 if (!res.ok) {{ warn(sprintf("activate failed: %J\\n", res)); exit(1); }}
 printf("%J\\n", res);
+""")
+
+            # Exercise selection before activation can seed the group's latency history.
+            quota_script = work / "quota-round.uc"
+            quota_script.write_text(bootstrap + """
+services["mihomo.paths"] = paths;
+services["selection.algorithm"] = loadfile(`${plugins}/selection-algorithm/lib/algorithm.uc`)()(ctx);
+services["subscriptions.facts"] = { provider_quotas: () => ({
+    beta: { state: "exhausted" }, reserve_prov: { state: "exhausted" }
+}) };
+const selection = loadfile(`${plugins}/selection/lib/round.uc`)()(ctx);
+const before = ctrl.proxies("fixture");
+const provider_ok = latency.measure_providers("fixture", [entry.providers.alpha.source_name], policy.checks);
+const round = selection.automatic_round(policy, manifest, entry, "ai-compatible", "fixture", false, before, provider_ok);
+printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decision,
+    measured: keys(round.latency_round?.results ?? {}) });
 """)
 
             proc = subprocess.Popen([mihomo_bin, "-d", str(work), "-f", str(compiled_cfg)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -351,6 +369,15 @@ printf("%J\\n", res);
                 self.assertTrue(ready, "mihomo controller did not become ready in time")
 
                 time.sleep(0.5)
+                scoped = json.loads(run_ucode(quota_script))
+                self.assertTrue(scoped["ok"], scoped)
+                winner = scoped["decision"]
+                self.assertEqual(winner["provider_id"], "alpha")
+                self.assertIn(winner["candidate_id"], {p["name"] for p in alpha_proxies})
+                self.assertEqual(scoped["measured"], [winner["group"]])
+                excluded = [c for c in scoped["candidates"] if c["provider_id"] != "alpha"]
+                self.assertTrue(excluded)
+                self.assertTrue(all(c["reason"] == "quota_exhausted" for c in excluded))
                 # Drive activation through real mihomo.paths.activate_preferred_choice + real mihomo.latency.measure
                 act_out = run_ucode(activate_script)
                 act_res = json.loads(act_out.strip().splitlines()[-1])
