@@ -1462,6 +1462,10 @@ test("web UX formatters hide duplicate-free site slugs, translate paths/rules, a
   assert.equal(formatRegionName("UK 英国", "united_kingdom"), "🇬🇧 英国");
   assert.equal(formatRegionName("🇭🇰 香港", "hong_kong"), "🇭🇰 香港");
   assert.equal(formatRegionName("新加坡", "singapore"), "🇸🇬 新加坡");
+  assert.equal(formatRegionName("台湾", "taiwan"), "🏝️ 台湾");
+  assert.equal(formatRegionName("TW 台湾", "taiwan"), "🏝️ 台湾");
+  assert.equal(formatRegionName("🇹🇼 台湾", "taiwan"), "🏝️ 台湾");
+  assert.equal(formatRegionName("", "taiwan"), "🏝️ taiwan");
 
   assert.equal(formatRuleKind("domain_suffix"), "域名后缀");
   assert.equal(formatRuleKind("ip_cidr"), "IP 网段");

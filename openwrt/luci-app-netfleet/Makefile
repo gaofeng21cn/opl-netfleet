@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-netfleet
-PKG_VERSION:=0.9.1
+PKG_VERSION:=0.9.2
 PKG_RELEASE:=
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=OPL NetFleet
@@ -15,7 +15,7 @@ define Package/luci-app-netfleet
   CATEGORY:=LuCI
   TITLE:=OPL NetFleet status and recovery interface
   DEPENDS:=+luci-base +opl-netfleet +USE_APK:luci-app-attendedsysupgrade +USE_APK:uclient-fetch
-  EXTRA_DEPENDS:=opl-netfleet (>=0.9.35)
+  EXTRA_DEPENDS:=opl-netfleet (>=0.9.44)
   PKGARCH:=all
 endef
 
