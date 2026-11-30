@@ -5,7 +5,7 @@ import {
 } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CloudApp } from "./app.js";
+import { CloudApp, SESSION_MAX_AGE_SECONDS } from "./app.js";
 import { FirestoreStore, SqliteStore } from "./store.js";
 
 const app = new CloudApp(
@@ -77,7 +77,7 @@ async function route(request: IncomingMessage, response: ServerResponse) {
         response,
         login.status,
         login.body,
-        login.session ? cookie(login.session, 3600) : {},
+        login.session ? cookie(login.session, SESSION_MAX_AGE_SECONDS) : {},
       );
     }
     if (method === "POST" && path === "/api/v1/auth/logout")

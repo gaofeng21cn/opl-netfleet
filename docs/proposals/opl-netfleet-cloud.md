@@ -82,7 +82,7 @@ flowchart LR
   1. 路由器向官方 OPL Cloud 发现入口（默认 `https://cloud.medopl.com/api/v2/client/service-grant`）提交 `{ email, password, totp_code?, service: "netfleet_cloud" }`；OPL Cloud 内部向 OPL Gateway 校验账号并查询 `tenant.service_entitlements`。未获授权或已停用账号直接返回 `403 service_not_entitled`，**不下发服务地址**；获准账号收到动态下发的 `{ origin, grant_token, limits, expires_at }`（`grant_token` 为 120 秒有效期 Ed25519 签名 JWT）。
   2. 路由器严格校验下发 `origin`（强制 `https://`、合法域名、拒绝私网/回环 SSRF、禁用 HTTP 重定向），**立即销毁内存中的密码（绝不落盘，也绝不发送给 `opl-netfleet-cloud`）**，随后持短期 `grant_token` 调用 `POST <origin>/api/v1/agent/enroll` 换取单站隔离的长期 `device_token` 并持久化到 `0600` 本地配置。
 - **云端无状态离线验签**：`opl-netfleet-cloud` 仅配置 OPL Cloud 公钥（JWKS 或 `OPL_CLOUD_GRANT_PUBLIC_KEY`），本地离线校验 `grant_token` 的签名、`iss`、`aud="opl-netfleet-cloud"`、`exp`、`scope` 与数字 `sub`，**彻底淘汰按环境变量维护静态邮箱白名单（`OPL_NETFLEET_CLOUD_ADMIN_EMAILS`）的机制**，在保持 Cloud Run scale-to-zero 的同时让 OPL Cloud 权益开关即时生效。
-- **Web 管理台同步收口**：人类用户在浏览器登录 `opl-netfleet-cloud` Web UI 时，后端同样通过 OPL Cloud `service-grant`（或 Console 跳转的短期 SSO 票据）核验权益并写入短期 `HttpOnly` / `SameSite` 会话 Cookie，实现统一账号权限管理与免密扩展能力。
+- **Web 管理台同步收口**：人类用户在浏览器登录 `opl-netfleet-cloud` Web UI 时，后端同样通过 OPL Cloud `service-grant`（或 Console 跳转的短期 SSO 票据）核验权益并签发[管理台会话](../architecture/interfaces.md#跨站点控制面)。
 - **上游解耦红利**：路由器与插件只感知统一的 `<cloud-origin>` 与标准化 `grant_token`，未来 OPL Cloud 底层替换认证后端或接入 OIDC 联邦时，现场设备无需升级即可平滑兼容。
 
 ### 2. 自托管兼容模式（默认折叠「高级设置」）

@@ -150,7 +150,9 @@ LuCI 在 `config-get` 的 `automation` 同时返回布尔开关和整数周期�
 
 ## 跨站点控制面
 
-`opl-netfleet-cloud` 提供可选的独立 UniFi 风格多站点 Web 控制面。管理请求用 Gateway 核验身份后建立短期 Cookie 会话，数据按稳定 owner ID 分区；支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
+`opl-netfleet-cloud` 提供可选的独立 UniFi 风格多站点 Web 控制面。管理台登录时核验身份与访问资格，签发 `HttpOnly`、`SameSite=Lax` 的签名会话 Cookie，线上 HTTPS 使用 `Secure`。浏览器与服务端都从登录时起保留会话 7 天，日常请求不续期。退出登录清除当前浏览器的 Cookie，到期后重新核验身份与访问资格。
+
+数据按稳定 owner ID 分区。控制面支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
 
 设备通过 HTTPS 上报 Heartbeat v2：除脱敏速率、配额、运行模式与 RTT 外，同时向已认证的账号本人投影与 OpenWrt 界面一致的可读中文名称（出口能力名、地区与国旗、机场名、选中节点名与选路模式）、可用地区列表、本地订阅脱敏清单（严禁携带订阅 URL）、`policy_summary`（`providers` 主备与启用状态、能力、业务分流规则与自动化策略）及指令回执；未来若扩展免登录局域网展示面仍必须剥离真实 `node_name`。订阅池通过 AES-256-GCM 信封加密存储 `url` 与可选 `info_url`，管理端列表仅返回指纹，并支持经 `POST /api/v1/agent/adopt-subscriptions` 一键将路由器存量本地订阅导入云端池且自动授权当前站点；下发接口 `GET /api/v1/agent/subscriptions`（`authoritative: true`）同时原子同步 UCI 订阅与 `policy.json` 的启用机场集合及主备角色。
 

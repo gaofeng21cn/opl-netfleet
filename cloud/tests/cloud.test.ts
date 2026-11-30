@@ -550,7 +550,7 @@ test("OplCloudIdentityProvider handles requires_2fa, service_not_entitled, rate_
   );
 });
 
-test("CloudApp password login issues session cookie and surfaces 2FA and service_not_entitled", async () => {
+test("CloudApp password login issues a seven-day session and surfaces 2FA and service_not_entitled", async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "netfleet-cloud-auth-"));
   const sessionPath = path.join(directory, "session-key");
   writeFileSync(sessionPath, Buffer.alloc(32, 4));
@@ -595,6 +595,9 @@ test("CloudApp password login issues session cookie and surfaces 2FA and service
     assert.deepEqual(twoFa.body, { ok: false, requires_2fa: true });
     assert.equal(twoFa.session, undefined);
 
+    const issuedAt = Date.now();
+    let now = issuedAt;
+    t.mock.method(Date, "now", () => now);
     const login = await app.login({
       email: "operator@example.invalid",
       password: "demo-pass",
@@ -614,6 +617,11 @@ test("CloudApp password login issues session cookie and surfaces 2FA and service
       body: { email: "operator@example.invalid", role: "user" },
     });
     assert.equal((await app.overview(cookieHeader)).status, 200);
+
+    now = issuedAt + 7 * 24 * 60 * 60 * 1000 - 1;
+    assert.equal((await app.me(cookieHeader)).status, 200);
+    now += 1;
+    assert.equal((await app.me(cookieHeader)).status, 401);
   } finally {
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     rmSync(directory, { recursive: true, force: true });

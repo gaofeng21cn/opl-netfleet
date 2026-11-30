@@ -43,6 +43,7 @@ const timeout = Number(
   process.env.OPL_NETFLEET_CLOUD_HEARTBEAT_TIMEOUT_MS ?? 180000,
 );
 const DEFAULT_MAX_SITES = 64;
+export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 
 function deriveSiteId(
   name: string,
@@ -234,7 +235,7 @@ export class CloudApp {
 
   session(identity: Identity) {
     const payload = Buffer.from(
-      JSON.stringify({ identity, exp: Date.now() + 3600000 }),
+      JSON.stringify({ identity, exp: Date.now() + SESSION_MAX_AGE_SECONDS * 1000 }),
     ).toString("base64url");
     const mac = createHmac("sha256", this.sessionKey())
       .update(payload)
