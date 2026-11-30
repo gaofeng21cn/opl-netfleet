@@ -19,6 +19,7 @@
           "events",
           "connections",
           "probe",
+          "service_probe",
           "config_get",
           "config_validate",
           "network_get",

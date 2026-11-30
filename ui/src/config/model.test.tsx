@@ -192,4 +192,29 @@ describe('本地配置参考模型', () => {
     draft.routingRules[0].capability = draft.capabilities[0].id;
     expect(validateConfigDraft(draft)).toContain('每条规则需要选择一个有效出口或直连。');
   });
+
+  it('投影、差异化并校验业务实测探针，支持 HTTPS 与 TLS 探针表单', () => {
+    const status = structuredClone(fixtureScenarios.healthy.status);
+    const baseDraft = createConfigDraft(status);
+    const nextDraft = structuredClone(baseDraft);
+    nextDraft.serviceProbes = [{
+      id: 'gmail-smtp',
+      label: 'Gmail SMTP',
+      capability: 'standard',
+      enabled: true,
+      mode: 'required',
+      kind: 'tls',
+      host: 'smtp.gmail.com',
+      port: 465,
+      verify_cert: true,
+      timeout_ms: 5000,
+    }];
+    expect(validateConfigDraft(nextDraft)).toEqual([]);
+    expect(configChanges(baseDraft, nextDraft)).toContain('业务实测探针已修改：0 条 → 1 条');
+    const html = renderToStaticMarkup(<SafetySection status={status} draft={nextDraft} onChange={() => undefined} />);
+    expect(html).toContain('业务实测探针');
+    expect(html).toContain('smtp.gmail.com:465');
+    nextDraft.serviceProbes[0].port = 99999;
+    expect(validateConfigDraft(nextDraft)).toContain('TLS 探针 gmail-smtp 需要有效主机名和端口。');
+  });
 });

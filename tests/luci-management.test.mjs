@@ -2330,3 +2330,36 @@ test('config page follows the current backend projection for plugin auto-update'
   assert.deepEqual(upgradedRequest.automation, fresh.automation);
   assert(!config.dirty(owner));
 });
+
+test('luci config and views project service_probes and per-capability pause state', () => {
+  const config = configModule(loadModule('managed.js', {}));
+  const views = loadModule('product-views.js', {});
+  const owner = controller();
+  owner.configSection = 'safety';
+  owner.config.service_probes = [{
+    id: 'gmail-smtp', label: 'Gmail SMTP', capability: 'standard', enabled: true, mode: 'required', kind: 'tls', host: 'smtp.gmail.com', port: 465,
+  }];
+  owner.configDraft = config.clone(owner.config);
+  const page = config.render(owner);
+  assert(text(page).includes('业务实测探针'));
+  assert(text(page).includes('smtp.gmail.com:465'));
+  assert.equal(config.request(owner.configDraft).service_probes[0].id, 'gmail-smtp');
+
+  const partialStatus = {
+    active: true,
+    operating_mode: 'netfleet',
+    runtime: { mihomo_running: true, controller_available: true, supervisor: { running: true }, lan_runtime: { lan_proxy_enabled: true, transparent_proxy_ready: true, dns_hijack_enabled: true, dns_ready: true } },
+    selection: { automation_paused: false, automatic_capability_ids: ['standard', 'ai-compatible'], paused_capability_ids: ['standard'], region_switch_margin_ms: 150 },
+    capabilities: [
+      { id: 'standard', display_name: '海外加速', enabled: true, mode: 'automatic', user_mode: 'manual_region', automation_paused: true, alive: true, data_path: 'manual_region', region_id: 'jp', provider_id: 'alpha' },
+      { id: 'ai-compatible', display_name: 'AI 出口', enabled: true, mode: 'automatic', user_mode: 'automatic', automation_paused: false, alive: true, data_path: 'preferred', region_id: 'tw', provider_id: 'alpha', service_health: { sampled_at: 100, required_ok: false, degraded: true, count: 1, required_count: 1, passed_count: 0, failed_required_ids: ['ai-gemini'], results: [{ id: 'ai-gemini', label: 'Gemini API', ok: false, delay_ms: 120, reason: 'unexpected_status' }] } },
+    ],
+    providers: [{ id: 'alpha', display_name: 'Alpha' }],
+    regions: [{ id: 'jp', display_name: '日本' }, { id: 'tw', display_name: '台湾' }],
+  };
+  const summaryText = text(views.statusSummary(partialStatus));
+  assert(summaryText.includes('部分暂停'));
+  const aiPanel = text(views.capabilityPanel(partialStatus, partialStatus.capabilities[1], owner));
+  assert(aiPanel.includes('连通 · 业务降级（Gemini API）'));
+  assert(!aiPanel.includes('后台选优暂停'));
+});

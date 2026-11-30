@@ -146,7 +146,7 @@ automatic_round = function(policy, manifest, manifest_entry, capability, secret,
 		provider_state, capability, latency_round, round_index);
 	const current = keep_current && preferred_candidate == null ? current_region(manifest_entry, measured_state) : null;
 	const ranked = type(rank_automatic) == "function" ?
-		rank_automatic(candidates, policy, capability, current, preferred_region, preferred_candidate, 3) : null;
+		rank_automatic(candidates, policy, capability, current, preferred_region, preferred_candidate, 6) : null;
 	const decision = ranked != null ?
 		(ranked.ok ? ranked.decision : { ok: false, error: ranked.error }) :
 		choose_automatic(candidates, policy, capability, current, preferred_region, preferred_candidate);

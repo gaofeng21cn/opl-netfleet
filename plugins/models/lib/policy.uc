@@ -2,7 +2,7 @@
 
 return function(context) {
 // Bind the service functions before assigning closures that may reference them.
-let is_object, is_nonempty_string, is_stable_id, is_stable_uci_section, add_error, validate_profile_reference, validate_bundle_reference, has, valid_mode, array_has, validate_margin, canonical_cidr, validate_routing_rules, capability_before, region_before, ordered_regions, ordered_capabilities, validate_region_list, validate_checks, automation, guard_probe_url, resolved_margin, region_switch_margin, leaf_switch_margin, validate;
+let is_object, is_nonempty_string, is_stable_id, is_stable_uci_section, add_error, validate_profile_reference, validate_bundle_reference, has, valid_mode, array_has, validate_margin, canonical_cidr, validate_routing_rules, is_probe_host, validate_expected_status, validate_service_probes, capability_service_probes, capability_before, region_before, ordered_regions, ordered_capabilities, validate_region_list, validate_checks, automation, guard_probe_url, resolved_margin, region_switch_margin, leaf_switch_margin, validate;
 
 
 
@@ -127,6 +127,132 @@ validate_routing_rules = function(rules, capabilities, errors) {
 			add_error(errors, `routing_rules contains duplicate entry: ${identity}`);
 		seen[identity] = true;
 	}
+};
+
+is_probe_host = function(value) {
+	if (!is_nonempty_string(value) || length(value) > 253 || value != trim(value)) return false;
+	if (index(value, "://") >= 0 || match(value, /[[:space:]"'\\]/) != null) return false;
+	if (iptoarr(value) != null) return true;
+	return index(value, "..") < 0 && match(value, /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/) != null;
+};
+
+validate_expected_status = function(value, path, errors) {
+	if (type(value) == "int") {
+		if (value < 100 || value > 599) add_error(errors, `${path} must be between 100 and 599`);
+		return;
+	}
+	if (type(value) == "array" && length(value) >= 1 && length(value) <= 8) {
+		for (let i = 0; i < length(value); i++) {
+			if (type(value[i]) != "int" || value[i] < 100 || value[i] > 599) {
+				add_error(errors, `${path}.${i} must be an integer between 100 and 599`);
+			}
+		}
+		return;
+	}
+	add_error(errors, `${path} must be an HTTP status code or non-empty array of status codes`);
+};
+
+function has_control_char(value) {
+	if (type(value) != "string") return false;
+	for (let i = 0; i < length(value); i++) {
+		const code = ord(value, i);
+		if (code < 32 || code == 127) return true;
+	}
+	return false;
+};
+
+validate_service_probes = function(probes, capabilities, errors) {
+	if (probes == null) return;
+	if (type(probes) != "array") {
+		add_error(errors, "service_probes must be an array when present");
+		return;
+	}
+	if (length(probes) > 16) {
+		add_error(errors, "service_probes supports at most 16 entries");
+	}
+	const allowed_fields = [
+		"id", "label", "capability", "enabled", "mode", "kind", "timeout_ms",
+		"url", "method", "expected_status", "expected_body_contains", "reject_body_contains",
+		"host", "port", "sni", "verify_cert"
+	];
+	const http_only = ["url", "method", "expected_status", "expected_body_contains", "reject_body_contains"];
+	const tls_only = ["host", "port", "sni", "verify_cert"];
+	const seen = {};
+	for (let i = 0; i < length(probes); i++) {
+		const entry = probes[i];
+		if (!is_object(entry)) {
+			add_error(errors, `service_probes.${i} must be an object`);
+			continue;
+		}
+		const fields = keys(entry);
+		for (let j = 0; j < length(fields); j++) {
+			if (index(allowed_fields, fields[j]) < 0)
+				add_error(errors, `service_probes.${i} contains unsupported field: ${fields[j]}`);
+		}
+		if (!is_stable_id(entry.id)) {
+			add_error(errors, `service_probes.${i}.id must be a stable id`);
+		} else if (seen[entry.id] == true) {
+			add_error(errors, `service_probes contains duplicate id: ${entry.id}`);
+		} else {
+			seen[entry.id] = true;
+		}
+		if (entry.label != null && (!is_nonempty_string(entry.label) || length(entry.label) > 80))
+			add_error(errors, `service_probes.${i}.label must be a non-empty string up to 80 chars`);
+		if (!is_stable_id(entry.capability) || !has(capabilities, entry.capability))
+			add_error(errors, `service_probes.${i}.capability references unknown capability: ${entry.capability}`);
+		if (entry.enabled != null && type(entry.enabled) != "bool")
+			add_error(errors, `service_probes.${i}.enabled must be boolean`);
+		if (!valid_mode(entry.mode, ["required", "advisory"]))
+			add_error(errors, `service_probes.${i}.mode must be required or advisory`);
+		if (!valid_mode(entry.kind, ["http", "tls"]))
+			add_error(errors, `service_probes.${i}.kind must be http or tls`);
+		if (entry.timeout_ms != null && (type(entry.timeout_ms) != "int" || entry.timeout_ms < 1000 || entry.timeout_ms > 15000))
+			add_error(errors, `service_probes.${i}.timeout_ms must be between 1000 and 15000`);
+		if (entry.kind == "http") {
+			for (let j = 0; j < length(tls_only); j++) {
+				if (has(entry, tls_only[j]))
+					add_error(errors, `service_probes.${i} http probe must not set tls field: ${tls_only[j]}`);
+			}
+			if (!is_nonempty_string(entry.url) || length(entry.url) > 512 ||
+				index(entry.url, "https://") != 0 || has_control_char(entry.url) ||
+				match(entry.url, /[[:space:]"'\\]/) != null)
+				add_error(errors, `service_probes.${i}.url must be a valid https URL`);
+			if (entry.method != null && !valid_mode(entry.method, ["GET", "HEAD"]))
+				add_error(errors, `service_probes.${i}.method must be GET or HEAD`);
+			validate_expected_status(entry.expected_status, `service_probes.${i}.expected_status`, errors);
+			for (let j = 0; j < 2; j++) {
+				const body_field = ["expected_body_contains", "reject_body_contains"][j];
+				if (entry[body_field] != null && (!is_nonempty_string(entry[body_field]) ||
+					length(entry[body_field]) > 128 || has_control_char(entry[body_field])))
+					add_error(errors, `service_probes.${i}.${body_field} must be a concise non-empty string`);
+			}
+		} else if (entry.kind == "tls") {
+			for (let j = 0; j < length(http_only); j++) {
+				if (has(entry, http_only[j]))
+					add_error(errors, `service_probes.${i} tls probe must not set http field: ${http_only[j]}`);
+			}
+			if (!is_probe_host(entry.host))
+				add_error(errors, `service_probes.${i}.host must be a valid hostname or IP`);
+			if (type(entry.port) != "int" || entry.port < 1 || entry.port > 65535)
+				add_error(errors, `service_probes.${i}.port must be between 1 and 65535`);
+			if (entry.sni != null && !is_probe_host(entry.sni))
+				add_error(errors, `service_probes.${i}.sni must be a valid hostname`);
+			if (entry.verify_cert != null && type(entry.verify_cert) != "bool")
+				add_error(errors, `service_probes.${i}.verify_cert must be boolean`);
+		}
+	}
+};
+
+capability_service_probes = function(policy, capability) {
+	const result = [];
+	const probes = policy?.service_probes ?? [];
+	for (let i = 0; i < length(probes); i++) {
+		const entry = probes[i];
+		if (entry?.enabled == false) continue;
+		if (capability == null && policy?.capabilities?.[entry?.capability]?.enabled == false) continue;
+		if (capability == null || entry?.capability == capability) push(result, entry);
+	}
+	return result;
 };
 
 capability_before = function(policy, left, right) {
@@ -361,8 +487,8 @@ validate = function(policy) {
 	if (enabled_capability_count == 0 && main?.enabled == true) {
 		add_error(errors, "main.enabled requires at least one enabled capability");
 	}
-	if (automatic_capability_count > 0 && automatic_root_count != 1) {
-		add_error(errors, "enabled automatic capabilities require exactly one root without prefer_region_from");
+	if (automatic_capability_count > 0 && automatic_root_count < 1) {
+		add_error(errors, "enabled automatic capabilities require at least one root without prefer_region_from");
 	}
 	const automatic_names = keys(capabilities ?? {});
 	for (let i = 0; i < length(automatic_names); i++) {
@@ -626,6 +752,7 @@ validate = function(policy) {
 		}
 	}
 	validate_checks(policy.checks, errors);
+	validate_service_probes(policy.service_probes, capabilities, errors);
 	if (!is_object(policy.evidence) || !is_nonempty_string(policy.evidence.path)) {
 		add_error(errors, "evidence.path must identify the configured evidence store");
 	}
@@ -673,5 +800,5 @@ validate = function(policy) {
 	return { ok: length(errors) == 0, errors: errors };
 };
 
-return { canonical_cidr, validate_routing_rules, ordered_regions, ordered_capabilities, automation, guard_probe_url, region_switch_margin, leaf_switch_margin, validate };
+return { canonical_cidr, validate_routing_rules, validate_service_probes, capability_service_probes, ordered_regions, ordered_capabilities, automation, guard_probe_url, region_switch_margin, leaf_switch_margin, validate };
 };

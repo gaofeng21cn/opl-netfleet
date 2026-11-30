@@ -26,7 +26,7 @@ const measure_providers = context.use("mihomo.latency").measure_providers;
 const capture_previous_choice = context.use("mihomo.paths").capture_previous_choice;
 const wait_for_group_member = context.use("mihomo.paths").wait_for_group_member;
 const reset_candidate_groups = context.use("mihomo.paths").reset_candidate_groups;
-const activate_preferred_choice = context.use("mihomo.paths").activate_preferred_choice;
+const activate_verified_candidate = context.use("mihomo.paths")?.activate_verified_candidate;
 const activate_manual_choice = context.use("mihomo.paths").activate_manual_choice;
 const resolve_policy_source = context.use("mihomo.policy-source").resolve;
 const require_protected_probes = context.use("mihomo.probes").require_protected_probes;
@@ -175,6 +175,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	}
 	const selections = {};
 	const automatic_results = {};
+	const service_health = {};
 	const initialization_grace = automation_config(policy).startup_grace_seconds;
 	for (let i = 0; i < length(capability_names); i++) {
 		const capability = capability_names[i];
@@ -215,7 +216,6 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 			counts => progress("resetting_candidates", { subject: capability, ...counts }), quotas))
 			reject("candidate_group_reset_failed", detail);
 	}
-	const retryable_errors = ["selected_business_path_probe_failed", "selected_leaf_unavailable", "preferred_path_unavailable"];
 	for (let i = 0; i < length(automatic_names); i++) {
 		const capability = automatic_names[i];
 		const entry = manifest.generated_groups[capability];
@@ -233,29 +233,18 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		}
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i });
 		const choices = type(result.choices) == "array" && length(result.choices) > 0 ? result.choices : [result.decision];
-		let activation = null;
-		let accepted_choice = null;
-		const attempted = [];
-		for (let c = 0; c < length(choices); c++) {
-			const choice = choices[c];
-			activation = activate_preferred_choice(secret, entry, choice.group, policy, true, false, choice);
-			push(attempted, {
-				group: choice.group,
-				provider_id: choice.provider_id,
-				region_id: choice.region_id,
-				ok: activation.ok == true,
-				error: activation.error ?? null
-			});
-			if (activation.ok) {
-				accepted_choice = choice;
-				break;
-			}
-			if (index(retryable_errors, activation.error) < 0) {
-				break;
-			}
-		}
-		if (accepted_choice == null || !activation?.ok) {
-			reject(activation?.error ?? "automatic_selection_failed", {
+		const verified = type(activate_verified_candidate) == "function" ?
+			activate_verified_candidate(secret, entry, capability, choices, policy, {
+				after_restart: true,
+				candidates: result.candidates,
+				preferred_region: preferred_region
+			}) :
+			{ ok: false, error: "activate_verified_candidate_missing" };
+		const activation = verified.activation;
+		const accepted_choice = verified.choice;
+		const attempted = verified.attempted ?? [];
+		if (!verified.ok || accepted_choice == null || !activation?.ok) {
+			reject(activation?.error ?? verified.error ?? "automatic_selection_failed", {
 				capability: capability,
 				selected_group: choices[0]?.group,
 				activation: activation,
@@ -264,9 +253,12 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		}
 		result.decision = accepted_choice;
 		automatic_results[capability] = result;
+		service_health[capability] = verified.service_health ?? null;
 		selections[capability].selected_group = accepted_choice.group;
 		selections[capability].selected_leaf = activation.leaf;
 		selections[capability].data_path = activation.data_path;
+		selections[capability].service_health = verified.service_health ?? null;
+		selections[capability].service_degraded = verified.service_degraded == true;
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i + 1 });
 	}
 	for (let i = 0; i < length(capability_names); i++) {
@@ -308,7 +300,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		const result = automatic_results[capability];
 			next_evidence = selection_snapshot(next_evidence, result.candidates, capability,
 				result.decision, activation_probes, measurement_identity(policy, manifest),
-				manifest.generated_groups[capability].candidate_groups);
+				manifest.generated_groups[capability].candidate_groups, service_health[capability]);
 	}
 	const evidence_recorded = length(automatic_names) > 0 && write_evidence(next_evidence);
 	const event_entries = [];

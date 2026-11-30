@@ -484,13 +484,17 @@ build = function(policy, manifest, state, evidence, owner) {
 	const native = native_runtime(policy, state, owner);
 	const capability_names = ordered_capabilities(policy);
 	const automatic_capability_ids = [];
+	const automatic_root_ids = [];
 	let automatic_capability_id = null;
 	for (let i = 0; i < length(capability_names); i++) {
 		const name = capability_names[i];
 		const capability_policy = policy.capabilities[name] ?? {};
 		if (capability_policy.enabled == true && capability_policy.mode == "automatic") {
 			push(automatic_capability_ids, name);
-			if (capability_policy.prefer_region_from == null) automatic_capability_id = name;
+			if (capability_policy.prefer_region_from == null) {
+				push(automatic_root_ids, name);
+				if (automatic_capability_id == null) automatic_capability_id = name;
+			}
 		}
 	}
 	const root_evidence = current_evidence(evidence, policy, manifest, automatic_capability_id);
@@ -725,6 +729,7 @@ build = function(policy, manifest, state, evidence, owner) {
 				entry.region_switch_margin_ms : region_switch_margin(policy, name),
 			leaf_switch_margin_ms: type(entry?.leaf_switch_margin_ms) == "int" ?
 				entry.leaf_switch_margin_ms : leaf_switch_margin(policy, name),
+			service_health: display_evidence?.service_probes ?? null,
 			reason: reason
 		});
 	}
@@ -800,13 +805,33 @@ build = function(policy, manifest, state, evidence, owner) {
 		region.delay_sample_count = aggregate.sample_count;
 		region.delay_sampled_at = aggregate.sampled_at;
 	}
-	let automation_paused = false;
-	for (let i = 0; i < length(capabilities); i++) {
-		if (owner.active == true && capabilities[i]?.mode == "automatic" &&
-			capabilities[i]?.user_mode != "automatic") {
-			automation_paused = true;
+	const cap_by_id = {};
+	for (let i = 0; i < length(capabilities); i++) cap_by_id[capabilities[i].id] = capabilities[i];
+	const paused_map = {};
+	const paused_capability_ids = [];
+	for (let pass = 0; pass < length(capabilities); pass++) {
+		let changed = false;
+		for (let i = 0; i < length(capabilities); i++) {
+			const cap = capabilities[i];
+			if (cap.mode != "automatic") {
+				cap.automation_paused = false;
+				continue;
+			}
+			const parent_paused = cap.prefer_region_from != null && paused_map[cap.prefer_region_from] == true;
+			const paused = owner.active == true && (cap.user_mode != "automatic" || parent_paused);
+			if (cap.automation_paused != paused) {
+				cap.automation_paused = paused;
+				changed = true;
+			}
+			if (paused && paused_map[cap.id] != true) {
+				paused_map[cap.id] = true;
+				push(paused_capability_ids, cap.id);
+			}
 		}
+		if (!changed) break;
 	}
+	const automation_paused = length(automatic_capability_ids) > 0 &&
+		length(paused_capability_ids) == length(automatic_capability_ids);
 	return {
 		build: owner.build ?? { version: null, source_commit: null, source_tree: null },
 		active: owner.active,
@@ -832,6 +857,8 @@ build = function(policy, manifest, state, evidence, owner) {
 		selection: {
 			automatic_capability_id: automatic_capability_id,
 			automatic_capability_ids: automatic_capability_ids,
+			automatic_root_ids: automatic_root_ids,
+			paused_capability_ids: paused_capability_ids,
 			region_switch_margin_ms: region_switch_margin(policy),
 			leaf_switch_margin_ms: leaf_switch_margin(policy),
 			automation: owner.automation ?? null,

@@ -173,7 +173,39 @@ legacy_snapshot = function(candidates, capability, decision, probes) {
 	};
 };
 
-selection_snapshot = function(previous, candidates, capability, decision, probes, identity, groups) {
+function service_probes_summary(sp) {
+	if (type(sp) != "object") return null;
+	const raw_results = type(sp.results) == "array" ? sp.results : [];
+	const bounded = [];
+	for (let i = 0; i < length(raw_results) && i < 16; i++) {
+		const item = raw_results[i];
+		if (type(item) != "object") continue;
+		push(bounded, {
+			id: item.id,
+			label: item.label ?? item.id,
+			capability: item.capability,
+			mode: item.mode,
+			kind: item.kind,
+			ok: item.ok == true,
+			delay_ms: type(item.delay_ms) == "int" ? item.delay_ms : null,
+			status_code: type(item.status_code) == "int" ? item.status_code : null,
+			tls_verified: type(item.tls_verified) == "bool" ? item.tls_verified : null,
+			reason: type(item.reason) == "string" ? item.reason : null
+		});
+	}
+	return {
+		sampled_at: type(sp.sampled_at) == "int" ? sp.sampled_at : int(time()),
+		required_ok: sp.required_ok == true,
+		degraded: sp.degraded == true,
+		count: type(sp.count) == "int" ? sp.count : length(bounded),
+		required_count: type(sp.required_count) == "int" ? sp.required_count : 0,
+		passed_count: type(sp.passed_count) == "int" ? sp.passed_count : 0,
+		failed_required_ids: type(sp.failed_required_ids) == "array" ? clone(sp.failed_required_ids) : [],
+		results: bounded
+	};
+};
+
+selection_snapshot = function(previous, candidates, capability, decision, probes, identity, groups, service_health) {
 	// Keep the old four-argument upgrade call data-safe. The next new-owner
 	// round replaces it with the current per-capability schema.
 	if (type(previous) == "array" && type(candidates) == "string" &&
@@ -192,6 +224,7 @@ selection_snapshot = function(previous, candidates, capability, decision, probes
 		groups != null ? aggregate_ids(groups, "provider") : aggregate_ids(entries, "provider_id"));
 	add_aggregate_samples(regions, best_by(entries, "region_id"), sampled_at);
 	add_aggregate_samples(providers, best_by(entries, "provider_id"), sampled_at);
+	const sp_summary = service_probes_summary(service_health);
 	capabilities[capability] = {
 		sampled_at: sampled_at,
 		decision: decision_for(capability, decision),
@@ -200,6 +233,7 @@ selection_snapshot = function(previous, candidates, capability, decision, probes
 		providers: providers,
 		regions: regions
 	};
+	if (sp_summary != null) capabilities[capability].service_probes = sp_summary;
 	return {
 		schema_version: 3,
 		identity: clone(identity),

@@ -147,8 +147,26 @@ function modeName(capability) {
 	})[mode] || text(mode, '未知');
 }
 
+function serviceHealthText(health) {
+	if (!health || !Number(health.count)) return null;
+	if (health.degraded) {
+		const labelById = {};
+		(health.results || []).forEach(function(item) { labelById[item.id] = item.label || item.id; });
+		const failed = (health.failed_required_ids || []).map(function(id) { return labelById[id] || id; });
+		return '业务降级' + (failed.length ? '（' + failed.join('、') + '）' : '');
+	}
+	return '业务实测 ' + String(health.passed_count ?? health.count) + '/' + String(health.count) + ' 通过';
+}
+
+function capabilityAutomationPaused(status, capability) {
+	if (typeof capability.automation_paused === 'boolean') return capability.automation_paused;
+	return Boolean(status.selection && status.selection.automation_paused);
+}
+
 function pathHealthLabel(capability) {
 	if (capability.data_path === 'passthrough') return capability.alive ? '已直连' : '状态未确认';
+	const service = serviceHealthText(capability.service_health);
+	if (capability.alive && capability.service_health?.degraded) return '连通 · ' + service;
 	return capability.alive ? '健康' : '不可用';
 }
 
@@ -346,7 +364,7 @@ function statusSummary(status) {
 		[ 'DNS 接管', interception(lanRuntime.dns_hijack_enabled, lanRuntime.dns_ready) ],
 		[ '控制接口', stopped ? '未运行' : health(status.runtime.controller_available) ],
 		[ 'Dashboard', stopped ? '未运行' : lanRuntime.dashboard_lan_ready === true ? '正常 · 局域网访问' : lanRuntime.api_listen && lanRuntime.api_listen !== '0.0.0.0:9090' ? '未开放局域网' : health(lanRuntime.dashboard_lan_ready) ],
-		[ '周期选优', supervisor.running ? (status.selection && status.selection.automation_paused ? '手动暂停' : '运行中') : '未运行' ],
+		[ '周期选优', supervisor.running ? (status.selection && status.selection.automation_paused ? '手动暂停' : ((status.selection?.paused_capability_ids || []).length > 0 ? '部分暂停' : '运行中')) : '未运行' ],
 		[ '当前配置', status.active ? 'NetFleet 运行配置' : text(status.recovery_profile_display_name, '当前原生配置') ]
 	];
 	return E('div', { 'class': 'netfleet-status-line', 'aria-label': '运行状态' }, [
@@ -456,7 +474,7 @@ function overviewExitSummary(status, navigate) {
 			E('td', {}, currentRegion(status, capability)),
 			E('td', {}, currentProvider(status, capability)),
 			E('td', {}, delay(capability.reason && capability.reason.delay_ms)),
-			E('td', { 'class': capability.alive ? 'is-ok' : 'is-warning' }, pathHealthLabel(capability)),
+			E('td', { 'class': capability.alive && !capability.service_health?.degraded ? 'is-ok' : 'is-warning' }, pathHealthLabel(capability)),
 			E('td', {}, modeName(capability))
 		]);
 	});
@@ -594,8 +612,9 @@ function regionChoiceButton(controller, capability, region) {
 
 function selectionExplanation(status, capability) {
 	const manual = capability.user_mode === 'manual_region';
+	const paused = capabilityAutomationPaused(status, capability);
 	const message = manual ? '手动保持 ' + regionName(status, capability.manual_region_id || capability.region_id) + ' · 后台自动选优已暂停' :
-		capability.user_mode === 'automatic' ? (status.selection?.automation_paused ? '自动路径保持中 · 后台选优暂停 · 切换门槛 ' : '自动选优 · 地区切换门槛 ') + delay(capability.region_switch_margin_ms ?? status.selection?.region_switch_margin_ms) : modeName(capability);
+		capability.user_mode === 'automatic' ? (paused ? '自动路径保持中 · 后台选优暂停 · 切换门槛 ' : '自动选优 · 地区切换门槛 ') + delay(capability.region_switch_margin_ms ?? status.selection?.region_switch_margin_ms) : modeName(capability);
 	return E('p', { 'class': 'netfleet-selection-note' + (manual ? ' is-manual' : '') }, message);
 }
 
@@ -665,17 +684,31 @@ function capabilityPanel(status, capability, controller) {
 			E('dl', {}, [ E('dt', {}, '当前延迟'), E('dd', {}, delay(capability.reason && capability.reason.delay_ms)) ]),
 			E('dl', {}, [
 				E('dt', {}, '健康状态'),
-				E('dd', { 'class': capability.alive ? 'is-ok' : 'is-warning' }, [
-					E('span', { 'class': 'netfleet-health-dot' + (capability.alive ? '' : ' is-bad') }),
-					pathHealthLabel(capability)
-				])
+				E('dd', { 'class': capability.alive && !capability.service_health?.degraded ? 'is-ok' : 'is-warning' }, [
+					E('span', { 'class': 'netfleet-health-dot' + (capability.alive && !capability.service_health?.degraded ? '' : ' is-bad') }),
+					pathHealthLabel(capability),
+					serviceHealthText(capability.service_health) && !capability.service_health?.degraded ? E('small', {}, serviceHealthText(capability.service_health)) : null
+				].filter(Boolean))
 			]),
 			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, [modeName(capability),
-				capability.user_mode === 'automatic' ? E('small', {}, (status.selection?.automation_paused ? '后台选优暂停 · ' : '') + '切换门槛 ' + delay(capability.region_switch_margin_ms ?? status.selection?.region_switch_margin_ms)) :
+				capability.user_mode === 'automatic' ? E('small', {}, (capabilityAutomationPaused(status, capability) ? '后台选优暂停 · ' : '') + '切换门槛 ' + delay(capability.region_switch_margin_ms ?? status.selection?.region_switch_margin_ms)) :
 				capability.user_mode === 'manual_region' ? E('small', {}, '手动保持地区 · 后台选优暂停') : null
 			].filter(Boolean)) ])
 		]),
 		E('details', { 'class': 'netfleet-exit-details' }, [ E('summary', {}, '节点、业务与恢复详情'), E('p', {}, route(status, capability).join(' → ')),
+		(capability.service_health?.results || []).length ? E('div', { 'class': 'netfleet-business-routing' }, [
+			E('h4', {}, '最近业务实测'),
+			E('ul', { 'class': 'netfleet-business-list' }, capability.service_health.results.map(function(probe) {
+				const detail = [
+					probe.label || probe.id,
+					probe.ok ? '通过' : '失败',
+					finite(probe.delay_ms) ? String(probe.delay_ms) + ' ms' : null,
+					probe.status_code ? 'HTTP ' + String(probe.status_code) : null,
+					probe.reason || null
+				].filter(Boolean).join(' · ');
+				return E('li', {}, detail);
+			}))
+		]) : null,
 		business.length ? E('div', { 'class': 'netfleet-business-routing' }, [
 			E('h4', {}, '业务路由')
 		].concat(business)) : null,

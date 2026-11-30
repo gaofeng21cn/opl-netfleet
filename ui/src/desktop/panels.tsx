@@ -39,7 +39,7 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
   const health = (value?: boolean) => value === true ? '正常' : value === false ? '异常' : '状态未确认';
   const selection = snapshot.status?.selection;
   const automatic = runtime.running && connected
-    ? selection?.automation_paused ? '手动暂停' : '运行中'
+    ? selection?.automation_paused ? '手动暂停' : selection?.paused_capability_ids?.length ? '部分暂停' : '运行中'
     : '未运行';
   // A stopped core has one runtime fact. Repeating "未运行" for every service
   // hides that fact behind noise, so the groups keep the configuration each

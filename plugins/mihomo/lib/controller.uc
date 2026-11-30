@@ -1,9 +1,9 @@
-import { popen } from "fs";
+import { popen, open, unlink, chmod, mkdtemp, rmdir } from "fs";
 import { request as http_request } from "./http.uc";
 
 return function(context) {
 // Bind the service functions before assigning closures that may reference them.
-let test_profile, test_runtime, api_json, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, nonempty_string, valid_port, project_connections, connections, select, unfix, proxy_port, probe, protected_probes, direct_probes;
+let test_profile, test_runtime, api_json, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, nonempty_string, valid_port, project_connections, connections, select, unfix, proxy_port, probe, protected_probes, direct_probes, service_probes;
 
 const RUN_DIR = context.use("platform.runtime").RUN_DIR;
 const API = context.use("platform.runtime").API;
@@ -298,5 +298,258 @@ direct_probes = function(policy, limit_seconds) {
 	return { ok: true, count: length(probes) };
 };
 
-return { test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes };
+function status_matches(actual, expected) {
+	if (type(expected) == "array") {
+		for (let i = 0; i < length(expected); i++) {
+			if (actual == expected[i]) return true;
+		}
+		return false;
+	}
+	return actual == expected;
+}
+
+function build_service_probe_command(cfg_path, entry) {
+	const timeout_ms = type(entry.timeout_ms) == "int" ? entry.timeout_ms : 5000;
+	const max_time = int((timeout_ms + 999) / 1000);
+	const connect_time = max_time < 4 ? max_time : 4;
+	const base = `curl -4 -q -K ${shell_quote(cfg_path)} -sS --connect-timeout ${connect_time} --max-time ${max_time}`;
+	if (entry.kind == "tls") {
+		const sni = entry.sni ?? entry.host;
+		const url = `https://${sni}:${entry.port}`;
+		const connect_to = entry.sni != null && entry.sni != entry.host ?
+			` --connect-to ${shell_quote(`${sni}:${entry.port}:${entry.host}:${entry.port}`)}` : "";
+		const insecure = entry.verify_cert == false ? " -k" : "";
+		return `${base} --http1.1${insecure}${connect_to} -o /dev/null -w '__NF_PROBE__%{exitcode} %{ssl_verify_result} %{time_connect} %{time_appconnect}' ${shell_quote(url)}`;
+	}
+	const want_body = type(entry.expected_body_contains) == "string" || type(entry.reject_body_contains) == "string";
+	const method_flag = !want_body && entry.method == "HEAD" ? " -I" : "";
+	const output_flag = want_body ? "" : " -o /dev/null";
+	return `${base}${method_flag}${output_flag} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' ${shell_quote(entry.url)}`;
+}
+
+function parse_seconds_ms(raw) {
+	const text = trim(raw ?? "");
+	const matched = match(text, /^([0-9]+)(\.([0-9]+))?$/);
+	if (matched == null) return { non_zero: false, ms: 0 };
+	const whole = int(matched[1] ?? "0");
+	const frac_str = matched[3] ?? "";
+	const ms = whole * 1000 + int(substr(`${frac_str}000`, 0, 3));
+	const non_zero = whole > 0 || match(frac_str, /[1-9]/) != null;
+	return { non_zero: non_zero, ms: non_zero && ms == 0 ? 1 : ms };
+}
+
+function evaluate_service_probe(entry, raw) {
+	const marker = "__NF_PROBE__";
+	const pos = type(raw) == "string" ? rindex(raw, marker) : -1;
+	const base = {
+		id: entry.id,
+		label: entry.label ?? entry.id,
+		capability: entry.capability,
+		mode: entry.mode,
+		kind: entry.kind
+	};
+	if (pos < 0) {
+		return { ...base, ok: false, delay_ms: null, reason: "probe_transport_failed" };
+	}
+	const meta = split(trim(substr(raw, pos + length(marker))), / +/);
+	if (entry.kind == "tls") {
+		const exitcode = int(meta[0] ?? -1);
+		const ssl_verify = int(meta[1] ?? -1);
+		const conn = parse_seconds_ms(meta[2]);
+		const tls = parse_seconds_ms(meta[3]);
+		const tls_verified = entry.verify_cert == false ? null : (ssl_verify == 0);
+		const ok = (exitcode == 0 || exitcode == 1 || exitcode == 52) && tls.non_zero &&
+			(entry.verify_cert == false || ssl_verify == 0);
+		let reason = null;
+		if (!ok) {
+			if (ssl_verify > 0 || exitcode == 60) reason = "tls_cert_invalid";
+			else if (exitcode == 28) reason = "timeout";
+			else if (exitcode == 35 || exitcode == 56) reason = "tls_handshake_failed";
+			else if (exitcode == 7) reason = "connect_failed";
+			else reason = "tls_probe_failed";
+		}
+		return {
+			...base,
+			ok: ok,
+			delay_ms: tls.non_zero ? tls.ms : (conn.non_zero ? conn.ms : null),
+			tls_verified: tls_verified,
+			reason: reason
+		};
+	}
+	const status_code = int(meta[0] ?? 0);
+	const delay_ms = parse_seconds_ms(meta[1]).ms;
+	const exitcode = int(meta[2] ?? -1);
+	const body = substr(raw, 0, pos > 16384 ? 16384 : pos);
+	let ok = exitcode == 0 && status_code >= 100;
+	let reason = null;
+	if (!ok) {
+		if (exitcode == 28) reason = "timeout";
+		else if (exitcode == 60) reason = "tls_cert_invalid";
+		else if (exitcode == 35) reason = "tls_handshake_failed";
+		else if (exitcode == 7) reason = "connect_failed";
+		else reason = "transport_error";
+	} else if (!status_matches(status_code, entry.expected_status)) {
+		ok = false;
+		reason = "unexpected_status";
+	} else if (type(entry.expected_body_contains) == "string" && index(body, entry.expected_body_contains) < 0) {
+		ok = false;
+		reason = "body_mismatch";
+	} else if (type(entry.reject_body_contains) == "string" && index(body, entry.reject_body_contains) >= 0) {
+		ok = false;
+		reason = "body_rejected";
+	}
+	return {
+		...base,
+		ok: ok,
+		delay_ms: ok || status_code > 0 ? delay_ms : null,
+		status_code: status_code > 0 ? status_code : null,
+		reason: reason
+	};
+}
+
+service_probes = function(policy, capability, options) {
+	const configured = policy?.service_probes ?? [];
+	const active = [];
+	for (let i = 0; i < length(configured); i++) {
+		const entry = configured[i];
+		if (entry?.enabled == false) continue;
+		if (capability == null && policy?.capabilities?.[entry?.capability]?.enabled == false) continue;
+		if (capability == null || entry?.capability == capability) push(active, entry);
+	}
+	const sampled_at = int(time());
+	if (length(active) == 0) {
+		return {
+			ok: true,
+			required_ok: true,
+			degraded: false,
+			count: 0,
+			required_count: 0,
+			passed_count: 0,
+			failed_required_ids: [],
+			sampled_at: sampled_at,
+			results: []
+		};
+	}
+	const proxy_context = options?.proxy_context ?? {
+		port: proxy_port(api_secret()),
+		auth: proxy_authentication()
+	};
+	if (proxy_context?.port == null && type(options?.runner) != "function") {
+		return {
+			ok: false,
+			required_ok: false,
+			degraded: true,
+			error: "service_probe_proxy_unavailable",
+			count: length(active),
+			required_count: length(filter(active, item => item.mode == "required")),
+			passed_count: 0,
+			failed_required_ids: map(filter(active, item => item.mode == "required"), item => item.id),
+			sampled_at: sampled_at,
+			results: []
+		};
+	}
+	const results = [];
+	let exec_error = null;
+	if (type(options?.runner) == "function") {
+		try {
+			for (let i = 0; i < length(active); i++) {
+				push(results, options.runner(active[i], proxy_context));
+			}
+		} catch (error) {
+			exec_error = "service_probe_exec_failed";
+		}
+	} else {
+		const tmp_dir = mkdtemp("/tmp/.nf-sp-XXXXXX");
+		if (tmp_dir == null) {
+			return {
+				ok: false,
+				required_ok: false,
+				degraded: true,
+				error: "service_probe_stage_failed",
+				count: length(active),
+				required_count: length(filter(active, item => item.mode == "required")),
+				passed_count: 0,
+				failed_required_ids: map(filter(active, item => item.mode == "required"), item => item.id),
+				sampled_at: sampled_at,
+				results: []
+			};
+		}
+		const cfg_path = `${tmp_dir}/curl.cfg`;
+		const lines = [`proxy = "http://127.0.0.1:${proxy_context.port}"`, 'noproxy = ""'];
+		if (proxy_context.auth != null) {
+			const cred = replace(`${proxy_context.auth.username}:${proxy_context.auth.password}`, /["\\\r\n]/g, "");
+			push(lines, `proxy-user = "${cred}"`);
+		}
+		const handles = [];
+		try {
+			const fp = open(cfg_path, "w", 0600);
+			if (fp == null) die("service_probe_cfg_failed");
+			fp.write(join("\n", lines) + "\n");
+			fp.close();
+			chmod(cfg_path, 0600);
+			for (let i = 0; i < length(active); i++) {
+				const cmd = build_service_probe_command(cfg_path, active[i]);
+				push(handles, { entry: active[i], proc: popen(`${cmd} 2>/dev/null`, "r") });
+			}
+			for (let i = 0; i < length(handles); i++) {
+				const handle = handles[i];
+				let raw = "";
+				if (handle.proc != null) {
+					raw = handle.proc.read("all") ?? "";
+					handle.proc.close();
+					handle.proc = null;
+				}
+				push(results, evaluate_service_probe(handle.entry, raw));
+			}
+		} catch (error) {
+			exec_error = "service_probe_exec_failed";
+			for (let i = 0; i < length(handles); i++) {
+				if (handles[i]?.proc != null) {
+					try { handles[i].proc.close(); } catch (e) {}
+				}
+			}
+		}
+		try { unlink(cfg_path); } catch (e) {}
+		try { rmdir(tmp_dir); } catch (e) {}
+	}
+	let passed_count = 0;
+	const seen_results = {};
+	const failed_required_map = {};
+	for (let i = 0; i < length(results); i++) {
+		const r = results[i];
+		if (type(r?.id) == "string") seen_results[r.id] = r;
+		if (r?.ok == true) passed_count++;
+		if (r?.mode == "required" && r?.ok != true && type(r?.id) == "string") {
+			failed_required_map[r.id] = true;
+		}
+	}
+	let required_count = 0;
+	const failed_required_ids = [];
+	const incomplete = exec_error != null || length(results) < length(active);
+	for (let i = 0; i < length(active); i++) {
+		const item = active[i];
+		if (item?.mode == "required") {
+			required_count++;
+			if (failed_required_map[item.id] == true || seen_results[item.id] == null) {
+				push(failed_required_ids, item.id);
+			}
+		}
+	}
+	const required_ok = !incomplete && length(failed_required_ids) == 0;
+	const out = {
+		ok: required_ok,
+		required_ok: required_ok,
+		degraded: !required_ok,
+		count: length(results) < length(active) ? length(active) : length(results),
+		required_count: required_count,
+		passed_count: passed_count,
+		failed_required_ids: failed_required_ids,
+		sampled_at: sampled_at,
+		results: results
+	};
+	if (incomplete) out.error = exec_error ?? "service_probe_incomplete";
+	return out;
+};
+
+return { test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };
 };

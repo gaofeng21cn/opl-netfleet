@@ -39,7 +39,7 @@ capability 是 policy 中的可组合增强单元，与提供代码和服务的�
 
 `policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的规则、DNS 和策略组；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取机场无关的 JSON 基线，`kind=profile` 仍可只读引用完整所选后端 Profile；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
 
-automatic capability 必须形成无环依赖图，并且只有一个不声明 `prefer_region_from` 的根能力。跟随能力先过滤自身的 allowed/excluded 地区和候选资格；根能力选中的地区仍合格时直接复用该地区，否则在自身 primary、reserve 层级中按同一轮 delay 选择最快地区。每轮只对每个 provider 触发一次原生 health-check，再依依赖顺序测量各 capability selector；所有 selector 写入、protected probes 和失败恢复仍属于同一锁内的选择或激活事务，并共享 `recovery.control`。`scheduler.control` 只负责到期调度和进程失联 grace，不实现 comparator、不持久化排名，也不增加第二循环。
+automatic capability 必须形成无环依赖图，并至少包含一个不声明 `prefer_region_from` 的根能力。跟随能力先过滤自身的 allowed/excluded 地区和候选资格；根能力选中的地区仍合格时直接复用该地区，否则在自身 primary、reserve 层级中按同一轮 delay 选择最快地区。每轮只对每个 provider 触发一次原生 health-check，再依依赖顺序测量各 capability selector；所有 selector 写入、protected probes、业务实测探针和失败恢复仍属于同一锁内的选择或激活事务，并共享 `recovery.control`。`scheduler.control` 只负责到期调度和进程失联 grace，不实现 comparator、不持久化排名，也不增加第二循环。
 
 模块与策略只通过 policy 组合：全局开关不改变 capability 配置；capability 开关不改变 provider/region 资源；`manual|automatic` 决定可见选择面是否包含自动入口及是否参与周期轮次，不改变资源事实；provider `role` 只决定运行期主用/备用层级；`region_switch_margin_ms` 和 `leaf_switch_margin_ms` 可由 capability 覆盖全局默认。机场角色、计费类型、地区授权、测速合同和保护探针各自保留在独立分区，engine 不按 capability、机场或地区名称分支。
 
@@ -119,7 +119,7 @@ NetFleet 自有 policy、platform、ruleset lock、evidence、manifest 和 artif
 
 内置 `base-v1` 在海外分流前先将 Tailscale 控制/中继域名、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
 
-新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `base-v1` 草拟，订阅仅贡献节点、地区和额度。默认生成“海外加速”与“AI 出口”两个 capability，AI 排除已发现的香港地区，并优先使用海外加速当前地区（仍须满足自身资格）。YouTube 优先匹配独立规则并走“海外加速”。Google 搜索和其他命中“谷歌服务”的域名默认走“AI 出口”，Gemini 和 Antigravity 的已知 AI 接口也使用该出口。完整机场配置只作为独立的 Recovery Profile。显式导入已有 Profile 的接管流程仍保留其规则。
+新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `base-v1` 草拟，订阅仅贡献节点、地区和额度。默认生成“海外加速”与“AI 出口”两个 capability，AI 排除已发现的香港地区，并优先使用海外加速当前地区（仍须满足自身资格）。YouTube、Gmail 与 Google Drive 优先匹配独立规则并默认走“海外加速”；Google 搜索和其他命中“谷歌服务”的域名默认走“AI 出口”，Gemini 和 Antigravity 的已知 AI 接口也使用该出口。同时默认生成针对 Gmail（IMAP/SMTP TLS）、Gemini 与 OpenAI 的业务实测探针。完整机场配置只作为独立的 Recovery Profile。显式导入已有 Profile 的接管流程仍保留其规则。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、组绑定和两个默认出口的定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 
@@ -165,7 +165,8 @@ target-local 配置只保留下列 owner 分区：
 - `automation`：`scheduler.control` 的选择开关、选择周期、轻量状态周期和 runtime grace；
 - `checks`：Mihomo delay 与 quota 适配合同；
 - `evidence`：唯一固定路径，仅保存有界显示证据；
-- `fail_open`：protected probe 列表，以及 path/guard probe ID、timeout、interval 和失败次数组成的 Mihomo fallback healthcheck。
+- `fail_open`：protected probe 列表，以及 path/guard probe ID、timeout、interval 和失败次数组成的 Mihomo fallback healthcheck；
+- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。它只通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
 
 不创建 `ProviderBinding` 与 `ProviderPolicy` 两套存储，不提交订阅 URL、token、节点、resolver 或完整配置。跨设备安装所需的订阅凭据、target-local `routing_rules`、provider bootstrap DNS mixin 和 `platform.json` 属于用户私有 OPL Instance 所生成的 deployment bundle；只有稳定 section ID 被 policy 引用。deployment bundle 中的 mixin 只投影确有设备证据的 provider 入口 DNS 例外，不能重新拥有规则、策略组或全局平台值；设备独立网络 owner 的高级配置则按[管理合同](management.md)持有本平台私有覆写，不能回写为业务 policy；platform 不是 engine 配置，也不能成为算法分支。未知组、未知能力、歧义引用和未授权地区必须在 compile 阶段拒绝或排除；地区排除由 capability 配置决定。provider source、生成文件和运行快照留在设备私有 state，Git 只保存脱敏合同、机场无关规则与真正被 caller 消费的实现。
 

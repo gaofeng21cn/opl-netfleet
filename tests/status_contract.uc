@@ -560,6 +560,44 @@ if (stale_owner_result.actions?.can_disable != true ||
 	exit(1);
 }
 
+// Multi-root independent automatic exit: pinning standard leaves independent ai-compatible active.
+const split_policy = json(sprintf("%J", policy));
+delete split_policy.capabilities["ai-compatible"].prefer_region_from;
+const split_manifest = json(sprintf("%J", manifest));
+delete split_manifest.generated_groups["ai-compatible"].prefer_region_from;
+const split_state = json(sprintf("%J", state));
+split_state.proxies["常规出口"].now = "常规出口 · 🇯🇵 北方";
+const split_evidence = json(sprintf("%J", evidence));
+split_evidence.capabilities["ai-compatible"].service_probes = {
+	sampled_at: 456,
+	required_ok: false,
+	degraded: true,
+	count: 1,
+	required_count: 1,
+	passed_count: 0,
+	failed_required_ids: ["ai-gemini"],
+	results: [{ id: "ai-gemini", label: "Gemini API", capability: "ai-compatible", mode: "required", kind: "http", ok: false, delay_ms: 110, status_code: 403, reason: "unexpected_status" }]
+};
+const split_result = build(split_policy, split_manifest, split_state, split_evidence, {
+	active: true,
+	profile: "file:OPL-NetFleet.json",
+	netfleet_present: true,
+	backend_enabled: true,
+	mihomo_running: true,
+	quotas: {}
+});
+const split_std = find_by_id(split_result.capabilities, "standard");
+const split_ai = find_by_id(split_result.capabilities, "ai-compatible");
+if (split_std?.automation_paused != true || split_ai?.automation_paused != false ||
+	split_result.selection?.automation_paused != false ||
+	join(",", split_result.selection?.paused_capability_ids ?? []) != "standard" ||
+	length(split_result.selection?.automatic_root_ids ?? []) != 2 ||
+	split_ai?.service_health?.degraded != true ||
+	split_ai?.service_health?.failed_required_ids?.[0] != "ai-gemini") {
+	print("multi_root_or_service_health_status_failed\n");
+	exit(1);
+}
+
 print("status_contract_ok\n");
 
 const recent_failure = json(sprintf('%J', evidence));

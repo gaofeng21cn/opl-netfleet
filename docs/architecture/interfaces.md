@@ -29,8 +29,8 @@ owner 的读取时间给出新鲜、过期或不可用状态，超过 15 秒的�
 其他运行与配置操作仍在专业 App 中完成。具体本机传输见
 [macOS 本机接口](../platform/macos.md#本机接口)。
 
-`status`、`events`、`probe`、`compile`、`enable`、`disable`、`select`、`refresh` 路由到
-同一组业务服务。读取不测速或选路；probe 是显式有界探测；compile 只生成候选；
+`status`、`events`、`probe`、`service-probe`、`compile`、`enable`、`disable`、`select`、`refresh` 路由到
+同一组业务服务。读取不测速或选路；`probe` 是通道保护探针的显式有界探测；`service-probe` 对已启用的 HTTP/TLS 业务实测探针（可按 capability 筛选）通过本机代理并发实测并返回脱敏结果，只读不写配置或切换选路；`compile` 只生成候选；
 enable 和 select 需完成真实运行与业务回读；disable 按恢复合同退出增强。
 refresh 的下载范围和运行应用由共享刷新事务决定，不接受界面自行生成的节点或 Profile。
 
@@ -67,7 +67,7 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 配置读取的只读字段 `health_probes_shared` 表示 path/guard 是否引用同一个 probe ID，
 不进入配置写请求。探针地址的编辑、冲突校验与保留规则见[配置来源与应用解释](management.md#配置来源与应用解释)。
 
-高级配置允许用户在设备已经存在的资源边界内维护结构：从当前后端已有稳定命名 subscription 新增或移除 provider；使用同一共享地区目录维护 provider-region mapping；新增、移除和命名 capability，设置其自动依赖和地区许可；把当前 Policy Source 已存在的策略组声明为 `entry|policy` binding；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local routing rule，目标为启用的 capability 或直连。规则字段与校验由[产品对象](domain-model.md#配置解耦合同)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 policy validator，并且必须保留至少一个启用的主用 provider、每个启用 capability 恰好一个 entry、automatic 依赖无环且恰好一个根。
+高级配置允许用户在设备已经存在的资源边界内维护结构：从当前后端已有稳定命名 subscription 新增或移除 provider；使用同一共享地区目录维护 provider-region mapping；新增、移除和命名 capability，设置其自动依赖和地区许可；把当前 Policy Source 已存在的策略组声明为 `entry|policy` binding；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local routing rule，目标为启用的 capability 或直连；以及维护可选的业务实测探针 `service_probes`（HTTP 状态/正文断言与 TLS 握手/证书验证）。规则字段与校验由[产品对象](domain-model.md#配置解耦合同)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 policy validator，并且必须保留至少一个启用的主用 provider、每个启用 capability 恰好一个 entry、automatic 依赖无环且至少一个根。
 
 ### 手动地区操作
 

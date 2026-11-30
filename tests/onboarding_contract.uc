@@ -149,6 +149,9 @@ assert(builtin.ready && builtin.policy.policy_source.ref == "bundle:base-v1");
 assert(builtin.policy.bindings["AI 出口"].capability == "ai-compatible");
 assert(builtin.policy.bindings["谷歌服务"].capability == "ai-compatible");
 assert(builtin.policy.bindings.YouTube.capability == "standard");
+assert(builtin.policy.bindings.Gmail.capability == "standard");
+assert(builtin.policy.bindings["Google Drive"].capability == "standard");
+assert(join(",", map(builtin.policy.service_probes, item => item.id)) == "gmail-imap,gmail-smtp,ai-gemini,ai-openai");
 assert(builtin.policy.capabilities["ai-compatible"].excluded_regions[0] == "hong_kong");
 assert(use("models.policy").validate(builtin.policy).ok);
 const builtin_one = model.draft_builtin(one_provider, builtin_profile);
@@ -156,6 +159,11 @@ assert(builtin_one.ready && use("models.policy").validate(builtin_one.policy).ok
 assert(model.draft(base_input()).policy.policy_source.kind == "profile");
 const switched = model.use_builtin(original, builtin_profile);
 assert(switched.private_extension.preserved && sprintf("%J", original) == before);
+assert(join(",", map(switched.service_probes, item => item.id)) == "gmail-imap,gmail-smtp,ai-gemini,ai-openai");
+const custom_orig = json(before);
+custom_orig.service_probes = [{ id: "custom-api", label: "Custom API", capability: "standard", enabled: true, mode: "advisory", kind: "http", url: "https://example.invalid/health", method: "GET", expected_status: 200, timeout_ms: 4000 }];
+const preserved_switched = model.use_builtin(custom_orig, builtin_profile);
+assert(join(",", map(preserved_switched.service_probes, item => item.id)) == "custom-api");
 
 print("onboarding_contract_ok\n");
 

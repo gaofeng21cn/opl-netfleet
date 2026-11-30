@@ -74,6 +74,7 @@ try {
 	policy.regions = { near: {mode: "automatic"}, far: {mode: "automatic"} };
 	policy.provider_regions = { alpha: [{region: "near", filter: "near"}, {region: "far", filter: "far"}] };
 	policy.capabilities = { standard: {enabled: true, mode: "automatic"} };
+	delete policy.service_probes;
 	policy.evidence.path = paths.EVIDENCE_PATH;
 	storage[paths.POLICY_PATH] = policy;
 	const documents = use("platform.documents");
@@ -129,6 +130,11 @@ try {
 		activate_preferred_choice: (secret, value, group) => {
 			selected = group;
 			return {ok: selection_ok, leaf: state.proxies[group].now, data_path: "preferred"};
+		},
+		activate_verified_candidate: (secret, value, capability, choices) => {
+			const c = choices[0];
+			const act = ports["mihomo.paths"].activate_preferred_choice(secret, value, c.group);
+			return {ok: act.ok, choice: c, activation: act, service_health: null, service_degraded: false, attempted: []};
 		},
 		restore_runtime_selections: () => true
 	};

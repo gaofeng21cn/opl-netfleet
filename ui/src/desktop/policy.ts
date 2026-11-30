@@ -26,6 +26,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       prefer_region_from: item.preferRegionFrom ?? null, entry_group: item.entryGroup, policy_groups: item.policyGroups,
     }])),
     routing_rules: draft.routingRules,
+    service_probes: draft.serviceProbes,
     automation: {
       enabled: draft.automation.enabled, selection_interval_seconds: draft.automation.selectionIntervalSeconds,
       subscription_refresh_enabled: draft.automation.subscriptionRefreshEnabled,

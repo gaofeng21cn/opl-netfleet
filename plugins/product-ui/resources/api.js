@@ -60,6 +60,7 @@ const calls = {
 	enable: declare({ object: 'opl-netfleet', method: 'enable' }),
 	selectRegion: declare({ object: 'opl-netfleet', method: 'select_region', params: [ 'capability', 'region' ] }),
 	selectAuto: declare({ object: 'opl-netfleet', method: 'select_auto', params: [ 'capability' ] }),
+	serviceProbe: declare({ object: 'opl-netfleet', method: 'service_probe', params: [ 'capability' ] }),
 	refresh: declare({ object: 'opl-netfleet', method: 'refresh' }),
 	disable: declare({ object: 'opl-netfleet', method: 'disable' })
 };
@@ -209,6 +210,16 @@ return baseclass.extend({
 				throw new Error(response?.error || 'operation_failed');
 			return response.result;
 		}); });
+	},
+	serviceProbe: function(capability) {
+		return withRpcTimeout(35, function() {
+			return calls.serviceProbe(capability || '').then(function(response) {
+				if (!response || response.ok !== true) throw new Error(response?.error || 'operation_failed');
+				return response.result;
+			}, function(error) {
+				throw annotateRpcError(error);
+			});
+		});
 	},
 	refresh: function() {
 		return withRpcTimeout(300, function() { return execute('refresh'); });

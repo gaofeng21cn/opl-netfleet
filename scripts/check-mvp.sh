@@ -57,6 +57,7 @@ events_contract.uc
 subscriptions_contract.uc
 config_contract.uc
 onboarding_contract.uc
+service_probes_contract.uc
 backend_migration_contract.uc
 network_contract.uc
 maintenance_contract.uc

@@ -2,7 +2,7 @@
 
 return function(context) {
 // Bind the service functions before assigning closures that may reference them.
-let sorted_keys, automatic_capability_order, automatic_selectors_ready, initial_choice, initial_user_choice, provider_sources, automatic_provider_sources, automatic_mode_active;
+let sorted_keys, automatic_capability_order, automatic_roots, automatic_subtree, active_automatic_capabilities, automatic_selectors_ready, initial_choice, initial_user_choice, provider_sources, automatic_provider_sources, automatic_mode_active;
 
 
 
@@ -47,6 +47,56 @@ automatic_capability_order = function(policy, manifest) {
 		if (!progress) break;
 	}
 	return length(result) == length(pending) ? result : [];
+};
+
+automatic_roots = function(policy, manifest) {
+	const order = automatic_capability_order(policy, manifest);
+	const roots = [];
+	for (let i = 0; i < length(order); i++) {
+		if (policy?.capabilities?.[order[i]]?.prefer_region_from == null) {
+			push(roots, order[i]);
+		}
+	}
+	return roots;
+};
+
+automatic_subtree = function(policy, manifest, root) {
+	const order = automatic_capability_order(policy, manifest);
+	if (type(root) != "string" || index(order, root) < 0 ||
+		policy?.capabilities?.[root]?.prefer_region_from != null) {
+		return [];
+	}
+	const included = {};
+	included[root] = true;
+	const result = [];
+	for (let i = 0; i < length(order); i++) {
+		const name = order[i];
+		const parent = policy?.capabilities?.[name]?.prefer_region_from;
+		if (included[name] == true || (parent != null && included[parent] == true)) {
+			included[name] = true;
+			push(result, name);
+		}
+	}
+	return result;
+};
+
+active_automatic_capabilities = function(policy, manifest, state) {
+	const order = automatic_capability_order(policy, manifest);
+	const paused = {};
+	const active = [];
+	for (let i = 0; i < length(order); i++) {
+		const name = order[i];
+		const entry = manifest?.generated_groups?.[name];
+		const parent = policy?.capabilities?.[name]?.prefer_region_from;
+		const self_automatic = entry?.automatic_name != null &&
+			state?.proxies?.[entry?.name]?.now == entry.automatic_name;
+		if (!self_automatic || (parent != null && paused[parent] == true)) {
+			paused[name] = true;
+			continue;
+		}
+		push(active, name);
+	}
+	return active;
 };
 
 automatic_selectors_ready = function(readback, manifest, capability_names) {
@@ -126,5 +176,5 @@ automatic_mode_active = function(manifest, capability_names, state) {
 	return length(capability_names) > 0;
 };
 
-return { sorted_keys, automatic_capability_order, automatic_selectors_ready, initial_choice, initial_user_choice, provider_sources, automatic_provider_sources, automatic_mode_active };
+return { sorted_keys, automatic_capability_order, automatic_roots, automatic_subtree, active_automatic_capabilities, automatic_selectors_ready, initial_choice, initial_user_choice, provider_sources, automatic_provider_sources, automatic_mode_active };
 };

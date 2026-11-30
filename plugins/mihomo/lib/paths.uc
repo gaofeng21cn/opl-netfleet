@@ -2,7 +2,7 @@
 
 return function(context) {
 // Bind the service functions before assigning closures that may reference them.
-let wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, find_probe, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections;
+let wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, find_probe, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, activate_verified_candidate, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections;
 
 const proxies = context.use("mihomo.controller").proxies;
 const proxy_providers = context.use("mihomo.controller").proxy_providers;
@@ -13,9 +13,11 @@ const protected_probes = context.use("mihomo.controller").protected_probes;
 const measure_latency = context.use("mihomo.latency").measure;
 const protected_probes_after_restart = context.use("mihomo.probes").protected_probes_after_restart;
 const protected_probes_bounded = context.use("mihomo.probes")?.protected_probes_bounded;
+const run_service_probes = context.use("mihomo.probes")?.run_service_probes;
 const preferred_runtime_ready = context.use("models.activation").preferred_runtime_ready;
 const sorted_keys = context.use("models.ordering").sorted_keys;
 const automation_config = context.use("models.policy").automation;
+const capability_service_probes = context.use("models.policy")?.capability_service_probes;
 const provider_group_leaf = context.use("models.selector").provider_group_leaf;
 const resolve_runtime = context.use("models.status").resolve_runtime;
 const api_secret = context.use("platform.credentials").api_secret;
@@ -268,6 +270,160 @@ activate_preferred_choice = function(secret, entry, choice, policy, after_restar
 	};
 };
 
+activate_verified_candidate = function(secret, entry, capability_id, choices, policy, options) {
+	const retryable_errors = ["selected_business_path_probe_failed", "selected_leaf_unavailable", "preferred_path_unavailable"];
+	const after_restart = options?.after_restart == true;
+	const probe_runner = options?.probe_runner;
+	const has_service_probes = type(capability_service_probes) == "function" &&
+		type(run_service_probes) == "function" &&
+		length(capability_service_probes(policy, capability_id)) > 0;
+	const attempted = [];
+	const l2_failed_groups = {};
+	let last_activation = null;
+	let last_l1_group = null;
+	let best_l1 = null;
+
+	for (let c = 0; c < length(choices); c++) {
+		const choice = choices[c];
+		const activation = activate_preferred_choice(secret, entry, choice.group, policy, after_restart, false, choice);
+		last_activation = activation;
+		if (!activation.ok) {
+			push(attempted, {
+				group: choice.group,
+				provider_id: choice.provider_id,
+				region_id: choice.region_id,
+				ok: false,
+				error: activation.error ?? null
+			});
+			if (index(retryable_errors, activation.error) < 0) break;
+			continue;
+		}
+		last_l1_group = choice.group;
+		if (!has_service_probes) {
+			push(attempted, {
+				group: choice.group,
+				provider_id: choice.provider_id,
+				region_id: choice.region_id,
+				ok: true,
+				error: null
+			});
+			return {
+				ok: true,
+				choice: choice,
+				activation: activation,
+				service_health: null,
+				service_degraded: false,
+				attempted: attempted
+			};
+		}
+		const sp = run_service_probes(policy, capability_id, probe_runner != null ? { runner: probe_runner } : null);
+		if (sp.required_ok == true) {
+			push(attempted, {
+				group: choice.group,
+				provider_id: choice.provider_id,
+				region_id: choice.region_id,
+				ok: true,
+				error: null
+			});
+			return {
+				ok: true,
+				choice: choice,
+				activation: activation,
+				service_health: sp,
+				service_degraded: false,
+				attempted: attempted
+			};
+		}
+		l2_failed_groups[choice.group] = true;
+		push(attempted, {
+			group: choice.group,
+			provider_id: choice.provider_id,
+			region_id: choice.region_id,
+			ok: false,
+			error: "service_probe_failed",
+			failed_probes: sp.failed_required_ids ?? []
+		});
+		if (best_l1 == null) {
+			best_l1 = { choice: choice, activation: activation, service_health: sp };
+		}
+	}
+
+	if (best_l1 != null) {
+		const prev_group = options?.previous_preferred;
+		if (type(prev_group) == "string" && l2_failed_groups[prev_group] != true) {
+			let prev_choice = null;
+			for (let cand in options?.candidates ?? []) {
+				if (cand?.group == prev_group && cand?.available == true && cand?.latency?.status == "ok") {
+					prev_choice = {
+						ok: true,
+						region_id: cand.region_id,
+						group: cand.group,
+						candidate_id: cand.candidate_id,
+						provider_id: cand.provider_id,
+						delay_ms: cand.latency.delay_ms,
+						layer: cand.role,
+						changed_region: false,
+						reason: "kept_previous_service_healthy",
+						preferred_region: options?.preferred_region ?? null
+					};
+					break;
+				}
+			}
+			if (prev_choice != null) {
+				const prev_act = activate_preferred_choice(secret, entry, prev_choice.group, policy, after_restart, false, prev_choice);
+				if (prev_act.ok) {
+					last_l1_group = prev_choice.group;
+					const prev_sp = run_service_probes(policy, capability_id, probe_runner != null ? { runner: probe_runner } : null);
+					if (prev_sp.required_ok == true) {
+						push(attempted, {
+							group: prev_choice.group,
+							provider_id: prev_choice.provider_id,
+							region_id: prev_choice.region_id,
+							ok: true,
+							error: null
+						});
+						return {
+							ok: true,
+							choice: prev_choice,
+							activation: prev_act,
+							service_health: prev_sp,
+							service_degraded: false,
+							attempted: attempted
+						};
+					}
+				}
+			}
+		}
+		if (last_l1_group != best_l1.choice.group) {
+			const restored_best = activate_preferred_choice(secret, entry, best_l1.choice.group, policy, after_restart, false, best_l1.choice);
+			if (!restored_best.ok) {
+				return {
+					ok: false,
+					error: restored_best.error ?? "preferred_path_unavailable",
+					activation: restored_best,
+					attempted: attempted
+				};
+			}
+			best_l1.activation = restored_best;
+		}
+		return {
+			ok: true,
+			choice: best_l1.choice,
+			activation: best_l1.activation,
+			service_health: best_l1.service_health,
+			service_degraded: true,
+			attempted: attempted
+		};
+	}
+
+	return {
+		ok: false,
+		error: last_activation?.error ?? "automatic_selection_failed",
+		activation: last_activation,
+		attempted: attempted
+	};
+};
+
 region_for_choice = function(entry, choice) {
 	const regions = entry?.region_groups ?? [];
 	for (let i = 0; i < length(regions); i++) {
@@ -516,5 +672,5 @@ capture_runtime_selections = function(manifest) {
 	return { ok: true, selections: selections };
 };
 
-return { wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections };
+return { wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, activate_verified_candidate, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections };
 };

@@ -379,6 +379,14 @@ const topk_manifest = {
 		"ai-compatible": { name: "AI", mode: "automatic", candidate_groups: [{ name: "ai-nl", provider: "p1", region: "nl" }, { name: "ai-sg", provider: "p1", region: "sg" }], providers: { p1: { source_name: "SRC1" } } }
 	}
 };
+function topk_activate_preferred(secret, entry, group) {
+	if (entry.name == "Overseas") {
+		push(std_calls, group);
+		if (group == "g-nl") return { ok: false, error: "selected_business_path_probe_failed" };
+		return { ok: true, leaf: "leaf-sg", data_path: "preferred" };
+	}
+	return { ok: true, leaf: "ai-leaf-sg", data_path: "preferred" };
+};
 const topk_services = {
 	"events.output": { fail: (a, e) => die(e), ok: (a, r) => { out = r; } },
 	"events.operation": { begin: () => {}, update: () => {} },
@@ -390,13 +398,19 @@ const topk_services = {
 	"mihomo.paths": {
 		selection_group: () => "Selector",
 		reset_candidate_groups: () => true,
-		activate_preferred_choice: (secret, entry, group) => {
-			if (entry.name == "Overseas") {
-				push(std_calls, group);
-				if (group == "g-nl") return { ok: false, error: "selected_business_path_probe_failed" };
-				return { ok: true, leaf: "leaf-sg", data_path: "preferred" };
+		restore_runtime_selections: () => true,
+		activate_preferred_choice: topk_activate_preferred,
+		activate_verified_candidate: (secret, entry, cap, choices, policy) => {
+			let last = null;
+			const attempted = [];
+			for (let i = 0; i < length(choices); i++) {
+				const choice = choices[i];
+				const act = topk_activate_preferred(secret, entry, choice.group);
+				last = act;
+				push(attempted, { group: choice.group, ok: act.ok == true, error: act.error ?? null });
+				if (act.ok) return { ok: true, choice: choice, activation: act, service_health: null, service_degraded: false, attempted: attempted };
 			}
-			return { ok: true, leaf: "ai-leaf-sg", data_path: "preferred" };
+			return { ok: false, error: last?.error ?? "automatic_selection_failed", activation: last, attempted: attempted };
 		}
 	},
 	"models.activation": { is_active: () => true },

@@ -1,8 +1,8 @@
-import type { ConnectionsSnapshot, NetFleetClient } from '../types';
+import type { ConnectionsSnapshot, NetFleetClient, ServiceHealthSummary } from '../types';
 import type { DesktopSnapshot, UpdateStatus } from './types';
 
 // Share the business actions without pretending macOS owns OpenWrt maintenance APIs.
-type BusinessClient = Pick<NetFleetClient, 'status' | 'events' | 'enable' | 'disable' | 'selectAuto' | 'refresh' | 'connections'>;
+type BusinessClient = Pick<NetFleetClient, 'status' | 'events' | 'enable' | 'disable' | 'selectAuto' | 'serviceProbe' | 'refresh' | 'connections'>;
 
 const messages: Record<string, string> = {
   unauthorized: '本机会话已失效，请退出并重新打开应用。',
@@ -96,6 +96,7 @@ export class DesktopNetFleetClient implements BusinessClient {
   disable() { return this.action('disable'); }
   selectAuto(capability: string) { return this.action('select-auto', { capability }); }
   selectRegion(capability: string, region: string) { return this.action('select-region', { capability, region }); }
+  serviceProbe(capability?: string) { return this.action<ServiceHealthSummary>('service-probe', capability ? { capability } : {}); }
   refresh() { return this.action('refresh'); }
   logs() { return this.action<{ text: string }>('logs'); }
   exportBackup() { return this.action('backup-export'); }

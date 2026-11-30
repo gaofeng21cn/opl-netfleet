@@ -146,6 +146,11 @@
       "method": "command_probe",
       "access": "read"
     },
+    "service-probe": {
+      "service": "mihomo.probes",
+      "method": "command_service_probe",
+      "access": "read"
+    },
     "native-gateway-prepare": {
       "service": "mihomo.gateway",
       "method": "command",
