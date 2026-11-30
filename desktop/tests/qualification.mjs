@@ -310,7 +310,8 @@ try {
   assert.equal(preparedState.policy.capabilities.streaming.proxy_only, true);
   const compiledBuiltin = JSON.parse(await fs.readFile(path.join(subscriptionStateDir, 'backend/profiles/OPL-NetFleet.json')));
   const bundled = JSON.parse(await fs.readFile(resources ? path.join(resources, 'builtin/policy-sources/base-v1.json') : path.join(root, 'openwrt/files/etc/opl-netfleet/policy-sources/base-v1.json')));
-  assert.deepEqual(compiledBuiltin.rules, bundled.rules);
+  const expectedRules = bundled.rules.map(rule => rule.replace(/,Disney\+(?=,no-resolve$|$)/, ',流媒体'));
+  assert.deepEqual(compiledBuiltin.rules, expectedRules);
   assert.ok(compiledBuiltin['proxy-groups'].some(group => group.name === 'AI 出口'));
   assert.equal(Object.keys(compiledBuiltin['rule-providers']).length, 20);
   const activatedBuiltin = await api('enable');
