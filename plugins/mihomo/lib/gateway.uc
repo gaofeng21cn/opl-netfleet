@@ -205,9 +205,10 @@ attach = function() {
 	if (current.result.ready) return current;
 	if (ownership() != null && !cleanup().ok) return { ok: false, error: "previous_cleanup_failed" };
 	if (shell("nft list table inet netfleet")) return { ok: false, error: "network_owner_conflict" };
-	for (let i = 0; i < 15; i++) {
-		if (process_state().running && controller_ready()) break;
-		if (i == 14) return { ok: false, error: "core_not_ready" };
+	// Cold GeoIP loads on small routers can exceed the controller startup probe.
+	const deadline = time() + 120;
+	while (!process_state().running || !controller_ready()) {
+		if (time() >= deadline) return { ok: false, error: "core_not_ready" };
 		sleep(1000);
 	}
 	const pid = process_state().pid;

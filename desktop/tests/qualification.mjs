@@ -314,6 +314,18 @@ try {
   assert.deepEqual(compiledBuiltin.rules, expectedRules);
   assert.ok(compiledBuiltin['proxy-groups'].some(group => group.name === 'AI 出口'));
   assert.equal(Object.keys(compiledBuiltin['rule-providers']).length, 20);
+  // The fixture relay serves the path and latency destinations. Production eligibility
+  // endpoints have independent expectations and cannot qualify this synthetic proxy.
+  const probePolicy = structuredClone(preparedState.policy);
+  assert.deepEqual(probePolicy.service_probes.filter(probe => probe.mode === 'required').map(probe => probe.id).sort(),
+    ['ai-gemini', 'ai-openai', 'disney-region', 'gmail-imap', 'gmail-smtp']);
+  probePolicy.service_probes = Object.keys(probePolicy.capabilities).map(capability => ({
+    id: 'test-' + capability, label: 'Qualification ' + capability, capability, enabled: true,
+    mode: 'required', kind: 'http', method: 'GET', url: 'https://www.gstatic.com/generate_204',
+    expected_status: 204, timeout_ms: 8000
+  }));
+  const savedProbePolicy = await api('save-policy', { policy: probePolicy });
+  assert.equal(savedProbePolicy.ok, true, JSON.stringify(savedProbePolicy));
   const activatedBuiltin = await api('enable');
   assert.equal(activatedBuiltin.ok, true, JSON.stringify(activatedBuiltin));
   const activeBuiltin = await state();

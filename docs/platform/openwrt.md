@@ -191,6 +191,8 @@ procd 直接持有 Mihomo 子进程，并提供有限 respawn。gateway 通过�
 加锁 reconcile：核心退出时清理截获，新核心就绪后重新 attach，重试耗尽时保持直通。
 它不测速、不选路，也不构成核心存活证据。正常 restart 等待旧核心退出后才启动新核心。
 
+`attach` 给原生核心最多 120 秒加载地理规则和发布控制器。等待期间流量继续走现有网络，控制器就绪后立即继续。
+
 `attach` 在核心就绪后渲染上游 nft 模板，先检查规则语法、既有 table/路由冲突，再写入
 本 owner 的 IPv4/IPv6 策略路由和 `inet netfleet` table。cgroup 排除避免核心流量再次
 进入自身代理。路由身份、受影响地址族与原 bridge 参数写入私有 ownership 对象，
