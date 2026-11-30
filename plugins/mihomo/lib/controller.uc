@@ -310,12 +310,50 @@ function status_matches(actual, expected) {
 	return actual == expected;
 }
 
+// The public web player's bootstrap and guest session travel through one candidate.
+function disney_probe_command(cfg_path, timeout_ms) {
+	const start = clock(true);
+	const base = `curl -q -4 -K ${shell_quote(cfg_path)} --silent --proto '=https'`;
+	const probe_marker = "__NF_PROBE__";
+	const first = fs.popen(`${base} --max-time ${sprintf("%.3f", timeout_ms / 1000.0)} --max-filesize 524288 -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode} %{redirect_url}' https://www.disneyplus.com/home`, "r");
+	if (first == null) return "false";
+	const raw = first.read("all") ?? "";
+	const rc = first.close();
+	const pos = rindex(raw, probe_marker);
+	if (rc != 0 || pos < 0) return "false";
+	const meta = split(trim(substr(raw, pos + length(probe_marker))), / +/);
+	const status = int(meta[0]);
+	const fallback = `printf '%s\\n%s' ${shell_quote("__NF_DISNEY_WEB__" + status + " " + (meta[3] ?? ""))} ${shell_quote(probe_marker + join(" ", slice(meta, 0, 3)))}`;
+	if (status != 200) return fallback;
+	const tag = match(substr(raw, 0, pos), /<script[^>]* id="app-config"[^>]*>([^<]+)<\/script>/);
+	if (tag == null) return fallback;
+	let config;
+	try { config = json(tag[1]); } catch (e) { return fallback; }
+	const key = config?.sdk?.bootstrapConfiguration?.clientApiKey;
+	if (type(key) != "string" || length(key) > 1024 || !match(key, /^[A-Za-z0-9_.+=\/-]+$/)) return fallback;
+	const end = clock(true);
+	const remaining = timeout_ms - (end[0] - start[0]) * 1000 - (end[1] - start[1]) / 1000000;
+	if (remaining <= 0) return "false";
+	const header_path = `${cfg_path}.disney-header`;
+	const file = fs.open(header_path, "w", 0600);
+	if (file == null) return "false";
+	file.write(`Authorization: Bearer ${key}\nContent-Type: application/json\n`);
+	file.close();
+	const payload = { operationName: "registerDevice",
+		query: "mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}",
+		variables: { input: { deviceFamily: "browser", applicationRuntime: "browser", deviceProfile: "browser",
+			deviceLanguage: "en", attributes: { operatingSystem: "Linux", operatingSystemVersion: "0",
+				browserName: "NetFleet", browserVersion: "1", manufacturer: "NetFleet",
+				model: "Network probe", brand: "NetFleet", osDeviceIds: [] } } } };
+	return `${base} --max-time ${sprintf("%.3f", remaining / 1000.0)} -H ${shell_quote("@" + header_path)} --max-filesize 65536 --data-binary ${shell_quote(sprintf("%J", payload))} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode} ${meta[1]}' https://disney.api.edge.bamgrid.com/graph/v1/device/graphql`;
+}
+
 function build_service_probe_command(cfg_path, entry) {
 	const timeout_ms = type(entry.timeout_ms) == "int" ? entry.timeout_ms : 5000;
 	const max_time = int((timeout_ms + 999) / 1000);
 	const connect_time = max_time < 4 ? max_time : 4;
 	const base = `curl -q -4 -K ${shell_quote(cfg_path)} -sS --connect-timeout ${connect_time} --max-time ${max_time}`;
-	if (entry.kind == "disney_region") return disney_probe_command(base);
+	if (entry.kind == "disney_region") return disney_probe_command(cfg_path, timeout_ms);
 	if (entry.kind == "tls") {
 		const sni = entry.sni ?? entry.host;
 		const url = `https://${sni}:${entry.port}`;
@@ -328,26 +366,6 @@ function build_service_probe_command(cfg_path, entry) {
 	const method_flag = !want_body && entry.method == "HEAD" ? " -I" : "";
 	const output_flag = want_body ? "" : " -o /dev/null";
 	return `${base}${method_flag}${output_flag} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' ${shell_quote(entry.url)}`;
-}
-
-// A service-owner-issued client token is optional and is read only on the target.
-// Without it the public player may still provide an explicit unavailable redirect.
-function disney_probe_command(base) {
-	const root = context.use("platform.runtime").ROOT_DIR;
-	const header_path = `${root}/disney-region.client`;
-	const info = fs.lstat(header_path);
-	let header = null;
-	if (info?.type == "file" && (info.mode & 077) == 0 && info.size <= 1024)
-		header = trim(fs.readfile(header_path) ?? "");
-	if (type(header) != "string" || !match(header, /^Authorization: Bearer [A-Za-z0-9_.+=\/-]+$/))
-		return `${base} --proto '=https' -o /dev/null -w '__NF_DISNEY_WEB__%{http_code} %{redirect_url}\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' https://www.disneyplus.com/home`;
-	const payload = { operationName: "registerDevice",
-		query: "mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}",
-		variables: { input: { deviceFamily: "browser", applicationRuntime: "browser", deviceProfile: "browser",
-			deviceLanguage: "en", attributes: { operatingSystem: "Linux", operatingSystemVersion: "0",
-				browserName: "NetFleet", browserVersion: "1", manufacturer: "NetFleet",
-				model: "Network probe", brand: "NetFleet", osDeviceIds: [] } } } };
-	return `${base} --proto '=https' -H ${shell_quote("@" + header_path)} -H 'Content-Type: application/json' --max-filesize 65536 --data-binary ${shell_quote(sprintf("%J", payload))} -w '\\n__NF_PROBE__%{http_code} %{time_total} %{exitcode}' 'https://disney.api.edge.bamgrid.com/graph/v1/device/graphql'`;
 }
 
 function parse_seconds_ms(raw) {
@@ -410,7 +428,7 @@ function evaluate_service_probe(entry, raw) {
 				verdict = { ...verdict, eligibility: "restricted", reason: "disney_location_restricted" };
 			else verdict.reason = "disney_guest_session_needed";
 		} else if (exitcode == 0) verdict = disney_verdict(substr(raw, 0, pos), status_code);
-		return { ...base, ...verdict, status_code: status_code || null, delay_ms: delay_ms };
+		return { ...base, ...verdict, status_code: status_code || null, delay_ms: delay_ms + parse_seconds_ms(meta[3]).ms };
 	}
 	let ok = exitcode == 0 && status_code >= 100;
 	let reason = null;
@@ -541,6 +559,7 @@ service_probes = function(policy, capability, options) {
 				}
 			}
 		}
+		try { fs.unlink(`${cfg_path}.disney-header`); } catch (e) {}
 		try { fs.unlink(cfg_path); } catch (e) {}
 		try { fs.rmdir(tmp_dir); } catch (e) {}
 	}
