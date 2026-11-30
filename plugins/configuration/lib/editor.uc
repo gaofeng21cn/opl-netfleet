@@ -159,6 +159,16 @@ load_change = function(policy, action, envelope_path) {
 	const inputs = resources(policy);
 	const merged = apply_request(policy, request, inputs);
 	if (!merged.ok) fail(action, "config_invalid", { errors: merged.errors });
+	const intents = context.use("platform.documents").load_choices();
+	if (intents == null) fail(action, "manual_choices_unreadable", null);
+	for (let id, intent in intents) {
+		const cap = merged.policy.capabilities?.[id];
+		if (cap?.enabled != true) continue;
+		if ((intent.mode == "direct" && cap.proxy_only) || (intent.mode == "manual_region" &&
+			(merged.policy.regions?.[intent.region] == null || index(cap.excluded_regions ?? [], intent.region) >= 0 ||
+			(type(cap.allowed_regions) == "array" && index(cap.allowed_regions, intent.region) < 0))))
+			fail(action, "manual_choice_conflict", { capability: id, intent });
+	}
 	return { resources: inputs, policy: merged.policy, changes: changes(policy, merged.policy, inputs) };
 };
 

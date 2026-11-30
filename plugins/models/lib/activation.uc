@@ -67,6 +67,7 @@ expected_runtime_groups = function(manifest) {
 		add_runtime_group(result, seen, entry?.name);
 		add_runtime_group(result, seen, entry?.automatic_name);
 		add_runtime_group(result, seen, entry?.selector_name);
+		add_runtime_group(result, seen, entry?.probe_selector);
 		add_runtime_group(result, seen, entry?.direct_guard_name);
 		const user_members = entry?.user_members ?? [];
 		for (let j = 0; j < length(user_members); j++) add_runtime_group(result, seen, user_members[j]);
@@ -84,6 +85,7 @@ expected_runtime_groups = function(manifest) {
 		const candidates = entry?.candidate_groups ?? [];
 		for (let j = 0; j < length(candidates); j++) {
 			add_runtime_group(result, seen, candidates[j]?.name);
+			add_runtime_group(result, seen, candidates[j]?.qualified_name);
 			add_runtime_group(result, seen, candidates[j]?.group);
 		}
 	}

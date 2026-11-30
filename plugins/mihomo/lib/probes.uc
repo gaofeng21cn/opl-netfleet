@@ -55,7 +55,7 @@ protected_probes_bounded = function(policy, attempts, limit_seconds) {
 
 run_service_probes = function(policy, capability, options) {
 	if (type(service_probes) != "function") {
-		return { ok: true, required_ok: true, degraded: false, count: 0, required_count: 0, passed_count: 0, failed_required_ids: [], sampled_at: int(time()), results: [] };
+		return { ok: false, required_ok: false, degraded: true, error: "service_probe_runner_unavailable", sampled_at: int(time()), results: [] };
 	}
 	return service_probes(policy, capability, options);
 };

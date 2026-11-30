@@ -239,7 +239,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		const preferred_region = preferred_decision?.region_id;
 		const result = automatic_round(policy, manifest, entry, capability, secret, false,
 			enable_freshness_baseline, provider_measurement_ok, preferred_region, shared, preferred_decision);
-		if (!result.ok) {
+		if (!result.ok && !entry.qualified) {
 			reject(result.error, {
 				capability: capability,
 				automatic: result
@@ -247,7 +247,7 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		}
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i });
 		const choices = type(result.choices) == "array" && length(result.choices) > 0 ? result.choices : [result.decision];
-		const verified = type(activate_verified_candidate) == "function" ?
+		const verified = !result.ok ? { ok: false, untouched: true, error: result.error } : type(activate_verified_candidate) == "function" ?
 			activate_verified_candidate(secret, entry, capability, choices, policy, {
 				after_restart: true,
 				candidates: result.candidates,
@@ -258,6 +258,15 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		const accepted_choice = verified.choice;
 		const attempted = verified.attempted ?? [];
 		if (!verified.ok || accepted_choice == null || !activation?.ok) {
+			if (entry.qualified && verified.untouched && controller_select(secret, entry.automatic_name, "REJECT") &&
+				controller_select(secret, entry.name, entry.automatic_name) && proxies(secret)?.proxies?.[entry.automatic_name]?.now == "REJECT") {
+				selections[capability].data_path = "blocked";
+				selections[capability].selected_group = "REJECT";
+				selections[capability].service_degraded = true;
+				selections[capability].reason = verified.error;
+				selections[capability].attempted = attempted;
+				continue;
+			}
 			reject(activation?.error ?? verified.error ?? "automatic_selection_failed", {
 				capability: capability,
 				selected_group: choices[0]?.group,
@@ -314,11 +323,12 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	for (let i = 0; i < length(automatic_names); i++) {
 		const capability = automatic_names[i];
 		const result = automatic_results[capability];
-			next_evidence = selection_snapshot(next_evidence, result.candidates, capability,
+		if (!result) continue;
+		next_evidence = selection_snapshot(next_evidence, result.candidates, capability,
 				result.decision, activation_probes, measurement_identity(policy, manifest),
 				manifest.generated_groups[capability].candidate_groups, service_health[capability]);
 	}
-	const evidence_recorded = length(automatic_names) > 0 && write_evidence(next_evidence);
+	const evidence_recorded = length(keys(automatic_results)) > 0 && write_evidence(next_evidence);
 	const event_entries = [];
 	for (let i = 0; i < length(capability_names); i++) {
 		const capability = capability_names[i];

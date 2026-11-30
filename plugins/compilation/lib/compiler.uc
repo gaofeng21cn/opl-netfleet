@@ -522,6 +522,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 	const region_catalog = {};
 	for (let binding_index = 0; binding_index < length(generation_capabilities); binding_index++) {
 		const capability = generation_capabilities[binding_index];
+		const probe_rules = filter(policy.service_probes ?? [], probe => probe.enabled != false && probe.capability == capability);
+		const qualified = length(filter(probe_rules, probe => probe.mode == "required")) > 0;
 		const proxy_only = policy.capabilities[capability]?.proxy_only == true;
 		const terminal = proxy_only ? "REJECT" : "DIRECT";
 		const fallback_guard = proxy_only ? "REJECT" : direct_guard;
@@ -618,6 +620,13 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 					filter: filter,
 					group: region_group
 				};
+				if (qualified) {
+					candidate.qualified_name = capability_name + " · 已验证 · " + provider_name + " · " + mapping.region;
+					if (group_index(compiled_groups, candidate.qualified_name) >= 0)
+						return { ok: false, errors: ["duplicate qualified selector"] };
+					push(compiled_groups, { name: candidate.qualified_name, type: "select", hidden: true,
+						proxies: ["REJECT"], use: [source.source_name], filter: filter, "empty-fallback": "REJECT" });
+				}
 				push(candidate_groups, candidate);
 				if (candidates_by_region[mapping.region] == null) {
 					candidates_by_region[mapping.region] = { primary: [], reserve: [] };
@@ -643,6 +652,11 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			}
 			if (length(authorized_filters) == 0) continue;
 
+			if (qualified) {
+				generated_providers[provider_name] = clone(source);
+				if (provider.role == "primary") primary_provider_count++;
+				continue;
+			}
 			const key = sprintf("%J", [source.source_name, authorized_filters, automatic_probe.url,
 				automatic_probe.head_expected_status ?? automatic_probe.expected_status, leaf_tolerance, automatic]);
 			const group_name = health_groups[key] ?? provider_group_name(capability_name, source_display);
@@ -674,7 +688,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				hidden: true
 			});
 		}
-		if (length(provider_groups) == 0) {
+		if (!length(keys(generated_providers))) {
 			return { ok: false, errors: [`no authorized provider groups were generated: ${capability}`] };
 		}
 		if (primary_provider_count == 0) {
@@ -690,6 +704,13 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			if (layers == null || length(layers.primary) + length(layers.reserve) == 0) continue;
 			const region_display = region_display_name(policy, region_id);
 			const aggregate = region_aggregate_name(capability_name, region_display);
+			if (qualified) {
+				const candidates = filter(candidate_groups, c => c.region == region_id);
+				const members = ["REJECT", ...map(candidates, c => c.qualified_name)];
+				push(compiled_groups, { name: aggregate, type: "select", hidden: true, proxies: members, "empty-fallback": "REJECT" });
+				push(region_groups, { region: region_id, name: aggregate, display_name: region_display, candidate_groups: candidates, members });
+				continue;
+			}
 			const key = sprintf("%J", [region_id, layers.primary, layers.reserve, terminal]);
 			if (region_catalog[key] != null) {
 				push(region_groups, clone(region_catalog[key]));
@@ -803,7 +824,10 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		}
 		push(fail_open_stages, { kind: proxy_only ? "reject" : "direct", group: fallback_guard, provider_ids: [] });
 		const automatic_members = [];
-		if (automatic) {
+		if (automatic && qualified) {
+			push(automatic_members, "REJECT", ...map(candidate_groups, c => c.qualified_name));
+			push(compiled_groups, { name: automatic_group, type: "select", hidden: true, proxies: automatic_members, "empty-fallback": "REJECT" });
+		} else if (automatic) {
 			for (let i = 0; i < length(proxy_members); i++) push(automatic_members, proxy_members[i]);
 			push(automatic_members, fallback_guard);
 			push(compiled_groups, {
@@ -832,7 +856,9 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		});
 		generated_groups[capability] = {
 			name: capability_name,
-			probe_selector: length(filter(policy.service_probes ?? [], probe => probe.enabled != false && probe.capability == capability)) ? "NetFleet · 候选验证" : null,
+			qualified: qualified,
+			capability_id: capability,
+			probe_selector: length(probe_rules) ? "NetFleet · 候选验证" : null,
 			automatic_name: automatic_group,
 			selector_name: preferred_group,
 			base_type: original.type,
@@ -846,7 +872,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			region_groups: region_groups,
 			proxy_members: proxy_members,
 			fallback_members: automatic_members,
-			fail_open_stages: fail_open_stages,
+			fail_open_stages: qualified ? [{ kind: "preferred", group: preferred_group }, { kind: "reject", group: "REJECT" }] : fail_open_stages,
 			direct_name: "DIRECT",
 			direct_guard_name: proxy_only ? null : direct_guard,
 			proxy_only: proxy_only,

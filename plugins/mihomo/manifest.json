@@ -101,7 +101,8 @@
         "models.policy": 1,
         "models.selector": 1,
         "models.status": 1,
-        "platform.credentials": 1
+        "platform.credentials": 1,
+        "subscriptions.facts": 1
       }
     },
     "mihomo.lifecycle": {

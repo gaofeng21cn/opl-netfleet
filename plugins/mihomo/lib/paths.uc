@@ -270,6 +270,22 @@ activate_preferred_choice = function(secret, entry, choice, policy, after_restar
 	};
 };
 
+function commit_qualified(secret, entry, choice, target) {
+	const pin = filter(entry.candidate_groups, c => c.name == choice.group)[0]?.qualified_name;
+	const state = proxies(secret)?.proxies;
+	const set = (group, member) => state?.[group]?.now == member || select_proxy(secret, group, member);
+	if (!pin || index(state?.[pin]?.all ?? [], choice.candidate_id) < 0 ||
+		!set(pin, choice.candidate_id) || !set(selection_group(entry), choice.group) ||
+		!set(target, pin) || !set(entry.name, target))
+		return { ok: false, error: "qualified_choice_write_failed" };
+	const actual = proxies(secret);
+	if (actual != null) actual.providers = proxy_providers(secret, 1)?.providers;
+	const runtime = resolve_runtime(entry, actual);
+	const ok = runtime?.visible_choice == target && runtime?.leaf == choice.candidate_id &&
+		runtime?.region_id == choice.region_id && runtime?.provider_id == choice.provider_id;
+	return { ok, leaf: runtime?.leaf, data_path: runtime?.data_path, runtime, error: ok ? null : "qualified_leaf_changed" };
+}
+
 activate_verified_candidate = function(secret, entry, capability_id, choices, policy, options) {
 	const probes = capability_service_probes(policy, capability_id);
 	const attempted = [];
@@ -291,7 +307,7 @@ activate_verified_candidate = function(secret, entry, capability_id, choices, po
 		}
 	}
 	for (let choice in ordered) {
-		const attempt = { group: choice.group, provider_id: choice.provider_id, region_id: choice.region_id, ok: false };
+		const attempt = { group: choice.group, provider_id: choice.provider_id, region_id: choice.region_id, leaf: choice.candidate_id, ok: false };
 		push(attempted, attempt);
 		const leaf = () => provider_group_leaf(proxies(secret)?.proxies, proxy_providers(secret, 1)?.providers,
 			provider_source_for_group(entry, choice.group), choice.group, policy.checks.latency.url);
@@ -324,7 +340,8 @@ activate_verified_candidate = function(secret, entry, capability_id, choices, po
 			attempt.error = "selected_leaf_unavailable";
 			continue;
 		}
-		const activation = activate_preferred_choice(secret, entry, choice.group, policy, options?.after_restart, false, choice);
+		const activation = entry.qualified ? commit_qualified(secret, entry, choice, options?.manual_group ?? entry.automatic_name) :
+			activate_preferred_choice(secret, entry, choice.group, policy, options?.after_restart, false, choice);
 		attempt.ok = activation.ok;
 		attempt.error = activation.error;
 		return { ok: activation.ok, error: activation.error, activation, choice, service_health: sp, service_degraded: false, attempted };
@@ -343,6 +360,29 @@ region_for_choice = function(entry, choice) {
 activate_manual_choice = function(secret, entry, choice, policy, verify_probes) {
 	const visible = entry?.name;
 	const direct = entry?.direct_name ?? "DIRECT";
+	if (entry.qualified && choice != direct) {
+		const region = filter(entry.region_groups, item => item.name == choice)[0];
+		if (!region) return { ok: false, error: "manual_choice_conflict" };
+		const quotas = context.use("subscriptions.facts").provider_quotas(policy);
+		const groups = filter(region.candidate_groups, candidate => quotas?.[candidate.provider]?.state != "exhausted");
+		const round = context.use("mihomo.latency").measure_groups(secret, map(groups, c => c.name), policy.checks);
+		const state = proxies(secret), providers = proxy_providers(secret, 1)?.providers;
+		const choices = [];
+		for (let c in groups) {
+			const leaf = provider_group_leaf(state?.proxies, providers, provider_source_for_group(entry, c.name),
+				c.name, policy.checks.latency.url);
+			const latency = round.results?.[c.name];
+			if (leaf && latency?.status == "ok")
+				push(choices, { group: c.name, candidate_id: leaf, provider_id: c.provider, region_id: c.region,
+					layer: c.role, delay_ms: latency.delay_ms });
+		}
+		sort(choices, (a, b) => a.layer == b.layer ? a.delay_ms - b.delay_ms : a.layer == "primary" ? -1 : 1);
+		const verified = activate_verified_candidate(secret, entry, entry.capability_id, choices, policy, { manual_group: choice });
+		if (!verified.ok) return { ok: false, error: verified.error, attempted: verified.attempted };
+		const probes = verify_probes ? protected_probes(policy) : null;
+		return { ...verified.activation, service_health: verified.service_health, protected_probes: probes,
+			ok: !verify_probes || probes?.ok == true, error: verify_probes && !probes?.ok ? "protected_probe_failed" : null };
+	}
 	if (!wait_for_group_member(secret, visible, choice) || !select_proxy(secret, visible, choice)) {
 		return { ok: false, error: "selector_write_failed", choice: choice };
 	}
@@ -522,12 +562,42 @@ wait_for_candidate_provider_leaves = function(secret, entry, timeout_seconds, ur
 	return { state: state, provider_state: provider_state };
 };
 
+function qualified_snapshot(entry, state, visible) {
+	if (!entry?.qualified) return null;
+	if (visible == entry.direct_name) return { direct: true };
+	const pin = state?.proxies?.[visible]?.now;
+	if (pin == "REJECT") return { blocked: true };
+	const c = filter(entry.candidate_groups ?? [], c => c.qualified_name == pin)[0];
+	const leaf = state?.proxies?.[pin]?.now;
+	if (!c || !leaf || leaf == "REJECT") return null;
+	return { provider: c.provider, region: c.region, leaf, manual: visible != entry.automatic_name };
+}
+
+function restore_qualified(secret, entry, previous) {
+	const old = previous?.qualification;
+	if (!old) return false;
+	if (old.direct) return entry.proxy_only != true && select_proxy(secret, entry.name, entry.direct_name);
+	const c = filter(entry.candidate_groups ?? [], c => c.provider == old.provider && c.region == old.region)[0];
+	const target = old.blocked ? previous.visible : old.manual ?
+		filter(entry.region_groups, item => item.region == old.region)[0]?.name : entry.automatic_name;
+	if (!target) return false;
+	if (old.blocked)
+		return select_proxy(secret, target, "REJECT") && select_proxy(secret, entry.name, target) &&
+			proxies(secret)?.proxies?.[target]?.now == "REJECT";
+	if (!c) return false;
+	return commit_qualified(secret, entry, { group: c.name, candidate_id: old.leaf, region_id: c.region, provider_id: c.provider }, target).ok;
+}
+
 restore_runtime_selections = function(secret, manifest, before_groups, policy, detail, after_restart) {
 	const names = keys(before_groups ?? {});
 	for (let i = 0; i < length(names); i++) {
 		const capability = names[i];
 		const entry = manifest?.generated_groups?.[capability];
 		const previous = before_groups[capability];
+		if (entry?.qualified) {
+			if (!restore_qualified(secret, entry, previous)) return false;
+			continue;
+		}
 		let preferred = previous?.preferred;
 		if (previous?.preferred_identity != null) {
 			const matches = filter(entry?.candidate_groups ?? [], candidate =>
@@ -580,11 +650,15 @@ capture_runtime_selections = function(manifest) {
 		}
 		const candidate = filter(entry?.candidate_groups ?? [], item => item.name == preferred)[0];
 		selections[names[i]] = { preferred: preferred, visible: visible };
+		if (entry.qualified) {
+			selections[names[i]].qualification = qualified_snapshot(entry, state, visible);
+			if (!selections[names[i]].qualification) return { ok: false, error: "qualification_readback_failed", capability: names[i] };
+		}
 		if (candidate != null)
 			selections[names[i]].preferred_identity = { provider: candidate.provider, region: candidate.region };
 	}
 	return { ok: true, selections: selections };
 };
 
-return { wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, activate_verified_candidate, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections };
+return { qualified_snapshot, restore_qualified, wait_for_group_member, selection_group, provider_source_for_group, candidate_leaf_wait_seconds, refresh_data_fallback, wait_for_preferred_runtime, capture_previous_choice, activate_preferred_choice, activate_verified_candidate, region_for_choice, activate_manual_choice, activate_direct_fallback, activate_all_direct_fallbacks, candidate_group_names, reset_candidate_groups, candidate_provider_leaves_ready, wait_for_candidate_provider_leaves, restore_runtime_selections, capture_runtime_selections };
 };

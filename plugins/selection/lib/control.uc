@@ -93,7 +93,8 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		const entry = manifest.generated_groups[name];
 		before_groups[name] = {
 			preferred: state.proxies?.[selection_group(entry)]?.now ?? null,
-			visible: state.proxies?.[entry.name]?.now ?? null
+			visible: state.proxies?.[entry.name]?.now ?? null,
+			qualification: entry.qualified ? context.use("mihomo.paths").qualified_snapshot(entry, state, state.proxies?.[entry.name]?.now) : null
 		};
 	}
 	const quotas = type(provider_quotas) == "function" ? provider_quotas(policy) : null;
@@ -161,7 +162,16 @@ automatic_select_action = function(policy, capability, evidence, trigger, initia
 		const activation = verified.activation;
 		const accepted_choice = verified.choice;
 		if (!verified.ok || accepted_choice == null || !activation?.ok) {
-			if (verified.untouched && i == 0 && baseline_probes.ok)
+			if (entry.qualified && verified.untouched && baseline_probes.ok) {
+				// Withdraw an explicitly failed current leaf. An untouched healthy exit keeps its online choice.
+				const current_pin = before_groups[name].qualification;
+				const denied = length(filter(attempted_choices[name], a => a.leaf == current_pin?.leaf &&
+					a.provider_id == current_pin?.provider && a.error == "service_probe_failed"));
+				if (denied && !select_proxy(secret, before_groups[name].visible, "REJECT"))
+					fail("select", "qualification_withdraw_failed", { capability: name });
+				fail("select", verified.error, { capability: name, attempted_choices: attempted_choices[name], blocked: !!denied });
+			}
+			if (verified.untouched && i == 0 && baseline_probes.ok && !entry.qualified)
 				fail("select", verified.error, { capability: name, attempted_choices: attempted_choices[name], unchanged: true });
 			const restored = baseline_probes.ok &&
 				restore_runtime_selections(secret, manifest, before_groups, policy);
@@ -266,7 +276,10 @@ select_action = function(policy, evidence) {
 	const secret = api_secret();
 	operation_update("checking", { subject: capability, total: 1, completed: 0 });
 	const manifest_entry = manifest?.generated_groups?.[capability];
-	const before = secret ? proxies(secret)?.proxies?.[allowed.group]?.now ?? null : null;
+	const initial_state = secret ? proxies(secret) : null;
+	const before = initial_state?.proxies?.[allowed.group]?.now ?? null;
+	const prior_pin = manifest_entry.qualified ? context.use("mihomo.paths").qualified_snapshot(manifest_entry, initial_state, before) : null;
+	if (manifest_entry.qualified && !prior_pin) fail("select", "qualification_readback_failed", null);
 	const baseline = protected_probes(policy);
 	if (!baseline.ok) {
 		const recovery = restore_recovery_with_probes(policy, "protected_probe_failed");
@@ -288,7 +301,10 @@ select_action = function(policy, evidence) {
 	}
 	if (!activation.ok) {
 		let restored = false;
-		if (before != null && secret && select_proxy(secret, allowed.group, before)) {
+		if (prior_pin) {
+			restored = context.use("mihomo.paths").restore_qualified(secret, manifest_entry, { visible: before, qualification: prior_pin }) &&
+				protected_probes(policy).ok;
+		} else if (before != null && secret && select_proxy(secret, allowed.group, before)) {
 			refresh_data_fallback(secret, manifest_entry, policy);
 			restored = protected_probes(policy).ok;
 		}

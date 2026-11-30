@@ -327,7 +327,7 @@ class MvpLayoutTests(unittest.TestCase):
         }.items():
             self.assertEqual(exit_group, groups[group]["proxies"][0])
             self.assertEqual(policy["bindings"][exit_group]["capability"], policy["bindings"][group]["capability"])
-        self.assertEqual(["gmail-imap", "gmail-smtp", "ai-gemini", "ai-openai"], [item["id"] for item in policy.get("service_probes", [])])
+        self.assertEqual(["disney-region", "gmail-imap", "gmail-smtp", "ai-gemini", "ai-openai"], [item["id"] for item in policy.get("service_probes", [])])
         for probe in policy.get("service_probes", []):
             self.assertEqual("required", probe["mode"])
             if probe["kind"] == "http":

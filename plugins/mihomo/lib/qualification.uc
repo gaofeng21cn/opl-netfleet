@@ -29,7 +29,7 @@ export function stage_qualification(profile, groups) {
 	push(profile.listeners, { name: SELECTOR, type: "http", listen: "127.0.0.1", port,
 		proxy: SELECTOR, users: [{ username: "probe", password }] });
 	return true;
-}
+};
 
 function linux_listener_owner(port, controller_port) {
 	const inodes = {};
@@ -87,6 +87,4 @@ export function qualification_context(profile, api, platform) {
 	const same_owner = platform == "macos" ? mac_listener_owner(port, int(control[1])) :
 		linux_listener_owner(port, int(control[1]));
 	return same_owner ? { port, auth } : null;
-}
-
-export { SELECTOR };
+};

@@ -98,7 +98,7 @@ follow_path = function(proxy_state, start) {
 candidate_by_group = function(entry, group) {
 	const groups = entry?.candidate_groups ?? [];
 	for (let i = 0; i < length(groups); i++) {
-		if (groups[i]?.name == group) {
+		if (groups[i]?.name == group || (group != null && groups[i]?.qualified_name == group)) {
 			return groups[i];
 		}
 	}
@@ -354,7 +354,7 @@ resolve_runtime = function(entry, state) {
 	let selected_group = length(path) > 1 ? path[1] : null;
 	let selected_candidate = null;
 
-	const blocked = entry?.proxy_only == true && path[length(path) - 1] == "REJECT";
+	const blocked = (entry?.proxy_only == true || entry?.qualified == true) && path[length(path) - 1] == "REJECT";
 	if (blocked) {
 		data_path = "blocked";
 		selected_group = "REJECT";
@@ -390,7 +390,9 @@ resolve_runtime = function(entry, state) {
 
 	const leaf = direct ? direct_name(entry) :
 		(data_path == "preferred" || data_path == "manual_region" || data_path == "provider_fallback" ?
-			provider_group_current_leaf(proxy_state, provider_state, provider_source, selected_group) :
+			provider_group_current_leaf(proxy_state, provider_state, provider_source,
+				selected_candidate?.qualified_name != null && index(path, selected_candidate.qualified_name) >= 0 ?
+				selected_candidate.qualified_name : selected_group) :
 			last_leaf(proxy_state, path));
 	const preferred_source = entry?.providers?.[preferred_candidate?.provider]?.source_name ?? null;
 	const preferred_leaf = preferred_candidate == null ? null :
