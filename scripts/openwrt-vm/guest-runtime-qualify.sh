@@ -651,6 +651,16 @@ run_timed empty_follower_select ucode "$main" select follower singapore vm regio
 # With every Singapore candidate empty, the outer direct guard still works,
 # but the manual transaction must reject it and restore the healthy selection.
 stage=manual_region_all_empty
+# Reload with both manual choices still authorized, then explicitly release each pin.
+run_timed pinned_disable ucode "$main" disable vm
+run_timed pinned_compile ucode "$main" compile
+run_timed pinned_enable ucode "$main" enable vm
+[ "$(jsonfilter -i "$work/pinned_enable.json" -e '@.result.capabilities.standard.data_path')" = manual_region ]
+[ "$(jsonfilter -i "$work/pinned_enable.json" -e '@.result.capabilities.follower.data_path')" = manual_region ]
+run_timed restore_parent_auto ucode "$main" select standard auto vm
+ucode "$main" status >"$work/child-pin.json"
+ucode -e 'import { readfile } from "fs"; const c=json(readfile(ARGV[0])).result.capabilities; exit(length(filter(c, v => v.user_mode == "manual_region" && v.manual_region_id == "singapore")) == 1 ? 0 : 1);' "$work/child-pin.json"
+run_timed restore_child_auto ucode "$main" select follower auto vm
 ucode -e '
  import { readfile, writefile } from "fs";
  const policy = json(readfile(ARGV[0]));

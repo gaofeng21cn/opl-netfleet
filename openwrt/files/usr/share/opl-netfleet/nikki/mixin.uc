@@ -150,7 +150,9 @@ if (uci_bool(uci.get('netfleet', 'mixin', 'sniffer_sniff'))) {
 }
 
 config['profile'] = {};
-config['profile']['store-selected'] = uci_bool(uci.get('netfleet', 'mixin', 'selection_cache'));
+// NetFleet owns qualified pins and manual intent for its compiled profile.
+config['profile']['store-selected'] = config['profile']['store-selected'] === false ? false :
+	uci_bool(uci.get('netfleet', 'mixin', 'selection_cache'));
 config['profile']['store-fake-ip'] = uci_bool(uci.get('netfleet', 'mixin', 'fake_ip_cache'));
 
 if (uci_bool(uci.get('netfleet', 'mixin', 'rule_provider'))) {

@@ -161,13 +161,14 @@ target-local 配置只保留下列 owner 分区：
 - `binding`：基础策略组的精确名称到 `{capability, kind: entry|policy}`；
 - `capability`：显示名、纯展示 `display_order`、enabled、`manual|automatic`、允许/排除地区、可选的 `prefer_region_from` 和两个门槛覆盖；
 - `region`：稳定 region ID、显示名、可选国旗、纯展示 `display_order` 和 `automatic|manual_only`；
+- 出口可选的 `scope` 对地区、订阅和订阅内节点分别设置 `allow`、`exclude`、`manual_only` 列表。维度之间取交集，节点按订阅 ID 和精确名称识别。省略允许列表表示继承。显式空允许列表关闭该维度的候选。手动选择仍受允许和排除列表约束。
 - `provider_regions`：provider 到 region 的显式 filter mapping；
 - `selection`：`region_switch_margin_ms: 150` 和 `leaf_switch_margin_ms: 150` 默认值，不拥有模式；
 - `automation`：`scheduler.control` 的选择开关、选择周期、轻量状态周期和 runtime grace；
 - `checks`：Mihomo delay 与 quota 适配合同；
 - `evidence`：唯一固定路径，仅保存有界显示证据；
 - `fail_open`：protected probe 列表，以及 path/guard probe ID、timeout、interval 和失败次数组成的 Mihomo fallback healthcheck；
-- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls|disney_region`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。`disney_region` 使用当前出口查询官方播放器入口；从该页面的公开播放器配置获得本轮匿名客户端参数，在同一条路径上请求设备会话。普通网页可达或通用 HTTP 403 返回未知，播放器明确跳转至地区不可用页可报告受限，仅保存资格（`supported|restricted|unknown`）、服务端地区码与耗时。匿名鉴权或传输失败记作未知，首次安装使用观测模式。探针通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
+- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls|disney_region`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。`disney_region` 使用当前出口查询官方播放器入口；从该页面的公开播放器配置获得本轮匿名客户端参数，在同一条路径上请求设备会话。普通网页可达或通用 HTTP 403 返回未知，播放器明确跳转至地区不可用页可报告受限，仅保存资格（`supported|restricted|unknown`）、服务端地区码与耗时。匿名鉴权或传输失败记作未知，首次安装的流媒体出口使用必要资格模式。探针通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
 
 不创建 `ProviderBinding` 与 `ProviderPolicy` 两套存储，不提交订阅 URL、token、节点、resolver 或完整配置。跨设备安装所需的订阅凭据、target-local `routing_rules`、provider bootstrap DNS mixin 和 `platform.json` 属于用户私有 OPL Instance 所生成的 deployment bundle；只有稳定 section ID 被 policy 引用。deployment bundle 中的 mixin 只投影确有设备证据的 provider 入口 DNS 例外，不能重新拥有规则、策略组或全局平台值；设备独立网络 owner 的高级配置则按[管理合同](management.md)持有本平台私有覆写，不能回写为业务 policy；platform 不是 engine 配置，也不能成为算法分支。未知组、未知能力、歧义引用和未授权地区必须在 compile 阶段拒绝或排除；地区排除由 capability 配置决定。provider source、生成文件和运行快照留在设备私有 state，Git 只保存脱敏合同、机场无关规则与真正被 caller 消费的实现。
 

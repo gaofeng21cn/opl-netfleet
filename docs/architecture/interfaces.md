@@ -71,7 +71,7 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 
 ### 手动地区操作
 
-`select_region` 接受稳定 `capability` 和 `region` ID，在同一 mutation lock 内调用现有
+`select_region` 接受稳定 `capability` 和 `region` ID，以及可选布尔值 `reconnect`。选中后关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用现有
 `select` 事务。owner 只接受当前 active manifest 对该能力授权的地区 ID，拒绝组显示名、
 `auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
 status 每个已编译 capability 的 `selectable_regions` 来自 active manifest，

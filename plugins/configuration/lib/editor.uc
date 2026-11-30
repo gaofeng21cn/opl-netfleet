@@ -165,7 +165,8 @@ load_change = function(policy, action, envelope_path) {
 		const cap = merged.policy.capabilities?.[id];
 		if (cap?.enabled != true) continue;
 		if ((intent.mode == "direct" && cap.proxy_only) || (intent.mode == "manual_region" &&
-			(merged.policy.regions?.[intent.region] == null || index(cap.excluded_regions ?? [], intent.region) >= 0 ||
+			(merged.policy.regions?.[intent.region] == null || (type(cap.scope?.regions?.allow) == "array" && index(cap.scope.regions.allow, intent.region) < 0) ||
+			index(cap.scope?.regions?.exclude ?? [], intent.region) >= 0 || index(cap.excluded_regions ?? [], intent.region) >= 0 ||
 			(type(cap.allowed_regions) == "array" && index(cap.allowed_regions, intent.region) < 0))))
 			fail(action, "manual_choice_conflict", { capability: id, intent });
 	}
@@ -192,8 +193,8 @@ prepare_snapshot = function(policy) {
 			!readback.runtime_identity_ok || !captured.ok || !protected_probes(policy).ok) return null;
 		selections = captured.selections;
 	}
-	if (system(`rm -rf ${shell_quote(WORK_DIR)}`) != 0 || system(`mkdir -p ${shell_quote(WORK_DIR)}`) != 0) return null;
-	const files = [snapshot_file(POLICY_PATH, "policy.json", true), snapshot_file(ARTIFACT_PATH, "artifact.json", false), snapshot_file(MANIFEST_PATH, "manifest.json", false)];
+	if (system(`rm -rf ${shell_quote(WORK_DIR)}`) != 0 || system(`umask 077 && mkdir -p ${shell_quote(WORK_DIR)}`) != 0) return null;
+	const files = [snapshot_file(POLICY_PATH + ".choices.json", "choices.json", false), snapshot_file(POLICY_PATH, "policy.json", true), snapshot_file(ARTIFACT_PATH, "artifact.json", false), snapshot_file(MANIFEST_PATH, "manifest.json", false)];
 	for (let i = 0; i < length(files); i++) if (files[i] == null) return null;
 	return { files: files, active: active, manifest: manifest, selections: selections, runtime_changed: false,
 		stopped: backend_metadata().id == "native-mihomo" && backend_enabled() != true && !running() };
@@ -323,6 +324,22 @@ apply = function(policy, envelope_path) {
 		fail("config-apply", "config_snapshot_failed", null);
 	}
 	operation.update("saving");
+	if (snapshot.active) {
+		const docs = context.use("platform.documents");
+		const intents = docs.load_choices();
+		if (intents == null) fail_apply(snapshot, "manual_choices_unreadable", null);
+		let imported = false;
+		for (let id, previous in snapshot.selections) {
+			if (intents[id] != null) continue;
+			const entry = snapshot.manifest?.generated_groups?.[id];
+			const region = filter(entry?.region_groups ?? [], item => item.name == previous.visible)[0]?.region;
+			if (region != null) intents[id] = { mode: "manual_region", region };
+			else if (previous.visible == entry?.direct_name && entry?.proxy_only != true) intents[id] = { mode: "direct" };
+			else continue;
+			imported = true;
+		}
+		if (imported && !docs.save_choices(intents)) fail_apply(snapshot, "manual_choice_write_failed", null);
+	}
 	if (!write_json_atomic(POLICY_PATH, change.policy) || load_policy() == null) fail_apply(snapshot, "policy_write_failed", null);
 	operation.update("compiling");
 	const compiled = snapshot.active ? compile_result(change.policy, true) : run_owner("compile");

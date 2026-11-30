@@ -5,12 +5,26 @@ const SELECTOR = "NetFleet · 候选验证";
 // Use a single private listener for the whole compiled profile.
 export function stage_qualification(profile, groups) {
 	const members = [];
+	const sources = {};
+	const taken = {};
+	for (let item in profile["proxy-groups"] ?? []) taken[item.name] = true;
 	for (let id, entry in groups) {
 		if (entry.probe_selector != SELECTOR) continue;
-		for (let candidate in entry.candidate_groups)
-			if (index(members, candidate.name) < 0) push(members, candidate.name);
+		for (let id, provider in entry.providers) {
+			const name = SELECTOR + " · " + id;
+			provider.probe_group = name;
+			if (sources[name] == provider.source_name) continue;
+			if (taken[name] || sources[name] != null || !provider.source_name) return false;
+			sources[name] = provider.source_name;
+			push(members, name);
+			push(profile["proxy-groups"], { name, type: "select", hidden: true, proxies: ["REJECT"],
+				use: [provider.source_name], "exclude-type": "Direct|Compatible|Pass|Reject|RejectDrop",
+				"empty-fallback": "REJECT" });
+		}
 	}
 	if (!length(members)) return true;
+	profile.profile ??= {};
+	profile.profile["store-selected"] = false;
 	for (let item in profile["proxy-groups"] ?? []) if (item.name == SELECTOR) return false;
 	for (let item in profile.listeners ?? []) if (item.name == SELECTOR) return false;
 	const rng = fs.open("/dev/urandom", "r");

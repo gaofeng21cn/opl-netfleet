@@ -93,30 +93,29 @@ automatic_round = function(policy, manifest, manifest_entry, capability, secret,
 	if (shared?.prepared != true && !reset_candidate_groups(secret, manifest_entry, reset_detail, null, quotas)) {
 		return { ok: false, error: "candidate_group_reset_failed", detail: reset_detail, candidates: [] };
 	}
-	const reused = {};
-	let reusable = shared?.state != null;
-	if (reusable && shared.index_cache == null) shared.index_cache = {};
-	const shared_index = reusable ? shared.index_cache : null;
-	for (let group in manifest_entry.candidate_groups ?? []) {
-		const key = measurement_key(manifest_entry, group, shared?.state, shared?.provider_state, policy.checks.latency.url, shared_index);
-		if (shared?.entries?.[key] == null) reusable = false;
-		else if (shared.entries[key].latency != null) reused[group.name] = shared.entries[key].latency;
-	}
 	const eligible_groups = candidate_group_names(manifest_entry, quotas);
+	const current_state = shared?.state != null ? proxies(secret) : null;
+	const current_providers = current_state?.proxies ? proxy_providers(secret, 1)?.providers : null;
+	const reused = {}, missing = [], cached_keys = {}, read_index = {};
+	for (let group in manifest_entry.candidate_groups ?? []) {
+		if (index(eligible_groups, group.name) < 0) continue;
+		const key = measurement_key(manifest_entry, group, current_state, current_providers, policy.checks.latency.url, read_index);
+		if (current_providers != null && shared?.entries?.[key] != null) {
+			cached_keys[group.name] = key;
+			reused[group.name] = shared.entries[key].latency;
+		} else push(missing, group.name);
+	}
+	const reusable = !length(missing) && current_providers != null;
 	let latency_round;
-	if (reusable) {
-		latency_round = { target: policy.checks.latency.url, results: reused };
-	} else if (has_exhausted && type(measure_groups) == "function") {
-		latency_round = measure_groups(secret, eligible_groups, policy.checks);
-	} else {
-		latency_round = measure_latency(secret, selection_group(manifest_entry), policy.checks);
-	}
-	let measured_state = reusable ? shared.state : proxies(secret);
-	if (measured_state == null || measured_state.proxies == null) {
-		return { ok: false, error: "mihomo_state_unavailable_after_delay", candidates: [] };
-	}
-	let provider_state = reusable ? shared.provider_state : proxy_providers(secret, 1)?.providers ?? null;
-	let round_index = reusable ? shared_index : {};
+	if (reusable) latency_round = { target: policy.checks.latency.url, results: reused };
+	else if ((has_exhausted || length(keys(cached_keys))) && type(measure_groups) == "function") {
+		latency_round = measure_groups(secret, missing, policy.checks);
+		latency_round.results = { ...reused, ...(latency_round.results ?? {}) };
+	} else latency_round = measure_latency(secret, selection_group(manifest_entry), policy.checks);
+	let measured_state = reusable ? current_state : proxies(secret);
+	if (!measured_state?.proxies) return { ok: false, error: "mihomo_state_unavailable_after_delay", candidates: [] };
+	let provider_state = reusable ? current_providers : proxy_providers(secret, 1)?.providers ?? null;
+	let round_index = reusable ? read_index : {};
 	const ready_entry = has_exhausted ? {
 		...manifest_entry,
 		candidate_groups: filter(manifest_entry.candidate_groups ?? [], g => quotas?.[g?.provider]?.state != "exhausted")
@@ -130,6 +129,11 @@ automatic_round = function(policy, manifest, manifest_entry, capability, secret,
 		}
 		provider_state = waited.provider_state ?? provider_state;
 		round_index = {};
+	}
+	for (let group in manifest_entry.candidate_groups ?? []) {
+		if (cached_keys[group.name] != null && cached_keys[group.name] !=
+			measurement_key(manifest_entry, group, measured_state, provider_state, policy.checks.latency.url, round_index))
+			delete latency_round.results[group.name];
 	}
 	latency_round = complete_from_fresh_history(latency_round, before, measured_state,
 		eligible_groups, policy.checks);

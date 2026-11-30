@@ -194,6 +194,7 @@ project = function(policy, resources) {
 			enabled: capability.enabled == true,
 			mode: capability.mode,
 			proxy_only: capability.proxy_only == true,
+			scope: clone(capability.scope ?? {}),
 			region_ids: allowed_region_ids(policy, capability),
 			prefer_region_from: capability.prefer_region_from ?? null,
 			entry_group: entry_group,
@@ -254,6 +255,7 @@ project = function(policy, resources) {
 			region_switch_margin_ms: policy?.selection?.region_switch_margin_ms,
 			leaf_switch_margin_ms: policy?.selection?.leaf_switch_margin_ms,
 			runtime_grace_seconds: policy?.automation?.runtime_grace_seconds,
+			healthcheck_interval_seconds: healthcheck.interval_seconds,
 			latency_url: policy?.checks?.latency?.url,
 			path_probe_url: probe_url(policy, healthcheck.path_probe_id),
 			guard_probe_url: probe_url(policy, healthcheck.guard_probe_id)
@@ -344,7 +346,7 @@ validate_request = function(policy, request, resources) {
 			const id = names[i];
 			const value = request.capabilities[names[i]];
 			if (!stable_id(id)) push(errors, `capability id is invalid: ${id}`);
-			if (known_keys(value, ["display_name", "enabled", "mode", "region_ids", "proxy_only", "prefer_region_from", "entry_group", "policy_groups"], errors, `capabilities.${id}`)) {
+			if (known_keys(value, ["display_name", "enabled", "mode", "region_ids", "proxy_only", "scope", "prefer_region_from", "entry_group", "policy_groups"], errors, `capabilities.${id}`)) {
 				if (!nonempty(value.display_name) || length(trim(value.display_name)) > 80)
 					push(errors, `capabilities.${id}.display_name is invalid`);
 				if (has(value, "proxy_only") && type(value.proxy_only) != "bool") push(errors, `capabilities.${id}.proxy_only must be boolean`);
@@ -412,11 +414,15 @@ validate_request = function(policy, request, resources) {
 		requested_automation.plugin_auto_update_interval_seconds < 3600 || requested_automation.plugin_auto_update_interval_seconds > 2592000))
 		push(errors, "plugin_auto_update_interval_seconds must be between 3600 and 2592000");
 	if (known_keys(request.safety, ["region_switch_margin_ms", "leaf_switch_margin_ms", "runtime_grace_seconds",
-		"latency_url", "path_probe_url", "guard_probe_url"], errors, "safety")) {
+		"healthcheck_interval_seconds", "latency_url", "path_probe_url", "guard_probe_url"], errors, "safety")) {
 		if (type(requested_safety.region_switch_margin_ms) != "int" || requested_safety.region_switch_margin_ms < 0 ||
 			requested_safety.region_switch_margin_ms > 5000 || type(requested_safety.leaf_switch_margin_ms) != "int" ||
 			requested_safety.leaf_switch_margin_ms < 0 || requested_safety.leaf_switch_margin_ms > 5000)
 			push(errors, "selection margins must be integers from 0 to 5000");
+		if (has(requested_safety, "healthcheck_interval_seconds") &&
+			(type(requested_safety.healthcheck_interval_seconds) != "int" ||
+			requested_safety.healthcheck_interval_seconds < 30 || requested_safety.healthcheck_interval_seconds > 3600))
+			push(errors, "healthcheck_interval_seconds must be between 30 and 3600");
 		if (type(requested_safety.runtime_grace_seconds) != "int" || requested_safety.runtime_grace_seconds < 15 ||
 			requested_safety.runtime_grace_seconds > 300)
 			push(errors, "runtime_grace_seconds must be between 15 and 300");
@@ -508,6 +514,7 @@ apply = function(policy, request, resources) {
 		capability.enabled = requested.enabled;
 		capability.mode = requested.mode;
 		if (has(requested, "proxy_only")) capability.proxy_only = requested.proxy_only;
+		if (has(requested, "scope")) capability.scope = clone(requested.scope);
 		capability.prefer_region_from = requested.prefer_region_from;
 		capability.allowed_regions = null;
 		capability.excluded_regions = length(excluded) > 0 ? excluded : null;
@@ -532,6 +539,7 @@ apply = function(policy, request, resources) {
 	next.selection.region_switch_margin_ms = request.safety.region_switch_margin_ms;
 	next.selection.leaf_switch_margin_ms = request.safety.leaf_switch_margin_ms;
 	next.automation.runtime_grace_seconds = request.safety.runtime_grace_seconds;
+	if (has(request.safety, "healthcheck_interval_seconds")) next.fail_open.healthcheck.interval_seconds = request.safety.healthcheck_interval_seconds;
 	next.checks.latency.url = request.safety.latency_url;
 	set_probe_url(next, next.fail_open.healthcheck.path_probe_id, request.safety.path_probe_url);
 	set_probe_url(next, next.fail_open.healthcheck.guard_probe_id, request.safety.guard_probe_url);

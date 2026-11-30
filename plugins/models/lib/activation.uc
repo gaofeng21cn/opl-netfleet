@@ -81,6 +81,7 @@ expected_runtime_groups = function(manifest) {
 		const provider_names = keys(providers);
 		for (let j = 0; j < length(provider_names); j++) {
 			add_runtime_group(result, seen, providers[provider_names[j]]?.group);
+			add_runtime_group(result, seen, providers[provider_names[j]]?.probe_group);
 		}
 		const candidates = entry?.candidate_groups ?? [];
 		for (let j = 0; j < length(candidates); j++) {

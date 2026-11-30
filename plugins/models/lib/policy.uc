@@ -295,6 +295,38 @@ ordered_capabilities = function(policy) {
 	return result;
 };
 
+function validate_scope(scope, regions, providers, errors) {
+	if (scope == null) return;
+	function check(rule, catalog, path) {
+		if (type(rule) != "object") { add_error(errors, path + " must be an object"); return; }
+		const seen = {};
+		for (let kind, ids in rule) {
+			if (index(["allow", "exclude", "manual_only"], kind) < 0 || type(ids) != "array" || length(ids) > 256) {
+				add_error(errors, path + " invalid scope list"); continue;
+			}
+			for (let id in ids) {
+				if (type(id) != "string" || !length(id) || length(id) > 256 || (catalog != null && !has(catalog, id))) {
+					add_error(errors, path + " invalid resource"); continue;
+				}
+				const modes = seen[id] ?? {};
+				if (modes[kind] || modes.exclude || (kind == "exclude" && length(keys(modes)))) add_error(errors, path + " contains conflicting scope rules");
+				modes[kind] = true; seen[id] = modes;
+			}
+		}
+	}
+	if (type(scope) != "object") { add_error(errors, "scope must be an object"); return; }
+	for (let dimension, rule in scope) {
+		if (dimension == "regions") check(rule, regions, dimension);
+		else if (dimension == "providers") check(rule, providers, dimension);
+		else if (dimension == "nodes" && type(rule) == "object") {
+			for (let id, node_rule in rule) {
+				if (!has(providers, id)) add_error(errors, "scope.nodes references an unknown provider");
+				check(node_rule, null, "scope.nodes");
+			}
+		} else add_error(errors, "unknown resource scope");
+	}
+}
+
 validate_region_list = function(value, path, regions, errors) {
 	if (value == null) {
 		return;
@@ -666,6 +698,7 @@ validate = function(policy) {
 		}
 		if (capability.proxy_only != null && type(capability.proxy_only) != "bool")
 			add_error(errors, `capabilities.${name}.proxy_only must be boolean`);
+		validate_scope(capability.scope, regions, providers, errors);
 		validate_region_list(capability.allowed_regions,
 			`capabilities.${name}.allowed_regions`, regions, errors);
 		validate_region_list(capability.excluded_regions,

@@ -158,14 +158,14 @@ connections = function(secret, timeout_seconds) {
 	return payload == null ? null : project_connections(payload, 50);
 };
 
-function close_direct_violations(secret, entry) {
-	if (entry?.proxy_only != true) return { ok: true, closed: 0 };
+function reconcile_connections(secret, entry, blocked, target) {
+	if (entry?.proxy_only != true && !blocked && !target) return { ok: true, closed: 0 };
 	const snapshot = api_json(secret, "/connections", 3);
 	if (type(snapshot?.connections) != "array") return { ok: false, error: "connection_table_unavailable" };
 	const targets = {};
 	const routes = [entry.name, ...(entry.base_groups ?? [])];
 	for (let row in snapshot.connections) {
-		if (type(row.chains) != "array" || row.chains[0] != "DIRECT" ||
+		if (type(row.chains) != "array" || (!blocked && !(entry.proxy_only && row.chains[0] == "DIRECT") && (!target || index(row.chains, target) >= 0)) ||
 			!length(filter(routes, route => route != null && index(row.chains, route) >= 0)) ||
 			!match(row.id ?? "", /^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$/)) continue;
 		targets[row.id] = true;
@@ -629,10 +629,41 @@ service_probes = function(policy, capability, options) {
 	return out;
 };
 
+function qualification_history(entry, policy) {
+	const store = context.use("platform.storage");
+	const directory = artifact_directory(context.use("platform.runtime").ROOT_DIR);
+	const manifest = store.read_json(directory + "/mvp.manifest.json");
+	const path = directory + "/qualification.json";
+	const now = int(time());
+	let records = store.read_json(path) ?? {};
+	if (type(records) != "object") records = {};
+	for (let id in keys(records)) if ((records[id]?.until <= now && (records[id]?.valid_until ?? 0) <= now) || records[id]?.sampled_at > now) delete records[id];
+	function identity(choice) {
+		const source = entry.providers?.[choice.provider_id]?.source;
+		if (!source || !manifest?.artifact_sha256 || !manifest.policy_sha256) return null;
+		const digest = store.sha256(source);
+		return digest ? store.sha256_text(sprintf("%J", [1, manifest.artifact_sha256, manifest.policy_sha256,
+			entry.capability_id, choice.provider_id, choice.region_id, choice.candidate_id, digest])) : null;
+	}
+	function record(key, verdict) {
+		const sampled = int(time());
+		const ttl = verdict == "passed" ? policy.automation?.selection_interval_seconds ?? 1800 : verdict == "denied" ? 300 : 30;
+		const valid_until = verdict == "passed" ? sampled + ttl : verdict == "unknown" ? records[key]?.valid_until ?? 0 : 0;
+		records[key] = { verdict, sampled_at: sampled, until: sampled + ttl, valid_until };
+		const ids = keys(records);
+		if (length(ids) > 128) {
+			sort(ids, (a, b) => records[a].until - records[b].until);
+			for (let i = 0; i < length(ids) - 128; i++) delete records[ids[i]];
+		}
+		return store.write_json_atomic(path, records) ? records[key] : null;
+	}
+	return { identity, get: key => records[key], record };
+}
+
 function candidate_proxy_context() {
 	const directory = artifact_directory(context.use("platform.runtime").ROOT_DIR);
 	const profile = context.use("platform.storage").read_json(directory + "/mvp.json");
 	return qualification_context(profile, API, context.use("platform.runtime").PLATFORM);
 }
-return { close_direct_violations, stage_qualification, candidate_proxy_context, test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };
+return { qualification_history, reconcile_connections, stage_qualification, candidate_proxy_context, test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };
 };

@@ -684,10 +684,11 @@ const productController = {
 		});
 		let capability = capabilities.find(function(item) { return item.id === capabilityId; }) || capabilities[0];
 		let region = regionId || capability.manual_region_id || capability.region_id;
+		let reconnect = false;
 		const details = E('div');
 		const submit = E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() {
 			if (regionChoiceBlocked(self, capability, region) || !(capability.selectable_regions || []).includes(region)) return;
-			return managed.runSelection(self, function() { return netfleet.selectRegion(capability.id, region); }, '切换并保持地区');
+			return managed.runSelection(self, function() { return netfleet.selectRegion(capability.id, region, reconnect); }, '切换并保持地区');
 		}}, '确认切换');
 		function render() {
 			const options = capability.selectable_regions || [];
@@ -700,8 +701,9 @@ const productController = {
 				E('label', { 'class': 'netfleet-choice-field' }, [ E('span', {}, '保持地区'), E('select', { 'change': function(event) { region = event.target.value; render(); } }, options.map(function(id) {
 					return E('option', { 'value': id, 'selected': id === region ? true : null }, regionName(self.status, id));
 				})) ]),
-				E('p', {}, '仅切换此出口，其他出口保持当前路径。地区内继续自动选择节点；整轮后台自动选优暂停，直到恢复自动选优。重新应用配置或启用时会按策略重新选择。'),
-				E('p', {}, '切换后验证业务连通性；验证失败则恢复此前健康选择。')
+				E('label', {}, [ E('input', { type: 'checkbox', checked: reconnect ? true : null,
+					change: function(event) { reconnect = event.target.checked; } }), ' 让此出口已有连接也使用新地区' ]),
+				E('p', {}, '重新应用配置后保留选区。必要探针会在该地区内复验线路。')
 			);
 			submit.disabled = !region || !!regionChoiceBlocked(self, capability, region);
 		}

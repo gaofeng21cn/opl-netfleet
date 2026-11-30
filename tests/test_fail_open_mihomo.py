@@ -289,6 +289,9 @@ fs.writefile({json.dumps(str(manifest_out))}, sprintf("%J\\n", res.manifest));
             compiled_cfg = work / "profiles" / "opl-netfleet" / "mvp.json"
             compiled_cfg.parent.mkdir(parents=True)
             compiled_cfg.write_text(json.dumps(compiled, ensure_ascii=False))
+            fixture_manifest = json.loads(manifest_out.read_text())
+            fixture_manifest["artifact_sha256"] = "f" * 64
+            (compiled_cfg.parent / "mvp.manifest.json").write_text(json.dumps(fixture_manifest))
 
             # Verify compiled group probes: automatic tiers & provider groups share guard_url.
             compiled_by_name = {g["name"]: g for g in compiled.get("proxy-groups", [])}
@@ -306,7 +309,12 @@ const entry = manifest.generated_groups["ai-compatible"];
 const services = {{}};
 services["platform.runtime"] = {{ API: {json.dumps(f"http://127.0.0.1:{ctrl_port}")}, RUN_DIR: {json.dumps(str(work))} }};
 services["platform.runtime"].PLATFORM = {json.dumps("macos" if os.uname().sysname == "Darwin" else "openwrt")};
-services["platform.storage"] = {{ read_json: file => json(fs.readfile(file)) }};
+services["platform.storage"] = {{
+    read_json: file => fs.stat(file) ? json(fs.readfile(file)) : null,
+    sha256: file => fs.stat(file) ? file : null,
+    sha256_text: value => value,
+    write_json_atomic: (file, value) => fs.writefile(file, sprintf("%J", value)) > 0
+}};
 services["platform.runtime"].ROOT_DIR = {json.dumps(str(work))};
 services["platform.credentials"] = {{ api_secret: () => "fixture", proxy_authentication: () => null }};
 services["platform.process"] = {{ shell_quote: value => "'" + replace(`${{value}}`, "'", "'\\\\''") + "'" }};
@@ -395,7 +403,8 @@ printf("%J", { ok: round.ok, candidates: round.candidates, decision: round.decis
 services["mihomo.probes"].run_service_probes = (policy, id, options) => {
     const groups = ctrl.proxies("fixture").proxies;
     if (groups[entry.automatic_name].now != "REJECT" ||
-        groups[entry.probe_selector].now != choice || !options.proxy_context?.auth) die("qualification was not isolated");
+        groups[entry.probe_selector].now != entry.providers.alpha.probe_group ||
+        groups[entry.providers.alpha.probe_group].now != groups[choice].now || !options.proxy_context?.auth) die("qualification was not isolated");
     return { required_ok: true, count: 1, sampled_at: int(time()) };
 };
 const candidate = entry.candidate_groups[0];

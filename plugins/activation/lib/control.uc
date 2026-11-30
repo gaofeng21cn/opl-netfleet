@@ -290,6 +290,20 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 		if (entry.mode == "automatic" && pinned[capability] == null) continue;
 		progress("activating_exit", { subject: capability, total: length(capability_names), completed: i });
 		const activation = activate_manual_choice(secret, entry, selections[capability].user_choice, policy, false, quotas);
+		if (!activation.ok && pinned[capability] != null && !entry.qualified && activation.runtime?.visible_choice == pinned[capability] &&
+			(activation.runtime.data_path == "blocked" || (!entry.proxy_only && activation.runtime.data_path == "direct_fallback"))) {
+			selections[capability].selected_group = pinned[capability];
+			selections[capability].data_path = activation.runtime.data_path;
+			selections[capability].reason = activation.error;
+			continue;
+		}
+		if (!activation.ok && entry.qualified && activation.untouched &&
+			context.use("mihomo.paths").block_qualified(secret, entry, selections[capability].user_choice)) {
+			selections[capability].selected_group = "REJECT";
+			selections[capability].data_path = "blocked";
+			selections[capability].reason = activation.error;
+			continue;
+		}
 		if (!activation.ok) {
 			reject(activation.error, {
 				capability: capability,
@@ -332,8 +346,8 @@ enable_action = function(policy, evidence, quiet, report, replacing_active) {
 	const event_entries = [];
 	for (let i = 0; i < length(capability_names); i++) {
 		const capability = capability_names[i];
-		if (manifest.generated_groups[capability].proxy_only == true)
-			selections[capability].connection_cleanup = context.use("mihomo.controller").close_direct_violations(secret, manifest.generated_groups[capability]);
+		if (manifest.generated_groups[capability].proxy_only == true || selections[capability].data_path == "blocked")
+			selections[capability].connection_cleanup = context.use("mihomo.controller").reconcile_connections(secret, manifest.generated_groups[capability], selections[capability].data_path == "blocked");
 		push(event_entries, decision_event("enable", capability,
 			previous_choices[capability]?.choice, selections[capability], automatic_results[capability], ARGV[1]));
 	}

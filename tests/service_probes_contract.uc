@@ -189,6 +189,8 @@ const entry = {
 	]
 };
 entry.probe_selector = "probe";
+entry.providers = { alpha: { probe_group: "probe-alpha" } };
+let staged_leaf;
 let active_group = null, staged = null;
 let sp_policy = json(sprintf("%J", base_policy));
 sp_policy.service_probes = [
@@ -207,6 +209,7 @@ const mock_services = {
 		proxies: () => ({
 			proxies: {
 				probe: { now: staged },
+				"probe-alpha": { now: staged_leaf },
 				"海外加速 · 当前优选": { alive: true, all: ["g-hk", "g-tw", "g-jp"], now: active_group },
 				"海外加速": { alive: true, all: ["海外加速 · 自动选优"], now: "海外加速 · 自动选优" },
 				"g-hk": { alive: true },
@@ -218,7 +221,7 @@ const mock_services = {
 		unfix: () => true,
 		test_group_path: () => true,
 		candidate_proxy_context: () => ({ port: 34001 }),
-		select: (s, grp, mem) => { if (grp == "probe") staged = mem; if (grp == "海外加速 · 当前优选") active_group = mem; return true; },
+		select: (s, grp, mem) => { if (grp == "probe-alpha") staged_leaf = mem; if (grp == "probe") staged = mem; if (grp == "海外加速 · 当前优选") active_group = mem; return true; },
 		protected_probes: () => ({ ok: true })
 	},
 	"mihomo.latency": { measure: () => ({ results: {} }) },
@@ -226,8 +229,9 @@ const mock_services = {
 		protected_probes_after_restart: () => ({ ok: true }),
 		protected_probes_bounded: () => ({ ok: true }),
 		run_service_probes: (p, cap) => {
-			push(probe_calls, staged);
-			const out = l2_outcomes[staged] ?? { smtp: false, yt: false };
+			const tested = "g-" + substr(staged_leaf, 2);
+			push(probe_calls, tested);
+			const out = l2_outcomes[tested] ?? { smtp: false, yt: false };
 			return {
 				ok: out.smtp == true,
 				required_ok: out.smtp == true,

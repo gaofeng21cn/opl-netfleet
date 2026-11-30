@@ -85,8 +85,10 @@ tick = function(previous) {
 		unhealthy_since = null;
 	} else if (healthy) {
 		unhealthy_since = null;
-		if (config.enabled == true && now >= next_selection_at) {
-			run_owner("maintain", "scheduled");
+		const requires_qualification = length(filter(settings_value.policy.service_probes ?? [],
+			item => item.enabled != false && item.mode == "required" && settings_value.policy.capabilities?.[item.capability]?.enabled));
+		if ((config.enabled || requires_qualification) && now >= next_selection_at) {
+			run_owner("maintain", config.enabled ? "scheduled" : "qualification");
 			next_selection_at = now + config.selection_interval_seconds;
 		}
 		try {

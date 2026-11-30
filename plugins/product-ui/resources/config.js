@@ -610,6 +610,7 @@ function safety(controller) {
 			E('div', { 'class': 'netfleet-config-rows' }, [
 				fieldRow('地区切换门槛', '替代地区至少快到该数值才切换。', numberField('region_switch_margin_ms', 0, 5000)),
 				fieldRow('节点切换门槛', '避免同一地区内因微小差异频繁换节点。', numberField('leaf_switch_margin_ms', 0, 5000)),
+				fieldRow('通道健康检查间隔', '单位为秒，适用于运行中的线路检查。', numberField('healthcheck_interval_seconds', 30, 3600)),
 				fieldRow('运行失联保护', '连续失联超过该时间后进入受保护恢复。', numberField('runtime_grace_seconds', 15, 300)),
 				fieldRow('测速地址', '只用于同轮延迟比较。', urlField('latency_url')),
 				fieldRow(sharedProbe ? '通道健康检查地址' : '代理路径检查地址', sharedProbe ? '代理路径和直连护栏共用此检查。选择独立、轻量的端点，避免业务站点波动引起回退；需符合设备已有的预期响应状态。' : '用于机场故障层的运行时健康确认；需符合设备已有的预期响应状态。', urlField('path_probe_url')),
@@ -639,7 +640,7 @@ function request(config, projection = config) {
 	const regions = {};
 	(config.regions || []).forEach(function(item) { regions[item.id] = { display_name: item.display_name, mode: item.mode }; });
 	const capabilities = {};
-	(config.capabilities || []).forEach(function(item) { capabilities[item.id] = { display_name: item.display_name, enabled: item.enabled, mode: item.mode, region_ids: item.region_ids.slice(), ...(typeof item.proxy_only === "boolean" ? { proxy_only: item.proxy_only } : {}), prefer_region_from: item.prefer_region_from || null, entry_group: item.entry_group || null, policy_groups: (item.policy_groups || []).slice() }; });
+	(config.capabilities || []).forEach(function(item) { capabilities[item.id] = { display_name: item.display_name, enabled: item.enabled, mode: item.mode, region_ids: item.region_ids.slice(), ...(item.scope ? { scope: clone(item.scope) } : {}), ...(typeof item.proxy_only === "boolean" ? { proxy_only: item.proxy_only } : {}), prefer_region_from: item.prefer_region_from || null, entry_group: item.entry_group || null, policy_groups: (item.policy_groups || []).slice() }; });
 	const automation = clone(config.automation);
 	const pluginUpdate = pluginAutoUpdate(config, projection);
 	if (pluginUpdate) {

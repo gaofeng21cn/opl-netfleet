@@ -199,6 +199,7 @@ function service_probes_summary(sp) {
 	}
 	return {
 		sampled_at: type(sp.sampled_at) == "int" ? sp.sampled_at : int(time()),
+		valid_until: sp.valid_until ?? null,
 		required_ok: sp.required_ok == true,
 		degraded: sp.degraded == true,
 		count: type(sp.count) == "int" ? sp.count : length(bounded),

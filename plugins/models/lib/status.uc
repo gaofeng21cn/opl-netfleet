@@ -105,7 +105,7 @@ candidate_by_group = function(entry, group) {
 	// A follower uses the upstream region's groups, not its automatic groups.
 	for (let region in entry?.region_groups ?? []) {
 		for (let candidate in region.candidate_groups ?? []) {
-			if (candidate.name == group) return candidate;
+			if (candidate.name == group || (group != null && candidate.qualified_name == group)) return candidate;
 		}
 	}
 	return null;
@@ -538,6 +538,7 @@ build = function(policy, manifest, state, evidence, owner) {
 				preferred_leaf: null,
 				allowed_regions: capability_policy.allowed_regions ?? null,
 				excluded_regions: capability_policy.excluded_regions ?? [],
+			resource_scope: capability_policy.scope ?? {},
 				prefer_region_from: capability_policy.prefer_region_from ?? null,
 				fail_open_stages: [],
 				region_switch_margin_ms: region_switch_margin(policy, name),
@@ -731,6 +732,7 @@ build = function(policy, manifest, state, evidence, owner) {
 			preferred_leaf: runtime.preferred_leaf,
 			allowed_regions: capability_policy.allowed_regions ?? null,
 			excluded_regions: capability_policy.excluded_regions ?? [],
+			resource_scope: capability_policy.scope ?? {},
 			prefer_region_from: capability_policy.prefer_region_from ?? null,
 			fail_open_stages: entry?.fail_open_stages ?? [],
 			proxy_only: entry?.proxy_only == true,

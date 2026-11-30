@@ -390,6 +390,36 @@ protected_probe = function(policy, probe_id) {
 	return null;
 };
 
+function permitted(rule, id, automatic) {
+	return (rule?.allow == null || index(rule.allow, id) >= 0) &&
+		index(rule?.exclude ?? [], id) < 0 && (!automatic || index(rule?.manual_only ?? [], id) < 0);
+}
+
+// Escape literal node names for Mihomo's regexp2 engine and its filter-list separator.
+function literal_name(name) {
+	let result = "";
+	for (let c in split(name, "")) {
+		if (c == "`") result += "\\x60";
+		else if (index("\\\\.^$|?*+()[]{}", c) >= 0) result += "\\" + c;
+		else result += c;
+	}
+	return result;
+}
+
+function node_filter(rule, base, automatic) {
+	if (rule == null) return base;
+	const denied = [...(rule.exclude ?? []), ...(automatic ? rule.manual_only ?? [] : [])];
+	let head = "";
+	if (rule.allow != null) {
+		const names = filter(rule.allow, id => index(denied, id) < 0);
+		if (!length(names)) return null;
+		head = "(?=(?:" + join("|", map(names, literal_name)) + ")$)";
+	}
+	if (length(denied)) head += "(?!(?:" + join("|", map(denied, literal_name)) + ")$)";
+	if (!length(head)) return base;
+	return join("`", map(split(base, "`"), part => "^" + head + "(?=.*(?:" + part + "))"));
+}
+
 mapping_filter = function(mapping) {
 	if (mapping?.filter != null) {
 		return mapping.filter;
@@ -580,6 +610,8 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 		const provider_groups_by_role = { primary: [], reserve: [] };
 		const provider_ids_by_role = { primary: [], reserve: [] };
 		const candidate_groups = [];
+		const manual_candidates = [];
+		const scope = policy.capabilities[capability].scope;
 		const candidates_by_region = {};
 		const generated_providers = {};
 		let primary_provider_count = 0;
@@ -594,62 +626,77 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			const source = provider_sources[provider_name];
 			const source_display = provider_display_name(provider_sources, provider_name);
 			const mappings = policy.provider_regions?.[provider_name] ?? [];
+			if (!permitted(scope?.providers, provider_name, false)) continue;
 			const authorized_filters = [];
+			let has_manual = false;
 			for (let j = 0; j < length(mappings); j++) {
 				const mapping = mappings[j];
-				if (!capability_allows_region(policy, capability, mapping.region, automatic)) continue;
-				const filter = mapping_filter(mapping);
-				if (filter == null) {
+				if (!capability_allows_region(policy, capability, mapping.region, false) || !permitted(scope?.regions, mapping.region, false)) continue;
+				const base_filter = mapping_filter(mapping);
+				if (base_filter == null) {
 					return { ok: false, errors: [`authorized mapping has no filter: ${capability}/${provider_name}/${mapping.region}`] };
 				}
-				push_unique(authorized_filters, filter);
-				const region_display = region_display_name(policy, mapping.region);
-				const resource = sprintf("%J", [source.source_name, mapping.region, filter, leaf_tolerance]);
-				const existing_candidate = shared_candidates[resource];
-				const region_group = existing_candidate ?? region_group_name(capability_name, region_display, source_display);
-				if (existing_candidate == null && group_index(compiled_groups, region_group) >= 0) {
-					return { ok: false, errors: [`generated region group identity already exists: ${region_group}`] };
+				const manual_filter = node_filter(scope?.nodes?.[provider_name], base_filter, false);
+				if (!manual_filter) continue;
+				const auto_filter = (!automatic || (capability_allows_region(policy, capability, mapping.region, true) &&
+					permitted(scope?.regions, mapping.region, true) && permitted(scope?.providers, provider_name, true))) ?
+					node_filter(scope?.nodes?.[provider_name], base_filter, automatic) : null;
+				const variants = auto_filter && auto_filter != manual_filter ? [auto_filter, manual_filter] : [manual_filter];
+				for (let filter in variants) {
+					const is_auto = filter == auto_filter, is_manual = filter == manual_filter;
+					if (is_auto) push_unique(authorized_filters, filter);
+					if (is_manual) has_manual = true;
+					const region_display = region_display_name(policy, mapping.region);
+					const resource = sprintf("%J", [source.source_name, mapping.region, filter, leaf_tolerance]);
+					const existing_candidate = shared_candidates[resource];
+					const suffix = !is_auto && auto_filter != null ? " · 手动" : "";
+					const region_group = existing_candidate ?? (region_group_name(capability_name, region_display, source_display) + suffix);
+					if (existing_candidate == null && group_index(compiled_groups, region_group) >= 0) {
+						return { ok: false, errors: [`generated region group identity already exists: ${region_group}`] };
+					}
+					const candidate = {
+						name: region_group,
+						provider: provider_name,
+						provider_display_name: source_display,
+						region: mapping.region,
+						region_display_name: region_display,
+						role: provider.role,
+						filter: filter,
+						group: region_group
+					};
+					if (qualified) {
+						candidate.qualified_name = capability_name + " · 已验证 · " + provider_name + " · " + mapping.region + suffix;
+						if (group_index(compiled_groups, candidate.qualified_name) >= 0)
+							return { ok: false, errors: ["duplicate qualified selector"] };
+						push(compiled_groups, { name: candidate.qualified_name, type: "select", hidden: true,
+							proxies: ["REJECT"], use: [source.source_name], filter: filter, "empty-fallback": "REJECT" });
+					}
+					if (is_auto) push(candidate_groups, candidate);
+					if (is_manual) push(manual_candidates, candidate);
+					if (candidates_by_region[mapping.region] == null) {
+						candidates_by_region[mapping.region] = { primary: [], reserve: [] };
+					}
+					if (is_manual) push(candidates_by_region[mapping.region][provider.role], region_group);
+					shared_candidates[resource] = region_group;
+					if (existing_candidate == null) push(compiled_groups, {
+						name: region_group,
+						type: "url-test",
+						use: [source.source_name],
+						filter: filter,
+						"exclude-type": "Direct|Compatible|Pass|Reject|RejectDrop",
+						"empty-fallback": "REJECT",
+						url: latency_check.url,
+						"expected-status": latency_check.expected_status,
+						timeout: latency_check.timeout_ms,
+						interval: healthcheck.interval_seconds,
+						"max-failed-times": healthcheck.max_failed_times,
+						tolerance: leaf_tolerance,
+						lazy: true,
+						hidden: true
+					});
 				}
-				const candidate = {
-					name: region_group,
-					provider: provider_name,
-					provider_display_name: source_display,
-					region: mapping.region,
-					region_display_name: region_display,
-					role: provider.role,
-					filter: filter,
-					group: region_group
-				};
-				if (qualified) {
-					candidate.qualified_name = capability_name + " · 已验证 · " + provider_name + " · " + mapping.region;
-					if (group_index(compiled_groups, candidate.qualified_name) >= 0)
-						return { ok: false, errors: ["duplicate qualified selector"] };
-					push(compiled_groups, { name: candidate.qualified_name, type: "select", hidden: true,
-						proxies: ["REJECT"], use: [source.source_name], filter: filter, "empty-fallback": "REJECT" });
-				}
-				push(candidate_groups, candidate);
-				if (candidates_by_region[mapping.region] == null) {
-					candidates_by_region[mapping.region] = { primary: [], reserve: [] };
-				}
-				push(candidates_by_region[mapping.region][provider.role], region_group);
-				shared_candidates[resource] = region_group;
-				if (existing_candidate == null) push(compiled_groups, {
-					name: region_group,
-					type: "url-test",
-					use: [source.source_name],
-					filter: filter,
-					"exclude-type": "Direct|Compatible|Pass|Reject|RejectDrop",
-					"empty-fallback": "REJECT",
-					url: latency_check.url,
-					"expected-status": latency_check.expected_status,
-					timeout: latency_check.timeout_ms,
-					interval: healthcheck.interval_seconds,
-					"max-failed-times": healthcheck.max_failed_times,
-					tolerance: leaf_tolerance,
-					lazy: true,
-					hidden: true
-				});
 			}
+			if (has_manual) generated_providers[provider_name] = clone(source);
 			if (length(authorized_filters) == 0) continue;
 
 			if (qualified) {
@@ -705,7 +752,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 			const region_display = region_display_name(policy, region_id);
 			const aggregate = region_aggregate_name(capability_name, region_display);
 			if (qualified) {
-				const candidates = filter(candidate_groups, c => c.region == region_id);
+				const candidates = filter(manual_candidates, c => c.region == region_id);
 				const members = ["REJECT", ...map(candidates, c => c.qualified_name)];
 				push(compiled_groups, { name: aggregate, type: "select", hidden: true, proxies: members, "empty-fallback": "REJECT" });
 				push(region_groups, { region: region_id, name: aggregate, display_name: region_display, candidate_groups: candidates, members });
@@ -765,7 +812,7 @@ compile = function(profile, policy, policy_source_digest, recovery_profile_diges
 				region: region_id,
 				display_name: region_display,
 				name: aggregate,
-				candidate_groups: filter(candidate_groups, candidate => candidate.region == region_id),
+				candidate_groups: filter(manual_candidates, candidate => candidate.region == region_id),
 				primary_name: layer_names.primary ?? null,
 				reserve_name: layer_names.reserve ?? null,
 				members: aggregate_members
