@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { artifact_directory } from "./profile.uc";
 import { stage_qualification, qualification_context } from "./qualification.uc";
 import { disney_verdict } from "./disney-region.uc";
 import { request as http_request } from "./http.uc";
@@ -629,8 +630,8 @@ service_probes = function(policy, capability, options) {
 };
 
 function candidate_proxy_context() {
-	const backend = context.use("mihomo.profile-storage");
-	const profile = context.use("platform.storage").read_json(backend.ARTIFACT_PATH);
+	const directory = artifact_directory(context.use("platform.runtime").ROOT_DIR);
+	const profile = context.use("platform.storage").read_json(directory + "/mvp.json");
 	return qualification_context(profile, API, context.use("platform.runtime").PLATFORM);
 }
 return { close_direct_violations, stage_qualification, candidate_proxy_context, test_profile, test_runtime, url_path_segment, proxies, controller_ready, controller_version, proxy_providers, test_group_path, project_connections, connections, traffic_totals, select, unfix, protected_probes, direct_probes, service_probes, evaluate_service_probe };

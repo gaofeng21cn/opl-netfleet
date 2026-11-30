@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 // One projection for the native gateway and network configuration candidates.
+export function artifact_directory(root) {
+	return `${root}/profiles/opl-netfleet`;
+};
+
 export function create() {
 	function sniff(value) {
 		if (type(value) != 'object') return value;

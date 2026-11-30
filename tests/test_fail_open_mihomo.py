@@ -286,7 +286,8 @@ fs.writefile({json.dumps(str(manifest_out))}, sprintf("%J\\n", res.manifest));
             compiled["log-level"] = "warning"
             compiled["mixed-port"] = mixed_port
             compiled["external-controller"] = f"127.0.0.1:{ctrl_port}"
-            compiled_cfg = work / "runtime.json"
+            compiled_cfg = work / "profiles" / "opl-netfleet" / "mvp.json"
+            compiled_cfg.parent.mkdir(parents=True)
             compiled_cfg.write_text(json.dumps(compiled, ensure_ascii=False))
 
             # Verify compiled group probes: automatic tiers & provider groups share guard_url.
@@ -306,7 +307,7 @@ const services = {{}};
 services["platform.runtime"] = {{ API: {json.dumps(f"http://127.0.0.1:{ctrl_port}")}, RUN_DIR: {json.dumps(str(work))} }};
 services["platform.runtime"].PLATFORM = {json.dumps("macos" if os.uname().sysname == "Darwin" else "openwrt")};
 services["platform.storage"] = {{ read_json: file => json(fs.readfile(file)) }};
-services["mihomo.profile-storage"] = {{ ARTIFACT_PATH: {json.dumps(str(compiled_cfg))} }};
+services["platform.runtime"].ROOT_DIR = {json.dumps(str(work))};
 services["platform.credentials"] = {{ api_secret: () => "fixture", proxy_authentication: () => null }};
 services["platform.process"] = {{ shell_quote: value => "'" + replace(`${{value}}`, "'", "'\\\\''") + "'" }};
 const ctx = {{ use: name => services[name] }};

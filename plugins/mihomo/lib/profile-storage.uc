@@ -1,4 +1,4 @@
-import { create as create_rules } from './profile.uc';
+import { create as create_rules, artifact_directory } from './profile.uc';
 import * as fs from "fs";
 
 return function(context) {
@@ -9,7 +9,7 @@ const shell_quote = context.use("platform.process").shell_quote;
 const mkdir = context.use("platform.storage").mkdir;
 const write_text = context.use("platform.storage").write_text;
 const sha256 = context.use("platform.storage").sha256;
-const ARTIFACT_DIR = `${ROOT_DIR}/profiles/opl-netfleet`;
+const ARTIFACT_DIR = artifact_directory(ROOT_DIR);
 const ARTIFACT_PATH = `${ARTIFACT_DIR}/mvp.json`;
 const MANIFEST_PATH = `${ARTIFACT_DIR}/mvp.manifest.json`;
 const PROFILE_ENTRY_PATH = `${ROOT_DIR}/profiles/OPL-NetFleet.json`;
