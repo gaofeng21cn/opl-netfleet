@@ -1200,6 +1200,9 @@ func ValidateWithMihomo(ctx context.Context, bin, configPath string) error {
 	}
 	dir := filepath.Dir(configPath)
 	cmd := exec.CommandContext(ctx, bin, "-d", dir, "-t", "-f", configPath)
+	if os.Getenv("SAFE_PATHS") == "" {
+		cmd.Env = append(os.Environ(), "SAFE_PATHS="+dir+":"+filepath.Dir(dir))
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mihomo validation failed: %w: %s", err, strings.TrimSpace(string(out)))

@@ -60,7 +60,7 @@ func (p *Platform) ProviderStageDir() string {
 	if p.BackendKind() == "nikki-mihomo" {
 		return "/etc/nikki/profiles/opl-netfleet"
 	}
-	return filepath.Join(p.Gateway.cfg.NativeRoot, "profiles", "opl-netfleet")
+	return filepath.Join(p.Gateway.cfg.RunDir, "providers")
 }
 
 func (p *Platform) RulesetDir() string {

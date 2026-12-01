@@ -232,6 +232,8 @@ EOF
 chmod 0644 /etc/opl-netfleet/probes.v1.json
 
 stage=start_daemon
+uci set 'rpcd.@rpcd[0].timeout=300'
+uci commit rpcd
 /etc/init.d/opl-netfleet enable
 /etc/init.d/opl-netfleet start
 /etc/init.d/rpcd restart >/dev/null 2>&1

@@ -27,6 +27,7 @@ start_service() {
 	config_get max_procs procd env_go_max_procs
 	config_get mem_limit procd env_go_mem_limit
 	config_get safe_paths procd env_safe_paths
+	[ -n "$safe_paths" ] || safe_paths="/etc/opl-netfleet/native/profiles:/etc/opl-netfleet/native/subscriptions:/etc/opl-netfleet/native/run"
 	procd_open_instance core
 	procd_set_param command /usr/bin/mihomo -d /etc/opl-netfleet/native/run -f /etc/opl-netfleet/native/run/config.yaml
 	procd_set_param respawn 3600 5 5
@@ -83,6 +84,7 @@ reload_service() {
 }
 
 service_started() {
+	ubus call service list '{"name":"opl-netfleet-core"}' 2>/dev/null | jsonfilter -e '@["opl-netfleet-core"].instances.core' >/dev/null 2>&1 || return 1
 	if ! gateway_action attach; then
 		/usr/bin/netfleetd gateway cleanup >/dev/null 2>&1 || true
 		procd_kill opl-netfleet-core

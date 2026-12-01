@@ -593,10 +593,19 @@ func (g *Gateway) attachLocked(ctx context.Context) (map[string]any, error) {
 		return nil, errors.New("network_owner_conflict")
 	}
 	deadline := time.Now().Add(120 * time.Second)
+	unregisteredChecks := 0
 	for {
-		_, run, _ := g.processState(ctx)
+		reg, run, _ := g.processState(ctx)
 		if run && g.controllerReady(ctx) {
 			break
+		}
+		if !reg {
+			unregisteredChecks++
+			if unregisteredChecks >= 6 {
+				return nil, errors.New("core_not_registered")
+			}
+		} else {
+			unregisteredChecks = 0
 		}
 		if time.Now().After(deadline) {
 			return nil, errors.New("core_not_ready")
