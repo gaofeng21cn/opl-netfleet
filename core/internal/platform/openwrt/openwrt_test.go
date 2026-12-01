@@ -3,6 +3,7 @@ package openwrt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -180,7 +181,7 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			if routesActive {
 				return []byte("local default dev lo scope host\n"), nil
 			}
-			return nil, nil
+			return []byte("Error: ipv4: FIB table does not exist.\n"), errors.New("exit status 2")
 		case strings.Contains(cmd, "ip -4 rule show"):
 			if routesActive {
 				return []byte("11900:\tfrom all fwmark 0x40000000/0x40000000 lookup 11900\n"), nil

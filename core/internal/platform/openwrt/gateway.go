@@ -555,9 +555,9 @@ func (g *Gateway) cleanupLocked(ctx context.Context) error {
 		fStr := "-" + strconv.Itoa(fam)
 		_, _ = g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "del", "pref", own.Pref, "fwmark", fwMarkMask, "table", own.Table)
 		_, _ = g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "del", "local", "default", "dev", "lo", "table", own.Table)
-		routes, _ := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "show", "table", own.Table)
-		rules, _ := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "show")
-		if strings.TrimSpace(string(routes)) != "" || strings.Contains(string(rules), "lookup "+own.Table) {
+		routes, rerr := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "show", "table", own.Table)
+		rules, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "show")
+		if err != nil || !isAbsentTableOrEmpty(routes, rerr) || strings.Contains(string(rules), "lookup "+own.Table) {
 			return errors.New("route_cleanup_unconfirmed")
 		}
 	}
@@ -662,8 +662,8 @@ func (g *Gateway) attachLocked(ctx context.Context) (map[string]any, error) {
 		fStr := "-" + strconv.Itoa(fam)
 		rules, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "show")
 		routes, rerr := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "show", "table", table)
-		if err != nil || rerr != nil || strings.Contains(string(rules), "lookup "+table) ||
-			prefPat.Match(rules) || strings.TrimSpace(string(routes)) != "" {
+		if err != nil || !isAbsentTableOrEmpty(routes, rerr) || strings.Contains(string(rules), "lookup "+table) ||
+			prefPat.Match(rules) {
 			return nil, errors.New("route_owner_conflict")
 		}
 	}
@@ -904,4 +904,13 @@ func toInt(v any) int {
 func boolVal(v any) bool {
 	b, _ := v.(bool)
 	return b
+}
+
+func isAbsentTableOrEmpty(routes []byte, err error) bool {
+	trimmed := strings.TrimSpace(string(routes))
+	if err == nil {
+		return trimmed == ""
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "fib table does not exist") || strings.Contains(lower, "no such table")
 }
