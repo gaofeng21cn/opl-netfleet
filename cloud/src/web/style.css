@@ -46,6 +46,7 @@
   --radius-lg: 12px;
   --radius-pill: 999px;
 
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 32px -16px rgba(15, 23, 42, 0.12);
   --shadow-float: 0 18px 42px -12px rgba(15, 23, 42, 0.22);
   --sidebar-w: 232px;
 }
@@ -89,6 +90,7 @@
     --danger-bg: rgba(239, 68, 68, 0.14);
     --danger-border: rgba(239, 68, 68, 0.38);
 
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 16px 36px -16px rgba(0, 0, 0, 0.58);
     --shadow-float: 0 22px 48px -12px rgba(0, 0, 0, 0.65);
   }
 }
@@ -131,6 +133,7 @@
   --danger-bg: rgba(239, 68, 68, 0.14);
   --danger-border: rgba(239, 68, 68, 0.38);
 
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 16px 36px -16px rgba(0, 0, 0, 0.58);
   --shadow-float: 0 22px 48px -12px rgba(0, 0, 0, 0.65);
 }
 
@@ -273,19 +276,25 @@ kbd,
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 28px;
+  box-shadow: var(--shadow-card);
+  padding: 30px 28px;
   display: grid;
-  gap: 22px;
+  gap: 24px;
 }
 
 .login-brand {
   display: flex;
   gap: 14px;
-  align-items: flex-start;
+  align-items: center;
+}
+
+.login-brand .brand-mark {
+  width: 28px;
+  height: 28px;
 }
 
 .login-heading h1 {
-  margin: 0 0 6px;
+  margin: 0 0 4px;
   font-size: 20px;
   line-height: 1.25;
   letter-spacing: -0.02em;
@@ -294,6 +303,19 @@ kbd,
 .login-heading p {
   margin: 0;
   font-size: 13px;
+}
+
+.login-card .form-stack {
+  gap: 16px;
+}
+
+.login-card :where(input:not([type]), input[type="text"], input[type="email"], input[type="password"]) {
+  height: 38px;
+}
+
+.login-card .input-with-action .icon-btn {
+  width: 38px;
+  height: 38px;
 }
 
 /* App Shell */
@@ -669,6 +691,7 @@ kbd,
   cursor: pointer;
   font-weight: 550;
   white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
 .btn {
@@ -777,31 +800,185 @@ kbd,
   background: var(--accent-tint);
 }
 
-input[type="text"],
-input[type="password"],
-input[type="url"],
-input[type="search"] {
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+) {
   width: 100%;
   height: 36px;
-  padding: 0 11px;
+  padding: 0 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--ink-primary);
+  appearance: none;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
-input:user-invalid {
+:where(textarea) {
+  height: auto;
+  min-height: 84px;
+  padding: 8px 12px;
+  resize: vertical;
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+)::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.85;
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+):hover:not(:disabled):not(:focus) {
+  border-color: var(--border-strong);
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+):focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+):disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"]
+):-webkit-autofill,
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"]
+):-webkit-autofill:hover,
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"]
+):-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--ink-primary);
+  -webkit-box-shadow: 0 0 0 1000px var(--bg-subtle) inset;
+  box-shadow: 0 0 0 1000px var(--bg-subtle) inset;
+  caret-color: var(--ink-primary);
+  transition: background-color 9999s ease-out 0s;
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"]
+):-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 1000px var(--bg-subtle) inset, 0 0 0 3px var(--accent-tint);
+  box-shadow: 0 0 0 1000px var(--bg-subtle) inset, 0 0 0 3px var(--accent-tint);
+}
+
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+):user-invalid {
   border-color: var(--danger);
 }
 
-input:user-valid {
-  border-color: var(--border-strong);
+:where(
+  input:not([type]),
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="url"],
+  input[type="search"],
+  input[type="number"],
+  input[type="tel"],
+  textarea
+):user-invalid:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-bg);
 }
 
 .input-with-action {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 6px;
+}
+
+.input-with-action .icon-btn {
+  width: 36px;
+  height: 36px;
 }
 
 .form-stack {
@@ -822,7 +999,17 @@ input:user-valid {
 .field-hint {
   margin: 0;
   font-size: 12px;
+  line-height: 1.55;
   color: var(--ink-muted);
+}
+
+.field-hint code {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
 }
 
 .checkbox-inline {
@@ -1856,10 +2043,14 @@ dialog::backdrop {
   background: transparent;
   padding: 0;
   height: 30px;
+  box-shadow: none;
 }
 
+.palette-head input:focus,
 .palette-head input:focus-visible {
   outline: none;
+  border: 0;
+  box-shadow: none;
 }
 
 .palette-list {
@@ -2179,10 +2370,27 @@ dialog::backdrop {
   height: 32px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--ink-primary);
   font-size: 13px;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.site-switcher:hover:not(:disabled):not(:focus),
+.compact-select:hover:not(:disabled):not(:focus),
+.rule-add-bar select:hover:not(:disabled):not(:focus),
+.inspector-region-pick select:hover:not(:disabled):not(:focus) {
+  border-color: var(--border-strong);
+}
+
+.site-switcher:focus,
+.compact-select:focus,
+.rule-add-bar select:focus,
+.inspector-region-pick select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 
 .compact-select {
@@ -2480,6 +2688,11 @@ dialog::backdrop {
   background: var(--bg-subtle);
 }
 
+.rule-add-bar input,
+.rule-add-bar select {
+  height: 34px;
+}
+
 .rule-add-bar input {
   min-width: 0;
 }
@@ -2726,5 +2939,9 @@ dialog::backdrop {
   }
   .site-switcher-wrap {
     max-width: 170px;
+  }
+  .login-card :where(input:not([type]), input[type="text"], input[type="email"], input[type="password"]),
+  .modal :where(input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="url"], input[type="number"]) {
+    font-size: 16px;
   }
 }

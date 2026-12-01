@@ -297,6 +297,7 @@ export function ConnectDeviceDialog({
               <input
                 id="new-site-id"
                 name="id"
+                type="text"
                 required
                 minLength={2}
                 maxLength={48}
@@ -313,6 +314,7 @@ export function ConnectDeviceDialog({
               <input
                 id="new-site-name"
                 name="name"
+                type="text"
                 required
                 maxLength={120}
                 placeholder="例如：主节点网关"
@@ -406,6 +408,7 @@ export function RenameSiteDialog({
             ref={inputRef}
             id="rename-site-name"
             name="name"
+            type="text"
             required
             maxLength={120}
             value={name}
@@ -536,6 +539,7 @@ export function SubscriptionDialog({
             <input
               id="sub-id"
               name="id"
+              type="text"
               required
               minLength={2}
               maxLength={48}
@@ -554,6 +558,7 @@ export function SubscriptionDialog({
             <input
               id="sub-name"
               name="name"
+              type="text"
               required
               maxLength={120}
               defaultValue={source?.name ?? ""}
@@ -566,6 +571,7 @@ export function SubscriptionDialog({
             <input
               id="sub-alias"
               name="alias"
+              type="text"
               maxLength={120}
               defaultValue={source?.alias ?? ""}
               placeholder="例如：Gmail账户"
@@ -608,6 +614,7 @@ export function SubscriptionDialog({
             <input
               id="sub-ua"
               name="user_agent"
+              type="text"
               maxLength={64}
               defaultValue={source?.user_agent ?? "clash.meta"}
               placeholder="clash.meta"
