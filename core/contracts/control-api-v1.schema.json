@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://netfleet.opl.dev/schemas/control-api-v1.schema.json",
+  "title": "OPL NetFleet Control API v1",
+  "description": "Strong-typed HTTP/Unix-Socket JSON contract for /v1/* endpoints shared by netfleetd, macOS, OpenWrt LuCI, Cloud site-sync, and automated test fixtures.",
+  "type": "object",
+  "$defs": {
+    "Envelope": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "revision": { "type": ["string", "null"] },
+        "result": {},
+        "error": { "type": ["string", "null"] },
+        "detail": {}
+      }
+    },
+    "Quota": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "type": "string", "enum": ["available", "exhausted", "unknown", "disabled"] },
+        "remaining_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "total_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "expires_at": { "type": ["string", "null"] },
+        "reset_day": { "type": ["integer", "null"], "minimum": 1, "maximum": 31 },
+        "reset_day_source": { "type": ["string", "null"], "enum": ["manual", null] }
+      }
+    },
+    "ScopeFilter": {
+      "type": "object",
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string" } },
+        "exclude": { "type": "array", "items": { "type": "string" } },
+        "manual_only": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "PolicyDocumentV3": {
+      "type": "object",
+      "required": ["schema_version", "main", "policy_source", "recovery_profile", "providers", "regions", "provider_regions", "egresses"],
+      "properties": {
+        "schema_version": { "type": "integer", "const": 3 },
+        "main": {
+          "type": "object",
+          "required": ["target", "enabled"],
+          "properties": {
+            "target": { "type": "string", "minLength": 1 },
+            "enabled": { "type": "boolean" }
+          }
+        },
+        "policy_source": {
+          "type": "object",
+          "required": ["kind", "ref"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["bundle", "profile"] },
+            "ref": { "type": "string", "minLength": 1 }
+          }
+        },
+        "recovery_profile": {
+          "type": "object",
+          "required": ["ref"],
+          "properties": {
+            "ref": { "type": "string", "minLength": 1 }
+          }
+        },
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["section", "enabled", "role", "billing"],
+            "properties": {
+              "section": { "type": "string", "minLength": 1 },
+              "enabled": { "type": "boolean" },
+              "role": { "type": "string", "enum": ["primary", "reserve"] },
+              "billing": { "type": "string", "enum": ["subscription", "buyout"] },
+              "quota": { "type": "object" }
+            }
+          }
+        },
+        "regions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["display_name", "mode"],
+            "properties": {
+              "flag": { "type": ["string", "null"] },
+              "display_name": { "type": "string", "minLength": 1 },
+              "mode": { "type": "string", "enum": ["automatic", "manual_only"] },
+              "display_order": { "type": "integer" }
+            }
+          }
+        },
+        "provider_regions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["region", "filter"],
+              "properties": {
+                "region": { "type": "string", "minLength": 1 },
+                "filter": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "egresses": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["display_name", "enabled", "mode"],
+            "properties": {
+              "display_name": { "type": "string", "minLength": 1 },
+              "display_order": { "type": "integer" },
+              "enabled": { "type": "boolean" },
+              "mode": { "type": "string", "enum": ["automatic", "manual"] },
+              "fallback_egress": { "type": ["string", "null"] },
+              "region_switch_margin_ms": { "type": "integer", "minimum": 0 },
+              "leaf_switch_margin_ms": { "type": "integer", "minimum": 0 },
+              "strict_isolation": { "type": "boolean" },
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "regions": { "$ref": "#/$defs/ScopeFilter" },
+                  "providers": { "$ref": "#/$defs/ScopeFilter" },
+                  "nodes": {
+                    "type": "object",
+                    "additionalProperties": { "$ref": "#/$defs/ScopeFilter" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "service_overrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "egress": { "type": "string" },
+              "target": { "type": "string", "const": "direct" }
+            }
+          }
+        },
+        "legacy_bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["egress"],
+            "properties": {
+              "egress": { "type": "string" }
+            }
+          }
+        },
+        "routing_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "value"],
+            "properties": {
+              "kind": { "type": "string", "enum": ["domain_suffix", "ip_cidr"] },
+              "value": { "type": "string", "minLength": 1 },
+              "egress": { "type": "string" },
+              "target": { "type": "string", "const": "direct" }
+            }
+          }
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "region_switch_margin_ms": { "type": "integer", "minimum": 0 },
+            "leaf_switch_margin_ms": { "type": "integer", "minimum": 0 },
+            "max_probe_candidates_per_unit": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "max_probe_concurrency": { "type": "integer", "minimum": 1, "maximum": 32 },
+            "per_provider_probe_concurrency": { "type": "integer", "minimum": 1, "maximum": 8 },
+            "probe_slot_count": { "type": "integer", "minimum": 1, "maximum": 4 },
+            "unknown_grace_rounds": { "type": "integer", "minimum": 0, "maximum": 10 }
+          }
+        },
+        "automation": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "selection_interval_seconds": { "type": "integer", "minimum": 60 },
+            "subscription_refresh_enabled": { "type": "boolean" },
+            "subscription_refresh_interval_seconds": { "type": "integer", "minimum": 300 },
+            "rule_refresh_enabled": { "type": "boolean" },
+            "rule_refresh_interval_seconds": { "type": "integer", "minimum": 86400 },
+            "poll_interval_seconds": { "type": "integer", "minimum": 5 },
+            "startup_grace_seconds": { "type": "integer", "minimum": 10 },
+            "runtime_grace_seconds": { "type": "integer", "minimum": 10 }
+          }
+        },
+        "checks": { "type": "object" },
+        "evidence": { "type": "object" },
+        "fail_open": { "type": "object" },
+        "service_probes": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["id", "service", "mode", "kind"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string" },
+              "service": { "type": "string", "minLength": 1 },
+              "enabled": { "type": "boolean" },
+              "mode": { "type": "string", "enum": ["required", "advisory"] },
+              "kind": { "type": "string", "enum": ["http", "tls", "disney_region", "netflix_region"] },
+              "timeout_ms": { "type": "integer", "minimum": 500, "maximum": 30000 },
+              "url": { "type": "string" },
+              "method": { "type": "string", "enum": ["GET", "HEAD"] },
+              "expected_status": {},
+              "expected_body_contains": { "type": "string" },
+              "reject_body_contains": { "type": "string" },
+              "host": { "type": "string" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+              "sni": { "type": "string" },
+              "verify_cert": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "Qualification": {
+      "type": "object",
+      "required": ["state", "probe_ids", "results"],
+      "properties": {
+        "state": { "type": "string", "enum": ["passed", "denied", "unknown", "not_required"] },
+        "probe_ids": { "type": "array", "items": { "type": "string" } },
+        "results": { "type": "array", "items": { "$ref": "#/$defs/ServiceProbeResult" } },
+        "sampled_at": { "type": ["integer", "null"] }
+      }
+    },
+    "ServiceProbeResult": {
+      "type": "object",
+      "required": ["id", "service", "mode", "kind", "ok", "delay_ms"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": { "type": "string" },
+        "service": { "type": "string" },
+        "mode": { "type": "string" },
+        "kind": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "delay_ms": { "type": ["integer", "null"] },
+        "status_code": { "type": ["integer", "null"] },
+        "tls_verified": { "type": ["boolean", "null"] },
+        "eligibility": { "type": "string", "enum": ["supported", "restricted", "unknown"] },
+        "country": { "type": ["string", "null"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "RouteUnitStatus": {
+      "type": "object",
+      "required": ["id", "egress_id", "name", "required_probe_ids", "service_ids", "state", "data_path", "qualification"],
+      "properties": {
+        "id": { "type": "string" },
+        "egress_id": { "type": "string" },
+        "name": { "type": "string" },
+        "required_probe_ids": { "type": "array", "items": { "type": "string" } },
+        "service_ids": { "type": "array", "items": { "type": "string" } },
+        "state": { "type": "string", "enum": ["normal", "fallback_degraded", "direct_degraded", "pending", "unavailable", "disabled"] },
+        "data_path": { "type": "string", "enum": ["preferred", "fallback", "direct", "pending", "unknown"] },
+        "selected_group": { "type": ["string", "null"] },
+        "selected_leaf": { "type": ["string", "null"] },
+        "provider_id": { "type": ["string", "null"] },
+        "region_id": { "type": ["string", "null"] },
+        "role": { "type": ["string", "null"] },
+        "fallback_route_unit_id": { "type": ["string", "null"] },
+        "delay_ms": { "type": ["integer", "null"] },
+        "qualification": { "$ref": "#/$defs/Qualification" }
+      }
+    },
+    "StatusSnapshot": {
+      "type": "object",
+      "required": ["active", "policy_enabled", "runtime", "egresses", "route_units", "services", "business_groups", "providers", "regions"],
+      "properties": {
+        "operating_mode": { "type": ["string", "null"], "enum": ["openwrt", "mihomo", "netfleet", null] },
+        "build": { "type": "object" },
+        "active": { "type": "boolean" },
+        "recovery": {
+          "type": ["object", "null"],
+          "properties": {
+            "reason": { "type": "string" },
+            "requested_at": { "type": "integer" },
+            "retry_at": { "type": "integer" }
+          }
+        },
+        "policy_enabled": { "type": "boolean" },
+        "profile": { "type": ["string", "null"] },
+        "policy_source": { "type": ["object", "null"] },
+        "recovery_profile": { "type": ["string", "null"] },
+        "runtime": { "type": "object" },
+        "selection": { "type": "object" },
+        "subscription_refresh": { "type": ["object", "null"] },
+        "subscriptions": { "type": "array", "items": { "type": "object" } },
+        "egresses": { "type": "array", "items": { "type": "object" } },
+        "route_units": { "type": "array", "items": { "$ref": "#/$defs/RouteUnitStatus" } },
+        "services": { "type": "array", "items": { "type": "object" } },
+        "business_groups": { "type": "array", "items": { "type": "object" } },
+        "providers": { "type": "array", "items": { "type": "object" } },
+        "regions": { "type": "array", "items": { "type": "object" } },
+        "actions": { "type": "object" }
+      }
+    },
+    "SelectRegionRequest": {
+      "type": "object",
+      "required": ["region"],
+      "properties": {
+        "region": { "type": "string", "minLength": 1 },
+        "reconnect": { "type": "boolean" },
+        "revision": { "type": "string" }
+      }
+    },
+    "PolicyMutationRequest": {
+      "type": "object",
+      "required": ["policy"],
+      "properties": {
+        "revision": { "type": "string" },
+        "dry_run": { "type": "boolean" },
+        "policy": { "$ref": "#/$defs/PolicyDocumentV3" }
+      }
+    },
+    "ModeMutationRequest": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["openwrt", "mihomo", "netfleet"] },
+        "expected_mode": { "type": ["string", "null"] },
+        "revision": { "type": "string" }
+      }
+    }
+  },
+  "x-endpoints": {
+    "GET /v1/policy": { "response": "Envelope<DeviceConfigSnapshot|PolicyDocumentV3>" },
+    "PUT /v1/policy": { "request": "PolicyMutationRequest", "response": "Envelope" },
+    "POST /v1/policy/validate": { "request": "PolicyMutationRequest", "response": "Envelope" },
+    "POST /v1/policy/apply": { "request": "PolicyMutationRequest", "response": "Envelope" },
+    "GET /v1/status": { "response": "Envelope<StatusSnapshot>" },
+    "POST /v1/egresses/{id}/select": { "request": "SelectRegionRequest", "response": "Envelope" },
+    "POST /v1/egresses/{id}/auto": { "response": "Envelope" },
+    "GET /v1/subscriptions": { "response": "Envelope" },
+    "POST /v1/subscriptions": { "response": "Envelope" },
+    "DELETE /v1/subscriptions/{id}": { "response": "Envelope" },
+    "POST /v1/subscriptions/refresh": { "response": "Envelope" },
+    "POST /v1/probes/run": { "response": "Envelope<ServiceHealthSummary>" },
+    "GET /v1/events": { "response": "Envelope<EventsSnapshot>" },
+    "GET /v1/connections": { "response": "Envelope<ConnectionsSnapshot>" },
+    "GET /v1/mode": { "response": "Envelope" },
+    "POST /v1/mode": { "request": "ModeMutationRequest", "response": "Envelope" },
+    "GET /v1/extensions": { "response": "Envelope" },
+    "POST /v1/extensions/update": { "response": "Envelope" },
+    "GET /v1/maintenance": { "response": "Envelope" },
+    "POST /v1/maintenance/core": { "response": "Envelope" },
+    "GET /v1/cloud": { "response": "Envelope" },
+    "POST /v1/cloud/enroll": { "response": "Envelope" }
+  }
+}

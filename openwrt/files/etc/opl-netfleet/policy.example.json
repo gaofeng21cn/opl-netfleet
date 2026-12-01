@@ -1,86 +1,15 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "main": {
     "target": "example-target",
     "enabled": false
   },
   "policy_source": {
     "kind": "bundle",
-    "ref": "bundle:base-v1"
+    "ref": "bundle:base-v2"
   },
   "recovery_profile": {
     "ref": "subscription:example"
-  },
-  "routing_rules": [],
-  "bindings": {
-    "海外加速": {
-      "capability": "standard",
-      "kind": "entry"
-    },
-    "Disney+": {
-      "capability": "streaming",
-      "kind": "entry"
-    },
-    "Netflix": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "AI 出口": {
-      "capability": "ai-compatible",
-      "kind": "entry"
-    },
-    "YouTube": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Gmail": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Google Drive": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Steam": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Xbox": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "PlayStation": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Nintendo Switch": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "Telegram": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "社交媒体": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "微软服务": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "苹果服务": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "谷歌服务": {
-      "capability": "standard",
-      "kind": "policy"
-    },
-    "国内媒体": {
-      "capability": "standard",
-      "kind": "policy"
-    }
   },
   "providers": {
     "example_provider": {
@@ -105,61 +34,58 @@
     "example_region": {
       "flag": "🌐",
       "display_name": "示例地区",
-      "mode": "automatic"
+      "mode": "automatic",
+      "display_order": 10
     },
     "hong_kong": {
       "flag": "🇭🇰",
       "display_name": "香港",
-      "mode": "automatic"
+      "mode": "automatic",
+      "display_order": 20
     }
   },
   "provider_regions": {
     "example_provider": [
-      {
-        "region": "example_region",
-        "filter": "example"
-      },
-      {
-        "region": "hong_kong",
-        "filter": "hong kong"
-      }
+      { "region": "example_region", "filter": "example" },
+      { "region": "hong_kong", "filter": "hong kong" }
     ],
     "backup_provider": [
-      {
-        "region": "example_region",
-        "filter": "example"
-      },
-      {
-        "region": "hong_kong",
-        "filter": "hong kong"
-      }
+      { "region": "example_region", "filter": "example" },
+      { "region": "hong_kong", "filter": "hong kong" }
     ]
   },
-  "capabilities": {
-    "standard": {
+  "egresses": {
+    "overseas": {
       "display_name": "海外加速",
       "display_order": 10,
       "enabled": true,
-      "mode": "automatic"
+      "mode": "automatic",
+      "scope": {}
     },
-    "ai-compatible": {
+    "ai": {
       "display_name": "AI 出口",
       "display_order": 20,
       "enabled": true,
       "mode": "automatic",
-      "proxy_only": true
+      "fallback_egress": "overseas",
+      "scope": { "regions": { "exclude": ["hong_kong"] } }
     },
     "streaming": {
       "display_name": "流媒体",
       "display_order": 30,
       "enabled": true,
       "mode": "automatic",
-      "proxy_only": true
+      "fallback_egress": "overseas",
+      "scope": {}
     }
   },
+  "service_overrides": {},
+  "routing_rules": [],
   "selection": {
     "region_switch_margin_ms": 150,
-    "leaf_switch_margin_ms": 150
+    "leaf_switch_margin_ms": 150,
+    "max_probe_concurrency": 8,
+    "unknown_grace_rounds": 1
   },
   "automation": {
     "enabled": true,
@@ -171,11 +97,11 @@
     "runtime_grace_seconds": 45
   },
   "checks": {
-    "provider_healthcheck_timeout_ms": 20000,
+    "provider_healthcheck_timeout_ms": 60000,
     "latency": {
       "method": "mihomo_delay",
       "url": "https://www.gstatic.com/generate_204",
-      "timeout_ms": 2000,
+      "timeout_ms": 8000,
       "expected_status": 204
     },
     "quota": {
@@ -206,40 +132,25 @@
     {
       "id": "disney-region",
       "label": "Disney+ 地区资格",
-      "capability": "streaming",
+      "service": "disney-plus",
       "enabled": true,
       "mode": "required",
       "kind": "disney_region",
       "timeout_ms": 6500
     },
     {
-      "id": "gmail-imap",
-      "label": "Gmail IMAP",
-      "capability": "standard",
+      "id": "netflix-region",
+      "label": "Netflix 地区资格",
+      "service": "netflix",
       "enabled": true,
       "mode": "required",
-      "kind": "tls",
-      "host": "imap.gmail.com",
-      "port": 993,
-      "verify_cert": true,
-      "timeout_ms": 5000
-    },
-    {
-      "id": "gmail-smtp",
-      "label": "Gmail SMTP",
-      "capability": "standard",
-      "enabled": true,
-      "mode": "required",
-      "kind": "tls",
-      "host": "smtp.gmail.com",
-      "port": 465,
-      "verify_cert": true,
-      "timeout_ms": 5000
+      "kind": "netflix_region",
+      "timeout_ms": 6500
     },
     {
       "id": "ai-gemini",
       "label": "Gemini API",
-      "capability": "ai-compatible",
+      "service": "gemini",
       "enabled": true,
       "mode": "required",
       "kind": "http",
@@ -252,13 +163,37 @@
     {
       "id": "ai-openai",
       "label": "OpenAI API",
-      "capability": "ai-compatible",
+      "service": "openai",
       "enabled": true,
       "mode": "required",
       "kind": "http",
       "url": "https://api.openai.com/v1/models",
       "method": "GET",
       "expected_status": 401,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "gmail-imap",
+      "label": "Gmail IMAP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "imap.gmail.com",
+      "port": 993,
+      "verify_cert": true,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "gmail-smtp",
+      "label": "Gmail SMTP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "smtp.gmail.com",
+      "port": 465,
+      "verify_cert": true,
       "timeout_ms": 5000
     }
   ]

@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://netfleet.opl.dev/schemas/probes-v1.schema.json",
+  "title": "OPL NetFleet Declarative Probes v1",
+  "description": "Pure declarative data-only schema for leaf service qualification probes (no arbitrary shell or binary execution).",
+  "type": "object",
+  "required": ["schema", "version", "probes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "type": "string", "const": "opl-netfleet-probes.v1" },
+    "version": { "type": "string", "minLength": 1 },
+    "probes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/ProbeSpec" }
+    }
+  },
+  "$defs": {
+    "ProbeSpec": {
+      "type": "object",
+      "required": ["id", "service", "mode", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
+        "label": { "type": "string" },
+        "service": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["required", "advisory"] },
+        "kind": { "type": "string", "enum": ["http", "tls"] },
+        "timeout_ms": { "type": "integer", "minimum": 500, "maximum": 30000 },
+        "http_steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/HttpStep" }
+        },
+        "tls_step": { "$ref": "#/$defs/TlsStep" },
+        "verdict_rules": { "$ref": "#/$defs/VerdictRules" }
+      }
+    },
+    "HttpStep": {
+      "type": "object",
+      "required": ["name", "method", "url"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "method": { "type": "string", "enum": ["GET", "HEAD", "POST"] },
+        "url": { "type": "string", "minLength": 1 },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "body": { "type": "string" },
+        "follow_redirects": { "type": "boolean" },
+        "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 2097152 },
+        "extract": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Extraction" }
+        },
+        "step_rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MatchRule" }
+        }
+      }
+    },
+    "TlsStep": {
+      "type": "object",
+      "required": ["host", "port"],
+      "additionalProperties": false,
+      "properties": {
+        "host": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "sni": { "type": "string" },
+        "verify_cert": { "type": "boolean" }
+      }
+    },
+    "Extraction": {
+      "type": "object",
+      "required": ["var", "from", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "var": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "from": { "type": "string", "enum": ["body", "final_url", "redirect_url", "header"] },
+        "header_name": { "type": "string" },
+        "kind": { "type": "string", "enum": ["regex", "json_path", "html_script_json_path"] },
+        "pattern": { "type": "string" },
+        "script_id": { "type": "string" },
+        "json_path": { "type": "string" },
+        "group": { "type": "integer", "minimum": 0 },
+        "uppercase": { "type": "boolean" },
+        "required": { "type": "boolean" }
+      }
+    },
+    "MatchRule": {
+      "type": "object",
+      "required": ["verdict", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "verdict": { "type": "string", "enum": ["passed", "denied", "unknown"] },
+        "reason": { "type": "string" },
+        "stop_on_match": { "type": "boolean" },
+        "status_in": { "type": "array", "items": { "type": "integer" } },
+        "redirect_url_regex": { "type": "string" },
+        "body_contains": { "type": "string" },
+        "body_not_contains": { "type": "string" },
+        "body_regex": { "type": "string" },
+        "json_path_equals": {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "json_array_any_match": {
+          "type": "object",
+          "required": ["path", "contains_any"],
+          "properties": {
+            "path": { "type": "string" },
+            "contains_any": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "region_var": { "type": "string" },
+        "require_var": { "type": "string" }
+      }
+    },
+    "VerdictRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_verdict": { "type": "string", "enum": ["passed", "denied", "unknown"] },
+        "default_reason": { "type": "string" },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MatchRule" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,381 @@
+{
+  "bundle_version": 2,
+  "id": "base-v2",
+  "rule-providers": {
+    "private-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/private-domain.mrs"
+    },
+    "private-ip": {
+      "type": "file",
+      "behavior": "ipcidr",
+      "format": "mrs",
+      "path": "./rulesets/private-ip.mrs"
+    },
+    "ai-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/ai-domain.mrs"
+    },
+    "netflix-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/netflix-domain.mrs"
+    },
+    "netflix-ip": {
+      "type": "file",
+      "behavior": "ipcidr",
+      "format": "mrs",
+      "path": "./rulesets/netflix-ip.mrs"
+    },
+    "youtube-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/youtube-domain.mrs"
+    },
+    "telegram-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/telegram-domain.mrs"
+    },
+    "telegram-ip": {
+      "type": "file",
+      "behavior": "ipcidr",
+      "format": "mrs",
+      "path": "./rulesets/telegram-ip.mrs"
+    },
+    "social-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/social-domain.mrs"
+    },
+    "steam-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/steam-domain.mrs"
+    },
+    "xbox-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/xbox-domain.mrs"
+    },
+    "playstation-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/playstation-domain.mrs"
+    },
+    "nintendo-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/nintendo-domain.mrs"
+    },
+    "microsoft-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/microsoft-domain.mrs"
+    },
+    "apple-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/apple-domain.mrs"
+    },
+    "google-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/google-domain.mrs"
+    },
+    "domestic-media-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/domestic-media-domain.mrs"
+    },
+    "cn-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/cn-domain.mrs"
+    },
+    "cn-ip": {
+      "type": "file",
+      "behavior": "ipcidr",
+      "format": "mrs",
+      "path": "./rulesets/cn-ip.mrs"
+    },
+    "geolocation-non-cn": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/geolocation-non-cn.mrs"
+    }
+  },
+  "business_groups": [
+    {
+      "id": "overseas",
+      "display_name": "常规外网",
+      "display_order": 10
+    },
+    {
+      "id": "ai",
+      "display_name": "AI",
+      "display_order": 20
+    },
+    {
+      "id": "streaming",
+      "display_name": "流媒体",
+      "display_order": 30
+    },
+    {
+      "id": "direct",
+      "display_name": "国内直连",
+      "display_order": 40
+    }
+  ],
+  "services": [
+    {
+      "id": "tailscale-direct",
+      "display_name": "Tailscale / 管理直连",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "DOMAIN-SUFFIX,tailscale.com",
+        "DOMAIN-SUFFIX,tailscale.io",
+        "SRC-PORT,41641",
+        "DST-PORT,41641",
+        "DST-PORT,3478"
+      ]
+    },
+    {
+      "id": "private-direct",
+      "display_name": "私网直连",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,private-domain",
+        "RULE-SET,private-ip,no-resolve"
+      ]
+    },
+    {
+      "id": "gemini",
+      "display_name": "Gemini",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,gemini.google.com",
+        "DOMAIN,robinfrontend-pa.googleapis.com",
+        "DOMAIN,signaler-pa.clients6.google.com",
+        "DOMAIN,generativelanguage.googleapis.com"
+      ]
+    },
+    {
+      "id": "openai",
+      "display_name": "OpenAI",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,chatgpt.com",
+        "DOMAIN,api.openai.com"
+      ]
+    },
+    {
+      "id": "claude",
+      "display_name": "Claude",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,claude.ai",
+        "DOMAIN,api.anthropic.com"
+      ]
+    },
+    {
+      "id": "ai-other",
+      "display_name": "其他 AI 服务",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "RULE-SET,ai-domain"
+      ]
+    },
+    {
+      "id": "disney-plus",
+      "display_name": "Disney+",
+      "business_group": "streaming",
+      "default_egress": "streaming",
+      "rules": [
+        "DOMAIN-SUFFIX,disneyplus.com",
+        "DOMAIN-SUFFIX,disney-plus.net",
+        "DOMAIN,disney.api.edge.bamgrid.com",
+        "DOMAIN,disney.playback.edge.bamgrid.com",
+        "DOMAIN-SUFFIX,dssott.com",
+        "DOMAIN-SUFFIX,disneystreaming.com"
+      ]
+    },
+    {
+      "id": "netflix",
+      "display_name": "Netflix",
+      "business_group": "streaming",
+      "default_egress": "streaming",
+      "rules": [
+        "RULE-SET,netflix-domain",
+        "RULE-SET,netflix-ip,no-resolve"
+      ]
+    },
+    {
+      "id": "youtube",
+      "display_name": "YouTube",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,youtube-domain"
+      ]
+    },
+    {
+      "id": "gmail",
+      "display_name": "Gmail",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "DOMAIN-SUFFIX,gmail.com",
+        "DOMAIN-SUFFIX,googlemail.com",
+        "DOMAIN,mail.google.com"
+      ]
+    },
+    {
+      "id": "google-drive",
+      "display_name": "Google Drive",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "DOMAIN-SUFFIX,googledrive.com",
+        "DOMAIN,drive.google.com",
+        "DOMAIN,docs.google.com",
+        "DOMAIN-SUFFIX,drive.usercontent.google.com"
+      ]
+    },
+    {
+      "id": "telegram",
+      "display_name": "Telegram",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,telegram-domain",
+        "RULE-SET,telegram-ip,no-resolve"
+      ]
+    },
+    {
+      "id": "social",
+      "display_name": "社交媒体",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,social-domain"
+      ]
+    },
+    {
+      "id": "steam",
+      "display_name": "Steam",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,steam-domain"
+      ]
+    },
+    {
+      "id": "xbox",
+      "display_name": "Xbox",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,xbox-domain"
+      ]
+    },
+    {
+      "id": "playstation",
+      "display_name": "PlayStation",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,playstation-domain"
+      ]
+    },
+    {
+      "id": "nintendo",
+      "display_name": "Nintendo Switch",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,nintendo-domain"
+      ]
+    },
+    {
+      "id": "microsoft",
+      "display_name": "微软服务",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,microsoft-domain"
+      ]
+    },
+    {
+      "id": "apple",
+      "display_name": "苹果服务",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,apple-domain"
+      ]
+    },
+    {
+      "id": "google-general",
+      "display_name": "普通 Google",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,google-domain"
+      ]
+    },
+    {
+      "id": "domestic-media",
+      "display_name": "国内媒体",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,domestic-media-domain"
+      ]
+    },
+    {
+      "id": "cn-direct",
+      "display_name": "国内网站与地址",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,cn-domain",
+        "RULE-SET,cn-ip,no-resolve"
+      ]
+    },
+    {
+      "id": "overseas-default",
+      "display_name": "其余海外流量",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,geolocation-non-cn",
+        "MATCH"
+      ]
+    }
+  ]
+}

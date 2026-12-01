@@ -1,0 +1,346 @@
+{
+  "schema": "opl-netfleet-probes.v1",
+  "version": "1.0.0",
+  "probes": [
+    {
+      "id": "ai-gemini",
+      "label": "Gemini API",
+      "service": "gemini",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "timeout_ms": 5000,
+      "http_steps": [
+        {
+          "name": "gemini-models",
+          "method": "GET",
+          "url": "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
+          "follow_redirects": false,
+          "max_bytes": 16384,
+          "step_rules": [
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": true,
+              "status_in": [400],
+              "body_contains": "API_KEY_INVALID"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_location_restricted",
+              "stop_on_match": true,
+              "status_in": [403]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_location_restricted",
+              "stop_on_match": true,
+              "body_contains": "User location is not supported"
+            }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "gemini_probe_inconclusive"
+      }
+    },
+    {
+      "id": "ai-openai",
+      "label": "OpenAI API",
+      "service": "openai",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "timeout_ms": 5000,
+      "http_steps": [
+        {
+          "name": "openai-models",
+          "method": "GET",
+          "url": "https://api.openai.com/v1/models",
+          "follow_redirects": false,
+          "max_bytes": 16384,
+          "step_rules": [
+            {
+              "verdict": "passed",
+              "reason": "openai_supported",
+              "stop_on_match": true,
+              "status_in": [401],
+              "body_not_contains": "unsupported_country_territory_province"
+            },
+            {
+              "verdict": "denied",
+              "reason": "openai_location_restricted",
+              "stop_on_match": true,
+              "body_contains": "unsupported_country_territory_province"
+            },
+            {
+              "verdict": "denied",
+              "reason": "openai_location_restricted",
+              "stop_on_match": true,
+              "status_in": [403],
+              "body_contains": "country"
+            }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "openai_probe_inconclusive"
+      }
+    },
+    {
+      "id": "ai-claude",
+      "label": "Claude API",
+      "service": "claude",
+      "enabled": true,
+      "mode": "advisory",
+      "kind": "http",
+      "timeout_ms": 5000,
+      "http_steps": [
+        {
+          "name": "claude-models",
+          "method": "GET",
+          "url": "https://api.anthropic.com/v1/models",
+          "follow_redirects": false,
+          "max_bytes": 16384,
+          "step_rules": [
+            {
+              "verdict": "passed",
+              "reason": "claude_supported",
+              "stop_on_match": true,
+              "status_in": [401]
+            },
+            {
+              "verdict": "denied",
+              "reason": "claude_access_restricted",
+              "stop_on_match": true,
+              "status_in": [403]
+            }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "claude_probe_inconclusive"
+      }
+    },
+    {
+      "id": "disney-region",
+      "label": "Disney+ 地区资格",
+      "service": "disney-plus",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "timeout_ms": 6500,
+      "http_steps": [
+        {
+          "name": "disney-bootstrap",
+          "method": "GET",
+          "url": "https://www.disneyplus.com/home",
+          "follow_redirects": false,
+          "max_bytes": 524288,
+          "extract": [
+            {
+              "var": "clientApiKey",
+              "from": "body",
+              "kind": "html_script_json_path",
+              "script_id": "app-config",
+              "json_path": "sdk.bootstrapConfiguration.clientApiKey",
+              "required": true
+            }
+          ],
+          "step_rules": [
+            {
+              "verdict": "denied",
+              "reason": "disney_location_restricted",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "^https://www\\.disneyplus\\.com/welcome/unavailable([?#].*)?$"
+            }
+          ]
+        },
+        {
+          "name": "disney-register-device",
+          "method": "POST",
+          "url": "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql",
+          "follow_redirects": false,
+          "max_bytes": 65536,
+          "headers": {
+            "Authorization": "Bearer ${clientApiKey}",
+            "Content-Type": "application/json"
+          },
+          "body": "{\"operationName\":\"registerDevice\",\"query\":\"mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}\",\"variables\":{\"input\":{\"deviceFamily\":\"browser\",\"applicationRuntime\":\"browser\",\"deviceProfile\":\"browser\",\"deviceLanguage\":\"en\",\"attributes\":{\"operatingSystem\":\"Linux\",\"operatingSystemVersion\":\"0\",\"browserName\":\"NetFleet\",\"browserVersion\":\"1\",\"manufacturer\":\"NetFleet\",\"model\":\"Network probe\",\"brand\":\"NetFleet\",\"osDeviceIds\":[]}}}}",
+          "extract": [
+            {
+              "var": "country",
+              "from": "body",
+              "kind": "json_path",
+              "json_path": "extensions.sdk.session.location.countryCode",
+              "pattern": "^[A-Z]{2}$"
+            }
+          ],
+          "step_rules": [
+            {
+              "verdict": "denied",
+              "reason": "disney_location_restricted",
+              "stop_on_match": true,
+              "status_in": [200, 403],
+              "json_path_equals": { "extensions.sdk.session.inSupportedLocation": false }
+            },
+            {
+              "verdict": "denied",
+              "reason": "disney_location_restricted",
+              "stop_on_match": true,
+              "status_in": [200, 403],
+              "json_array_any_match": {
+                "path": "errors",
+                "contains_any": ["forbidden-location", "forbidden location"]
+              }
+            },
+            {
+              "verdict": "passed",
+              "reason": "disney_supported",
+              "stop_on_match": true,
+              "status_in": [200],
+              "json_path_equals": { "extensions.sdk.session.inSupportedLocation": true },
+              "require_var": "country",
+              "region_var": "country"
+            }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "disney_session_unknown"
+      }
+    },
+    {
+      "id": "netflix-region",
+      "label": "Netflix 地区资格",
+      "service": "netflix",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "timeout_ms": 6500,
+      "http_steps": [
+        {
+          "name": "netflix-title-70143836",
+          "method": "GET",
+          "url": "https://www.netflix.com/title/70143836",
+          "follow_redirects": true,
+          "max_bytes": 1048576,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+          },
+          "extract": [
+            {
+              "var": "country",
+              "from": "final_url",
+              "kind": "regex",
+              "pattern": "^https://www\\.netflix\\.com/([a-z]{2})(-[a-z]{2})?/title/",
+              "group": 1,
+              "uppercase": true
+            }
+          ],
+          "step_rules": [
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "status_in": [451] },
+            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "Breaking Bad", "region_var": "country" }
+          ]
+        },
+        {
+          "name": "netflix-title-80027042",
+          "method": "GET",
+          "url": "https://www.netflix.com/title/80027042",
+          "follow_redirects": true,
+          "max_bytes": 1048576,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+          },
+          "extract": [
+            {
+              "var": "country",
+              "from": "final_url",
+              "kind": "regex",
+              "pattern": "^https://www\\.netflix\\.com/([a-z]{2})(-[a-z]{2})?/title/",
+              "group": 1,
+              "uppercase": true
+            }
+          ],
+          "step_rules": [
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true,
+              "status_in": [451] },
+            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "The Flash", "region_var": "country" }
+          ]
+        },
+        {
+          "name": "netflix-title-70202589",
+          "method": "GET",
+          "url": "https://www.netflix.com/title/70202589",
+          "follow_redirects": true,
+          "max_bytes": 1048576,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+          },
+          "extract": [
+            {
+              "var": "country",
+              "from": "final_url",
+              "kind": "regex",
+              "pattern": "^https://www\\.netflix\\.com/([a-z]{2})(-[a-z]{2})?/title/",
+              "group": 1,
+              "uppercase": true
+            }
+          ],
+          "step_rules": [
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "status_in": [451] },
+            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "Sherlock", "region_var": "country" }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "netflix_catalogue_evidence_inconclusive"
+      }
+    },
+    {
+      "id": "gmail-imap",
+      "label": "Gmail IMAP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "timeout_ms": 5000,
+      "tls_step": {
+        "host": "imap.gmail.com",
+        "port": 993,
+        "verify_cert": true
+      },
+      "verdict_rules": {
+        "default_verdict": "passed",
+        "default_reason": "tls_verified"
+      }
+    },
+    {
+      "id": "gmail-smtp",
+      "label": "Gmail SMTP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "timeout_ms": 5000,
+      "tls_step": {
+        "host": "smtp.gmail.com",
+        "port": 465,
+        "verify_cert": true
+      },
+      "verdict_rules": {
+        "default_verdict": "passed",
+        "default_reason": "tls_verified"
+      }
+    }
+  ]
+}
