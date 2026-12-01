@@ -152,7 +152,7 @@ mkdir -p "$fixture/helper"
 cp /usr/libexec/mihomo "$fixture/helper/nf-proxy-fixture"
 chmod 0755 "$fixture/helper/nf-proxy-fixture"
 cat >"$fixture/helper/helper.json" <<'EOF'
-{"mixed-port":1081,"external-controller":"127.0.0.1:19091","mode":"direct","log-level":"warning","routing-mark":536870912}
+{"mixed-port":1081,"external-controller":"127.0.0.1:19091","mode":"direct","log-level":"warning","routing-mark":536870912,"hosts":{"www.gstatic.com":"192.168.1.2","netfleet-probe.test":"192.168.1.2"}}
 EOF
 "$fixture/helper/nf-proxy-fixture" -d "$fixture/helper" -f "$fixture/helper/helper.json" >"$fixture/helper.log" 2>&1 &
 helper_pid=$!

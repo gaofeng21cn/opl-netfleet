@@ -104,7 +104,8 @@ done
 mkdir -p /etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions
 chmod 0700 /etc/opl-netfleet /etc/opl-netfleet/native /etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions
 if [ ! -f /etc/config/netfleet ] && [ -f /usr/share/opl-netfleet/netfleet.config ]; then
-	install -m 0600 /usr/share/opl-netfleet/netfleet.config /etc/config/netfleet
+	cp /usr/share/opl-netfleet/netfleet.config /etc/config/netfleet || exit 1
+	chmod 0600 /etc/config/netfleet || exit 1
 fi
 if [ ! -f /etc/opl-netfleet/backend.json ]; then
 	if [ -e /etc/init.d/nikki ]; then
@@ -183,6 +184,7 @@ fi
 /etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
 /etc/init.d/opl-netfleet disable >/dev/null 2>&1 || true
 /etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
+for attempt in 1 2 3 4 5; do [ -z "$$(pidof mihomo 2>/dev/null || true)" ] && break; sleep 1; done
 /etc/init.d/opl-netfleet-core disable >/dev/null 2>&1 || true
 if [ -x /usr/bin/netfleetd ]; then
 	/usr/bin/netfleetd gateway cleanup >/dev/null 2>&1 || true
