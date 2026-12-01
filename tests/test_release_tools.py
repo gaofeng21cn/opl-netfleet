@@ -264,9 +264,13 @@ class ReleaseToolsTests(unittest.TestCase):
         product_version = json.loads((ROOT / 'product-version.json').read_text())['version']
         openwrt_makefile = (ROOT / 'openwrt/Makefile').read_text()
         openwrt_version = re.search(r'^PKG_VERSION:=(\S+)$', openwrt_makefile, re.M)
+        luci_makefile = (ROOT / 'openwrt/luci-app-netfleet/Makefile').read_text()
+        luci_version = re.search(r'^PKG_VERSION:=(\S+)$', luci_makefile, re.M)
         macos_info = plistlib.loads((ROOT / 'desktop/app/Info.plist').read_bytes())
         self.assertIsNotNone(openwrt_version, 'OpenWrt product version is missing')
+        self.assertIsNotNone(luci_version, 'OpenWrt LuCI product version is missing')
         self.assertEqual(openwrt_version.group(1), product_version, 'OpenWrt product version')
+        self.assertEqual(luci_version.group(1), product_version, 'OpenWrt LuCI product version')
         self.assertEqual(macos_info['CFBundleShortVersionString'], product_version, 'macOS product version')
 
     def test_package_sources_are_versioned_and_do_not_embed_instance_inputs(self):
@@ -1280,9 +1284,12 @@ exit "$code"
                 self.default_postinst()
                 result = self.hook('postinst')
                 self.assertEqual(0, result.returncode, result.stderr)
-                for name in ('opl-netfleet', 'opl-netfleet-core'):
-                    self.assertEqual({'enabled': enabled, 'running': False, 'generation': 1},
-                                     self.read_state()[name])
+                self.assertEqual({'enabled': enabled, 'running': False, 'generation': 1},
+                                 self.read_state()['opl-netfleet-core'])
+                daemon = self.read_state()['opl-netfleet']
+                self.assertTrue(daemon['enabled'])
+                self.assertTrue(daemon['running'])
+                self.assertGreater(daemon['generation'], 1)
 
     def test_nikki_upgrade_restarts_only_supervisor(self):
         self.update_state(backend='nikki-mihomo', **{

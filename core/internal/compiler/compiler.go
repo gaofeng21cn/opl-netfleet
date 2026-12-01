@@ -448,6 +448,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 			"proxy-server-nameserver":        proxyDNS,
 			"proxy-server-nameserver-policy": dnsPolicy,
 		}
+		config["netfleet-subscription-dns"] = dnsPolicy
 	}
 
 	config["proxies"] = proxies

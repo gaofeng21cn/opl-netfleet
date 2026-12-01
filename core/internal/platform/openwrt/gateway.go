@@ -245,6 +245,12 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 		}
 	}
 
+	autoSubDNS := map[string]any{}
+	if rawSubDNS, ok := source["netfleet-subscription-dns"].(map[string]any); ok {
+		maps.Copy(autoSubDNS, rawSubDNS)
+	}
+	delete(source, "netfleet-subscription-dns")
+
 	replacements := map[string][][]string{
 		"authentication":                     {{"authentication"}},
 		"tun_dns_hijack":                     {{"tun", "dns-hijack"}},
@@ -279,6 +285,7 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 
 	merged := deepMerge(deepMerge(source, extra), overlay)
 	delete(merged, "netfleet-replace-sniff")
+	delete(merged, "netfleet-subscription-dns")
 	for _, field := range []string{"proxies", "proxy-groups", "rules"} {
 		addKey := "netfleet-" + field
 		if adds, ok := merged[addKey].([]any); ok && len(adds) > 0 {
@@ -316,6 +323,16 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 	}
 	nsPolicy["+.health.opl-netfleet.invalid"] = "rcode://name_error"
 	dnsMap["nameserver-policy"] = nsPolicy
+	if len(autoSubDNS) > 0 {
+		proxyPolicy, _ := dnsMap["proxy-server-nameserver-policy"].(map[string]any)
+		if proxyPolicy == nil {
+			proxyPolicy = map[string]any{}
+		}
+		for host, resolvers := range autoSubDNS {
+			proxyPolicy[host] = resolvers
+		}
+		dnsMap["proxy-server-nameserver-policy"] = proxyPolicy
+	}
 	merged["dns"] = dnsMap
 	merged["external-controller-unix"] = g.sockPath()
 	return merged, nil

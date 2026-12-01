@@ -53,7 +53,7 @@ config proxy 'proxy'
 	list reserved_ip6 'ff00::/8'
 	list bypass_dscp '4'
 	option proxy_tcp_dport '0-65535'
-	option proxy_udp_dport '0-65535'
+	option proxy_udp_dport '0-3477 3479-41640 41642-65535'
 
 config router_access_control
 	option enabled '1'

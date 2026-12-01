@@ -126,18 +126,30 @@ func RunAction(ctx context.Context, socketPath, stateDir, action string, args []
 	if stateDir == "" {
 		stateDir = "/etc/opl-netfleet"
 	}
-	validatePolicy := func(policyPath string) (string, error) {
-		p, err := policy.Load(policyPath)
-		if err != nil {
-			return "", err
-		}
+	validatePolicy := func(policyPath string, migrate bool) (string, error) {
 		bundlePath := filepath.Join(stateDir, "policy-sources", "base-v2.json")
+		var basePtr *policy.BaseBundle
 		if _, statErr := os.Stat(bundlePath); statErr == nil {
 			b, berr := policy.LoadBaseV2(bundlePath)
 			if berr != nil {
 				return "", berr
 			}
-			if verr := p.ValidateWithServices(b.Services); verr != nil {
+			basePtr = &b
+		}
+		var (
+			p   policy.PolicyDocumentV3
+			err error
+		)
+		if migrate {
+			p, _, err = maybeMigratePolicy(policyPath, basePtr, policy.NewStore(policyPath))
+		} else {
+			p, err = policy.Load(policyPath)
+		}
+		if err != nil {
+			return "", err
+		}
+		if basePtr != nil {
+			if verr := p.ValidateWithServices(basePtr.Services); verr != nil {
 				return "", verr
 			}
 		} else if verr := p.Validate(); verr != nil {
@@ -149,7 +161,7 @@ func RunAction(ctx context.Context, socketPath, stateDir, action string, args []
 
 	switch action {
 	case "validate":
-		rev, err := validatePolicy(filepath.Join(stateDir, "policy.json"))
+		rev, err := validatePolicy(filepath.Join(stateDir, "policy.json"), true)
 		if err != nil {
 			return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), 1
 		}
@@ -158,7 +170,7 @@ func RunAction(ctx context.Context, socketPath, stateDir, action string, args []
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
 			return mustMarshal(map[string]any{"ok": false, "error": "policy_path_required"}), 1
 		}
-		rev, err := validatePolicy(args[0])
+		rev, err := validatePolicy(args[0], false)
 		if err != nil {
 			return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), 1
 		}

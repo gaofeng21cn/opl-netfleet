@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=opl-netfleet
-PKG_VERSION:=0.9.51
+PKG_VERSION:=0.9.52
 PKG_RELEASE:=
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=OPL NetFleet
@@ -172,16 +172,8 @@ elif [ -s "$$upgrade_state" ]; then
 		/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
 		/etc/init.d/opl-netfleet-core disable >/dev/null 2>&1 || true
 	fi
-	if [ "$$was_enabled" = 1 ]; then
-		/etc/init.d/opl-netfleet enable >/dev/null 2>&1 || exit 1
-	else
-		/etc/init.d/opl-netfleet disable >/dev/null 2>&1 || exit 1
-	fi
-	if [ "$$was_running" = 1 ]; then
-		NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet restart >/dev/null 2>&1 || exit 1
-	else
-		/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
-	fi
+	/etc/init.d/opl-netfleet enable >/dev/null 2>&1 || exit 1
+	NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet restart >/dev/null 2>&1 || exit 1
 	rm -f "$$upgrade_state"
 fi
 for attempt in 1 2 3 4 5 6 7 8 9 10; do

@@ -352,3 +352,234 @@ func TestRunActionOfflineLifecycle(t *testing.T) {
 		t.Fatalf("expected invalid validate-schema to return non-zero, got %s", string(out))
 	}
 }
+
+func TestHomeUpgradeMigrationUCISyncModesAndDNS(t *testing.T) {
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "etc", "opl-netfleet")
+	nikkiAssets := filepath.Join(root, "usr", "share", "opl-netfleet", "nikki")
+	_ = os.MkdirAll(filepath.Join(stateRoot, "policy-sources"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "profiles"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "subscriptions"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "run", "rulesets"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "state"), 0o700)
+	_ = os.MkdirAll(nikkiAssets, 0o755)
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+
+	repoBase, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseObj map[string]any
+	_ = json.Unmarshal(repoBase, &baseObj)
+	baseObj["rule-providers"] = map[string]any{}
+	if svcs, ok := baseObj["services"].([]any); ok {
+		kept := []any{}
+		for _, item := range svcs {
+			sm := item.(map[string]any)
+			rules := []any{}
+			for _, r := range sm["rules"].([]any) {
+				if !strings.HasPrefix(r.(string), "RULE-SET,") {
+					rules = append(rules, r)
+				}
+			}
+			if len(rules) > 0 {
+				sm["rules"] = rules
+				kept = append(kept, sm)
+			}
+		}
+		baseObj["services"] = kept
+	}
+	strippedBase, _ := json.Marshal(baseObj)
+	_ = os.WriteFile(filepath.Join(stateRoot, "policy-sources", "base-v2.json"), strippedBase, 0o600)
+
+	// Seed subscriptions with per-account DNS policies and write legacy v2 policy.json.
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "subscriptions", "alpha.yaml"),
+		[]byte("proxies:\n  - {name: '新加坡 01', type: shadowsocks, server: node.alpha.test, port: 443}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "subscriptions", "beta.yaml"),
+		[]byte("dns:\n  proxy-server-nameserver-policy:\n    node1.shared.test: https://doh.shared.test/old\nproxies:\n  - {name: '日本 01', type: trojan, server: node1.shared.test, port: 443}\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "subscriptions", "gamma.yaml"),
+		[]byte("dns:\n  proxy-server-nameserver-policy:\n    node2.shared.test: https://doh.shared.test/alt\nproxies:\n  - {name: '台湾 01', type: trojan, server: node2.shared.test, port: 443}\n"), 0o600)
+
+	v2Policy := `{
+		"schema_version": 2,
+		"main": {"target": "edge", "enabled": true},
+		"policy_source": {"kind": "bundle", "ref": "bundle:base-v1"},
+		"recovery_profile": {"ref": "subscription:alpha"},
+		"providers": {
+			"alpha": {"section": "alpha", "enabled": true, "role": "primary", "billing": "buyout"},
+			"beta": {"section": "beta", "enabled": true, "role": "primary", "billing": "subscription"},
+			"gamma": {"section": "gamma", "enabled": true, "role": "primary", "billing": "subscription"}
+		},
+		"regions": {"singapore": {"display_name": "新加坡", "mode": "automatic"}, "japan": {"display_name": "日本", "mode": "automatic"}, "taiwan": {"display_name": "台湾", "mode": "automatic"}},
+		"provider_regions": {
+			"alpha": [{"region": "singapore", "filter": "新加坡"}],
+			"beta": [{"region": "japan", "filter": "日本"}],
+			"gamma": [{"region": "taiwan", "filter": "台湾"}]
+		},
+		"capabilities": {
+			"standard": {"display_name": "海外加速", "enabled": true, "mode": "automatic"},
+			"ai-compatible": {"display_name": "AI 出口", "enabled": true, "mode": "automatic", "excluded_regions": ["hong_kong"]}
+		},
+		"routing_rules": [{"kind": "domain_suffix", "value": "service.example.test", "capability": "standard"}],
+		"service_probes": [{"id": "ai-gemini", "capability": "ai-compatible", "mode": "required", "kind": "http", "url": "https://generativelanguage.googleapis.com/v1beta/models?key=test", "expected_status": 400}]
+	}`
+	_ = os.WriteFile(filepath.Join(stateRoot, "policy.json"), []byte(v2Policy), 0o600)
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "mixin.json"),
+		[]byte(`{"dns":{"default-nameserver":["223.5.5.5"],"proxy-server-nameserver":["system"],"proxy-server-nameserver-policy":{"legacy.node.test":["https://old.example/dns"]}}}`), 0o600)
+
+	uciShow := strings.Join([]string{
+		"netfleet.alpha=subscription",
+		"netfleet.alpha.name='Provider Alpha'",
+		"netfleet.alpha.url='https://alpha.example/sub'",
+		"netfleet.alpha.total='10995116277760 B'",
+		"netfleet.alpha.avaliable='8700192452521 B'",
+		"netfleet.beta=subscription",
+		"netfleet.beta.name='Provider Beta'",
+		"netfleet.beta.alias='Primary Account'",
+		"netfleet.beta.url='https://beta.example/sub'",
+		"netfleet.beta.total='536870912000 B'",
+		"netfleet.beta.used='540055275804 B'",
+		"netfleet.beta.avaliable='-3184363804 B'",
+		"netfleet.beta.quota_reset_day='12'",
+		"netfleet.gamma=subscription",
+		"netfleet.gamma.name='Provider Beta'",
+		"netfleet.gamma.alias='Secondary Account'",
+		"netfleet.gamma.url='https://gamma.example/sub'",
+		"netfleet.gamma.total='536870912000 B'",
+		"netfleet.gamma.avaliable='230415160285 B'",
+		"netfleet.gamma.quota_reset_day='26'",
+	}, "\n") + "\n"
+
+	profileRef := "subscription:alpha"
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		cmd := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.Contains(cmd, "uci show netfleet"):
+			return []byte(uciShow), nil
+		case strings.Contains(cmd, "uci -q get netfleet.config.profile"):
+			return []byte(profileRef + "\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.mixin.dns_proxy_server_nameserver_policy"):
+			return []byte("1\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.mixin.dns_nameserver"):
+			return []byte("0\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.proxy.tcp_mode"):
+			return []byte("tproxy\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.proxy.udp_mode"):
+			return []byte("tproxy\n"), nil
+		case strings.Contains(cmd, "ucode -S"):
+			return []byte(`{"allow-lan":true,"tproxy-port":7892,"dns":{"enable":true,"listen":"[::]:1053"}}`), nil
+		}
+		return nil, nil
+	}}
+
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.NativeRoot = filepath.Join(stateRoot, "native")
+	gwCfg.RunDir = filepath.Join(stateRoot, "native", "run")
+	gwCfg.StateDir = filepath.Join(stateRoot, "native", "state")
+	gwCfg.NikkiAssets = nikkiAssets
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	gwCfg.Runner = runner
+
+	d, err := NewDaemon(DaemonOptions{Version: "0.9.52", StateDir: stateRoot, GatewayCfg: &gwCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.rec.Close()
+
+	// 1. Auto-migrated policy.json to v3 and wrote backup policy.v2.bak.json.
+	if _, err := os.Stat(filepath.Join(stateRoot, "policy.v2.bak.json")); err != nil {
+		t.Fatalf("missing v2 backup: %v", err)
+	}
+	migrated, _, err := d.store.Read()
+	if err != nil || migrated.SchemaVersion != 3 || migrated.PolicySource.Ref != "bundle:base-v2" {
+		t.Fatalf("unexpected migrated policy: err=%v %+v", err, migrated)
+	}
+
+	// 2. Imported all 3 UCI subscriptions, preserving exhausted negative avaliable as exhausted.
+	subs := d.subs.List()
+	if len(subs) != 3 {
+		t.Fatalf("expected 3 imported subscriptions, got %d", len(subs))
+	}
+	byID := map[string]string{}
+	for _, s := range subs {
+		byID[s.ID] = s.Quota.State
+	}
+	if byID["beta"] != "exhausted" || byID["gamma"] != "available" || byID["alpha"] != "available" {
+		t.Fatalf("unexpected quota states: %+v", byID)
+	}
+
+	// 3. Operating modes: openwrt when stopped, mihomo when recovery subscription running.
+	stOpen := d.statusPayload(context.Background())
+	if stOpen["operating_mode"] != "openwrt" || stOpen["active"] != false {
+		t.Fatalf("expected openwrt mode, got %v / %v", stOpen["operating_mode"], stOpen["active"])
+	}
+	cgroupDir := filepath.Join(root, "sys", "fs", "cgroup")
+	procDir := filepath.Join(root, "proc")
+	const mihomoPID = 5151
+	_ = os.MkdirAll(cgroupDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(procDir, strconv.Itoa(mihomoPID)), 0o755)
+	fakeBin := filepath.Join(root, "mihomo")
+	_ = os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(procDir, strconv.Itoa(mihomoPID), "cmdline"),
+		[]byte(strings.Join([]string{fakeBin, "-d", gwCfg.RunDir, "-f", filepath.Join(gwCfg.RunDir, "config.yaml")}, "\x00")+"\x00"), 0o644)
+	gwCfg.MihomoBin = fakeBin
+	gwCfg.ProcRoot = procDir
+	d.plat.Gateway.cfg = gwCfg
+	runner.fn = func(name string, args ...string) ([]byte, error) {
+		cmd := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.Contains(cmd, "ubus call service list"):
+			return []byte(`{"opl-netfleet-core":{"instances":{"core":{"running":true,"pid":5151}}}}`), nil
+		case strings.Contains(cmd, "uci -q get netfleet.config.profile"):
+			return []byte("subscription:alpha\n"), nil
+		}
+		return nil, nil
+	}
+	stMihomo := d.statusPayload(context.Background())
+	if stMihomo["operating_mode"] != "mihomo" || stMihomo["active"] != false || d.isRuntimeActive(context.Background()) {
+		t.Fatalf("expected mihomo direct mode with active=false, got mode=%v active=%v", stMihomo["operating_mode"], stMihomo["active"])
+	}
+
+	// 4. Compiled OPL-NetFleet.json retains compiled subscription DNS across RenderProfile even when dns_proxy_server_nameserver_policy=1.
+	if _, cerr := d.plat.Compile(context.Background(), migrated, *d.base); cerr != nil {
+		t.Fatal(cerr)
+	}
+	uciSetProfile := func(p string) {
+		profileRef = p
+		runner.fn = func(name string, args ...string) ([]byte, error) {
+			cmd := name + " " + strings.Join(args, " ")
+			switch {
+			case strings.Contains(cmd, "uci -q get netfleet.config.profile"):
+				return []byte(profileRef + "\n"), nil
+			case strings.Contains(cmd, "uci -q get netfleet.mixin.dns_proxy_server_nameserver_policy"):
+				return []byte("1\n"), nil
+			case strings.Contains(cmd, "uci -q get netfleet.mixin.dns_nameserver"):
+				return []byte("0\n"), nil
+			case strings.Contains(cmd, "uci -q get netfleet.proxy.tcp_mode"):
+				return []byte("tproxy\n"), nil
+			case strings.Contains(cmd, "uci -q get netfleet.proxy.udp_mode"):
+				return []byte("tproxy\n"), nil
+			case strings.Contains(cmd, "ucode -S"):
+				return []byte(`{"allow-lan":true,"tproxy-port":7892,"dns":{"enable":true,"listen":"[::]:1053"}}`), nil
+			}
+			return nil, nil
+		}
+	}
+	uciSetProfile("file:OPL-NetFleet.json")
+	rendered, rerr := d.plat.Gateway.RenderProfile(context.Background())
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	dnsMap := rendered["dns"].(map[string]any)
+	if dnsMap["proxy-server-nameserver"] == nil {
+		t.Fatalf("expected proxy-server-nameserver preserved from mixin.json")
+	}
+	if _, hasOldKey := rendered["netfleet-subscription-dns"]; hasOldKey {
+		t.Fatalf("temporary netfleet-subscription-dns key leaked into rendered config")
+	}
+	pPolicy := dnsMap["proxy-server-nameserver-policy"].(map[string]any)
+	if pPolicy["node1.shared.test"] == nil || pPolicy["node2.shared.test"] == nil {
+		t.Fatalf("compiled subscription DNS was stripped by RenderProfile: %+v", pPolicy)
+	}
+}

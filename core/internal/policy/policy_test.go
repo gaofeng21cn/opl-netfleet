@@ -53,3 +53,68 @@ func TestCIDRAndFallbackValidation(t *testing.T) {
 		t.Fatal("cycle accepted")
 	}
 }
+
+func TestMigrateV2ToV3PreservesHomeCapabilitiesRulesAndProbes(t *testing.T) {
+	base, err := LoadBaseV2(filepath.Join("..", "..", "..", "openwrt", "files", "etc", "opl-netfleet", "policy-sources", "base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Raw := []byte(`{
+		"schema_version": 2,
+		"main": {"target": "edge", "enabled": true},
+		"policy_source": {"kind": "bundle", "ref": "bundle:base-v1"},
+		"recovery_profile": {"ref": "subscription:alpha"},
+		"providers": {
+			"alpha": {"section": "alpha", "enabled": true, "role": "primary", "billing": "buyout"},
+			"beta": {"section": "beta", "enabled": true, "role": "primary", "billing": "subscription", "quota": {"available_field": "avaliable", "total_field": "total", "used_field": "used"}}
+		},
+		"regions": {
+			"hong_kong": {"display_name": "香港", "display_order": 10, "flag": "🇭🇰", "mode": "automatic"},
+			"singapore": {"display_name": "新加坡", "display_order": 30, "flag": "🇸🇬", "mode": "automatic"}
+		},
+		"provider_regions": {
+			"alpha": [{"region": "hong_kong", "filter": "香港"}, {"region": "singapore", "filter": "新加坡"}],
+			"beta": [{"region": "hong_kong", "filter": "香港"}, {"region": "singapore", "filter": "新加坡"}]
+		},
+		"capabilities": {
+			"standard": {"display_name": "海外加速", "display_order": 10, "enabled": true, "mode": "automatic", "allowed_regions": null, "excluded_regions": null, "scope": {}},
+			"ai-compatible": {"display_name": "AI 出口", "display_order": 20, "enabled": true, "mode": "automatic", "excluded_regions": ["hong_kong"], "scope": {}},
+			"streaming": {"display_name": "流媒体", "display_order": 30, "enabled": true, "mode": "automatic", "scope": {}}
+		},
+		"routing_rules": [
+			{"kind": "domain_suffix", "value": "example.com", "capability": "standard"},
+			{"kind": "domain_suffix", "value": "minimax.io", "capability": "ai-compatible"}
+		],
+		"service_probes": [
+			{"id": "custom-probe", "label": "Custom Gateway", "capability": "standard", "mode": "advisory", "enabled": true, "kind": "http", "method": "GET", "url": "https://probe.example/health", "expected_status": 200, "timeout_ms": 5000},
+			{"id": "gmail-imap", "label": "Gmail IMAP", "capability": "standard", "mode": "required", "enabled": true, "kind": "tls", "host": "imap.gmail.com", "port": 993, "verify_cert": true, "timeout_ms": 5000},
+			{"id": "ai-gemini", "label": "Gemini API", "capability": "ai-compatible", "mode": "required", "enabled": true, "kind": "http", "url": "https://generativelanguage.googleapis.com/v1beta/models?key=test", "method": "GET", "expected_status": 400, "expected_body_contains": "API_KEY_INVALID", "timeout_ms": 5000},
+			{"id": "disney-region", "label": "Disney+", "capability": "streaming", "kind": "disney_region", "mode": "required", "enabled": true, "timeout_ms": 6500}
+		],
+		"automation": {"enabled": true, "poll_interval_seconds": 15, "selection_interval_seconds": 1800, "subscription_refresh_enabled": true, "subscription_refresh_interval_seconds": 86400},
+		"selection": {"leaf_switch_margin_ms": 0, "region_switch_margin_ms": 150}
+	}`)
+	migrated, err := MigrateV2ToV3(v2Raw, base)
+	if err != nil {
+		t.Fatalf("MigrateV2ToV3 failed: %v", err)
+	}
+	if migrated.SchemaVersion != 3 || migrated.PolicySource.Ref != "bundle:base-v2" {
+		t.Fatalf("unexpected header: %+v", migrated.PolicySource)
+	}
+	ai, ok := migrated.Egresses["ai"]
+	if !ok || ai.FallbackEgress == nil || *ai.FallbackEgress != "overseas" {
+		t.Fatalf("expected ai fallback to overseas, got %+v", ai)
+	}
+	if ai.Scope == nil || ai.Scope.Regions == nil || len(ai.Scope.Regions.Exclude) != 1 || ai.Scope.Regions.Exclude[0] != "hong_kong" {
+		t.Fatalf("expected hong_kong exclusion on ai, got %+v", ai.Scope)
+	}
+	if len(migrated.RoutingRules) != 2 || migrated.RoutingRules[0].Egress != "overseas" || migrated.RoutingRules[1].Egress != "ai" {
+		t.Fatalf("unexpected migrated routing rules: %+v", migrated.RoutingRules)
+	}
+	if len(migrated.ServiceProbes) != 4 || migrated.ServiceProbes[0].Service != "overseas-default" || migrated.ServiceProbes[1].Service != "gmail" || migrated.ServiceProbes[2].Service != "gemini" || migrated.ServiceProbes[3].Service != "disney-plus" {
+		t.Fatalf("unexpected migrated service probes: %+v", migrated.ServiceProbes)
+	}
+	if migrated.Providers["beta"].Quota == nil || len(migrated.Providers["beta"].Quota.Extra) == 0 {
+		t.Fatalf("expected provider quota extra fields preserved, got %+v", migrated.Providers["beta"].Quota)
+	}
+}

@@ -26,9 +26,9 @@
 
 NetFleet 自有包的 `PKG_VERSION` 由 `product-version.json` 维护并通过 `scripts/prepare-product-release.py` 同步，不再维护多插件版本矩阵或 `.ipk` 发布。
 
-`scripts/install-netfleet.sh` 用于签名包源引导与安装/升级：安装签名公钥 `/etc/apk/keys/opl-netfleet-apk.pem` 与 `/etc/apk/repositories.d/opl-netfleet.list`，先预下载并验签目标 `.apk` 与签名索引 `packages.adb` 到临时本地仓库再优先尝试 `--no-network` 离线升级（保留旧版服务启停意图，升级前校验干净退出，升级后在 `postinst` 轮询等待 `/usr/bin/netfleetd` `ready=true`）。该脚本不写入 policy、订阅或 Nikki mixin，也不隐式接管网络；当目标机已安装 `mihomo-meta` 或存在 `/etc/init.d/nikki` 时不主动替换已有核心。
+`scripts/install-netfleet.sh` 用于签名包源引导与安装/升级：安装签名公钥 `/etc/apk/keys/opl-netfleet-apk.pem` 与 `/etc/apk/repositories.d/opl-netfleet.list`，先预下载并验签目标 `.apk` 与签名索引 `packages.adb` 到临时本地仓库再优先尝试 `--no-network` 离线升级（升级前校验数据面干净退出，升级后恢复原核心 `opl-netfleet-core` 启停意图并保持常驻控制面 `opl-netfleet` 启用与就绪）。该脚本不写入 policy、订阅或 Nikki mixin，也不隐式接管网络；当目标机已安装 `mihomo-meta` 或存在 `/etc/init.d/nikki` 时不主动替换已有核心。
 
-OpenWrt 默认 package lifecycle 会启动新安装或升级后的 init script；因此 `opl-netfleet` 首次安装显式停止并禁用服务，升级则预先快照并在 `postinst` 按服务就绪状态轮询恢复原 `enabled`/`running` 意图。
+OpenWrt 默认 package lifecycle 会启动新安装或升级后的 init script；因此首次安装时仅启用常驻控制面 `opl-netfleet` 并显式停止与禁用数据面 `opl-netfleet-core`，升级则预先快照，并在 `postinst` 按原有核心启停意图恢复 `opl-netfleet-core`（运行态轮询等待就绪）的同时始终保持控制面 `opl-netfleet` 启用和就绪。
 
 ### 原生固件更新
 
@@ -114,7 +114,7 @@ rollback 和 owner readback。代码包与 deployment bundle 相同重放时不�
 
 ### 固定架构包维护
 
-独立固件与签名包升级均由原生 `apk` 在系统包管理器事务内执行：升级前 `preinst` 与 `prerm` 检查运行状态及数据面干净退出，安装完成后 `postinst` 刷新 `rpcd`、按升级前记录还原服务启用意图并在原先处于运行态时等待 `netfleetd` `ready=true`。所有私有配置、订阅缓存、规则锁与证据保留在 `/etc/opl-netfleet/` 与对应数据目录。
+独立固件与签名包升级均由原生 `apk` 在系统包管理器事务内执行：升级前 `preinst` 与 `prerm` 检查运行状态及数据面干净退出，安装完成后 `postinst` 刷新 `rpcd`、按升级前记录恢复数据面核心 `opl-netfleet-core` 启用意图（原运行态下轮询等待就绪），并保持无副作用的常驻控制面 `opl-netfleet` 启用与就绪。所有私有配置、订阅缓存、规则锁与证据保留在 `/etc/opl-netfleet/` 与对应数据目录。
 
 源码部署与本地开发候选共享相同的 `/usr/bin/netfleetd` 二进制与只读叶子基线；代码升级不要求重新生成 deployment bundle 或刷新订阅。实际耗时以目标机包管理器与 owner 回读为准，完整 VM qualification 时间不是设备升级耗时。
 

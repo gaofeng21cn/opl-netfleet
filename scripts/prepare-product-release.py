@@ -14,10 +14,17 @@ if 'min_shell_version' in product_meta:
     assert isinstance(min_shell, str) and re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', min_shell)
     assert tuple(int(p) for p in min_shell.split('.')) <= tuple(int(p) for p in version.split('.'))
 
-makefile_path = root / 'openwrt/Makefile'
-text, count = re.subn(r'(?m)^PKG_VERSION:=.*$', 'PKG_VERSION:=' + version, makefile_path.read_text())
-assert count == 1
-makefile_path.write_text(text)
+for rel_makefile in ('openwrt/Makefile', 'openwrt/luci-app-netfleet/Makefile'):
+    makefile_path = root / rel_makefile
+    text, count = re.subn(r'(?m)^PKG_VERSION:=.*$', 'PKG_VERSION:=' + version, makefile_path.read_text())
+    assert count == 1
+    makefile_path.write_text(text)
+
+menu_path = root / 'openwrt/luci-app-netfleet/root/usr/share/luci/menu.d/luci-app-netfleet.json'
+view_version = 'netfleet/overview-v' + version.replace('.', '_')
+menu_text, menu_count = re.subn(r'netfleet/overview-v[0-9_]+', view_version, menu_path.read_text())
+assert menu_count == 2
+menu_path.write_text(menu_text)
 
 plist_path = root / 'desktop/app/Info.plist'
 plist_data = plistlib.loads(plist_path.read_bytes())

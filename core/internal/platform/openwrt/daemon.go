@@ -14,6 +14,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -150,7 +153,9 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		return nil, err
 	}
 	d.apiSrv = apiSrv
-	if p, rev, err := d.store.Read(); err == nil {
+	d.syncSubscriptionsFromUCI(context.Background())
+	policyPath := filepath.Join(opts.StateDir, "policy.json")
+	if p, rev, err := maybeMigratePolicy(policyPath, basePtr, d.store); err == nil {
 		apiSrv.SetPolicyState(p, rev)
 		if b, merr := os.ReadFile(filepath.Join(plat.ProviderStageDir(), "manifest.json")); merr == nil {
 			var man compiler.Manifest
@@ -414,7 +419,26 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 	}
 }
 
+func (d *Daemon) activeProfileRef(ctx context.Context) string {
+	if d.plat.BackendKind() == "nikki-mihomo" {
+		out, err := d.plat.Runner.Run(ctx, d.plat.Gateway.cfg.UCIBin, "-q", "get", "nikki.config.profile")
+		if err == nil {
+			return strings.TrimSpace(string(out))
+		}
+		return ""
+	}
+	return strings.TrimSpace(d.plat.Gateway.uciGet(ctx, "config", "profile", ""))
+}
+
 func (d *Daemon) isRuntimeActive(ctx context.Context) bool {
+	prof := d.activeProfileRef(ctx)
+	if prof != "" && prof != "file:OPL-NetFleet.json" {
+		return false
+	}
+	if d.plat.BackendKind() == "native-mihomo" {
+		ready, _ := d.plat.Ready(ctx)
+		return ready && prof == "file:OPL-NetFleet.json"
+	}
 	if d.rec.Snapshot().Active {
 		return true
 	}
@@ -750,10 +774,21 @@ func populateSubscriptionStats(s *subscriptions.Source, subPath string) {
 
 func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 	gw := d.plat.Gateway.Status(ctx)
-	active := d.isRuntimeActive(ctx)
-	mode := "netfleet"
-	if !active {
-		mode = "openwrt"
+	gwReady := boolVal(gw["ready"])
+	coreRunning := boolVal(gw["core_running"])
+	prof := d.activeProfileRef(ctx)
+	isNetfleetProf := prof == "file:OPL-NetFleet.json"
+	active := false
+	if d.plat.BackendKind() == "native-mihomo" {
+		active = gwReady && isNetfleetProf
+	} else {
+		active = (d.rec.Snapshot().Active || gwReady) && (prof == "" || isNetfleetProf)
+	}
+	mode := "openwrt"
+	if active {
+		mode = "netfleet"
+	} else if gwReady || coreRunning {
+		mode = "mihomo"
 	}
 	return d.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{
 		BackendID:     d.plat.BackendKind(),
@@ -763,11 +798,12 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 		PendingApply:  d.pending,
 		RuleRefresh:   true,
 		RuntimeExtras: map[string]any{
-			"mihomo_running":    boolVal(gw["core_running"]) || active,
+			"mihomo_running":    coreRunning || active,
 			"netfleet_present":  true,
-			"lan_runtime":       map[string]any{"transparent_proxy_ready": boolVal(gw["ready"]), "dns_ready": boolVal(gw["ready"])},
+			"active_profile":    prof,
+			"lan_runtime":       map[string]any{"transparent_proxy_ready": gwReady, "dns_ready": gwReady},
 			"gateway":           gw,
-			"backend_enabled":   active,
+			"backend_enabled":   active || gwReady,
 			"passthrough_ready": boolVal(gw["clean"]),
 		},
 	})
@@ -783,6 +819,205 @@ func (d *Daemon) configPayload(ctx context.Context) map[string]any {
 		PendingApply:  d.pending,
 		RuleRefresh:   true,
 	})
+}
+
+func maybeMigratePolicy(policyPath string, base *policy.BaseBundle, store *policy.Store) (policy.PolicyDocumentV3, string, error) {
+	raw, err := os.ReadFile(policyPath)
+	if err != nil {
+		return policy.PolicyDocumentV3{}, "", err
+	}
+	var hdr struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if json.Unmarshal(raw, &hdr) == nil && hdr.SchemaVersion > 0 && hdr.SchemaVersion < 3 && base != nil {
+		bakPath := filepath.Join(filepath.Dir(policyPath), "policy.v2.bak.json")
+		if _, statErr := os.Stat(bakPath); os.IsNotExist(statErr) {
+			_ = atomicWriteFile(bakPath, raw, 0o600)
+		}
+		migrated, merr := policy.MigrateV2ToV3(raw, *base)
+		if merr != nil {
+			return policy.PolicyDocumentV3{}, "", merr
+		}
+		rev, werr := store.Write(migrated, "")
+		if werr != nil {
+			return policy.PolicyDocumentV3{}, "", werr
+		}
+		return migrated, rev, nil
+	}
+	return store.Read()
+}
+
+var validSubSectionID = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+func unquoteUCI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], `'\''`, `'`)
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func parseByteString(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSuffix(s, "B")
+	s = strings.TrimSuffix(s, "b")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func (d *Daemon) syncSubscriptionsFromUCI(ctx context.Context) {
+	pkg := d.plat.Gateway.cfg.UCIPackage
+	if pkg == "" {
+		pkg = "netfleet"
+	}
+	out, err := d.plat.Runner.Run(ctx, d.plat.Gateway.cfg.UCIBin, "show", pkg)
+	if err != nil || len(out) == 0 {
+		return
+	}
+	secTypes := map[string]string{}
+	secOpts := map[string]map[string]string{}
+	prefix := pkg + "."
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[:eq])
+		val := unquoteUCI(line[eq+1:])
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(key, prefix)
+		if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+			sec := rest[:dot]
+			opt := rest[dot+1:]
+			if secOpts[sec] == nil {
+				secOpts[sec] = map[string]string{}
+			}
+			secOpts[sec][opt] = val
+		} else {
+			secTypes[rest] = val
+		}
+	}
+	existing := map[string]subscriptions.Source{}
+	for _, s := range d.subs.List() {
+		existing[s.ID] = s
+	}
+	secs := make([]string, 0, len(secTypes))
+	for sec, typ := range secTypes {
+		if typ == "subscription" && validSubSectionID.MatchString(sec) {
+			secs = append(secs, sec)
+		}
+	}
+	sort.Strings(secs)
+	for _, sec := range secs {
+		opts := secOpts[sec]
+		cur, hasCur := existing[sec]
+		if hasCur && cur.URL != "" && cur.Quota.State != "" && cur.Quota.State != "unknown" {
+			continue
+		}
+		q := subscriptions.Quota{State: "unknown"}
+		totalVal, hasTotal := parseByteString(opts["total"])
+		uploadVal, hasUpload := parseByteString(opts["upload"])
+		downloadVal, hasDownload := parseByteString(opts["download"])
+		usedVal, hasUsed := parseByteString(opts["used"])
+		remVal, hasRem := parseByteString(opts["avaliable"])
+		if !hasRem {
+			remVal, hasRem = parseByteString(opts["available"])
+		}
+		if hasTotal {
+			v := totalVal
+			q.TotalBytes = &v
+		}
+		if hasUpload {
+			v := uploadVal
+			q.UploadBytes = &v
+		}
+		if hasDownload {
+			v := downloadVal
+			q.DownloadBytes = &v
+		}
+		if !hasRem && hasTotal && hasUsed {
+			remVal = totalVal - usedVal
+			hasRem = true
+		}
+		if hasRem {
+			clamped := remVal
+			if clamped < 0 {
+				clamped = 0
+			}
+			q.RemainingBytes = &clamped
+			if remVal <= 0 || (hasTotal && totalVal <= 0) || (hasTotal && hasUsed && usedVal >= totalVal) {
+				q.State = "exhausted"
+			} else {
+				q.State = "available"
+			}
+		} else if hasTotal {
+			if totalVal <= 0 {
+				q.State = "exhausted"
+			} else {
+				q.State = "available"
+			}
+		}
+		if exp := strings.TrimSpace(opts["expire"]); exp != "" {
+			if t, perr := time.ParseInLocation("2006-01-02 15:04:05", exp, time.Local); perr == nil {
+				q.ExpiresAt = t.UTC().Format(time.RFC3339)
+			} else {
+				q.ExpiresAt = exp
+			}
+		}
+		if rd, rerr := strconv.Atoi(strings.TrimSpace(opts["quota_reset_day"])); rerr == nil && rd >= 1 && rd <= 31 {
+			v := rd
+			q.ResetDay = &v
+			q.ResetDaySource = "manual"
+		}
+		lastAttempt, _ := strconv.ParseInt(strings.TrimSpace(opts["last_attempt"]), 10, 64)
+		lastSuccess, _ := strconv.ParseInt(strings.TrimSpace(opts["last_success"]), 10, 64)
+		src := subscriptions.Source{
+			ID:          sec,
+			Section:     sec,
+			Name:        nonEmptyStr(opts["name"], cur.Name),
+			Alias:       nonEmptyStr(opts["alias"], cur.Alias),
+			URL:         nonEmptyStr(opts["url"], cur.URL),
+			UserAgent:   nonEmptyStr(opts["user_agent"], cur.UserAgent),
+			InfoURL:     nonEmptyStr(opts["info_url"], cur.InfoURL),
+			Enabled:     true,
+			Imported:    true,
+			Digest:      cur.Digest,
+			CachePath:   nonEmptyStr(cur.CachePath, filepath.Join(d.plat.SubscriptionsDir(), sec+".yaml")),
+			NodeCount:   cur.NodeCount,
+			Quota:       q,
+			LastAttempt: maxInt64(lastAttempt, cur.LastAttempt),
+			LastSuccess: maxInt64(lastSuccess, cur.LastSuccess),
+			LastResult:  nonEmptyStr(opts["last_result"], cur.LastResult),
+		}
+		if hasCur && q.State == "unknown" && cur.Quota.State != "" {
+			src.Quota = cur.Quota
+		}
+		populateSubscriptionStats(&src, src.CachePath)
+		_ = d.subs.Upsert(src)
+	}
+}
+
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func extractRPCRequest(params map[string]any, raw json.RawMessage) json.RawMessage {
