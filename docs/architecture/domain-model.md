@@ -188,4 +188,4 @@ target-local 配置只保留下列 owner 分区：
 
 唯一内部 artifact 为所选后端根目录下的 `profiles/opl-netfleet/mvp.json`，manifest 同目录。`profiles/OPL-NetFleet.json -> opl-netfleet/mvp.json` 是稳定相对软链接；运行 owner 使用 `file:OPL-NetFleet.json`。根目录由平台 paths 提供，引用语义和生成算法相同。该链接不复制配置或 manifest；同名普通文件、错误目标或其他 owner 的软链接必须在写 artifact 前拒绝。
 
-active 时禁止结构性 compile。配置变化必须先 disable，再生成新的 staged artifact。
+独立 compile 仅在 NetFleet Profile 非 active 时执行；运行中的配置应用与订阅刷新在同一 mutation 锁内保存旧运行状态后允许编译候选并直接切换，详见[运行与恢复](runtime-and-recovery.md#activation)。
