@@ -1,0 +1,160 @@
+package compiler
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"gopkg.in/yaml.v3"
+)
+
+func TestCompileProducesCompactTopologyAndPreservesFields(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	b, err := policy.LoadBaseV2(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate 4 providers x 10 regions with colliding names and rich node credentials.
+	regions := []string{"hong_kong", "japan", "singapore", "taiwan", "us", "uk", "de", "kr", "ca", "au"}
+	for _, r := range regions {
+		p.Regions[r] = policy.Region{DisplayName: strings.ToUpper(r), Mode: "automatic"}
+	}
+	p.Providers = map[string]policy.Provider{}
+	p.ProviderRegions = map[string][]policy.ProviderRegion{}
+	sources := make([]Source, 0, 4)
+	outDir := t.TempDir()
+
+	for i := 0; i < 4; i++ {
+		pid := string(rune('a'+i)) + "_prov"
+		role := "primary"
+		if i == 3 {
+			role = "reserve"
+		}
+		p.Providers[pid] = policy.Provider{Section: pid, Enabled: true, Role: role, Billing: "subscription"}
+		var nodes []ProxyNode
+		var regs []policy.ProviderRegion
+		for _, r := range regions {
+			regs = append(regs, policy.ProviderRegion{Region: r, Filter: "(?i)" + r})
+			nodes = append(nodes, ProxyNode{
+				Name:   r + "-01",
+				Type:   "vless",
+				Server: "edge-" + pid + ".example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":       r + "-01",
+					"type":       "vless",
+					"server":     "edge-" + pid + ".example.net",
+					"port":       443,
+					"uuid":       "11111111-1111-1111-1111-111111111111",
+					"servername": "cdn.example.net",
+				},
+			})
+		}
+		p.ProviderRegions[pid] = regs
+		sources = append(sources, Source{
+			ProviderID: pid, Section: pid, Nodes: nodes,
+			ProxyDNS: []string{"https://dns.example.net/dns-query", "127.0.0.1:53"},
+		})
+	}
+
+	c, err := Compile(CompileOptions{Policy: p, Base: b, Sources: sources, OutputDir: outDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Manifest.RouteUnits) == 0 || len(c.Manifest.Slots) != 2 {
+		t.Fatalf("unexpected manifest: %+v", c.Manifest)
+	}
+	groups := c.Config["proxy-groups"].([]any)
+	if len(groups) > 25 {
+		t.Fatalf("expected <= 25 proxy-groups for 4x10 topology, got %d", len(groups))
+	}
+	for _, g := range groups {
+		name := g.(map[string]any)["name"].(string)
+		if strings.HasPrefix(name, "NETFLEET-REGION-") || strings.Contains(name, "×") {
+			t.Fatalf("forbidden group leaked: %s", name)
+		}
+	}
+
+	// Verify sanitized provider file preserved full node protocol fields and excluded loopback DNS.
+	provBytes, err := os.ReadFile(filepath.Join(outDir, "provider-a_prov.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(provBytes, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Proxies) != len(regions) || parsed.Proxies[0]["uuid"] != "11111111-1111-1111-1111-111111111111" {
+		t.Fatalf("provider node fields lost: %+v", parsed.Proxies)
+	}
+	if dnsMap, ok := c.Config["dns"].(map[string]any); !ok {
+		t.Fatalf("expected dns section")
+	} else if pol, ok := dnsMap["proxy-server-nameserver-policy"].(map[string]any); !ok || pol["edge-a_prov.example.net"] != "https://dns.example.net/dns-query" {
+		t.Fatalf("unexpected DNS policy projection: %+v", dnsMap)
+	}
+
+	if _, err := exec.LookPath("/opt/homebrew/bin/mihomo"); err == nil {
+		path := filepath.Join(outDir, "config.yaml")
+		if err := os.WriteFile(path, c.YAML, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/opt/homebrew/bin/mihomo", "-d", outDir, "-t", "-f", path)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("mihomo -t: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestSubscriptionDNSPrecedenceAndConflictRejection(t *testing.T) {
+	subYAML := `
+dns:
+  proxy-server-nameserver:
+    - 127.0.0.1
+    - https://default.dns/dns-query
+  nameserver-policy:
+    "+.fallback.example": "1.1.1.1"
+  proxy-server-nameserver-policy:
+    "node-a.example.com": "https://exact.dns/dns-query"
+proxies:
+  - {name: JP-1, type: http, server: node-a.example.com, port: 443}
+  - {name: JP-2, type: http, server: sub.fallback.example, port: 443}
+  - {name: JP-3, type: http, server: plain.other.example, port: 443}
+`
+	sub, err := ParseSubscription([]byte(subYAML), "p1", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := resolveSourceNodeDNS(SourceFromSubscription(sub, "primary", policy.Quota{}, nil), sub.Nodes, map[string][]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(out["node-a.example.com"], ","); got != "https://exact.dns/dns-query" {
+		t.Fatalf("exact proxy-server-nameserver-policy precedence failed: %q", got)
+	}
+	if got := strings.Join(out["sub.fallback.example"], ","); got != "1.1.1.1" {
+		t.Fatalf("nameserver-policy wildcard fallback failed: %q", got)
+	}
+	if got := strings.Join(out["plain.other.example"], ","); got != "https://default.dns/dns-query" {
+		t.Fatalf("proxy-server-nameserver fallback & loopback filter failed: %q", got)
+	}
+
+	// Conflicting resolver for the same server domain across accounts must reject compilation.
+	_, err = resolveSourceNodeDNS(
+		Source{ProviderID: "p2", ProxyDNS: []string{"https://other.dns/dns-query"}},
+		[]ProxyNode{{Name: "JP-1", Server: "node-a.example.com"}},
+		out,
+	)
+	if err == nil {
+		t.Fatalf("expected conflict error when two providers specify different resolvers for same server domain")
+	}
+}

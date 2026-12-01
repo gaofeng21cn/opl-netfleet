@@ -1,0 +1,309 @@
+package prober
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestLoadDefaultProbesV1(t *testing.T) {
+	pkg, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatalf("default probes invalid: %v", err)
+	}
+	if len(pkg.Probes) < 6 {
+		t.Fatalf("expected >= 6 default probes, got %d", len(pkg.Probes))
+	}
+}
+
+func TestDeclarativeDisneyNetflixGeminiAndTLS(t *testing.T) {
+	pkg, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]ProbeSpec{}
+	for _, p := range pkg.Probes {
+		byID[p.ID] = p
+	}
+
+	// Disney+ two-step: HTML app-config extraction -> GraphQL verdict.
+	var disneyRestricted atomic.Bool
+	var disneyRedirect atomic.Bool
+	disneySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/home":
+			if disneyRedirect.Load() {
+				w.Header().Set("Location", "https://www.disneyplus.com/welcome/unavailable?reason=geo")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			_, _ = w.Write([]byte(`<html><script id="app-config">{"sdk":{"bootstrapConfiguration":{"clientApiKey":"key-xyz"}}}</script></html>`))
+		case "/graphql":
+			if r.Header.Get("Authorization") != "Bearer key-xyz" {
+				http.Error(w, "missing bearer", http.StatusUnauthorized)
+				return
+			}
+			if disneyRestricted.Load() {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":false,"location":{"countryCode":"HK"}}}},"errors":[{"extensions":{"code":"forbidden-location"}}]}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+		}
+	}))
+	defer disneySrv.Close()
+
+	dSpec := byID["disney-region"]
+	dSpec.HTTPSteps[0].URL = disneySrv.URL + "/home"
+	dSpec.HTTPSteps[1].URL = disneySrv.URL + "/graphql"
+
+	res, err := (ProbeExecutor{}).Run(context.Background(), dSpec)
+	if err != nil || res.State != Passed || res.Country != "JP" {
+		t.Fatalf("disney supported failed: %+v err=%v", res, err)
+	}
+	disneyRestricted.Store(true)
+	res, err = (ProbeExecutor{}).Run(context.Background(), dSpec)
+	if err != nil || res.State != Denied || res.Reason != "disney_location_restricted" {
+		t.Fatalf("disney restricted failed: %+v err=%v", res, err)
+	}
+	disneyRedirect.Store(true)
+	res, err = (ProbeExecutor{}).Run(context.Background(), dSpec)
+	if err != nil || res.State != Denied {
+		t.Fatalf("disney 302 redirect failed: %+v err=%v", res, err)
+	}
+
+	// Netflix multi-step stop-on-match & NSEZ-403 denial.
+	var nfDenied atomic.Bool
+	nfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if nfDenied.Load() {
+			_, _ = w.Write([]byte("NSEZ-403 unavailable"))
+			return
+		}
+		if r.URL.Path == "/title/70143836" {
+			http.Redirect(w, r, "/sg/title/70143836", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/sg/title/70143836" {
+			_, _ = w.Write([]byte("<title>Breaking Bad</title>"))
+		}
+	}))
+	defer nfSrv.Close()
+
+	nSpec := byID["netflix-region"]
+	nSpec.HTTPSteps[0].URL = nfSrv.URL + "/title/70143836"
+	nSpec.HTTPSteps[0].Extract[0].Pattern = `https?://[^/]+/([a-z]{2})/title/`
+	nSpec.HTTPSteps[1].URL = nfSrv.URL + "/title/80027042"
+	nSpec.HTTPSteps[2].URL = nfSrv.URL + "/title/70202589"
+	res, _ = (ProbeExecutor{}).Run(context.Background(), nSpec)
+	if res.State != Passed || res.Country != "SG" {
+		t.Fatalf("netflix passed failed: %+v", res)
+	}
+	nfDenied.Store(true)
+	res, _ = (ProbeExecutor{}).Run(context.Background(), nSpec)
+	if res.State != Denied {
+		t.Fatalf("netflix denied failed: %+v", res)
+	}
+
+	// TLS handshake probe against real local TLS server.
+	tlsLn, pool := startTestTLSServer(t)
+	defer tlsLn.Close()
+	_, portStr, _ := net.SplitHostPort(tlsLn.Addr().String())
+	var port int
+	_, _ = fmt.Sscan(portStr, &port)
+	tlsSpec := ProbeSpec{
+		ID: "tls-check", Service: "gmail", Mode: "required", Kind: "tls",
+		TLSStep: &TLSStep{Host: "127.0.0.1", Port: port, SNI: "localhost", VerifyCert: true},
+	}
+	tlsExec := ProbeExecutor{Client: &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}}
+	res, _ = tlsExec.Run(context.Background(), tlsSpec)
+	if res.State != Passed || res.TLSVerified == nil || !*res.TLSVerified {
+		t.Fatalf("verified TLS probe failed: %+v", res)
+	}
+	// Without RootCA, verify_cert=true must yield unknown rather than passed.
+	resFail, _ := (ProbeExecutor{}).Run(context.Background(), tlsSpec)
+	if resFail.State != Unknown {
+		t.Fatalf("untrusted TLS should fail closed to unknown, got %+v", resFail)
+	}
+}
+
+func TestLayer1BoundedConcurrencyAndExhaustedSkip(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	var seenMu sync.Mutex
+	perProvActive := map[string]int{}
+	maxPerProv := map[string]int{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sec123" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		cur := inFlight.Add(1)
+		for {
+			old := maxInFlight.Load()
+			if cur <= old || maxInFlight.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		rawName, _ := url.PathUnescape(r.URL.Path)
+		pid := "p1"
+		if strings.Contains(rawName, "/p2/") || strings.Contains(rawName, "[p2]") {
+			pid = "p2"
+		}
+		seenMu.Lock()
+		perProvActive[pid]++
+		if perProvActive[pid] > maxPerProv[pid] {
+			maxPerProv[pid] = perProvActive[pid]
+		}
+		seenMu.Unlock()
+
+		time.Sleep(25 * time.Millisecond)
+
+		seenMu.Lock()
+		perProvActive[pid]--
+		seenMu.Unlock()
+		inFlight.Add(-1)
+		_ = json.NewEncoder(w).Encode(map[string]int{"delay": 42})
+	}))
+	defer srv.Close()
+
+	nodes := []Node{}
+	for i := 0; i < 6; i++ {
+		nodes = append(nodes, Node{ProviderID: "p1", Name: fmt.Sprintf("n%d", i), UID: fmt.Sprintf("u1-%d", i), Role: "primary", RegionID: "jp"})
+		nodes = append(nodes, Node{ProviderID: "p2", Name: fmt.Sprintf("n%d", i), UID: fmt.Sprintf("u2-%d", i), Role: "primary", RegionID: "sg"})
+	}
+	nodes = append(nodes, Node{ProviderID: "p3", Name: "ex", UID: "u3-ex", Role: "primary", RegionID: "us", QuotaState: "exhausted"})
+
+	tbl := NewHealthTable()
+	err := RunLayer1(context.Background(), srv.Client(), srv.URL, nodes, Layer1Config{
+		GlobalConcurrency: 4, PerProviderConcurrency: 2, Secret: "sec123",
+	}, tbl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxInFlight.Load() > 4 {
+		t.Fatalf("exceeded global limit: %d", maxInFlight.Load())
+	}
+	if maxPerProv["p1"] > 2 || maxPerProv["p2"] > 2 {
+		t.Fatalf("exceeded per-provider limit: %+v", maxPerProv)
+	}
+	if _, ok := tbl.Get("u3-ex"); ok {
+		t.Fatalf("exhausted provider node should have been skipped")
+	}
+}
+
+func TestDebounceAndUnknownRetry(t *testing.T) {
+	tbl := NewHealthTable()
+	now := time.Unix(1_700_000_000, 0)
+	dp := DebouncePolicy{
+		SelectionTTL:      1800 * time.Second,
+		DeniedCooldown:    300 * time.Second,
+		UnknownBackoff:    30 * time.Second,
+		UnknownRetryDelay: 10 * time.Millisecond,
+		UnknownGraceLimit: 1,
+		Now:               func() time.Time { return now },
+	}
+	k := QualificationKey{PolicySHA: "p", ProviderDigest: "d", ServiceID: "gemini", NodeUID: "n1", ProbeVersion: "1"}
+	var calls int
+	res, err := tbl.EvaluateCandidate(context.Background(), k, true, dp, func(context.Context) (QualificationResult, error) {
+		calls++
+		if calls == 1 {
+			return QualificationResult{State: Unknown, Reason: "transient_500"}, nil
+		}
+		return QualificationResult{State: Passed, Reason: "ok"}, nil
+	})
+	if err != nil || calls != 2 || res.State != Passed {
+		t.Fatalf("expected 1 retry for in-use unknown -> passed, got calls=%d res=%+v err=%v", calls, res, err)
+	}
+
+	// Denied cooldown prevents re-probing non-in-use candidate within 300s.
+	k2 := QualificationKey{PolicySHA: "p", ProviderDigest: "d", ServiceID: "gemini", NodeUID: "n2", ProbeVersion: "1"}
+	calls = 0
+	res, _ = tbl.EvaluateCandidate(context.Background(), k2, false, dp, func(context.Context) (QualificationResult, error) {
+		calls++
+		return QualificationResult{State: Denied, Reason: "geo_blocked"}, nil
+	})
+	if res.State != Denied || calls != 1 {
+		t.Fatalf("expected denied, got %+v", res)
+	}
+	res2, _ := tbl.EvaluateCandidate(context.Background(), k2, false, dp, func(context.Context) (QualificationResult, error) {
+		calls++
+		return QualificationResult{State: Passed}, nil
+	})
+	if calls != 1 || res2.State != Denied {
+		t.Fatalf("expected 300s cooldown hit, calls=%d res=%+v", calls, res2)
+	}
+	now = now.Add(301 * time.Second)
+	res3, _ := tbl.EvaluateCandidate(context.Background(), k2, false, dp, func(context.Context) (QualificationResult, error) {
+		calls++
+		return QualificationResult{State: Passed}, nil
+	})
+	if calls != 2 || res3.State != Passed {
+		t.Fatalf("expected cooldown expiry, calls=%d res=%+v", calls, res3)
+	}
+}
+
+func startTestTLSServer(t *testing.T) (net.Listener, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "localhost"},
+		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	tlsCert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{tlsCert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.(*tls.Conn).Handshake()
+			}(c)
+		}
+	}()
+	return ln, pool
+}

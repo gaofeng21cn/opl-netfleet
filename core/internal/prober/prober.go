@@ -1,0 +1,1113 @@
+package prober
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dlclark/regexp2"
+	"github.com/gaofeng21cn/opl-netfleet/core/contracts"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+)
+
+type Verdict string
+
+const (
+	Passed  Verdict = "passed"
+	Denied  Verdict = "denied"
+	Unknown Verdict = "unknown"
+)
+
+type SampleState string
+
+const (
+	Available SampleState = "available"
+	Failed    SampleState = "failed"
+	Pending   SampleState = "unknown"
+)
+
+type Node struct {
+	ProviderID, Name, UID, Server, RegionID, Role string
+	Port                                          int
+	DelayMS                                       int
+	InUse                                         bool
+	ManualRegion                                  bool
+	QuotaState                                    string
+}
+
+type Layer1Config struct {
+	GlobalConcurrency      int
+	PerProviderConcurrency int
+	URL                    string
+	Secret                 string
+	Timeout                time.Duration
+}
+
+type Sample struct {
+	Node       Node
+	State      SampleState
+	DelayMS    int
+	StatusCode int
+	Error      string
+	At         time.Time
+}
+
+type DebouncePolicy struct {
+	SelectionTTL      time.Duration
+	DeniedCooldown    time.Duration
+	UnknownBackoff    time.Duration
+	UnknownRetryDelay time.Duration
+	UnknownGraceLimit int
+	Now               func() time.Time
+}
+
+func DefaultDebouncePolicy() DebouncePolicy {
+	return DebouncePolicy{
+		SelectionTTL:      30 * time.Minute,
+		DeniedCooldown:    300 * time.Second,
+		UnknownBackoff:    30 * time.Second,
+		UnknownRetryDelay: 2 * time.Second,
+		UnknownGraceLimit: 1,
+		Now:               time.Now,
+	}
+}
+
+type HealthTable struct {
+	mu            sync.RWMutex
+	entries       map[string]Sample
+	qualification map[QualificationKey]QualificationResult
+}
+
+func NewHealthTable() *HealthTable {
+	return &HealthTable{
+		entries:       map[string]Sample{},
+		qualification: map[QualificationKey]QualificationResult{},
+	}
+}
+
+func (t *HealthTable) Put(sample Sample) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sample.At.IsZero() {
+		sample.At = time.Now()
+	}
+	t.entries[sample.Node.UID] = sample
+}
+
+func (t *HealthTable) Get(uid string) (Sample, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	s, ok := t.entries[uid]
+	return s, ok
+}
+
+func (t *HealthTable) Snapshot() []Sample {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make([]Sample, 0, len(t.entries))
+	for _, v := range t.entries {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Node.UID < out[j].Node.UID })
+	return out
+}
+
+func (t *HealthTable) PutQualification(k QualificationKey, v QualificationResult) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if v.At.IsZero() {
+		v.At = time.Now()
+	}
+	t.qualification[k] = v
+}
+
+func (t *HealthTable) GetQualification(k QualificationKey) (QualificationResult, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	v, ok := t.qualification[k]
+	return v, ok
+}
+
+// CachedQualification evaluates whether an existing qualification entry is still
+// within its valid cache/cooldown window under the debounce rules.
+func (t *HealthTable) CachedQualification(k QualificationKey, inUse bool, dp DebouncePolicy) (QualificationResult, bool) {
+	if dp.Now == nil {
+		dp.Now = time.Now
+	}
+	res, ok := t.GetQualification(k)
+	if !ok {
+		return QualificationResult{}, false
+	}
+	age := dp.Now().Sub(res.At)
+	switch res.State {
+	case Passed:
+		if dp.SelectionTTL > 0 && age < dp.SelectionTTL {
+			return res, true
+		}
+	case Denied:
+		if dp.DeniedCooldown > 0 && age < dp.DeniedCooldown {
+			return res, true
+		}
+	case Unknown:
+		if !inUse && dp.UnknownBackoff > 0 && age < dp.UnknownBackoff {
+			return res, true
+		}
+	}
+	return QualificationResult{}, false
+}
+
+// EvaluateCandidate executes a probe with unknown-retry and grace tracking.
+func (t *HealthTable) EvaluateCandidate(ctx context.Context, k QualificationKey, inUse bool, dp DebouncePolicy, run func(context.Context) (QualificationResult, error)) (QualificationResult, error) {
+	if dp.Now == nil {
+		dp.Now = time.Now
+	}
+	if !inUse {
+		if cached, ok := t.CachedQualification(k, false, dp); ok {
+			return cached, nil
+		}
+	}
+	prev, hadPrev := t.GetQualification(k)
+	res, err := run(ctx)
+	if err != nil {
+		res = QualificationResult{State: Unknown, Reason: err.Error(), At: dp.Now()}
+	}
+	if res.State == Unknown && inUse {
+		if dp.UnknownRetryDelay > 0 {
+			timer := time.NewTimer(dp.UnknownRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return QualificationResult{State: Unknown, Reason: ctx.Err().Error(), At: dp.Now()}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		if retry, rerr := run(ctx); rerr == nil {
+			res = retry
+		}
+	}
+	if res.At.IsZero() {
+		res.At = dp.Now()
+	}
+	if res.State == Unknown {
+		rounds := 1
+		if hadPrev && prev.State == Unknown {
+			rounds = prev.UnknownRounds + 1
+		}
+		res.UnknownRounds = rounds
+	} else {
+		res.UnknownRounds = 0
+	}
+	t.PutQualification(k, res)
+	return res, nil
+}
+
+func RunLayer1(ctx context.Context, client *http.Client, controllerURL string, nodes []Node, cfg Layer1Config, table *HealthTable, onSample func(Sample)) error {
+	if client == nil {
+		client = &http.Client{Transport: &http.Transport{Proxy: nil}}
+	}
+	if table == nil {
+		table = NewHealthTable()
+	}
+	if cfg.GlobalConcurrency <= 0 {
+		cfg.GlobalConcurrency = 8
+	}
+	if cfg.PerProviderConcurrency <= 0 {
+		cfg.PerProviderConcurrency = 2
+	}
+	if cfg.URL == "" {
+		cfg.URL = "https://www.gstatic.com/generate_204"
+	}
+	if cfg.Timeout <= 0 {
+		cfg.Timeout = 8 * time.Second
+	}
+	ordered := append([]Node(nil), nodes...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		pi, pj := priority(ordered[i]), priority(ordered[j])
+		if pi != pj {
+			return pi < pj
+		}
+		if ordered[i].ProviderID != ordered[j].ProviderID {
+			return ordered[i].ProviderID < ordered[j].ProviderID
+		}
+		return ordered[i].Name < ordered[j].Name
+	})
+	global := make(chan struct{}, cfg.GlobalConcurrency)
+	providers := map[string]chan struct{}{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, node := range ordered {
+		if strings.EqualFold(node.QuotaState, "exhausted") {
+			continue
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		mu.Lock()
+		ps := providers[node.ProviderID]
+		if ps == nil {
+			ps = make(chan struct{}, cfg.PerProviderConcurrency)
+			providers[node.ProviderID] = ps
+		}
+		mu.Unlock()
+		wg.Add(1)
+		go func(n Node, ps chan struct{}) {
+			defer wg.Done()
+			select {
+			case global <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-global }()
+			select {
+			case ps <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-ps }()
+			sample := delay(ctx, client, controllerURL, cfg.Secret, n, cfg.URL, cfg.Timeout)
+			table.Put(sample)
+			if onSample != nil {
+				onSample(sample)
+			}
+		}(node, ps)
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+func priority(n Node) int {
+	if n.InUse || n.ManualRegion {
+		return 0
+	}
+	if n.Role == "primary" && n.RegionID != "" {
+		return 1
+	}
+	if n.Role == "primary" {
+		return 2
+	}
+	return 3
+}
+
+func delay(ctx context.Context, client *http.Client, base, secret string, n Node, target string, timeout time.Duration) Sample {
+	start := time.Now()
+	s := Sample{Node: n, State: Failed, At: start}
+	if n.Name == "" {
+		s.Error = "node name is empty"
+		return s
+	}
+	mihomoName := fmt.Sprintf("[%s] %s", n.ProviderID, n.Name)
+	if n.ProviderID == "" || strings.HasPrefix(n.Name, "[") {
+		mihomoName = n.Name
+	}
+	baseTrim := strings.TrimRight(base, "/")
+	q := "url=" + url.QueryEscape(target) + "&timeout=" + fmt.Sprint(timeout.Milliseconds()) + "&expected=200-399"
+	endpoints := make([]string, 0, 2)
+	if n.ProviderID != "" {
+		endpoints = append(endpoints, baseTrim+"/providers/proxies/"+url.PathEscape(n.ProviderID)+"/"+url.PathEscape(mihomoName)+"/healthcheck?"+q)
+	}
+	endpoints = append(endpoints, baseTrim+"/proxies/"+url.PathEscape(mihomoName)+"/delay?"+q)
+
+	reqCtx, cancel := context.WithTimeout(ctx, timeout+time.Second)
+	defer cancel()
+	for idx, endpoint := range endpoints {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			s.Error = err.Error()
+			return s
+		}
+		if secret != "" {
+			req.Header.Set("Authorization", "Bearer "+secret)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			s.Error = err.Error()
+			return s
+		}
+		var body struct {
+			Delay int `json:"delay"`
+		}
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
+		resp.Body.Close()
+		// Fall back to /proxies/{name}/delay if this node is inline rather than inside a provider.
+		if resp.StatusCode == http.StatusNotFound && idx+1 < len(endpoints) {
+			continue
+		}
+		if decErr != nil {
+			s.Error = decErr.Error()
+			return s
+		}
+		s.StatusCode = resp.StatusCode
+		s.DelayMS = body.Delay
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && body.Delay > 0 {
+			s.State = Available
+			s.Error = ""
+		} else {
+			s.Error = resp.Status
+		}
+		return s
+	}
+	return s
+}
+
+type QualificationKey struct{ PolicySHA, ProviderDigest, ServiceID, NodeUID, ProbeVersion string }
+
+type QualificationResult struct {
+	State         Verdict `json:"state"`
+	DelayMS       int     `json:"delay_ms"`
+	StatusCode    int     `json:"status_code,omitempty"`
+	TLSVerified   *bool   `json:"tls_verified,omitempty"`
+	Eligibility   string  `json:"eligibility,omitempty"`
+	Country       string  `json:"country,omitempty"`
+	Reason        string  `json:"reason,omitempty"`
+	At            time.Time
+	UnknownRounds int `json:"unknown_rounds,omitempty"`
+}
+
+type ProbePackage struct {
+	Schema  string      `json:"schema"`
+	Version string      `json:"version"`
+	Probes  []ProbeSpec `json:"probes"`
+}
+
+type ProbeSpec struct {
+	ID           string       `json:"id"`
+	Label        string       `json:"label,omitempty"`
+	Service      string       `json:"service"`
+	Enabled      *bool        `json:"enabled,omitempty"`
+	Mode         string       `json:"mode"`
+	Kind         string       `json:"kind"`
+	TimeoutMS    int          `json:"timeout_ms,omitempty"`
+	HTTPSteps    []HTTPStep   `json:"http_steps,omitempty"`
+	TLSStep      *TLSStep     `json:"tls_step,omitempty"`
+	VerdictRules VerdictRules `json:"verdict_rules,omitempty"`
+}
+
+type HTTPStep struct {
+	Name            string            `json:"name"`
+	Method          string            `json:"method"`
+	URL             string            `json:"url"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Body            string            `json:"body,omitempty"`
+	FollowRedirects bool              `json:"follow_redirects,omitempty"`
+	MaxBytes        int               `json:"max_bytes,omitempty"`
+	Extract         []Extraction      `json:"extract,omitempty"`
+	StepRules       []MatchRule       `json:"step_rules,omitempty"`
+}
+
+type TLSStep struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	SNI        string `json:"sni,omitempty"`
+	VerifyCert bool   `json:"verify_cert,omitempty"`
+}
+
+type Extraction struct {
+	Var        string `json:"var"`
+	From       string `json:"from"`
+	HeaderName string `json:"header_name,omitempty"`
+	Kind       string `json:"kind"`
+	Pattern    string `json:"pattern,omitempty"`
+	ScriptID   string `json:"script_id,omitempty"`
+	JSONPath   string `json:"json_path,omitempty"`
+	Group      int    `json:"group,omitempty"`
+	Uppercase  bool   `json:"uppercase,omitempty"`
+	Required   bool   `json:"required,omitempty"`
+}
+
+type MatchRule struct {
+	Verdict           Verdict        `json:"verdict"`
+	Reason            string         `json:"reason"`
+	StopOnMatch       bool           `json:"stop_on_match,omitempty"`
+	StatusIn          []int          `json:"status_in,omitempty"`
+	RedirectURLRegex  string         `json:"redirect_url_regex,omitempty"`
+	BodyContains      string         `json:"body_contains,omitempty"`
+	BodyNotContains   string         `json:"body_not_contains,omitempty"`
+	BodyRegex         string         `json:"body_regex,omitempty"`
+	JSONPathEquals    map[string]any `json:"json_path_equals,omitempty"`
+	JSONArrayAnyMatch *ArrayAnyMatch `json:"json_array_any_match,omitempty"`
+	RegionVar         string         `json:"region_var,omitempty"`
+	RequireVar        string         `json:"require_var,omitempty"`
+}
+
+type ArrayAnyMatch struct {
+	Path        string   `json:"path"`
+	ContainsAny []string `json:"contains_any"`
+}
+
+type VerdictRules struct {
+	DefaultVerdict Verdict     `json:"default_verdict,omitempty"`
+	DefaultReason  string      `json:"default_reason,omitempty"`
+	Rules          []MatchRule `json:"rules,omitempty"`
+}
+
+func LoadPackage(data []byte) (ProbePackage, error) {
+	var p ProbePackage
+	if err := json.Unmarshal(data, &p); err != nil {
+		return p, err
+	}
+	if err := ValidatePackage(p); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+func LoadDefaultPackage() (ProbePackage, error) { return LoadPackage(contracts.DefaultProbesV1) }
+
+func ValidatePackage(p ProbePackage) error {
+	if p.Schema != "opl-netfleet-probes.v1" {
+		return fmt.Errorf("unsupported probe schema")
+	}
+	if strings.TrimSpace(p.Version) == "" {
+		return fmt.Errorf("probe version is required")
+	}
+	if len(p.Probes) == 0 {
+		return errors.New("probe package is empty")
+	}
+	seen := map[string]bool{}
+	for _, x := range p.Probes {
+		if !regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`).MatchString(x.ID) {
+			return fmt.Errorf("invalid probe id %q", x.ID)
+		}
+		if seen[x.ID] {
+			return fmt.Errorf("duplicate probe %q", x.ID)
+		}
+		seen[x.ID] = true
+		if x.Mode != "required" && x.Mode != "advisory" {
+			return fmt.Errorf("probe %q mode invalid", x.ID)
+		}
+		if x.Kind != "http" && x.Kind != "tls" {
+			return fmt.Errorf("probe %q kind invalid", x.ID)
+		}
+		if x.Kind == "http" && len(x.HTTPSteps) == 0 {
+			return fmt.Errorf("probe %q has no http_steps", x.ID)
+		}
+		if x.Kind == "tls" && x.TLSStep == nil {
+			return fmt.Errorf("probe %q has no tls_step", x.ID)
+		}
+	}
+	return nil
+}
+
+func MergePackage(base ProbePackage, overrides []policy.ServiceProbe) ProbePackage {
+	out := ProbePackage{Schema: base.Schema, Version: base.Version, Probes: append([]ProbeSpec(nil), base.Probes...)}
+	byID := map[string]int{}
+	for i, x := range out.Probes {
+		byID[x.ID] = i
+	}
+	for _, x := range overrides {
+		if (x.Kind == "disney_region" || x.Kind == "netflix_region") && byID[x.ID] >= 0 {
+			if idx, ok := byID[x.ID]; ok {
+				spec := out.Probes[idx]
+				if x.Enabled != nil {
+					spec.Enabled = x.Enabled
+				}
+				if x.Mode != "" {
+					spec.Mode = x.Mode
+				}
+				if x.TimeoutMS > 0 {
+					spec.TimeoutMS = x.TimeoutMS
+				}
+				if x.Label != "" {
+					spec.Label = x.Label
+				}
+				out.Probes[idx] = spec
+				continue
+			}
+		}
+		q := ProbeSpec{ID: x.ID, Label: x.Label, Service: x.Service, Enabled: x.Enabled, Mode: x.Mode, Kind: x.Kind, TimeoutMS: x.TimeoutMS}
+		if x.URL != "" {
+			q.Kind = "http"
+			rules := []MatchRule{{
+				Verdict:         Passed,
+				Reason:          "expected",
+				StopOnMatch:     true,
+				StatusIn:        statusList(x.ExpectedStatus),
+				BodyContains:    x.ExpectedBodyContains,
+				BodyNotContains: x.RejectBodyContains,
+			}}
+			if x.RejectBodyContains != "" {
+				rules = append([]MatchRule{{Verdict: Denied, Reason: "rejected", StopOnMatch: true, BodyContains: x.RejectBodyContains}}, rules...)
+			}
+			q.HTTPSteps = []HTTPStep{{
+				Name:      x.ID,
+				Method:    nonEmpty(x.Method, "GET"),
+				URL:       x.URL,
+				StepRules: rules,
+			}}
+		}
+		if x.Kind == "tls" {
+			q.TLSStep = &TLSStep{Host: x.Host, Port: x.Port, SNI: x.SNI, VerifyCert: x.VerifyCert == nil || *x.VerifyCert}
+		}
+		if i, ok := byID[q.ID]; ok {
+			out.Probes[i] = q
+		} else {
+			byID[q.ID] = len(out.Probes)
+			out.Probes = append(out.Probes, q)
+		}
+	}
+	return out
+}
+
+func nonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func statusList(v any) []int {
+	switch x := v.(type) {
+	case int:
+		return []int{x}
+	case float64:
+		return []int{int(x)}
+	case []any:
+		o := []int{}
+		for _, i := range x {
+			o = append(o, toInt(i))
+		}
+		return o
+	}
+	return nil
+}
+
+func toInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case float64:
+		return int(x)
+	case json.Number:
+		i, _ := x.Int64()
+		return int(i)
+	}
+	return 0
+}
+
+type ProbeExecutor struct {
+	Client   *http.Client
+	Timeout  time.Duration
+	ProxyURL string
+	// TLSInsecure skips cert verification only when a probe explicitly sets verify_cert=false,
+	// or when an isolated test injects custom RootCAs via Client.Transport.
+	RootCAs interface{ Subjects() [][]byte }
+}
+
+func (e ProbeExecutor) Run(ctx context.Context, p ProbeSpec) (QualificationResult, error) {
+	start := time.Now()
+	timeout := e.Timeout
+	if timeout <= 0 && p.TimeoutMS > 0 {
+		timeout = time.Duration(p.TimeoutMS) * time.Millisecond
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	e.Timeout = timeout
+	if p.Kind == "tls" {
+		return e.runTLS(ctx, p, start)
+	}
+	return e.runHTTP(ctx, p, start)
+}
+
+func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
+	var client http.Client
+	if e.Client != nil {
+		client = *e.Client
+	}
+	if e.ProxyURL != "" {
+		if pu, err := url.Parse(e.ProxyURL); err == nil {
+			var base *http.Transport
+			if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+				base = tr.Clone()
+			} else {
+				base = http.DefaultTransport.(*http.Transport).Clone()
+			}
+			base.Proxy = http.ProxyURL(pu)
+			client.Transport = base
+		}
+	}
+	if follow {
+		client.CheckRedirect = nil
+	} else {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client
+}
+
+func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time) (QualificationResult, error) {
+	vars := map[string]string{}
+	defaultVerdict := p.VerdictRules.DefaultVerdict
+	if defaultVerdict == "" {
+		defaultVerdict = Unknown
+	}
+	defaultReason := nonEmpty(p.VerdictRules.DefaultReason, "probe_inconclusive")
+	last := QualificationResult{State: defaultVerdict, Reason: defaultReason, Eligibility: eligibilityFor(defaultVerdict)}
+
+	for _, step := range p.HTTPSteps {
+		u := expand(step.URL, vars)
+		reqCtx, cancel := context.WithTimeout(ctx, e.Timeout)
+		req, err := http.NewRequestWithContext(reqCtx, nonEmpty(step.Method, "GET"), u, strings.NewReader(expand(step.Body, vars)))
+		if err != nil {
+			cancel()
+			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		}
+		for k, v := range step.Headers {
+			req.Header.Set(k, expand(v, vars))
+		}
+		client := e.buildHTTPClient(step.FollowRedirects)
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		}
+		max := step.MaxBytes
+		if max <= 0 {
+			max = 2 << 20
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(max)))
+		resp.Body.Close()
+		cancel()
+		text := string(body)
+
+		// Evaluate explicit deny short-circuit rules (e.g. 3xx geo redirect) before required extractions.
+		for _, rule := range step.StepRules {
+			if rule.Verdict == Denied && rule.StopOnMatch && matches(rule, resp, text, vars) {
+				return QualificationResult{
+					State:       rule.Verdict,
+					Eligibility: eligibilityFor(rule.Verdict),
+					StatusCode:  resp.StatusCode,
+					Reason:      rule.Reason,
+					Country:     vars[rule.RegionVar],
+					At:          time.Now(),
+					DelayMS:     int(time.Since(start).Milliseconds()),
+				}, nil
+			}
+		}
+
+		if err := extractVars(step.Extract, resp, text, vars); err != nil {
+			return QualificationResult{State: Unknown, Eligibility: "unknown", StatusCode: resp.StatusCode, Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		}
+
+		for _, rule := range step.StepRules {
+			if matches(rule, resp, text, vars) {
+				res := QualificationResult{
+					State:       rule.Verdict,
+					Eligibility: eligibilityFor(rule.Verdict),
+					StatusCode:  resp.StatusCode,
+					Reason:      rule.Reason,
+					Country:     vars[rule.RegionVar],
+					At:          time.Now(),
+					DelayMS:     int(time.Since(start).Milliseconds()),
+				}
+				if rule.StopOnMatch {
+					return res, nil
+				}
+				last = res
+			}
+		}
+	}
+
+	last.DelayMS = int(time.Since(start).Milliseconds())
+	last.At = time.Now()
+	return last, nil
+}
+
+func (e ProbeExecutor) runTLS(ctx context.Context, p ProbeSpec, start time.Time) (QualificationResult, error) {
+	step := p.TLSStep
+	if step == nil {
+		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: "missing tls_step"}, nil
+	}
+	host := step.Host
+	if step.Port > 0 {
+		host = net.JoinHostPort(step.Host, fmt.Sprint(step.Port))
+	}
+	conn, err := e.dialProxyOrDirect(ctx, host)
+	if err != nil {
+		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+	}
+	defer conn.Close()
+	cfg := &tls.Config{ServerName: nonEmpty(step.SNI, step.Host), InsecureSkipVerify: !step.VerifyCert}
+	if e.Client != nil {
+		if tr, ok := e.Client.Transport.(*http.Transport); ok && tr != nil && tr.TLSClientConfig != nil {
+			if tr.TLSClientConfig.RootCAs != nil {
+				cfg.RootCAs = tr.TLSClientConfig.RootCAs
+			}
+		}
+	}
+	tc := tls.Client(conn, cfg)
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+	}
+	ok := true
+	return QualificationResult{
+		State:       Passed,
+		Eligibility: "supported",
+		TLSVerified: &ok,
+		Reason:      nonEmpty(p.VerdictRules.DefaultReason, "tls_verified"),
+		DelayMS:     int(time.Since(start).Milliseconds()),
+		At:          time.Now(),
+	}, nil
+}
+
+func (e ProbeExecutor) dialProxyOrDirect(ctx context.Context, targetHostPort string) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, e.Timeout)
+	defer cancel()
+	d := net.Dialer{Timeout: e.Timeout}
+	if e.ProxyURL == "" {
+		return d.DialContext(dialCtx, "tcp", targetHostPort)
+	}
+	pu, err := url.Parse(e.ProxyURL)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := d.DialContext(dialCtx, "tcp", pu.Host)
+	if err != nil {
+		return nil, err
+	}
+	var authHeader string
+	if pu.User != nil {
+		pass, _ := pu.User.Password()
+		cred := pu.User.Username() + ":" + pass
+		authHeader = "Proxy-Authorization: Basic " + encodeBase64(cred) + "\r\n"
+	}
+	connectReq := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", targetHostPort, targetHostPort, authHeader)
+	if dl, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	if _, err := io.WriteString(conn, connectReq); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	firstLine := strings.SplitN(string(buf[:n]), "\r\n", 2)[0]
+	if !strings.Contains(firstLine, " 200 ") {
+		conn.Close()
+		return nil, fmt.Errorf("proxy CONNECT failed: %s", firstLine)
+	}
+	return conn, nil
+}
+
+func encodeBase64(s string) string {
+	const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	b := []byte(s)
+	var out strings.Builder
+	for i := 0; i < len(b); i += 3 {
+		v := uint32(b[i]) << 16
+		if i+1 < len(b) {
+			v |= uint32(b[i+1]) << 8
+		}
+		if i+2 < len(b) {
+			v |= uint32(b[i+2])
+		}
+		out.WriteByte(table[(v>>18)&0x3F])
+		out.WriteByte(table[(v>>12)&0x3F])
+		if i+1 < len(b) {
+			out.WriteByte(table[(v>>6)&0x3F])
+		} else {
+			out.WriteByte('=')
+		}
+		if i+2 < len(b) {
+			out.WriteByte(table[v&0x3F])
+		} else {
+			out.WriteByte('=')
+		}
+	}
+	return out.String()
+}
+
+func eligibilityFor(v Verdict) string {
+	switch v {
+	case Passed:
+		return "supported"
+	case Denied:
+		return "restricted"
+	default:
+		return "unknown"
+	}
+}
+
+func expand(s string, vars map[string]string) string {
+	for k, v := range vars {
+		s = strings.ReplaceAll(s, "${"+k+"}", v)
+	}
+	return s
+}
+
+func extractVars(xs []Extraction, resp *http.Response, body string, vars map[string]string) error {
+	for _, x := range xs {
+		var source string
+		switch x.From {
+		case "body":
+			source = body
+		case "final_url":
+			if resp.Request != nil && resp.Request.URL != nil {
+				source = resp.Request.URL.String()
+			}
+		case "redirect_url":
+			source = resp.Header.Get("Location")
+		case "header":
+			source = resp.Header.Get(x.HeaderName)
+		}
+		var value string
+		switch x.Kind {
+		case "regex":
+			r, err := regexp2.Compile(x.Pattern, regexp2.None)
+			if err != nil {
+				return err
+			}
+			m, err := r.FindStringMatch(source)
+			if err != nil {
+				return err
+			}
+			if m != nil {
+				g := x.Group
+				if g < 0 || g >= m.GroupCount() {
+					g = 0
+				}
+				value = m.GroupByNumber(g).String()
+			}
+		case "json_path", "html_script_json_path":
+			raw, ok := jsonPathValue(source, x.JSONPath, x.ScriptID)
+			if ok && raw != nil {
+				value = fmt.Sprint(raw)
+				if x.Pattern != "" {
+					r, err := regexp2.Compile(x.Pattern, regexp2.None)
+					if err != nil {
+						return err
+					}
+					if m, _ := r.FindStringMatch(value); m == nil {
+						value = ""
+					}
+				}
+			}
+		default:
+			return fmt.Errorf("unsupported extraction kind %q", x.Kind)
+		}
+		if value == "" && x.Required {
+			return fmt.Errorf("required variable %q missing", x.Var)
+		}
+		if x.Uppercase {
+			value = strings.ToUpper(value)
+		}
+		if value != "" {
+			vars[x.Var] = value
+		}
+	}
+	return nil
+}
+
+func jsonPathValue(body, path, scriptID string) (any, bool) {
+	if scriptID != "" {
+		re := regexp.MustCompile(`(?s)<script[^>]*id=["']` + regexp.QuoteMeta(scriptID) + `["'][^>]*>(.*?)</script>`)
+		m := re.FindStringSubmatch(body)
+		if len(m) <= 1 {
+			return nil, false
+		}
+		body = m[1]
+	}
+	var x any
+	if err := json.Unmarshal([]byte(body), &x); err != nil {
+		return nil, false
+	}
+	for _, p := range strings.Split(strings.TrimPrefix(path, "$."), ".") {
+		if p == "" {
+			continue
+		}
+		m, ok := x.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		val, exists := m[p]
+		if !exists {
+			return nil, false
+		}
+		x = val
+	}
+	return x, true
+}
+
+func matches(r MatchRule, resp *http.Response, body string, vars map[string]string) bool {
+	if len(r.StatusIn) > 0 && !containsInt(r.StatusIn, resp.StatusCode) {
+		return false
+	}
+	if r.RedirectURLRegex != "" {
+		target := resp.Header.Get("Location")
+		if target == "" && resp.Request != nil && resp.Request.URL != nil {
+			target = resp.Request.URL.String()
+		}
+		ok, _ := regexp.MatchString(r.RedirectURLRegex, target)
+		if !ok {
+			return false
+		}
+	}
+	if r.BodyContains != "" && !strings.Contains(body, r.BodyContains) {
+		return false
+	}
+	if r.BodyNotContains != "" && strings.Contains(body, r.BodyNotContains) {
+		return false
+	}
+	if r.BodyRegex != "" {
+		ok, _ := regexp.MatchString(r.BodyRegex, body)
+		if !ok {
+			return false
+		}
+	}
+	for path, expected := range r.JSONPathEquals {
+		actual, ok := jsonPathValue(body, path, "")
+		if !ok || !jsonValueEquals(actual, expected) {
+			return false
+		}
+	}
+	if r.JSONArrayAnyMatch != nil {
+		arrVal, ok := jsonPathValue(body, r.JSONArrayAnyMatch.Path, "")
+		arr, isSlice := arrVal.([]any)
+		if !ok || !isSlice || !arrayContainsAny(arr, r.JSONArrayAnyMatch.ContainsAny) {
+			return false
+		}
+	}
+	if r.RequireVar != "" && vars[r.RequireVar] == "" {
+		return false
+	}
+	if r.RegionVar != "" && vars[r.RegionVar] == "" {
+		return false
+	}
+	return true
+}
+
+func jsonValueEquals(actual, expected any) bool {
+	if reflect.DeepEqual(actual, expected) {
+		return true
+	}
+	af, aok := toFloat(actual)
+	ef, eok := toFloat(expected)
+	if aok && eok {
+		return af == ef
+	}
+	return false
+}
+
+func toFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func arrayContainsAny(arr []any, needles []string) bool {
+	if len(needles) == 0 {
+		return false
+	}
+	for _, item := range arr {
+		b, err := json.Marshal(item)
+		if err != nil {
+			continue
+		}
+		low := strings.ToLower(string(b))
+		for _, needle := range needles {
+			if strings.Contains(low, strings.ToLower(needle)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsInt(xs []int, v int) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+type SlotController interface {
+	SetSlot(context.Context, int, string, string) error
+}
+
+type SlotPool struct {
+	slots      chan int
+	controller SlotController
+	names      []string
+	proxyURLs  []string
+}
+
+func NewSlotPool(count int, controller SlotController, proxyURLs ...string) *SlotPool {
+	if count < 1 {
+		count = 2
+	}
+	if count > 4 {
+		count = 4
+	}
+	ch := make(chan int, count)
+	names := make([]string, count)
+	for i := 0; i < count; i++ {
+		ch <- i
+		names[i] = fmt.Sprintf("NETFLEET-PROBE-SLOT-%d", i)
+	}
+	return &SlotPool{slots: ch, controller: controller, names: names, proxyURLs: proxyURLs}
+}
+
+func (p *SlotPool) RunBatch(ctx context.Context, node Node, probes []ProbeSpec, exec ProbeExecutor) (map[string]QualificationResult, error) {
+	select {
+	case slot := <-p.slots:
+		defer func() { p.slots <- slot }()
+		if p.controller != nil {
+			if err := p.controller.SetSlot(ctx, slot, node.ProviderID, node.Name); err != nil {
+				return nil, err
+			}
+		}
+		slotExec := exec
+		if slot < len(p.proxyURLs) && p.proxyURLs[slot] != "" {
+			slotExec.ProxyURL = p.proxyURLs[slot]
+		}
+		out := map[string]QualificationResult{}
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for _, probe := range probes {
+			if probe.Enabled != nil && !(*probe.Enabled) {
+				continue
+			}
+			probe := probe
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				r, _ := slotExec.Run(ctx, probe)
+				mu.Lock()
+				out[probe.ID] = r
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+		return out, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}

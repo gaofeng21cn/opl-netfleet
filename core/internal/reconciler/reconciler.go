@@ -1,0 +1,1192 @@
+package reconciler
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
+)
+
+type PlatformAdapter interface {
+	Start(context.Context) error
+	Stop(context.Context) error
+	Recover(context.Context, string) error
+	Passthrough(context.Context) (safe bool, persistent bool, err error)
+	Ready(context.Context) (bool, error)
+}
+
+type NoopPlatform struct{}
+
+func (NoopPlatform) Start(context.Context) error                     { return nil }
+func (NoopPlatform) Stop(context.Context) error                      { return nil }
+func (NoopPlatform) Recover(context.Context, string) error           { return nil }
+func (NoopPlatform) Passthrough(context.Context) (bool, bool, error) { return true, true, nil }
+func (NoopPlatform) Ready(context.Context) (bool, error)             { return true, nil }
+
+type MihomoClient struct {
+	BaseURL string
+	Secret  string
+	Client  *http.Client
+}
+
+type ProxyInfo struct {
+	Name  string   `json:"name"`
+	Type  string   `json:"type"`
+	Now   string   `json:"now"`
+	All   []string `json:"all"`
+	Alive bool     `json:"alive"`
+}
+
+type ConnectionInfo struct {
+	ID          string         `json:"id"`
+	Chains      []string       `json:"chains"`
+	Rule        string         `json:"rule"`
+	RulePayload string         `json:"rulePayload"`
+	Metadata    map[string]any `json:"metadata"`
+}
+
+func (c *MihomoClient) httpClient() *http.Client {
+	if c.Client != nil {
+		return c.Client
+	}
+	return http.DefaultClient
+}
+
+func (c *MihomoClient) Do(ctx context.Context, method, path string, body any) (map[string]any, error) {
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if c.Secret != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Secret)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	var out map[string]any
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if msg, ok := out["message"].(string); ok && msg != "" {
+			return out, fmt.Errorf("mihomo HTTP %s: %s", resp.Status, msg)
+		}
+		return out, fmt.Errorf("mihomo HTTP %s", resp.Status)
+	}
+	return out, nil
+}
+
+func (c *MihomoClient) PutConfig(ctx context.Context, configPath string) error {
+	_, err := c.Do(ctx, http.MethodPut, "/configs?force=true", map[string]any{"path": configPath})
+	return err
+}
+
+func (c *MihomoClient) Select(ctx context.Context, group, choice string) error {
+	_, err := c.Do(ctx, http.MethodPut, "/proxies/"+url.PathEscape(group), map[string]any{"name": choice})
+	return err
+}
+
+// SetSlot implements prober.SlotController so SlotPool can drive Mihomo probe slots directly.
+func (c *MihomoClient) SetSlot(ctx context.Context, slot int, providerID, nodeName string) error {
+	group := fmt.Sprintf("NETFLEET-PROBE-SLOT-%d", slot)
+	target := compiler.NodeName(providerID, nodeName)
+	if providerID == "" || strings.HasPrefix(nodeName, "[") {
+		target = nodeName
+	}
+	return c.Select(ctx, group, target)
+}
+
+func (c *MihomoClient) GetProxies(ctx context.Context) (map[string]ProxyInfo, error) {
+	raw, err := c.Do(ctx, http.MethodGet, "/proxies", nil)
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(raw["proxies"])
+	if err != nil {
+		return nil, err
+	}
+	var proxies map[string]ProxyInfo
+	if err := json.Unmarshal(b, &proxies); err != nil {
+		return nil, err
+	}
+	return proxies, nil
+}
+
+func (c *MihomoClient) GetConnections(ctx context.Context) ([]ConnectionInfo, error) {
+	raw, err := c.Do(ctx, http.MethodGet, "/connections", nil)
+	if err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(raw["connections"])
+	if err != nil {
+		return nil, err
+	}
+	var conns []ConnectionInfo
+	if len(b) > 0 && string(b) != "null" {
+		if err := json.Unmarshal(b, &conns); err != nil {
+			return nil, err
+		}
+	}
+	return conns, nil
+}
+
+func (c *MihomoClient) CloseConnections(ctx context.Context, ids []string) error {
+	for _, id := range ids {
+		if _, err := c.Do(ctx, http.MethodDelete, "/connections/"+url.PathEscape(id), nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *MihomoClient) CloseGroupConnections(ctx context.Context, groups []string) (int, error) {
+	if len(groups) == 0 {
+		return 0, nil
+	}
+	conns, err := c.GetConnections(ctx)
+	if err != nil {
+		return 0, err
+	}
+	wanted := map[string]bool{}
+	for _, g := range groups {
+		wanted[g] = true
+	}
+	ids := []string{}
+	for _, conn := range conns {
+		for _, chain := range conn.Chains {
+			if wanted[chain] {
+				ids = append(ids, conn.ID)
+				break
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := c.CloseConnections(ctx, ids); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+type Candidate struct {
+	ProviderID, RegionID, NodeUID, NodeName, Role string
+	DelayMS                                       int
+	RemainingBytes                                *int64
+	Available                                     bool
+	Qualification                                 prober.Verdict
+}
+
+type SelectionDecision struct {
+	Candidate Candidate
+	Changed   bool
+	Reason    string
+}
+
+func SelectBest(candidates []Candidate, current *Candidate, manualRegion string, regionMargin, leafMargin int) SelectionDecision {
+	if regionMargin < 0 {
+		regionMargin = 0
+	}
+	if leafMargin < 0 {
+		leafMargin = 0
+	}
+	eligible := make([]Candidate, 0, len(candidates))
+	for _, c := range candidates {
+		if !c.Available || c.Qualification == prober.Denied {
+			continue
+		}
+		if manualRegion != "" && c.RegionID != manualRegion {
+			continue
+		}
+		eligible = append(eligible, c)
+	}
+	sort.SliceStable(eligible, func(i, j int) bool {
+		a, b := eligible[i], eligible[j]
+		if roleRank(a.Role) != roleRank(b.Role) {
+			return roleRank(a.Role) < roleRank(b.Role)
+		}
+		if a.DelayMS != b.DelayMS {
+			return a.DelayMS < b.DelayMS
+		}
+		if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
+			return *a.RemainingBytes > *b.RemainingBytes
+		}
+		if a.ProviderID != b.ProviderID {
+			return a.ProviderID < b.ProviderID
+		}
+		return a.NodeUID < b.NodeUID
+	})
+	if len(eligible) == 0 {
+		return SelectionDecision{Reason: "no eligible candidate"}
+	}
+	best := eligible[0]
+	if current == nil {
+		return SelectionDecision{Candidate: best, Changed: true, Reason: "first eligible candidate"}
+	}
+	if same(current, best) {
+		return SelectionDecision{Candidate: *current, Changed: false, Reason: "current candidate retained"}
+	}
+	if manualRegion != "" || current.RegionID == "" || best.RegionID == current.RegionID {
+		if current.DelayMS-best.DelayMS < leafMargin {
+			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
+		}
+	} else if current.DelayMS-best.DelayMS < regionMargin {
+		return SelectionDecision{Candidate: *current, Changed: false, Reason: "region switch margin not met"}
+	}
+	return SelectionDecision{Candidate: best, Changed: true, Reason: "candidate exceeds switch margin"}
+}
+
+func roleRank(v string) int {
+	if v == "primary" {
+		return 0
+	}
+	return 1
+}
+
+func same(a *Candidate, b Candidate) bool {
+	return a.ProviderID == b.ProviderID && a.NodeUID == b.NodeUID
+}
+
+func DegradedBackoff(failures int) time.Duration {
+	steps := []time.Duration{60 * time.Second, 180 * time.Second, 300 * time.Second}
+	if failures <= 1 {
+		return steps[0]
+	}
+	if failures >= len(steps) {
+		return steps[len(steps)-1]
+	}
+	return steps[failures-1]
+}
+
+type RouteState struct {
+	ID, EgressID, Name, SelectedGroup, SelectedLeaf, ProviderID, RegionID, Role, DataPath, State string
+	DelayMS                                                                                      int
+	Qualification                                                                                prober.Verdict
+	FallbackRouteUnitID                                                                          string
+	UnknownRounds                                                                                int
+	DegradedFailures                                                                             int
+	NextRetryAt                                                                                  int64
+}
+
+type RuntimeState struct {
+	Active    bool
+	RuntimeOK bool
+	Recovery  string
+	Routes    []RouteState
+	LastError string
+	UpdatedAt time.Time
+}
+
+type RecoveryState struct {
+	Reason      string `json:"reason"`
+	RequestedAt int64  `json:"requested_at"`
+	RetryAt     int64  `json:"retry_at"`
+	ProfileRef  string `json:"profile_ref"`
+	State       string `json:"state"`
+}
+
+type Reconciler struct {
+	queue        chan transaction
+	done         chan struct{}
+	once         sync.Once
+	compiler     func(context.Context) (compiler.Compiled, error)
+	mihomo       *MihomoClient
+	platform     PlatformAdapter
+	stateMu      sync.RWMutex
+	state        RuntimeState
+	recoveryPath string
+	recovery     RecoveryState
+}
+
+type transaction struct {
+	ctx    context.Context
+	fn     func(context.Context) error
+	result chan error
+}
+
+func New(platform PlatformAdapter, client *MihomoClient, recoveryPath string) *Reconciler {
+	if platform == nil {
+		platform = NoopPlatform{}
+	}
+	r := &Reconciler{
+		queue:        make(chan transaction),
+		done:         make(chan struct{}),
+		platform:     platform,
+		mihomo:       client,
+		recoveryPath: recoveryPath,
+	}
+	if recoveryPath != "" {
+		_ = r.loadRecovery()
+	}
+	go r.loop()
+	return r
+}
+
+func (r *Reconciler) loop() {
+	for {
+		select {
+		case tx := <-r.queue:
+			tx.result <- tx.fn(tx.ctx)
+		case <-r.done:
+			return
+		}
+	}
+}
+
+func (r *Reconciler) Submit(ctx context.Context, fn func(context.Context) error) error {
+	result := make(chan error, 1)
+	select {
+	case r.queue <- transaction{ctx: ctx, fn: fn, result: result}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r *Reconciler) Close() { r.once.Do(func() { close(r.done) }) }
+func (r *Reconciler) SetCompiler(fn func(context.Context) (compiler.Compiled, error)) {
+	r.compiler = fn
+}
+
+func (r *Reconciler) Snapshot() RuntimeState {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	s := r.state
+	s.Routes = append([]RouteState(nil), s.Routes...)
+	return s
+}
+
+func (r *Reconciler) RecoveryInfo() *RecoveryState {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	if r.recovery.State == "" {
+		return nil
+	}
+	cp := r.recovery
+	return &cp
+}
+
+// SetRoutes stores route unit state inside the serialized mutation queue.
+func (r *Reconciler) SetRoutes(ctx context.Context, routes []RouteState) error {
+	return r.Submit(ctx, func(context.Context) error {
+		r.stateMu.Lock()
+		r.state.Routes = append([]RouteState(nil), routes...)
+		r.state.UpdatedAt = time.Now()
+		r.stateMu.Unlock()
+		return nil
+	})
+}
+
+func (r *Reconciler) Apply(ctx context.Context, compiled compiler.Compiled, configPath string) error {
+	return r.Submit(ctx, func(ctx context.Context) error { return r.applyLocked(ctx, compiled, configPath) })
+}
+
+func (r *Reconciler) applyLocked(ctx context.Context, compiled compiler.Compiled, configPath string) error {
+	if configPath != "" {
+		if err := atomicBytes(configPath, compiled.YAML); err != nil {
+			return err
+		}
+		if r.mihomo != nil {
+			if err := r.mihomo.PutConfig(ctx, configPath); err != nil {
+				return err
+			}
+		}
+	}
+	r.stateMu.Lock()
+	r.state.Active = true
+	r.state.RuntimeOK = true
+	r.state.UpdatedAt = time.Now()
+	r.state.LastError = ""
+	r.stateMu.Unlock()
+	return nil
+}
+
+// HotReload performs a non-disruptive Level 3 reload using PUT /configs?force=true,
+// preserving existing route selections and rolling back in place if validation or reload fails.
+func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextCompiled compiler.Compiled, nextConfigPath, mihomoBin string, closeGroups []string) error {
+	return r.Submit(ctx, func(ctx context.Context) error {
+		var prevBytes []byte
+		if prevConfigPath != "" {
+			prevBytes, _ = os.ReadFile(prevConfigPath)
+		} else if nextConfigPath != "" {
+			prevBytes, _ = os.ReadFile(nextConfigPath)
+		}
+
+		snapshot := r.Snapshot().Routes
+		choiceByGroup := map[string]string{}
+		for _, rs := range snapshot {
+			if rs.SelectedGroup != "" && rs.SelectedLeaf != "" {
+				choiceByGroup[rs.SelectedGroup] = rs.SelectedLeaf
+			}
+		}
+
+		if nextConfigPath != "" {
+			tmpPath := filepath.Join(filepath.Dir(nextConfigPath), fmt.Sprintf(".validate-%d.yaml", time.Now().UnixNano()))
+			if err := atomicBytes(tmpPath, nextCompiled.YAML); err != nil {
+				return err
+			}
+			defer os.Remove(tmpPath)
+			if mihomoBin != "" {
+				if err := ValidateWithMihomo(ctx, mihomoBin, tmpPath); err != nil {
+					return err
+				}
+			}
+		}
+
+		rollbackInPlace := func(cause error) error {
+			if len(prevBytes) == 0 || nextConfigPath == "" {
+				return cause
+			}
+			if werr := atomicBytes(nextConfigPath, prevBytes); werr != nil {
+				return fmt.Errorf("%w (rollback write failed: %v)", cause, werr)
+			}
+			if r.mihomo != nil {
+				if perr := r.mihomo.PutConfig(ctx, nextConfigPath); perr != nil {
+					return fmt.Errorf("%w (rollback reload failed: %v)", cause, perr)
+				}
+				for g, leaf := range choiceByGroup {
+					_ = r.mihomo.Select(ctx, g, leaf)
+				}
+			}
+			return cause
+		}
+
+		if nextConfigPath != "" {
+			if err := atomicBytes(nextConfigPath, nextCompiled.YAML); err != nil {
+				return err
+			}
+		}
+		if r.mihomo != nil {
+			if err := r.mihomo.PutConfig(ctx, nextConfigPath); err != nil {
+				return rollbackInPlace(err)
+			}
+			// Restore previous valid leaf selections where authorized in the new topology.
+			for _, u := range nextCompiled.Manifest.RouteUnits {
+				targetGroup := u.Group
+				if u.Kind == "fallback" {
+					targetGroup = u.Name + " · 优选"
+				}
+				choice, ok := choiceByGroup[targetGroup]
+				if !ok {
+					choice = choiceByGroup[u.Group]
+				}
+				if choice != "" && containsString(u.Members, choice) {
+					if err := r.mihomo.Select(ctx, targetGroup, choice); err != nil {
+						return rollbackInPlace(fmt.Errorf("restore selector %s: %w", targetGroup, err))
+					}
+				}
+			}
+			proxies, err := r.mihomo.GetProxies(ctx)
+			if err != nil {
+				return rollbackInPlace(fmt.Errorf("reload readback failed: %w", err))
+			}
+			for _, u := range nextCompiled.Manifest.RouteUnits {
+				targetGroup := u.Group
+				if u.Kind == "fallback" {
+					targetGroup = u.Name + " · 优选"
+				}
+				choice := choiceByGroup[targetGroup]
+				if choice != "" && containsString(u.Members, choice) {
+					if proxies[targetGroup].Now != choice {
+						return rollbackInPlace(fmt.Errorf("reload readback mismatch for %s: got %q want %q", targetGroup, proxies[targetGroup].Now, choice))
+					}
+				}
+			}
+			if len(closeGroups) > 0 {
+				_, _ = r.mihomo.CloseGroupConnections(ctx, closeGroups)
+			}
+		}
+
+		r.stateMu.Lock()
+		r.state.Active = true
+		r.state.RuntimeOK = true
+		r.state.UpdatedAt = time.Now()
+		r.state.LastError = ""
+		r.stateMu.Unlock()
+		return nil
+	})
+}
+
+func (r *Reconciler) EarlyCommit(ctx context.Context, routeGroup, leaf string) error {
+	return r.Submit(ctx, func(ctx context.Context) error {
+		if r.mihomo == nil {
+			return errors.New("mihomo client is not configured")
+		}
+		if err := r.mihomo.Select(ctx, routeGroup, leaf); err != nil {
+			return err
+		}
+		r.stateMu.Lock()
+		for i := range r.state.Routes {
+			if r.state.Routes[i].SelectedGroup == routeGroup || r.state.Routes[i].Name == routeGroup {
+				r.state.Routes[i].SelectedLeaf = leaf
+				r.state.Routes[i].DataPath = "preferred"
+				r.state.Routes[i].State = "normal"
+			}
+		}
+		r.state.UpdatedAt = time.Now()
+		r.stateMu.Unlock()
+		return nil
+	})
+}
+
+func (r *Reconciler) Enable(ctx context.Context, compiled compiler.Compiled, configPath string) error {
+	return r.Submit(ctx, func(ctx context.Context) error {
+		ok, err := r.platform.Ready(ctx)
+		if err != nil || !ok {
+			if err == nil {
+				err = errors.New("platform not ready")
+			}
+			return err
+		}
+		return r.applyLocked(ctx, compiled, configPath)
+	})
+}
+
+func (r *Reconciler) Resume(ctx context.Context, compiled compiler.Compiled, configPath string) error {
+	return r.Submit(ctx, func(ctx context.Context) error {
+		ok, err := r.platform.Ready(ctx)
+		if err != nil || !ok {
+			if err == nil {
+				err = errors.New("platform not ready")
+			}
+			return err
+		}
+		if err := r.applyLocked(ctx, compiled, configPath); err != nil {
+			return err
+		}
+		r.stateMu.Lock()
+		r.recovery = RecoveryState{}
+		r.state.Recovery = ""
+		r.state.RuntimeOK = true
+		r.stateMu.Unlock()
+		if r.recoveryPath != "" {
+			_ = os.Remove(r.recoveryPath)
+		}
+		return nil
+	})
+}
+
+type RoundOptions struct {
+	Policy       policy.PolicyDocumentV3
+	Manifest     compiler.Manifest
+	Probes       prober.ProbePackage
+	Health       *prober.HealthTable
+	SlotPool     *prober.SlotPool
+	Executor     prober.ProbeExecutor
+	Debounce     prober.DebouncePolicy
+	LatencyURL   string
+	ManualRegion string
+	Layer1Client *http.Client
+	QuotaByProv  map[string]string
+	MaxDelayWait time.Duration
+	Now          func() time.Time
+}
+
+// RunSelectionRound runs Layer 1 delay checks (with early commit), Layer 2 batch
+// qualification probes over isolated slots, and Level 2 fallback transitions without
+// escalating recoverable unknown verdicts into Level 4 recovery.
+func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) error {
+	if opts.Health == nil {
+		opts.Health = prober.NewHealthTable()
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Debounce.Now == nil {
+		opts.Debounce = prober.DefaultDebouncePolicy()
+	}
+	sel := opts.Policy.EffectiveSelection()
+	if opts.Debounce.UnknownGraceLimit == 0 {
+		opts.Debounce.UnknownGraceLimit = sel.UnknownGraceRounds
+	}
+	policySHA, _ := opts.Policy.Revision()
+
+	// Build current in-use lookup and RouteUnit states.
+	currentRoutes := map[string]RouteState{}
+	for _, rs := range r.Snapshot().Routes {
+		currentRoutes[rs.ID] = rs
+	}
+	inUseLeaf := map[string]bool{}
+	for _, rs := range currentRoutes {
+		if rs.SelectedLeaf != "" {
+			inUseLeaf[rs.SelectedLeaf] = true
+		}
+	}
+
+	nodes := make([]prober.Node, 0, len(opts.Manifest.Nodes))
+	nodeByFullName := map[string]compiler.ManifestNode{}
+	for _, n := range opts.Manifest.Nodes {
+		full := compiler.NodeName(n.ProviderID, n.Name)
+		nodeByFullName[full] = n
+		egManual := false
+		for _, eg := range opts.Policy.Egresses {
+			if eg.ManualRegion != "" && eg.ManualRegion == n.RegionID {
+				egManual = true
+			}
+		}
+		nodes = append(nodes, prober.Node{
+			ProviderID:   n.ProviderID,
+			Name:         n.Name,
+			UID:          n.UID,
+			Server:       n.Server,
+			RegionID:     n.RegionID,
+			Role:         n.Role,
+			InUse:        inUseLeaf[full],
+			ManualRegion: egManual,
+			QuotaState:   opts.QuotaByProv[n.ProviderID],
+		})
+	}
+
+	latencyCfg := prober.Layer1Config{
+		GlobalConcurrency:      sel.MaxProbeConcurrency,
+		PerProviderConcurrency: sel.PerProviderProbeConcurrency,
+		URL:                    opts.LatencyURL,
+		Timeout:                2 * time.Second,
+	}
+	if r.mihomo != nil {
+		latencyCfg.Secret = r.mihomo.Secret
+		earlyMu := sync.Mutex{}
+		committedFallback := map[string]bool{}
+		l1Ctx := ctx
+		var cancelL1 context.CancelFunc
+		if opts.MaxDelayWait > 0 {
+			l1Ctx, cancelL1 = context.WithTimeout(ctx, opts.MaxDelayWait)
+			defer cancelL1()
+		}
+		_ = prober.RunLayer1(l1Ctx, opts.Layer1Client, r.mihomo.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
+			if sample.State != prober.Available {
+				return
+			}
+			full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
+			earlyMu.Lock()
+			defer earlyMu.Unlock()
+			for _, ru := range opts.Manifest.RouteUnits {
+				if ru.Kind != "fallback" || committedFallback[ru.ID] || !containsString(ru.Members, full) {
+					continue
+				}
+				prefGroup := ru.Name + " · 优选"
+				if err := r.mihomo.Select(ctx, prefGroup, full); err == nil {
+					committedFallback[ru.ID] = true
+					_ = r.applyRouteResult(ctx, RouteState{
+						ID:            ru.ID,
+						EgressID:      ru.EgressID,
+						Name:          ru.Name,
+						SelectedGroup: prefGroup,
+						SelectedLeaf:  full,
+						ProviderID:    sample.Node.ProviderID,
+						RegionID:      sample.Node.RegionID,
+						Role:          sample.Node.Role,
+						DataPath:      "preferred",
+						State:         "normal",
+						DelayMS:       sample.DelayMS,
+						Qualification: prober.Passed,
+					})
+				}
+			}
+		})
+	}
+
+	probeByID := map[string]prober.ProbeSpec{}
+	for _, sp := range opts.Probes.Probes {
+		probeByID[sp.ID] = sp
+	}
+	unitByID := map[string]compiler.RouteUnit{}
+	for _, ru := range opts.Manifest.RouteUnits {
+		unitByID[ru.ID] = ru
+	}
+
+	// Evaluate each RouteUnit deterministically.
+	for _, ru := range opts.Manifest.RouteUnits {
+		eg := opts.Policy.Egresses[ru.EgressID]
+		manualRegion := eg.ManualRegion
+		if manualRegion == "" && opts.ManualRegion != "" {
+			manualRegion = opts.ManualRegion
+		}
+		regionMargin := sel.RegionSwitchMarginMS
+		if eg.RegionSwitchMarginMS > 0 {
+			regionMargin = eg.RegionSwitchMarginMS
+		}
+		leafMargin := sel.LeafSwitchMarginMS
+		if eg.LeafSwitchMarginMS > 0 {
+			leafMargin = eg.LeafSwitchMarginMS
+		}
+
+		prev := currentRoutes[ru.ID]
+		candidates := make([]Candidate, 0, len(ru.Members))
+		for _, full := range ru.Members {
+			mn, ok := nodeByFullName[full]
+			if !ok {
+				continue
+			}
+			sample, hasSample := opts.Health.Get(mn.UID)
+			avail := hasSample && sample.State == prober.Available
+			delayMS := sample.DelayMS
+			candidates = append(candidates, Candidate{
+				ProviderID:    mn.ProviderID,
+				RegionID:      mn.RegionID,
+				NodeUID:       mn.UID,
+				NodeName:      mn.Name,
+				Role:          mn.Role,
+				DelayMS:       delayMS,
+				Available:     avail,
+				Qualification: prober.Unknown,
+			})
+		}
+
+		if len(ru.RequiredProbeIDs) == 0 {
+			var curCand *Candidate
+			if prev.SelectedLeaf != "" {
+				if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok {
+					if s, ok := opts.Health.Get(mn.UID); ok && s.State == prober.Available {
+						curCand = &Candidate{ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role, DelayMS: s.DelayMS, Available: true}
+					}
+				}
+			}
+			dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
+			prefGroup := ru.Name + " · 优选"
+			if dec.Candidate.NodeName != "" {
+				full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
+				if r.mihomo != nil && dec.Changed {
+					if err := r.mihomo.Select(ctx, prefGroup, full); err != nil {
+						return err
+					}
+				}
+				_ = r.applyRouteResult(ctx, RouteState{
+					ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
+					SelectedGroup: prefGroup, SelectedLeaf: full,
+					ProviderID: dec.Candidate.ProviderID, RegionID: dec.Candidate.RegionID, Role: dec.Candidate.Role,
+					DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
+				})
+			} else {
+				_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
+			}
+			continue
+		}
+
+		// 带必填探针的路由单元：当前在用节点优先 -> 有序队列逐个批验证，并严格处理 unknown 宽限
+		ordered := orderCandidatesForProbing(candidates, prev.SelectedLeaf, manualRegion, regionMargin, leafMargin)
+		limit := sel.MaxProbeCandidatesPerUnit
+		if limit <= 0 {
+			limit = 8
+		}
+		if len(ordered) > limit {
+			ordered = ordered[:limit]
+		}
+
+		specs := make([]prober.ProbeSpec, 0, len(ru.RequiredProbeIDs))
+		for _, pid := range ru.RequiredProbeIDs {
+			if sp, ok := probeByID[pid]; ok {
+				specs = append(specs, sp)
+			}
+		}
+
+		var chosen *Candidate
+		var chosenVerdict prober.Verdict
+		sawUnknownInUse := false
+		unknownRounds := prev.UnknownRounds
+
+		for _, cand := range ordered {
+			full := compiler.NodeName(cand.ProviderID, cand.NodeName)
+			inUse := prev.SelectedLeaf == full
+			provDigest := ""
+			for _, mp := range opts.Manifest.Providers {
+				if mp.ID == cand.ProviderID {
+					provDigest = mp.Digest
+					break
+				}
+			}
+
+			// Evaluate batch for this node via SlotPool when multiple probes or slots exist.
+			allPassed := true
+			anyDenied := false
+			anyUnknown := false
+
+			if opts.SlotPool != nil && len(specs) > 0 {
+				// Use first missing/expired cache key or run full batch when needed.
+				needRun := false
+				for _, sp := range specs {
+					key := prober.QualificationKey{
+						PolicySHA: policySHA, ProviderDigest: provDigest,
+						ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
+					}
+					if res, cached := opts.Health.CachedQualification(key, inUse, opts.Debounce); cached {
+						if res.State == prober.Denied {
+							anyDenied = true
+							allPassed = false
+						} else if res.State == prober.Unknown {
+							anyUnknown = true
+							allPassed = false
+						}
+					} else {
+						needRun = true
+					}
+				}
+				if needRun && !anyDenied {
+					batchRes, err := opts.SlotPool.RunBatch(ctx, prober.Node{ProviderID: cand.ProviderID, Name: cand.NodeName, UID: cand.NodeUID}, specs, opts.Executor)
+					if err != nil {
+						anyUnknown = true
+						allPassed = false
+					} else {
+						for _, sp := range specs {
+							r := batchRes[sp.ID]
+							if r.State == prober.Unknown && inUse {
+								key := prober.QualificationKey{
+									PolicySHA: policySHA, ProviderDigest: provDigest,
+									ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
+								}
+								r, _ = opts.Health.EvaluateCandidate(ctx, key, true, opts.Debounce, func(ctx context.Context) (prober.QualificationResult, error) {
+									m, err := opts.SlotPool.RunBatch(ctx, prober.Node{ProviderID: cand.ProviderID, Name: cand.NodeName, UID: cand.NodeUID}, []prober.ProbeSpec{sp}, opts.Executor)
+									if err != nil {
+										return prober.QualificationResult{State: prober.Unknown, Reason: err.Error(), At: opts.Debounce.Now()}, nil
+									}
+									res := m[sp.ID]
+									if opts.Debounce.Now != nil {
+										res.At = opts.Debounce.Now()
+									}
+									return res, nil
+								})
+							} else {
+								key := prober.QualificationKey{
+									PolicySHA: policySHA, ProviderDigest: provDigest,
+									ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
+								}
+								if opts.Debounce.Now != nil {
+									r.At = opts.Debounce.Now()
+								}
+								opts.Health.PutQualification(key, r)
+							}
+							switch r.State {
+							case prober.Passed:
+							case prober.Denied:
+								anyDenied = true
+								allPassed = false
+							default:
+								anyUnknown = true
+								allPassed = false
+								if inUse && r.UnknownRounds > unknownRounds {
+									unknownRounds = r.UnknownRounds
+								}
+							}
+						}
+					}
+				}
+			}
+
+			if allPassed {
+				cp := cand
+				chosen = &cp
+				chosenVerdict = prober.Passed
+				break
+			}
+			if !anyDenied && anyUnknown && inUse {
+				sawUnknownInUse = true
+				if unknownRounds <= opts.Debounce.UnknownGraceLimit {
+					cp := cand
+					chosen = &cp
+					chosenVerdict = prober.Unknown
+					break
+				}
+			}
+		}
+
+		if chosen != nil {
+			full := compiler.NodeName(chosen.ProviderID, chosen.NodeName)
+			if r.mihomo != nil && (prev.SelectedLeaf != full || prev.State != "normal") {
+				if err := r.mihomo.Select(ctx, ru.Group, full); err != nil {
+					return err
+				}
+			}
+			rounds := 0
+			if chosenVerdict == prober.Unknown && sawUnknownInUse {
+				rounds = unknownRounds
+			}
+			_ = r.applyRouteResult(ctx, RouteState{
+				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
+				SelectedGroup: ru.Group, SelectedLeaf: full,
+				ProviderID: chosen.ProviderID, RegionID: chosen.RegionID, Role: chosen.Role,
+				DataPath: "preferred", State: "normal",
+				DelayMS: chosen.DelayMS, Qualification: chosenVerdict,
+				FallbackRouteUnitID: ru.FallbackRouteUnitID, UnknownRounds: rounds,
+			})
+			continue
+		}
+
+		// Level 2 three-tier fallback chain: special egress -> fallback_egress -> DIRECT.
+		fbGroup := ""
+		if fbUnit, ok := unitByID[ru.FallbackRouteUnitID]; ok {
+			fbGroup = fbUnit.Group
+		}
+		if fbGroup != "" {
+			if r.mihomo != nil {
+				if err := r.mihomo.Select(ctx, ru.Group, fbGroup); err != nil {
+					return err
+				}
+			}
+			_ = r.Level2Fallback(ctx, ru.ID, fbGroup, "DIRECT")
+		} else {
+			if r.mihomo != nil {
+				if err := r.mihomo.Select(ctx, ru.Group, "DIRECT"); err != nil {
+					return err
+				}
+			}
+			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
+		}
+	}
+	return nil
+}
+
+func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {
+	var inUse *Candidate
+	rest := make([]Candidate, 0, len(candidates))
+	for _, c := range candidates {
+		if !c.Available {
+			continue
+		}
+		if manualRegion != "" && c.RegionID != manualRegion {
+			continue
+		}
+		full := compiler.NodeName(c.ProviderID, c.NodeName)
+		if currentLeaf == full {
+			cp := c
+			inUse = &cp
+			continue
+		}
+		rest = append(rest, c)
+	}
+	_ = regionMargin
+	_ = leafMargin
+	sort.SliceStable(rest, func(i, j int) bool {
+		a, b := rest[i], rest[j]
+		if roleRank(a.Role) != roleRank(b.Role) {
+			return roleRank(a.Role) < roleRank(b.Role)
+		}
+		if a.DelayMS != b.DelayMS {
+			return a.DelayMS < b.DelayMS
+		}
+		if a.ProviderID != b.ProviderID {
+			return a.ProviderID < b.ProviderID
+		}
+		return a.NodeUID < b.NodeUID
+	})
+	if inUse != nil {
+		return append([]Candidate{*inUse}, rest...)
+	}
+	return rest
+}
+
+func (r *Reconciler) applyRouteResult(ctx context.Context, next RouteState) error {
+	return r.Submit(ctx, func(context.Context) error {
+		r.stateMu.Lock()
+		defer r.stateMu.Unlock()
+		for i := range r.state.Routes {
+			if r.state.Routes[i].ID == next.ID {
+				r.state.Routes[i] = next
+				r.state.UpdatedAt = time.Now()
+				return nil
+			}
+		}
+		r.state.Routes = append(r.state.Routes, next)
+		r.state.UpdatedAt = time.Now()
+		return nil
+	})
+}
+
+func (r *Reconciler) Level2Fallback(ctx context.Context, routeID string, upstream, terminal string) error {
+	return r.Submit(ctx, func(context.Context) error {
+		r.stateMu.Lock()
+		defer r.stateMu.Unlock()
+		now := time.Now().Unix()
+		idx := -1
+		for i := range r.state.Routes {
+			if r.state.Routes[i].ID == routeID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			r.state.Routes = append(r.state.Routes, RouteState{ID: routeID})
+			idx = len(r.state.Routes) - 1
+		}
+		r.state.Routes[idx].DegradedFailures++
+		wait := int64(DegradedBackoff(r.state.Routes[idx].DegradedFailures).Seconds())
+		r.state.Routes[idx].NextRetryAt = now + wait
+		if upstream != "" {
+			r.state.Routes[idx].DataPath = "fallback"
+			r.state.Routes[idx].State = "fallback_degraded"
+			r.state.Routes[idx].SelectedGroup = upstream
+			r.state.Routes[idx].SelectedLeaf = ""
+		} else {
+			r.state.Routes[idx].DataPath = "direct"
+			r.state.Routes[idx].State = "direct_degraded"
+			r.state.Routes[idx].SelectedGroup = terminal
+			r.state.Routes[idx].SelectedLeaf = ""
+		}
+		r.state.UpdatedAt = time.Now()
+		return nil
+	})
+}
+
+func (r *Reconciler) Recover(ctx context.Context, profileRef, reason string) error {
+	return r.Submit(ctx, func(ctx context.Context) error {
+		if err := r.platform.Recover(ctx, profileRef); err == nil {
+			r.stateMu.Lock()
+			r.state.Recovery = "recovered"
+			r.state.RuntimeOK = true
+			r.recovery = RecoveryState{}
+			r.stateMu.Unlock()
+			if r.recoveryPath != "" {
+				_ = os.Remove(r.recoveryPath)
+			}
+			return nil
+		}
+		safe, persistent, err := r.platform.Passthrough(ctx)
+		if err != nil || !safe || !persistent {
+			if err == nil {
+				err = errors.New("passthrough safety not proven")
+			}
+			return err
+		}
+		rec := RecoveryState{
+			Reason:      reason,
+			RequestedAt: time.Now().Unix(),
+			RetryAt:     time.Now().Add(300 * time.Second).Unix(),
+			ProfileRef:  profileRef,
+			State:       "passthrough",
+		}
+		if r.recoveryPath != "" {
+			if err := policy.AtomicWriteJSON(r.recoveryPath, rec); err != nil {
+				return err
+			}
+		}
+		r.stateMu.Lock()
+		r.recovery = rec
+		r.state.Recovery = "passthrough"
+		r.state.RuntimeOK = false
+		r.state.UpdatedAt = time.Now()
+		r.stateMu.Unlock()
+		return nil
+	})
+}
+
+func (r *Reconciler) Monitor(ctx context.Context, grace time.Duration, profileRef string) error {
+	if grace <= 0 {
+		grace = 45 * time.Second
+	}
+	poll := 1 * time.Second
+	if grace < poll {
+		poll = 25 * time.Millisecond
+	}
+	start := time.Now()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		ok, err := r.platform.Ready(ctx)
+		if err == nil && ok {
+			return nil
+		}
+		if time.Since(start) >= grace {
+			return r.Recover(ctx, profileRef, "runtime_grace_exceeded")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (r *Reconciler) loadRecovery() error {
+	b, err := os.ReadFile(r.recoveryPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, &r.recovery)
+}
+
+func containsString(xs []string, v string) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func atomicBytes(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".netfleet-config-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if err = f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err = f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+func ValidateWithMihomo(ctx context.Context, bin, configPath string) error {
+	if bin == "" {
+		bin = "mihomo"
+	}
+	dir := filepath.Dir(configPath)
+	cmd := exec.CommandContext(ctx, bin, "-d", dir, "-t", "-f", configPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mihomo validation failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

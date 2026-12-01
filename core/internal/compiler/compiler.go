@@ -1,0 +1,1124 @@
+package compiler
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/dlclark/regexp2"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"gopkg.in/yaml.v3"
+)
+
+const PseudoProxyFilter = `(?i)^(DIRECT|REJECT|PASS|GLOBAL|COMPATIBLE|BLOCK|DIRECT\s*\(.*\))$`
+
+type ProxyNode struct {
+	Name       string         `json:"name" yaml:"name"`
+	Type       string         `json:"type" yaml:"type"`
+	Server     string         `json:"server" yaml:"server"`
+	Port       int            `json:"port,omitempty" yaml:"port,omitempty"`
+	Raw        map[string]any `json:"-" yaml:"-"`
+	ProviderID string         `json:"provider_id,omitempty"`
+	RegionID   string         `json:"region_id,omitempty"`
+	Role       string         `json:"role,omitempty"`
+	UID        string         `json:"uid,omitempty"`
+	DelayMS    int            `json:"delay_ms,omitempty"`
+}
+
+type Subscription struct {
+	ProviderID      string
+	Section         string
+	Path            string
+	Digest          string
+	Nodes           []ProxyNode
+	Quota           policy.Quota
+	ProxyDNS        []string
+	ProxyDNSPolicy  map[string][]string
+	NormalDNSPolicy map[string][]string
+}
+
+type Source struct {
+	ProviderID      string
+	Section         string
+	Path            string
+	Content         []byte
+	Digest          string
+	Nodes           []ProxyNode
+	Quota           policy.Quota
+	ProxyDNS        []string
+	ProxyDNSPolicy  map[string][]string
+	NormalDNSPolicy map[string][]string
+}
+
+type CompileOptions struct {
+	Policy            policy.PolicyDocumentV3
+	Base              policy.BaseBundle
+	Sources           []Source
+	OutputDir         string
+	ProbeVersion      string
+	ControllerAddr    string
+	ControllerSecret  string
+	MixedPort         int
+	Now               func() time.Time
+	PseudoProxyFilter string
+}
+
+type Manifest struct {
+	Schema      string              `json:"schema"`
+	Version     int                 `json:"version"`
+	PolicySHA   string              `json:"policy_sha256"`
+	ArtifactSHA string              `json:"artifact_sha256,omitempty"`
+	GeneratedAt int64               `json:"generated_at"`
+	Providers   []ManifestProvider  `json:"providers"`
+	Nodes       []ManifestNode      `json:"nodes"`
+	RouteUnits  []RouteUnit         `json:"route_units"`
+	Groups      map[string]string   `json:"groups"`
+	Slots       []ProbeSlot         `json:"probe_slots"`
+	Rules       []string            `json:"rules,omitempty"`
+	DNS         map[string][]string `json:"dns,omitempty"`
+}
+
+type ManifestProvider struct {
+	ID      string `json:"id"`
+	Section string `json:"section"`
+	Role    string `json:"role"`
+	Digest  string `json:"digest,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+type ManifestNode struct {
+	UID         string `json:"uid"`
+	ProviderID  string `json:"provider_id"`
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	RegionID    string `json:"region_id,omitempty"`
+	Role        string `json:"role"`
+	Server      string `json:"server,omitempty"`
+	DelayMS     int    `json:"delay_ms,omitempty"`
+}
+
+type RouteUnit struct {
+	ID                  string   `json:"route_unit_id"`
+	EgressID            string   `json:"egress_id"`
+	Name                string   `json:"name"`
+	RequiredProbeIDs    []string `json:"required_probe_ids,omitempty"`
+	ServiceIDs          []string `json:"service_ids,omitempty"`
+	Group               string   `json:"group"`
+	Kind                string   `json:"kind"`
+	FallbackRouteUnitID string   `json:"fallback_route_unit_id,omitempty"`
+	Members             []string `json:"members,omitempty"`
+}
+
+type ProbeSlot struct {
+	Name     string `json:"name"`
+	Group    string `json:"group"`
+	Port     int    `json:"port"`
+	Password string `json:"password"`
+}
+
+type Compiled struct {
+	Config   map[string]any
+	YAML     []byte
+	Manifest Manifest
+}
+
+func ParseSubscription(data []byte, providerID, section string) (Subscription, error) {
+	var root any
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return Subscription{}, fmt.Errorf("decode subscription: %w", err)
+	}
+	root = normalize(root)
+	m, ok := root.(map[string]any)
+	if !ok {
+		return Subscription{}, fmt.Errorf("subscription must be an object")
+	}
+	s := Subscription{
+		ProviderID:      providerID,
+		Section:         section,
+		Digest:          sha256Hex(data),
+		ProxyDNSPolicy:  map[string][]string{},
+		NormalDNSPolicy: map[string][]string{},
+	}
+	if dnsObj, ok := m["dns"].(map[string]any); ok {
+		s.ProxyDNS = filterResolvers(stringList(dnsObj["proxy-server-nameserver"]))
+		s.ProxyDNSPolicy = parseDNSPolicyMap(dnsObj["proxy-server-nameserver-policy"])
+		s.NormalDNSPolicy = parseDNSPolicyMap(dnsObj["nameserver-policy"])
+	}
+	list, ok := m["proxies"].([]any)
+	if !ok {
+		return s, nil
+	}
+	for _, item := range list {
+		pm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		node := ProxyNode{Raw: pm, ProviderID: providerID, Role: "primary"}
+		for k, v := range pm {
+			switch strings.ToLower(k) {
+			case "name":
+				node.Name = fmt.Sprint(v)
+			case "type":
+				node.Type = fmt.Sprint(v)
+			case "server":
+				node.Server = fmt.Sprint(v)
+			case "port":
+				node.Port = toInt(v)
+			}
+		}
+		if node.Name == "" || node.Server == "" || isPseudo(node.Name, node.Type) {
+			continue
+		}
+		node.UID = StableNodeUID(providerID, node.Name, node.Server, node.Port)
+		s.Nodes = append(s.Nodes, node)
+	}
+	return s, nil
+}
+
+func ParseSubscriptionFile(path, providerID, section string) (Subscription, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return Subscription{}, err
+	}
+	s, err := ParseSubscription(b, providerID, section)
+	if err == nil {
+		s.Path = path
+	}
+	return s, err
+}
+
+// SourceFromSubscription converts a parsed Subscription into a Compile Source.
+func SourceFromSubscription(sub Subscription, role string, quota policy.Quota, content []byte) Source {
+	if role == "" {
+		role = "primary"
+	}
+	nodes := append([]ProxyNode(nil), sub.Nodes...)
+	for i := range nodes {
+		nodes[i].Role = role
+	}
+	return Source{
+		ProviderID:      sub.ProviderID,
+		Section:         sub.Section,
+		Path:            sub.Path,
+		Content:         content,
+		Digest:          sub.Digest,
+		Nodes:           nodes,
+		Quota:           quota,
+		ProxyDNS:        sub.ProxyDNS,
+		ProxyDNSPolicy:  sub.ProxyDNSPolicy,
+		NormalDNSPolicy: sub.NormalDNSPolicy,
+	}
+}
+
+func normalize(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, v := range x {
+			out[k] = normalize(v)
+		}
+		return out
+	case map[any]any:
+		out := make(map[string]any, len(x))
+		for k, v := range x {
+			out[fmt.Sprint(k)] = normalize(v)
+		}
+		return out
+	case []any:
+		for i, v := range x {
+			x[i] = normalize(v)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func toInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case uint64:
+		return int(x)
+	case float64:
+		return int(x)
+	case string:
+		var i int
+		_, _ = fmt.Sscan(x, &i)
+		return i
+	}
+	return 0
+}
+
+func isPseudo(name, typ string) bool {
+	if strings.TrimSpace(typ) != "" {
+		switch strings.ToLower(strings.TrimSpace(typ)) {
+		case "direct", "reject", "pass", "block", "global", "compatible", "load-balance", "fallback", "url-test", "select":
+			return true
+		}
+	}
+	r, err := regexp2.Compile(PseudoProxyFilter, regexp2.IgnoreCase)
+	if err != nil {
+		return false
+	}
+	m, _ := r.FindStringMatch(name)
+	return m != nil
+}
+
+func StableNodeUID(provider, name, server string, port int) string {
+	h := sha256.Sum256([]byte(provider + "\x00" + name + "\x00" + server + fmt.Sprint(port)))
+	return hex.EncodeToString(h[:8])
+}
+
+func NodeName(provider, name string) string { return fmt.Sprintf("[%s] %s", provider, name) }
+
+func StripNodePrefix(provider, rawName string) string {
+	prefix := fmt.Sprintf("[%s] ", provider)
+	return strings.TrimPrefix(rawName, prefix)
+}
+
+func FilterNodes(source Source, p policy.PolicyDocumentV3, filter string) ([]ProxyNode, error) {
+	r, err := regexp2.Compile(filter, regexp2.IgnoreCase)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ProxyNode, 0)
+	for _, n := range source.Nodes {
+		m, _ := r.FindStringMatch(n.Name)
+		if m == nil {
+			continue
+		}
+		n.ProviderID = source.ProviderID
+		n.Role = p.Providers[source.ProviderID].Role
+		if n.UID == "" {
+			n.UID = StableNodeUID(n.ProviderID, n.Name, n.Server, n.Port)
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+func Compile(opts CompileOptions) (Compiled, error) {
+	p := opts.Policy
+	if err := p.ValidateWithServices(opts.Base.Services); err != nil {
+		return Compiled{}, err
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.PseudoProxyFilter == "" {
+		opts.PseudoProxyFilter = PseudoProxyFilter
+	}
+	policySHA, err := p.Revision()
+	if err != nil {
+		return Compiled{}, err
+	}
+	config := map[string]any{
+		"mixed-port":      opts.MixedPort,
+		"allow-lan":       false,
+		"mode":            "rule",
+		"log-level":       "silent",
+		"proxies":         []any{},
+		"proxy-providers": map[string]any{},
+		"proxy-groups":    []any{},
+		"rules":           []any{},
+	}
+	if opts.ControllerAddr != "" {
+		config["external-controller"] = opts.ControllerAddr
+	}
+	if opts.ControllerSecret != "" {
+		config["secret"] = opts.ControllerSecret
+	}
+	providersCfg := config["proxy-providers"].(map[string]any)
+	proxies := config["proxies"].([]any)
+	manifest := Manifest{
+		Schema:      "opl-netfleet-manifest.v1",
+		Version:     1,
+		PolicySHA:   policySHA,
+		GeneratedAt: opts.Now().Unix(),
+		Groups:      map[string]string{},
+		DNS:         map[string][]string{},
+	}
+	allNodes := map[string][]ProxyNode{}
+	fileProviders := map[string]bool{}
+	providerIDs := policy.SortedIDs(p.Providers)
+	stagedProviderFiles := map[string]string{}
+	proxyDNS := []string{}
+
+	if opts.OutputDir != "" {
+		if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
+			return Compiled{}, err
+		}
+	}
+
+	for _, id := range providerIDs {
+		pr := p.Providers[id]
+		if !pr.Enabled {
+			continue
+		}
+		src := findSource(opts.Sources, id)
+		nodes := append([]ProxyNode(nil), src.Nodes...)
+		for i := range nodes {
+			nodes[i].ProviderID = id
+			nodes[i].Role = pr.Role
+			if nodes[i].UID == "" {
+				nodes[i].UID = StableNodeUID(id, nodes[i].Name, nodes[i].Server, nodes[i].Port)
+			}
+			if nodes[i].RegionID == "" {
+				nodes[i].RegionID = regionForNode(nodes[i], id, p)
+			}
+			allNodes[id] = append(allNodes[id], nodes[i])
+		}
+
+		providerPath := src.Path
+		if opts.OutputDir != "" && len(allNodes[id]) > 0 {
+			providerPath = filepath.Join(opts.OutputDir, "provider-"+id+".yaml")
+			stagedProviderFiles[id] = providerPath
+		}
+		if providerPath != "" {
+			fileProviders[id] = true
+			providersCfg[id] = map[string]any{
+				"type":         "file",
+				"path":         providerPath,
+				"health-check": map[string]any{"enable": false},
+				"override":     map[string]any{"additional-prefix": fmt.Sprintf("[%s] ", id)},
+			}
+		} else {
+			for _, n := range allNodes[id] {
+				proxies = append(proxies, nodeMap(n, NodeName(id, n.Name)))
+			}
+		}
+		manifest.Providers = append(manifest.Providers, ManifestProvider{
+			ID:      id,
+			Section: pr.Section,
+			Role:    pr.Role,
+			Digest:  src.Digest,
+			Path:    providerPath,
+		})
+		for _, n := range allNodes[id] {
+			manifest.Nodes = append(manifest.Nodes, ManifestNode{
+				UID:         n.UID,
+				ProviderID:  id,
+				Name:        n.Name,
+				DisplayName: n.Name,
+				RegionID:    n.RegionID,
+				Role:        n.Role,
+				Server:      n.Server,
+				DelayMS:     n.DelayMS,
+			})
+		}
+
+		proxyDNS = append(proxyDNS, filterResolvers(src.ProxyDNS)...)
+		srcDNS, err := resolveSourceNodeDNS(src, allNodes[id], manifest.DNS)
+		if err != nil {
+			return Compiled{}, err
+		}
+		for serverHost, resolvers := range srcDNS {
+			manifest.DNS[serverHost] = resolvers
+		}
+	}
+
+	if len(manifest.DNS) > 0 {
+		proxyDNS = dedupeStrings(proxyDNS)
+		if len(proxyDNS) == 0 {
+			proxyDNS = []string{"system"}
+		}
+		dnsPolicy := map[string]any{}
+		for host, resolvers := range manifest.DNS {
+			if len(resolvers) == 1 {
+				dnsPolicy[host] = resolvers[0]
+			} else {
+				dnsPolicy[host] = resolvers
+			}
+		}
+		config["dns"] = map[string]any{
+			"enable":                         false,
+			"proxy-server-nameserver":        proxyDNS,
+			"proxy-server-nameserver-policy": dnsPolicy,
+		}
+	}
+
+	config["proxies"] = proxies
+	groups := config["proxy-groups"].([]any)
+	guardName := "NETFLEET-DIRECT-GUARD"
+	groups = append(groups, map[string]any{"name": guardName, "type": "select", "hidden": true, "proxies": []string{"DIRECT"}})
+
+	sel := p.EffectiveSelection()
+	slotCount := sel.ProbeSlotCount
+	if slotCount < 1 {
+		slotCount = 2
+	}
+	if slotCount > 4 {
+		slotCount = 4
+	}
+	usedPorts := map[int]bool{}
+	for i := 0; i < slotCount; i++ {
+		name := fmt.Sprintf("NETFLEET-PROBE-SLOT-%d", i)
+		members := []string{"REJECT"}
+		for _, n := range manifest.Nodes {
+			members = append(members, NodeName(n.ProviderID, n.Name))
+		}
+		port := randomPort()
+		for usedPorts[port] {
+			port = randomPort()
+		}
+		usedPorts[port] = true
+		password := randomHex(48)
+		groups = append(groups, groupConfig(name, "select", members, fileProviders, true))
+		manifest.Slots = append(manifest.Slots, ProbeSlot{Name: name, Group: name, Port: port, Password: password})
+	}
+	if len(manifest.Slots) > 0 {
+		listeners := make([]any, 0, len(manifest.Slots))
+		for _, slot := range manifest.Slots {
+			listeners = append(listeners, map[string]any{
+				"name":   slot.Name,
+				"type":   "http",
+				"listen": "127.0.0.1",
+				"port":   slot.Port,
+				"proxy":  slot.Group,
+				"users":  []map[string]string{{"username": "netfleet", "password": slot.Password}},
+			})
+		}
+		config["listeners"] = listeners
+	}
+
+	// Build each enabled egress once, then attach lightweight Route Units.
+	egressIDs := policy.SortedIDs(p.Egresses)
+	serviceGroups := map[string]string{}
+	unitIndex := map[string]int{}
+	unitNameByEgress := map[string]string{}
+
+	for _, eid := range egressIDs {
+		eg := p.Egresses[eid]
+		if !eg.Enabled {
+			continue
+		}
+		members := authorizedNodes(eid, eg, p, allNodes)
+		preferred := eg.DisplayName + " · 优选"
+		mainGroup := eg.DisplayName
+		primaryPool := eg.DisplayName + " · 主用池"
+		reservePool := eg.DisplayName + " · 备用池"
+		primary, reserve := splitRoles(members)
+
+		prefMembers := nodeNames(members)
+		if len(prefMembers) == 0 {
+			prefMembers = []string{guardName}
+		}
+		groups = append(groups, groupConfig(preferred, "select", prefMembers, fileProviders, false))
+
+		mainMembers := []string{preferred}
+		if len(primary) > 0 {
+			cfg := groupConfig(primaryPool, "fallback", nodeNames(primary), fileProviders, false)
+			addHealth(cfg, p)
+			groups = append(groups, cfg)
+			mainMembers = append(mainMembers, primaryPool)
+		}
+		if len(reserve) > 0 {
+			cfg := groupConfig(reservePool, "fallback", nodeNames(reserve), fileProviders, false)
+			addHealth(cfg, p)
+			groups = append(groups, cfg)
+			mainMembers = append(mainMembers, reservePool)
+		}
+		mainMembers = append(mainMembers, guardName)
+
+		mainCfg := map[string]any{"name": mainGroup, "type": "fallback", "proxies": mainMembers}
+		addHealth(mainCfg, p)
+		groups = append(groups, mainCfg)
+
+		rid := stableRouteID(eid, nil)
+		u := RouteUnit{
+			ID:       rid,
+			EgressID: eid,
+			Name:     eg.DisplayName,
+			Group:    mainGroup,
+			Kind:     "fallback",
+			Members:  nodeNames(members),
+		}
+		unitNameByEgress[eid] = mainGroup
+		manifest.Groups[mainGroup] = rid
+		manifest.RouteUnits = append(manifest.RouteUnits, u)
+	}
+
+	for _, svc := range opts.Base.Services {
+		egID := serviceTarget(p, svc)
+		eg, ok := p.Egresses[egID]
+		if !ok || !eg.Enabled {
+			continue
+		}
+		required := requiredProbeIDsForService(svc.ID, p.ServiceProbes)
+		if len(required) == 0 {
+			for i := range manifest.RouteUnits {
+				if manifest.RouteUnits[i].EgressID == egID && manifest.RouteUnits[i].Kind == "fallback" {
+					manifest.RouteUnits[i].ServiceIDs = append(manifest.RouteUnits[i].ServiceIDs, svc.ID)
+				}
+			}
+			continue
+		}
+		sort.Strings(required)
+		rid := stableRouteID(egID, required)
+		if i, ok := unitIndex[rid]; ok {
+			manifest.RouteUnits[i].ServiceIDs = append(manifest.RouteUnits[i].ServiceIDs, svc.ID)
+			serviceGroups[svc.ID] = manifest.RouteUnits[i].Group
+			continue
+		}
+		group := eg.DisplayName + " · " + svc.DisplayName
+		serviceGroups[svc.ID] = group
+		authMembers := nodeNames(authorizedNodes(egID, eg, p, allNodes))
+		fallbackID := egID
+		fallback := unitNameByEgress[egID]
+		if eg.FallbackEgress != nil && unitNameByEgress[*eg.FallbackEgress] != "" {
+			fallbackID = *eg.FallbackEgress
+			fallback = unitNameByEgress[fallbackID]
+		}
+		members := make([]string, 0, len(authMembers)+3)
+		if eg.StrictIsolation {
+			members = append(members, "REJECT")
+		}
+		if fallback != "" {
+			members = append(members, fallback)
+		}
+		members = append(members, "DIRECT")
+		members = append(members, authMembers...)
+		members = dedupeStrings(members)
+
+		groups = append(groups, groupConfig(group, "select", members, fileProviders, false))
+		u := RouteUnit{
+			ID:                  rid,
+			EgressID:            egID,
+			Name:                group,
+			RequiredProbeIDs:    required,
+			ServiceIDs:          []string{svc.ID},
+			Group:               group,
+			Kind:                "select",
+			FallbackRouteUnitID: stableRouteID(fallbackID, nil),
+			Members:             authMembers,
+		}
+		unitIndex[rid] = len(manifest.RouteUnits)
+		manifest.Groups[group] = rid
+		manifest.RouteUnits = append(manifest.RouteUnits, u)
+	}
+
+	config["proxy-groups"] = groups
+	rules, ruleProviders := compileRules(p, opts.Base, unitNameByEgress, serviceGroups)
+	config["rules"] = rules
+	if len(ruleProviders) > 0 {
+		config["rule-providers"] = ruleProviders
+	}
+	manifest.Rules = make([]string, 0, len(rules))
+	for _, r := range rules {
+		if s, ok := r.(string); ok {
+			manifest.Rules = append(manifest.Rules, s)
+		}
+	}
+
+	if opts.OutputDir != "" {
+		for _, id := range providerIDs {
+			target, ok := stagedProviderFiles[id]
+			if !ok {
+				continue
+			}
+			if err := writeSanitizedProviderFile(target, allNodes[id]); err != nil {
+				return Compiled{}, err
+			}
+		}
+	}
+
+	y, err := yaml.Marshal(config)
+	if err != nil {
+		return Compiled{}, err
+	}
+	artifactHash := sha256.Sum256(y)
+	manifest.ArtifactSHA = hex.EncodeToString(artifactHash[:])
+	return Compiled{Config: config, YAML: y, Manifest: manifest}, nil
+}
+
+func findSource(s []Source, id string) Source {
+	for _, x := range s {
+		if x.ProviderID == id {
+			return x
+		}
+	}
+	return Source{ProviderID: id}
+}
+
+func nodeMap(n ProxyNode, name string) map[string]any {
+	m := map[string]any{"name": name, "type": n.Type, "server": n.Server}
+	if n.Port > 0 {
+		m["port"] = n.Port
+	}
+	for k, v := range n.Raw {
+		lower := strings.ToLower(k)
+		if lower != "name" && lower != "type" && lower != "server" && lower != "port" {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func writeSanitizedProviderFile(path string, nodes []ProxyNode) error {
+	rawNodes := make([]map[string]any, 0, len(nodes))
+	for _, n := range nodes {
+		// Keep original node name in provider file; Mihomo applies additional-prefix.
+		rawNodes = append(rawNodes, nodeMap(n, n.Name))
+	}
+	payload, err := yaml.Marshal(map[string]any{"proxies": rawNodes})
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".provider-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(payload); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+func regionForNode(n ProxyNode, pid string, p policy.PolicyDocumentV3) string {
+	for _, pr := range p.ProviderRegions[pid] {
+		r, err := regexp2.Compile(pr.Filter, regexp2.None)
+		if err != nil {
+			continue
+		}
+		r.MatchTimeout = 50 * time.Millisecond
+		m, _ := r.FindStringMatch(n.Name)
+		if m != nil {
+			return pr.Region
+		}
+	}
+	return ""
+}
+
+func authorizedNodes(eid string, e policy.Egress, p policy.PolicyDocumentV3, all map[string][]ProxyNode) []ProxyNode {
+	_ = eid
+	out := []ProxyNode{}
+	providerIDs := policy.SortedIDs(all)
+	for _, pid := range providerIDs {
+		if !p.Providers[pid].Enabled {
+			continue
+		}
+		filter := policy.ScopeFilter{}
+		if e.Scope != nil && e.Scope.Providers != nil {
+			filter = *e.Scope.Providers
+		}
+		manual := e.ManualRegion != ""
+		if !filter.Allows(pid, manual) {
+			continue
+		}
+		for _, n := range all[pid] {
+			if n.RegionID == "" || (!manual && p.Regions[n.RegionID].Mode == "manual_only") {
+				continue
+			}
+			if e.Scope != nil && e.Scope.Regions != nil && !e.Scope.Regions.Allows(n.RegionID, manual) {
+				continue
+			}
+			if e.ManualRegion != "" && n.RegionID != e.ManualRegion {
+				continue
+			}
+			if e.Scope != nil {
+				if nf, ok := e.Scope.Nodes[pid]; ok && !nf.Allows(n.Name, manual) {
+					continue
+				}
+			}
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func splitRoles(nodes []ProxyNode) ([]ProxyNode, []ProxyNode) {
+	a, b := []ProxyNode{}, []ProxyNode{}
+	for _, n := range nodes {
+		if n.Role == "reserve" {
+			b = append(b, n)
+		} else {
+			a = append(a, n)
+		}
+	}
+	return a, b
+}
+
+func nodeNames(nodes []ProxyNode) []string {
+	out := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		out = append(out, NodeName(n.ProviderID, n.Name))
+	}
+	return dedupeStrings(out)
+}
+
+func dedupeStrings(xs []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, x := range xs {
+		if x != "" && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func requiredProbeIDsForService(service string, probes []policy.ServiceProbe) []string {
+	out := []string{}
+	for _, p := range probes {
+		if p.Service == service && p.Mode == "required" && (p.Enabled == nil || *p.Enabled) {
+			out = append(out, p.ID)
+		}
+	}
+	return out
+}
+
+func stableRouteID(eid string, probes []string) string {
+	h := sha256.New()
+	h.Write([]byte(eid))
+	for _, p := range probes {
+		h.Write([]byte{0})
+		h.Write([]byte(p))
+	}
+	return "ru-" + hex.EncodeToString(h.Sum(nil)[:6])
+}
+
+func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) ([]any, map[string]any) {
+	rules := []any{}
+	local := []any{}
+	for _, r := range p.RoutingRules {
+		target := groups[r.Egress]
+		if target == "" || r.Target == "direct" {
+			target = "DIRECT"
+		}
+		if r.Kind == "domain_suffix" {
+			local = append(local, "DOMAIN-SUFFIX,"+policy.NormalizeDomainSuffix(r.Value)+","+target)
+			continue
+		}
+		cidr, _ := policy.NormalizeCIDR(r.Value)
+		kind := "IP-CIDR"
+		if strings.Contains(cidr, ":") {
+			kind = "IP-CIDR6"
+		}
+		local = append(local, kind+","+cidr+","+target+",no-resolve")
+	}
+	providers := map[string]any{}
+	for id, v := range b.RuleProviders {
+		providers[id] = v
+	}
+	inserted := false
+	for _, svc := range b.Services {
+		if !inserted && svc.ID != "tailscale-direct" {
+			rules = append(rules, local...)
+			inserted = true
+		}
+		target := serviceGroups[svc.ID]
+		if target == "" {
+			target = groups[serviceTarget(p, svc)]
+		}
+		if target == "" {
+			target = "DIRECT"
+		}
+		for _, rule := range svc.Rules {
+			rules = append(rules, appendRuleTarget(rule, target))
+		}
+	}
+	if !inserted {
+		rules = append(rules, local...)
+	}
+	if len(rules) == 0 || !strings.HasPrefix(rules[len(rules)-1].(string), "MATCH,") {
+		target := groups["overseas"]
+		if target == "" {
+			target = "DIRECT"
+		}
+		rules = append(rules, "MATCH,"+target)
+	}
+	return rules, providers
+}
+
+func serviceTarget(p policy.PolicyDocumentV3, svc policy.Service) string {
+	ov := p.ServiceOverrides[svc.ID]
+	if ov.Target == "direct" {
+		return "direct"
+	}
+	if ov.Egress != "" {
+		return ov.Egress
+	}
+	return svc.DefaultEgress
+}
+
+func groupConfig(name, kind string, members []string, files map[string]bool, hidden bool) map[string]any {
+	g := map[string]any{"name": name, "type": kind}
+	if hidden {
+		g["hidden"] = true
+	}
+	ids := map[string]bool{}
+	var exact, static []string
+	for _, name := range members {
+		id, _, found := strings.Cut(strings.TrimPrefix(name, "["), "] ")
+		if strings.HasPrefix(name, "[") && found && files[id] {
+			ids[id] = true
+			exact = append(exact, regexp.QuoteMeta(name))
+			continue
+		}
+		static = append(static, name)
+	}
+	if len(static) > 0 {
+		g["proxies"] = static
+	}
+	if len(exact) > 0 {
+		g["use"] = policy.SortedIDs(ids)
+		g["filter"] = "^(?:" + strings.Join(exact, "|") + ")$"
+	}
+	return g
+}
+
+func addHealth(group map[string]any, p policy.PolicyDocumentV3) {
+	url := "https://www.cloudflare.com/robots.txt"
+	latency, _ := p.Checks["latency"].(map[string]any)
+	if v, ok := latency["url"].(string); ok && v != "" {
+		url = v
+	}
+	health, _ := p.FailOpen["healthcheck"].(map[string]any)
+	target, _ := health["guard_probe_id"].(string)
+	if probes, ok := p.FailOpen["probes"].([]any); ok {
+		for _, raw := range probes {
+			if probe, ok := raw.(map[string]any); ok && probe["id"] == target {
+				if v, ok := probe["url"].(string); ok && v != "" {
+					url = v
+				}
+				if v := probe["expected_status"]; v != nil {
+					group["expected-status"] = fmt.Sprint(v)
+				}
+			}
+		}
+	}
+	group["url"] = url
+	group["interval"] = 300
+	group["timeout"] = 5000
+	group["max-failed-times"] = 2
+	group["lazy"] = true
+	for field, key := range map[string]string{"interval": "interval_seconds", "timeout": "timeout_ms", "max-failed-times": "max_failed_times"} {
+		if v := toInt(health[key]); v > 0 {
+			group[field] = v
+		}
+	}
+}
+
+func appendRuleTarget(rule, target string) string {
+	parts := strings.Split(rule, ",")
+	if len(parts) > 1 && (parts[0] == "RULE-SET" || parts[0] == "GEOSITE" || parts[0] == "GEOIP" || parts[0] == "IP-CIDR" || parts[0] == "IP-CIDR6") {
+		if len(parts) == 3 && parts[2] == "no-resolve" {
+			return strings.Join([]string{parts[0], parts[1], target, parts[2]}, ",")
+		}
+		return strings.Join(append(parts, target), ",")
+	}
+	return rule + "," + target
+}
+
+func stringList(v any) []string {
+	switch x := v.(type) {
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return nil
+		}
+		return []string{strings.TrimSpace(x)}
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			s := strings.TrimSpace(fmt.Sprint(item))
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return append([]string(nil), x...)
+	}
+	return nil
+}
+
+func isLoopbackResolver(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return true
+	}
+	if strings.Contains(s, "localhost") || strings.Contains(s, "127.0.0.") || strings.Contains(s, "::1") {
+		return true
+	}
+	return false
+}
+
+func filterResolvers(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := map[string]bool{}
+	for _, r := range in {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" || isLoopbackResolver(trimmed) || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func parseDNSPolicyMap(v any) map[string][]string {
+	out := map[string][]string{}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return out
+	}
+	for k, raw := range m {
+		rs := filterResolvers(stringList(raw))
+		if len(rs) > 0 {
+			out[strings.ToLower(strings.TrimSpace(k))] = rs
+		}
+	}
+	return out
+}
+
+func matchDNSPolicy(host string, m map[string][]string) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if rs := m[h]; len(rs) > 0 {
+		return rs
+	}
+	bestLen := -1
+	var best []string
+	for pattern, rs := range m {
+		if strings.HasPrefix(pattern, "+.") {
+			suffix := strings.TrimPrefix(pattern, "+.")
+			if h == suffix || strings.HasSuffix(h, "."+suffix) {
+				if len(suffix) > bestLen {
+					bestLen = len(suffix)
+					best = rs
+				}
+			}
+		}
+	}
+	return best
+}
+
+// resolveSourceNodeDNS extracts per-node-server DNS policies according to the SSOT:
+// proxy-server-nameserver-policy -> normal nameserver-policy -> proxy-server-nameserver.
+// Conflicting resolvers for the same server domain across accounts fail compilation.
+func resolveSourceNodeDNS(src Source, nodes []ProxyNode, existing map[string][]string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, n := range nodes {
+		host := strings.ToLower(strings.TrimSpace(n.Server))
+		if host == "" || net.ParseIP(host) != nil || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+			continue
+		}
+		rs := matchDNSPolicy(host, src.ProxyDNSPolicy)
+		if len(rs) == 0 {
+			rs = matchDNSPolicy(host, src.NormalDNSPolicy)
+		}
+		if len(rs) == 0 && len(src.ProxyDNS) > 0 {
+			rs = filterResolvers(src.ProxyDNS)
+		}
+		if len(rs) == 0 {
+			continue
+		}
+		if prev, ok := existing[host]; ok && strings.Join(prev, "|") != strings.Join(rs, "|") {
+			return nil, fmt.Errorf("conflicting subscription DNS resolvers for server %q across providers", host)
+		}
+		if prev, ok := out[host]; ok && strings.Join(prev, "|") != strings.Join(rs, "|") {
+			return nil, fmt.Errorf("conflicting subscription DNS resolvers for server %q", host)
+		}
+		out[host] = append([]string(nil), rs...)
+	}
+	return out, nil
+}
+
+func randomPort() int {
+	var b [2]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 40000
+	}
+	return 30000 + int((uint16(b[0])<<8|uint16(b[1]))%20001)
+}
+
+func randomHex(n int) string {
+	b := make([]byte, (n+1)/2)
+	if _, err := rand.Read(b); err != nil {
+		return strings.Repeat("0", n)
+	}
+	return hex.EncodeToString(b)[:n]
+}
+
+func sha256Hex(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+func WriteCompiled(path string, c Compiled) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".compiled-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(c.YAML); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	m := path + ".manifest.json"
+	return policy.AtomicWriteJSON(m, c.Manifest)
+}
+
+func ValidateCompiled(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var x any
+	if yaml.Unmarshal(b, &x) != nil {
+		return errors.New("invalid YAML")
+	}
+	return nil
+}
+
+func JSON(v any) ([]byte, error) { return json.Marshal(v) }
