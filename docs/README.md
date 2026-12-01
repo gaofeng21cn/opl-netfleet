@@ -24,7 +24,7 @@
 ## 目标与理由
 
 - [`product/whitepaper.md`](product/whitepaper.md)：产品理念、理想形态和长期方向，不定义当前能力。
-- [`proposals/`](proposals/README.md)：已经形成方向但尚未成为当前合同的技术方案（含[出口、业务分组与探针的统一设计](proposals/egress-policy.md)和 [OPL NetFleet Cloud 多站点集中控制面提案](proposals/opl-netfleet-cloud.md)）。
+- [`proposals/`](proposals/README.md)：已经形成方向但尚未完全实现的技术方案（含[出口、服务路由与探针的统一重构设计](proposals/egress-policy.md)和 [OPL NetFleet Cloud 多站点集中控制面提案](proposals/opl-netfleet-cloud.md)）。
 - [`decisions/`](decisions/README.md)：未来仍有价值的决策理由、替代方案和重审条件。
 
 ## 不在这里管理的内容

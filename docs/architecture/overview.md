@@ -8,9 +8,7 @@
 
 ## 当前产品边界
 
-NetFleet 是跨平台的代理资源与业务出口管理产品，组织多个机场、地区与能力，提供共享的
-订阅语义、策略编译、选优、状态证据和安全恢复。Mihomo 负责规则执行、节点连接、组内
-健康检查与 URLTest；NetFleet 不维护第二个转发核心或选择器。
+NetFleet 是跨平台的代理资源与业务出口管理产品，按“服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针”四层收敛模型组织机场、地区、出口与服务资格，提供共享的订阅语义、策略编译、选优、状态证据和安全恢复。Mihomo 负责规则执行、节点连接、订阅级健康检查与原生 fallback；NetFleet 不维护第二个转发核心。
 
 微内核组合功能插件；业务服务通过显式接口使用平台能力。OpenWrt 与 macOS 使用同一份
 共享业务源码，各自组合宿主、存储、进程监督和网络接管。当前平台支持范围归
@@ -65,10 +63,10 @@ RecoveryProfileRef
 | 当前主题 | 唯一 owner | 主要内容 |
 | --- | --- | --- |
 | 微内核与功能插件 | [microkernel.md](microkernel.md) | 服务与页面贡献、实例组合、作用域、代码热替换和资源交接 |
-| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source、Recovery Profile、provider、binding、capability 和依赖方向 |
-| 测量和选择 | [selection.md](selection.md) | 测量事实、资格、comparator、切换门槛和同轮自动选择 |
-| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | staged/active 事务、Fail-Open、supervisor 和恢复顺序 |
-| 状态呈现 | [ui-state.md](ui-state.md) | 字段的用户解释、库存计数、空态和展示顺序 |
+| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、服务目录、出口策略、路由单元和依赖方向 |
+| 测量和选择 | [selection.md](selection.md) | 单次节点测速、共享节点池、同地区多节点排序、批探针与防抖、切换门槛和统一选路 |
+| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 路由单元去重编译、staged/active 事务、统一耗尽终点（`direct`/`reject`）、supervisor 和恢复顺序 |
+| 状态呈现 | [ui-state.md](ui-state.md) | 业务分组与服务归属、主线/分叉线路、库存计数、降级/阻断态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
 | RPC 与 UI | [interfaces.md](interfaces.md) | 公开动作、状态投影、插件页面宿主和浏览器边界 |
 | 模块与扩展 | [extensions.md](extensions.md) | 服务与进程插件接入、进程协议、API 准入和组件投影 |

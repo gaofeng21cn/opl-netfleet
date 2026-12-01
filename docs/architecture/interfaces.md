@@ -30,7 +30,7 @@ owner 的读取时间给出新鲜、过期或不可用状态，超过 15 秒的�
 [macOS 本机接口](../platform/macos.md#本机接口)。
 
 `status`、`events`、`probe`、`service-probe`、`compile`、`enable`、`disable`、`select`、`refresh` 路由到
-同一组业务服务。读取不测速或选路；`probe` 是通道保护探针的显式有界探测；`service-probe` 对已启用的 HTTP、TLS 及 Disney+ 地区资格探针（可按 capability 筛选）通过本机代理并发实测并返回脱敏结果，只读不写配置或切换选路；`compile` 只生成候选；
+同一组业务服务。读取不测速或选路；`probe` 是通道保护探针的显式有界探测；`service-probe` 对已启用的 HTTP、TLS 及流媒体地区资格探针（可按 `egress` 或 `service` 筛选）通过本机代理并发实测并返回脱敏结果，只读不写配置或切换选路；`compile` 只生成候选；
 enable 和 select 需完成真实运行与业务回读；disable 按恢复合同退出增强。
 refresh 的下载范围和运行应用由共享刷新事务决定，不接受界面自行生成的节点或 Profile。
 
@@ -67,17 +67,12 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 配置读取的只读字段 `health_probes_shared` 表示 path/guard 是否引用同一个 probe ID，
 不进入配置写请求。探针地址的编辑、冲突校验与保留规则见[配置来源与应用解释](management.md#配置来源与应用解释)。
 
-高级配置允许用户在设备已经存在的资源边界内维护结构：从当前后端已有稳定命名 subscription 新增或移除 provider；使用同一共享地区目录维护 provider-region mapping；新增、移除和命名 capability，设置其自动依赖和地区许可；把当前 Policy Source 已存在的策略组声明为 `entry|policy` binding；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local routing rule，目标为启用的 capability 或直连；以及维护可选的业务实测探针 `service_probes`（HTTP 状态/正文断言与 TLS 握手/证书验证）。规则字段与校验由[产品对象](domain-model.md#配置解耦合同)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 policy validator，并且必须保留至少一个启用的主用 provider、每个启用 capability 恰好一个 entry、automatic 依赖无环且至少一个根。
+高级配置允许用户在设备已经存在的资源边界内维护 `schema_version: 3` 结构：从当前后端已有稳定命名 subscription 新增或移除 `providers`；使用同一共享地区目录维护 `provider_regions`；新增、移除和命名 `egresses`，设置其 `mode`、资源范围 `scope`、切换门槛与 `exhaustion_action`（`direct|reject`）；维护 `service_overrides`（将指定服务改绑到已启用 `egress` 或 `direct`）；外部 Profile 模式下维护 `legacy_bindings`；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local `routing_rules`（目标为已启用 `egress` 或 `direct`）；以及维护按 `service` 归属的业务实测探针 `service_probes`（HTTP 状态/正文断言、TLS 握手/证书验证、Disney+/Netflix 地区资格）。配置 owner 同时提供只读 v2 → v3 迁移预览接口，返回服务归属变化、手工 `DIRECT` 移除、探针新归属与终端动作差异。规则字段与校验由[产品对象](domain-model.md#配置解耦合同schema_version-3)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 v3 policy validator，并且必须保留至少一个启用的主用 provider 与至少一个已启用出口。
 
 ### 手动地区操作
 
-`select_region` 接受稳定 `capability` 和 `region` ID，以及可选布尔值 `reconnect`。选中后关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用现有
-`select` 事务。owner 只接受当前 active manifest 对该能力授权的地区 ID，拒绝组显示名、
-`auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
-status 每个已编译 capability 的 `selectable_regions` 来自 active manifest，
-`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。
-`manual_region_id` 来自当前可见 selector，用于区分用户保持地区与实际故障路径。
-恢复自动使用已有 `select_auto` 根能力接口，遵守[选择合同](selection.md)。
+`select_region` 接受稳定 `egress` 和 `region` ID，以及可选布尔值 `reconnect`。选中后同时约束该出口下的全部路由单元，并关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用现有 `select` 事务。owner 只接受当前 active manifest 对该出口授权的地区 ID，拒绝组显示名、`auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
+status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest，`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。`manual_region_id` 按出口持久保存并投影，用于区分用户锁定地区与实际耗尽降级路径。恢复自动使用 `select_auto` 接口，遵守[选择合同](selection.md)。
 
 
 ## 浏览器宿主与读取边界
@@ -154,8 +149,8 @@ LuCI 在 `config-get` 的 `automation` 同时返回布尔开关和整数周期�
 
 数据按稳定 owner ID 分区。控制面支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
 
-设备通过 HTTPS 上报 Heartbeat v2：除脱敏速率、配额、运行模式与 RTT 外，同时向已认证的账号本人投影与 OpenWrt 界面一致的可读中文名称（出口能力名、地区与国旗、机场名、选中节点名与选路模式）、可用地区列表、本地订阅脱敏清单（严禁携带订阅 URL）、`policy_summary`（`providers` 主备与启用状态、能力、业务分流规则与自动化策略）及指令回执；未来若扩展免登录局域网展示面仍必须剥离真实 `node_name`。订阅池通过 AES-256-GCM 信封加密存储 `url` 与可选 `info_url`，管理端列表仅返回指纹，并支持经 `POST /api/v1/agent/adopt-subscriptions` 一键将路由器存量本地订阅导入云端池且自动授权当前站点；下发接口 `GET /api/v1/agent/subscriptions`（`authoritative: true`）同时原子同步 UCI 订阅与 `policy.json` 的启用机场集合及主备角色。
+设备通过 HTTPS 上报 Heartbeat：除脱敏速率、配额、运行模式与 RTT 外，同时向已认证的账号本人投影与 OpenWrt 界面一致的可读中文名称（出口策略、路由单元与服务分叉状态、地区与国旗、机场名、选中节点名、选路模式及降级/阻断态）、可用地区列表、本地订阅脱敏清单（严禁携带订阅 URL）、`policy_summary`（`providers` 主备与启用状态、`egresses`、业务分流规则与自动化策略）及指令回执；未来若扩展免登录局域网展示面仍必须剥离真实 `node_name`。订阅池通过 AES-256-GCM 信封加密存储 `url` 与可选 `info_url`，管理端列表仅返回指纹，并支持经 `POST /api/v1/agent/adopt-subscriptions` 一键将路由器存量本地订阅导入云端池且自动授权当前站点；下发接口 `GET /api/v1/agent/subscriptions`（`authoritative: true`）同时原子同步 UCI 订阅与 `policy.json` 的启用机场集合及主备角色。
 
-云端通过 `PUT /api/v1/sites/:id/config` 与 `POST /api/v1/sites/:id/actions` 下发期望配置变更（订阅分配、机场主备、出口切区/自动/直连、分流规则、自动化策略、运行模式切换、立即刷新/选优）并在 `POST /api/v1/agent/command-receipt` 收集回执；待执行期或改配后 90 秒窗口内心跳自适应加密至 5 秒，空闲恢复 60 秒。
+云端通过 `PUT /api/v1/sites/:id/config` 与 `POST /api/v1/sites/:id/actions` 下发期望配置变更（订阅分配、机场主备、出口切区/自动、分流规则、自动化策略、运行模式切换、立即刷新/选优）并在 `POST /api/v1/agent/command-receipt` 收集回执；待执行期或改配后 90 秒窗口内心跳自适应加密至 5 秒，空闲恢复 60 秒。
 
 `site-sync` 默认随平台安装并开启（未配对云端前保持静默空闲、不发起外联），由设备 supervisor（以及运行在 `mihomo`/`openwrt` 模式时由防失联机制拉起的独立轻量保活实例 `opl-netfleet-site-sync`）调度。配对与订阅收编可通过产品主导航的「云端」页面或 `site-sync-enroll` / `site-sync-adopt` / `site-sync-disconnect` 命令执行。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。

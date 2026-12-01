@@ -20,31 +20,29 @@ NetFleet 通过微内核组合共享业务插件和平台实现，提供跨机�
 evidence 与调度规则。后端适配器负责平台机制，不以核心自身能力冒充完成了接管与恢复。
 当前后端选择、迁移和平台范围见[平台实现](../platform/README.md)。
 
-## 能力分层与使用逻辑
+## 四层收敛模型与使用逻辑
 
-Mihomo 始终负责节点连接、组内健康检查、URLTest 与规则执行；所选运行后端负责订阅、Profile、DNS、透明代理和进程生命周期。NetFleet 增强层负责显式出口绑定、跨 provider/地区资源组织与可验证的生成、启用、退回事务。平台后端不另写一套流量分类或选择算法。
+Mihomo 始终负责节点连接、订阅级健康检查、原生 `fallback` 与规则执行；所选运行后端负责订阅、Profile、DNS、透明代理和进程生命周期。NetFleet 增强层按**四层收敛模型**（服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针）组织跨 provider/地区资源与可验证的生成、启用、退回事务。平台后端不另写一套流量分类或选择算法。
 
-| 增强能力 | 用户怎样使用 |
-| --- | --- |
-| 显式出口绑定 | 每个启用 capability 用一个 `entry` 接管规则出口；`policy` 绑定保留业务分类组名称并复用同一选择面 |
-| provider/地区资源引用 | 引用所选后端的真实 subscription section；compiler 使用本地 `type:file` source，不下载或复制节点 |
-| 手动地区或直连 | 为已绑定能力选择允许的多机场地区聚合组或 DIRECT，再回读当前链 |
-| staged/active 安全激活 | compile 只生成 staged；显式 enable 才切换运行 Profile，失败按统一合同恢复 |
-| 关闭与安全卸载 | 优先恢复 Recovery Profile；原生 runtime 恢复失败才停止后端并清理接管 |
-| 地区选优与故障转移 | 首次启用、单次选优和到期轮次共用 comparator；运行期 fallback 仍由 Mihomo 执行 |
-| 能力资格约束 | capability 显式限定地区，并可通过 `prefer_region_from` 跟随上游能力的合规地区 |
-| 设备配置与运行回读 | UI 只投影 owner 状态、编辑结构化配置并提交命令，不解析订阅或排序候选 |
+| 模型层级 | 核心对象 | 唯一职责 |
+| --- | --- | --- |
+| 第一层 | 服务目录与规则（Services） | 决定流量归属哪个具体服务（Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube、国内媒体等），以及该服务隶属的业务分组、目标出口与启用探针 |
+| 第二层 | 出口策略（Egress Policy） | 纯资源范围与策略模板：定义允许/排除的地区、订阅、节点范围、主备角色消费、人工锁定地区（`manual_region`）、切换门槛与耗尽终点（`exhaustion_action: direct \| reject`） |
+| 第三层 | 去重路由单元（Route Unit） | 编译期按 `(egress_id, sorted(required_probe_ids))` 去重生成的实际 Mihomo 流量入口；共享同一签名的服务共用一个选择器，仅必填资格不同的服务独立成单元 |
+| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | 每轮对未耗尽订阅并发执行一次 `/providers/proxies/{source}/healthcheck`，直接读取节点级 `extra[url]` 延迟与健康，在 ucode 中按 `provider_regions` 投影共享候选池，对带 `required` 探针的路由单元按 `(provider, node)` 批验证并锁定节点 |
 
-capability 是 policy 中的可组合增强单元，与提供代码和服务的功能插件分别建模。`main.enabled` 是全局启用许可；每个 capability 再独立声明 `enabled`、`manual|automatic`、允许或排除地区和选择门槛；可选 `display_order` 只控制 Profile/status 的显示顺序，同值时按稳定 ID 排序，不能影响选路。每个启用能力必须恰有一个 `entry` binding；它是规则与组引用改写到 capability 可见 selector 的唯一接入点。零个或多个 `policy` binding 保留原业务分类组名称，但将代理成员指向该出口的唯一可见选择器。允许直连时可在父出口和直连之间选择，默认顺序沿用原分类；仅代理分类只包含父出口，不复制算法、节点或状态。机场运行层级只由 provider 的 `primary|reserve` role 决定：当前优选失效后先在全部主用机场中选择，主用层全部失效才进入备用机场，最后执行该出口的故障策略。可选字段 `proxy_only: true` 只允许代理，代理均失效时阻断该出口的连接。缺省值为 false，允许直连。新建内置 AI 出口默认只允许代理。生成 Profile 不复制策略来源组作为第二条 native 路径；恢复整个 Recovery Profile 只属于 enable/select/disable 的事务恢复。该差异完全由数据配置决定，engine 不按 AI、地区、机场或组名分支。全局关闭时允许全部 capability 关闭并保留配置；全局允许启用时至少要有一个 capability 开启。多个 capability 共享 provider/region 资源和同一 activation/Fail-Open owner；disabled capability 可以保留配置和 binding，compiler 直接忽略它并保持对应策略来源组原样。Fail-Open、activation 和 backend 由共享功能服务提供；接管、退出和恢复所需的服务依赖必须完整，插件替换或卸载先完成资源交接。
+`egress` 是 policy 中的可组合出口策略单元，与提供代码和服务的功能插件分别建模。`main.enabled` 是全局启用许可；每个 `egress` 独立声明 `enabled`、`manual|automatic`、资源范围 `scope`、可选切换门槛与 `exhaustion_action`（`direct` 或 `reject`）；可选 `display_order` 只控制 Profile/status 的显示顺序，同值时按稳定 ID 排序，不能影响选路。**业务分组（Business Group）**只用于用户理解与界面分类（常规外网、AI、流媒体、国内直连），不参与选路，不复制选择器。
 
-`policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的规则、DNS 和策略组；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取机场无关的 JSON 基线，`kind=profile` 仍可只读引用完整所选后端 Profile；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
+出口策略与路由单元解耦：同一出口下的多服务共用该出口的资源范围、主备层级与人工锁定地区约束（例如锁定 `流媒体` 为日本时，Netflix 与 Disney+ 均只在日本内选优），但两项服务各自按自己的 `required` 探针在获准范围内独立选定节点。普通海外代理服务不再提供手工 `DIRECT` 选项；所有出口共用同一候选耗尽判定与低频恢复探测，仅在全部主备候选确认耗尽后按 `exhaustion_action` 切至 `DIRECT`（直连降级，常规外网默认）或 `REJECT`（阻断保护，AI/流媒体默认，并清理违规连接；用户可显式覆写为 `direct`）。该差异完全由策略数据决定，engine 不按出口名、服务名、地区名或机场名分支。全局关闭时允许全部 `egress` 关闭并保留配置；全局允许启用时至少要有一个 `egress` 开启。Fail-Open、activation 和 backend 由共享功能服务提供；接管、退出和恢复所需的服务依赖必须完整，插件替换或卸载先完成资源交接。
 
-automatic capability 必须形成无环依赖图，并至少包含一个不声明 `prefer_region_from` 的根能力。跟随能力先过滤自身的 allowed/excluded 地区和候选资格；根能力选中的地区仍合格时直接复用该地区，否则在自身 primary、reserve 层级中按同一轮 delay 选择最快地区。每轮只对每个 provider 触发一次原生 health-check，再依依赖顺序测量各 capability selector；所有 selector 写入、protected probes、业务实测探针和失败恢复仍属于同一锁内的选择或激活事务，并共享 `recovery.control`。`scheduler.control` 只负责到期调度和进程失联 grace，不实现 comparator、不持久化排名，也不增加第二循环。
+`policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的服务目录、规则与外部 Profile 输入；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取服务原生的机场无关 JSON 基线（`bundle:base-v2`），`kind=profile` 仍可只读引用完整所选后端 Profile 并通过 `legacy_bindings` 适配外部策略组；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
 
-模块与策略只通过 policy 组合：全局开关不改变 capability 配置；capability 开关不改变 provider/region 资源；`manual|automatic` 决定可见选择面是否包含自动入口及是否参与周期轮次，不改变资源事实；provider `role` 只决定运行期主用/备用层级；`region_switch_margin_ms` 和 `leaf_switch_margin_ms` 可由 capability 覆盖全局默认。机场角色、计费类型、地区授权、测速合同和保护探针各自保留在独立分区，engine 不按 capability、机场或地区名称分支。
+每轮选路对所有未耗尽的启用 provider 并发触发一次原生 `/providers/proxies/{source}/healthcheck`，随后一次读取 `/providers/proxies` 构造全出口共享的节点候选池；所有路由单元共用同一份本轮节点快照，按 `(provider, node)` 合并待测服务探针批次执行并提交。所有 selector 写入、protected probes、服务探针与失败恢复均属于同一锁内的选择或激活事务，并共享 `recovery.control`。`scheduler.control` 只负责到期调度、耗尽降级后的低频恢复探测与进程失联 grace，不实现 comparator、不持久化排名，也不增加第二循环。
+
+模块与策略只通过 policy 组合：全局开关不改变 `egress` 配置；`egress` 开关不改变 provider/region 资源；`manual|automatic` 决定是否参与周期地区选优，不改变资源事实；provider `role` 只决定主用/备用层级；`region_switch_margin_ms` 与 `leaf_switch_margin_ms` 可由 `egress` 覆盖全局默认。不再存在 `capabilities`、`prefer_region_from`、`proxy_only` 与 `qualified` 双轨字段。
 
 首次设置、编译、启用、退出与 supervisor 的完整顺序由[运行与恢复](runtime-and-recovery.md)维护；
-候选测量、地区门槛与同轮能力组合由[选择合同](selection.md)维护。
+候选测量、地区门槛与同轮批探针选择由[选择合同](selection.md)维护。
 
 ## 硬下限
 
@@ -63,26 +61,26 @@ automatic capability 必须形成无环依赖图，并至少包含一个不声�
 
 | Owner | 唯一责任 |
 | --- | --- |
-| Policy Source | 提供流量分类、首条命中规则顺序、原始组名和未绑定组行为；内置 bundle 使用锁定 MRS 做业务分类，但不声明普通 DNS；`kind=profile` 保留原 Profile 规则和 DNS，节点 DNS 按[编译合同](runtime-and-recovery.md)叠加订阅声明；只作为 compiler 输入 |
+| Policy Source | 提供服务目录、流量分类、首条命中规则顺序及外部 Profile 原语；内置 `bundle:base-v2` 使用锁定 MRS 做服务级分类，但不声明普通 DNS；`kind=profile` 保留原 Profile 规则和 DNS，节点 DNS 按[编译合同](runtime-and-recovery.md)叠加订阅声明；只作为 compiler 输入 |
 | Recovery Profile | NetFleet 关闭、事务失败和进程级恢复时由所选后端选择的完整原始 Profile；不参与正常选优 |
 | Platform declaration | 声明本平台可配置的运行与接入参数，由平台 owner 校验、快照、应用和回读，业务模型不生成系统网络规则 |
 | Ruleset lock | 公共 `rulesets.lock.json` 锁定上游 commit、URL、格式、大小、SHA-256 和许可证；提供内置 Policy Source 已引用的业务、地域和私网 MRS，不拥有规则顺序或自动更新 |
 | Runtime backend | `platform.runtime` 解析后端身份与 namespace；`mihomo.backend` 统一 Profile、服务和运行回读。具体资源监督、网络接管和更新交接由平台实现 |
 | Subscription owner | `subscriptions.store` 持有原生订阅的私有编辑、验证下载、有效缓存和元数据；`subscriptions.providers` 与 `subscriptions.facts` 提供编译输入和事实投影。运行中应用统一交给 `refresh.control` |
-| Mihomo | 节点连接、组内健康检查、URLTest delay 和叶子切换 |
-| latency adapter | `mihomo.latency` 按 `checks.provider_healthcheck_timeout_ms` 并发触发 provider 原生 health-check，再对候选组当前代理链按 `checks.latency` 做一次有界 delay，输出标准化 delay 或 `unavailable`；不判断业务资格 |
+| Mihomo | 节点连接、订阅级健康检查、原生 `fallback` 与规则执行 |
+| latency adapter | `mihomo.latency` 按 `checks.provider_healthcheck_timeout_ms` 对非耗尽订阅并发触发一次原生 `/providers/proxies/{source}/healthcheck`，再直接读取 `/providers/proxies` 节点级 `extra[checks.latency.url]` 延迟与健康，输出标准化节点候选或 `unavailable`；不执行嵌套组二次测速，不判断服务资格 |
 | quota adapter | `platform.subscriptions.subscription_quota` 只读所选后端的 subscription metadata，输出 `available|exhausted|unknown` 和可选剩余量 |
-| qualification/comparator | `selection.algorithm` 纯函数消费标准化测量和 policy，先判资格、再按 delay 和显式 tie-break 排序；`selection.round` 编排单轮测量，`selection.control` 持有手动和自动选择事务 |
-| NetFleet compiler | `compilation.compiler` 执行纯转换，`compilation.control` 读取显式配置和后端缓存、校验并安装 staged Profile。用户可见 Mihomo 组名使用 compiler 的固定中文模板，不是 UI i18n 或 policy 字段 |
-| NetFleet onboarding owner | `configuration.onboarding-model` 从当前 Profile、稳定 subscription cache 和节点名称生成初始 policy 与脱敏预览；`configuration.onboarding` 持有确认后的写入与接管事务，复用编译和激活服务 |
+| qualification/comparator | `selection.algorithm` 纯函数消费标准化节点池和 policy，输出同地区跨机场有序节点候选队列；`selection.round` 编排单次全量节点采样，`selection.control` 持有按 `(provider, node)` 批探针与路由单元提交事务 |
+| NetFleet compiler | `compilation.compiler` 执行纯转换，按 `(egress_id, sorted(required_probe_ids))` 去重生成扁平路由单元；`compilation.control` 读取显式配置和后端缓存、校验并安装 staged Profile。用户可见 Mihomo 组名使用 compiler 的固定中文模板，不是 UI i18n 或 policy 字段 |
+| NetFleet onboarding owner | `configuration.onboarding-model` 从当前 Profile、稳定 subscription cache 和节点名称生成初始 `schema_version: 3` policy 与脱敏预览；`configuration.onboarding` 持有确认后的写入与接管事务，复用编译和激活服务 |
 | 平台能力提供者 | 存储、路径、profile、凭据、订阅元数据、设备状态和进程调用分别绑定服务；`platform.files` 与 `platform.service` 提供限定范围的私有文件和服务操作，不形成第二配置源。接口边界见[微内核](microkernel.md#平台能力边界) |
-| Policy configuration owner | `configuration.editor` 持有 policy 的资源发现、受限编辑和应用事务，复用编译、激活与恢复命令 |
+| Policy configuration owner | `configuration.editor` 持有 policy 的资源发现、受限编辑、v2→v3 迁移预览和应用事务，复用编译、激活与恢复命令 |
 | Network management owner | `network.editor` 通过受限结构管理平台支持的网络接入与监听；只保存声明并调用既有 runtime owner，保留未公开字段，不持有第二套系统网络实现 |
 | Maintenance owner | `maintenance.editor` 管理本地 Profile、限定范围的配置备份恢复、核心维护与有界诊断；所有运行变化继续复用既有 activation/runtime owner |
 | Dashboard resource owner | `dashboard.control` 管理原生 Zashboard 的已安装资源身份、显式版本检查和可恢复更新；不拥有核心包、controller 或后台更新循环 |
 | NetFleet activation owner | `activation.control` 持有 enable、disable 和 resume 事务；`models.activation` 只提供前置条件、active 判定和 passthrough 纯函数 |
-| NetFleet recovery owner | `recovery.control` 持有原生恢复、故障直通和事务异常处理；`recovery.state` 保存自动恢复意图；低层 selector 与 DIRECT 路径操作由 `mihomo.paths` 执行 |
-| NetFleet scheduler | `scheduler.control` 按 policy 调度共享选优、刷新和故障恢复命令，返回下一轮定时状态；supervisor 引导内核每轮加载当前调度服务，不判断候选、不保存排名、不清理 DNS/nft/路由 |
+| NetFleet recovery owner | `recovery.control` 持有原生恢复、故障直通和事务异常处理；`recovery.state` 保存自动恢复意图；低层路由单元激活与耗尽终端切换由 `mihomo.paths` 执行 |
+| NetFleet scheduler | `scheduler.control` 按 policy 调度共享选优、刷新、耗尽低频恢复探测和进程失联恢复命令，返回下一轮定时状态；supervisor 引导内核每轮加载当前调度服务，不判断候选、不保存排名、不清理 DNS/nft/路由 |
 | Status and events | `status.control`、`status.events`、`status.connections` 组合当前事实；`events.record` 与 `events.store` 持有有界事件，`events.operation` 持有操作进度，均不参与候选排名 |
 | Component update owner | `components.control` 发现已安装包和显式 Feed 候选，管理默认产品包组合与可恢复更新；功能插件安装状态来自内核清单 |
 | canonical deploy owner | 为 Fleet/可重复运维从精确 Git commit/tree 和私有 deployment bundle 完成兼容性预检、依赖补齐、平台运行基线准备、NetFleet 安装/恢复和 installed parity；它不是独立插件首次设置的前置条件 |
@@ -94,7 +92,7 @@ automatic capability 必须形成无环依赖图，并至少包含一个不声�
 ```text
 PolicySource + target-local config + selected subscription cache
     -> compilation.control / compilation.compiler
-    -> staged Profile + manifest
+    -> staged Profile + manifest (egresses / route_units / services)
     -> activation.control <- scheduler.control <- supervisor / kernel
     -> selected backend Profile
     -> Mihomo current state
@@ -105,7 +103,7 @@ RecoveryProfileRef
     -> selected backend Recovery Profile (cleanup only if recovery fails)
 ```
 
-解耦规则如下：Policy Source 只提供编译输入；Recovery Profile 只负责原生恢复；binding 只负责把策略来源中的精确组名接到 capability；capability 只负责开关、资格、地区范围和选择参数；region/provider 是 capability 可复用的网络资源；provider 只引用所选后端的 subscription section；measurement adapters 只负责采样；qualification/comparator 只处理标准化结果；compiler 只做一次性转换，并拥有生成 Profile 的用户可见组名模板。`main.uc` 只引导内核，命令由 manifest 路由到对应功能服务；配置、订阅、编译、激活、选择和恢复各自持有事务，复用同一设备 mutation lock。UI/transport 只投影和转发。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置；订阅和 gateway 各自在其限定写集内执行已授权事务。若设备不能消费 `type:file` provider source，compile 必须失败并保持 Recovery Profile，不得引入第二下载器或节点副本。新的功能插件通过声明服务依赖组合现有 owner，不能借插件边界复制订阅事实、恢复路径或后台循环。
+解耦规则如下：Policy Source 只提供服务目录、规则或外部 Profile 输入；Recovery Profile 只负责原生恢复；`legacy_bindings` 仅在外部 `kind=profile` 模式下把外部策略组单向映射到 `egress`；`egress` 只负责开关、资源范围、手动选区、切换门槛和耗尽终点；`route_unit` 由编译器按 `(egress_id, sorted(required_probe_ids))` 自动去重生成；region/provider 是全部出口复用的网络资源；provider 只引用所选后端的 subscription section；measurement adapters 只负责单次订阅级采样与节点直读；qualification/comparator 只处理标准化节点候选池；compiler 只做一次性转换，并拥有生成 Profile 的用户可见组名模板。`main.uc` 只引导内核，命令由 manifest 路由到对应功能服务；配置、订阅、编译、激活、选择和恢复各自持有事务，复用同一设备 mutation lock。UI/transport 只投影和转发。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置；订阅和 gateway 各自在其限定写集内执行已授权事务。若设备不能消费 `type:file` provider source，compile 必须失败并保持 Recovery Profile，不得引入第二下载器或节点副本。新的功能插件通过声明服务依赖组合现有 owner，不能借插件边界复制订阅事实、恢复路径或后台循环。
 
 ### YAML 适配边界
 
@@ -115,64 +113,66 @@ NetFleet 自有 policy、platform、ruleset lock、evidence、manifest 和 artif
 
 ### PolicySource
 
-正常编译策略的唯一输入。Schema v2 接受互斥的 `{"kind":"bundle","ref":"bundle:<stable-id>"}` 与 Profile 输入 `{"kind":"profile","ref":"subscription:...|file:..."}`。bundle 是随包安装的机场无关 JSON Profile 基线，只包含稳定策略、规则和必要的 Mihomo 原语，不包含机场节点、订阅或秘密；profile 只读所选后端的原始 Profile。两种输入共用同一个 compiler，manifest 分别绑定 kind、ref 和 digest。
+正常编译策略的唯一输入。Schema v3 接受互斥的 `{"kind":"bundle","ref":"bundle:<stable-id>"}` 与 Profile 输入 `{"kind":"profile","ref":"subscription:...|file:..."}`。内置 `bundle:base-v2` 是随包安装的机场无关服务原生目录，声明 `rule-providers`、`business_groups` 与有序 `services`（每项服务包含 `id`、`display_name`、`business_group`、`default_egress` 与 `rules`），不包含机场节点、订阅或秘密；`kind=profile` 只读所选后端的原始 Profile。两种输入共用同一个 compiler，manifest 分别绑定 kind、ref 和 digest。
 
-内置 `base-v1` 在海外分流前先将 Tailscale 控制/中继域名、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
+内置 `base-v2` 在海外分流前先通过 `tailscale-direct` 服务将 Tailscale 控制/中继域名、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
 
-新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `base-v1` 草拟，订阅仅贡献节点、地区和额度。默认生成海外加速、AI 出口和流媒体三个独立选路的 capability，共享已发现地区。AI 出口使用 Gemini 和 OpenAI 的业务探针约束候选。流媒体入口接管 Disney+ 的网站、设备会话和播放域名。YouTube、Gmail 与 Google Drive 优先匹配独立规则并默认走“海外加速”；Google 搜索和其他命中“谷歌服务”的域名默认走“AI 出口”，Gemini 和 Antigravity 的已知 AI 接口也使用该出口。同时默认生成针对 Gmail（IMAP/SMTP TLS）、Gemini 与 OpenAI 的业务实测探针。完整机场配置只作为独立的 Recovery Profile。显式导入已有 Profile 的接管流程仍保留其规则。
+新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认生成 `overseas`（海外加速，耗尽终点 `direct`）、`ai`（AI 出口，耗尽终点 `reject`）和 `streaming`（流媒体，耗尽终点 `reject`）三个出口策略，共享已发现地区。业务归属与默认必填探针按服务独立绑定：
 
-切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、组绑定和默认出口的定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
+- **常规外网（`overseas`）**：`youtube`、`google-drive`、`telegram`、`social`、`microsoft`、`nintendo`、`google-general` 与 `overseas-default` 共享 1 个无必填探针的 `overseas` 主路由单元；`gmail` 独立绑定 `gmail-imap` 与 `gmail-smtp`，不影响共享常规外网主线。
+- **AI（`ai`）**：`gemini` 绑定 `ai-gemini`，`openai` 绑定 `ai-openai`，`claude` 可选绑定 `ai-claude`（默认 `advisory` 或按实测启用），`ai-other`（`ai-domain` 兜底）跟随 `ai` 主路由单元。
+- **流媒体（`streaming`）**：`disney-plus` 绑定 `disney-region`，`netflix` 绑定独立可复现判据 `netflix-region`（不借用 Disney+）。
+- **国内直连（`direct`）**：`domestic-media`、`steam`、`xbox`、`playstation`、`apple`、`cn-direct`、`private-direct` 与 `tailscale-direct` 固定直连，不参与海外测速。
+
+切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 
 ### RecoveryProfileRef
 
-用户明确选择并独立验证的完整原始 Profile。它只用于 enable 前置身份、事务回滚、disable、supervisor recover 和手工原生恢复，不参与正常编译、机场选优或 capability 资格。
+用户明确选择并独立验证的完整原始 Profile。它只用于 enable 前置身份、事务回滚、disable、supervisor recover 和手工原生恢复，不参与正常编译、机场选优或出口/服务资格。
 
 ### ProviderRef
 
-一个稳定 ID 指向所选后端的 subscription section，并声明计费类型 `subscription` 或 `buyout`。故障层级 `primary` 或 `reserve` 与计费类型分开；故障层级只决定明确的 fallback 顺序，不是正常速度排序的权重。计费类型不参与 comparator；同速 tie-break 读取已知剩余量与稳定身份，详见[选择合同](selection.md)。剩余流量和到期状态只从所选后端的 subscription metadata 读取，不写回 policy。selection/compiler 不识别机场品牌、不下载订阅，也不保存 URL、token 或节点副本；私有输入由唯一订阅 owner 持有。
+一个稳定 ID 指向所选后端的 subscription section，并声明计费类型 `subscription` 或 `buyout`。故障层级 `primary` 或 `reserve` 与计费类型分开；故障层级只决定明确的候选分层顺序，不是正常速度排序的权重。计费类型不参与 comparator；同速 tie-break 读取已知剩余量与稳定身份，详见[选择合同](selection.md)。剩余流量和到期状态只从所选后端的 subscription metadata 读取，不写回 policy。selection/compiler 不识别机场品牌、不下载订阅，也不保存 URL、token 或节点副本；私有输入由唯一订阅 owner 持有。
 
-### Binding
+### EgressPolicy 与 RouteUnit
 
-策略来源中一个策略组的精确名称通过对象映射到一个出口能力：`{"capability":"standard","kind":"entry"}` 或 `{"capability":"standard","kind":"policy"}`。每个启用 capability 必须恰有一个 `entry`，compiler 把规则及 Policy Source 内的其他组引用改写到 capability 的可见 selector；当可见名称与原入口名不同时，保留一个隐藏的单跳 alias，从原入口名指向新 selector。该 alias 不包含节点、不参与选择，只为所选后端在 Profile 之后应用的全局 mixin 提供跨 Recovery Profile/NetFleet 的稳定引用。`policy` 保留业务组名称并引用父出口。允许直连的组保留来源规定的默认直连或跟随顺序。仅代理的业务组只引用父出口。同一能力的业务组不需要原始结构等价，也不拥有第二个选择算法。disabled capability 的 binding 保留但不编译，策略来源组逐字保持原行为；未绑定组同样保持原行为。不存在名称猜测或机场硬编码。
+`egress` 是通用的纯资源范围与策略模板对象，声明稳定 ID、`display_name`、纯展示 `display_order`、`enabled`、`mode`（`automatic|manual`）、`exhaustion_action`（`direct|reject`）、资源范围 `scope`（地区、订阅与节点允许/排除）和可选切换门槛覆盖；engine 不按 ID 分支。只有出口资源范围或策略语义不同且现有出口无法表达时，才增加 `egress` 配置；增加配置不需要新增代码模块。
 
-### Capability
+`route_unit` 不是用户手写配置，而是编译器按 `(egress_id, sorted(required_probe_ids))` 自动去重生成的运行期流量入口：同一出口下不带 `required` 探针的服务全部归并到 1 个主路由单元，带独立 `required` 探针的服务各自生成 1 个轻量路由单元。所有路由单元共用同一个节点池与选路事务。
 
-capability 是通用的 policy 对象，包含稳定 ID、`enabled`、`manual|automatic`、可选允许/排除地区和可选选择门槛；engine 不按 ID 分支。当前产品配置先提供：
+### LegacyBindings（仅外部 Profile 模式）
 
-- `standard`：普通代理出口；
-- `ai-compatible` 处理 AI 分类流量，候选资格取决于已配置的服务实测。未认证 API 的响应只证明到达对应鉴权层。
-- `streaming` 处理 Disney+ 流量，单独记录服务端地区资格。Netflix 和 YouTube 保留各自的分类。设备管理员仍可明确限制任一出口的候选地区。
-
-这些出口共用同一个 one-shot selection/activation owner。只有真实出口合同不同且现有能力无法表达时，才增加 capability 配置；增加配置不需要新增代码模块。
+仅当 `policy_source.kind == "profile"` 导入第三方原生 Profile 时，允许可选分区 `legacy_bindings` 将外部策略组的精确名称单向映射到目标 `egress`；`bundle:base-v2` 禁止携带 `legacy_bindings`。不存在按组名猜测或机场硬编码。
 
 ### RegionPolicy
 
-地区和 provider-region mapping 是 capability-neutral 网络资源；capability 通过允许/排除地区复用它们。地区只标为 `automatic` 或 `manual_only`，并可用纯展示的 `display_order` 固定策略组与配置页中的地区顺序；它不持有 capability 或基础组引用。`display_order` 同值或缺失时按稳定 ID 排序，不能影响选路。未声明或未获授权地区不得进入 automatic。
+地区和 `provider_regions` 映射是出口无关的共享网络资源；各 `egress` 通过 `scope.regions` 复用它们。地区只标为 `automatic` 或 `manual_only`，并可用纯展示的 `display_order` 固定展示顺序；它不持有出口或服务引用。`display_order` 同值或缺失时按稳定 ID 排序，不能影响选路。未声明或未获授权地区不得进入 `automatic`。
 
-### 配置解耦合同
+### 配置解耦合同（`schema_version: 3`）
 
 target-local 配置只保留下列 owner 分区：
 
+- `schema_version`：固定为 `3`；
 - `main`：`target`、`enabled`；
-- `policy_source`：优先使用 `kind=bundle` 与稳定 bundle ID；也可使用 `kind=profile` 及所选后端 Profile `ref`；
+- `policy_source`：优先使用 `kind=bundle` 与 `ref: "bundle:base-v2"`；也可使用 `kind=profile` 及所选后端 Profile `ref`；
 - `recovery_profile`：独立的所选后端 Profile `ref`；
-- `routing_rules`：可选的有序 target-local 规则，`kind` 为 `domain_suffix` 或 `ip_cidr`，`value` 为域名后缀或 IPv4/IPv6 网络前缀；目标二选一：`capability` 引用启用能力，或 `target:"direct"` 表示直连且不得同时携带 capability。地址由平台 IP 解析器校验，CIDR 必须没有主机位，IPv6 规范化后判重。compiler 只将规则投影到生成 Profile，不写入后端全局 mixin，也不改变 Recovery Profile；
-- `provider`：稳定 ID、所选后端 subscription section、`subscription|buyout` 计费类型、enabled，以及必需的 `primary|reserve` 故障层级；
-- `binding`：基础策略组的精确名称到 `{capability, kind: entry|policy}`；
-- `capability`：显示名、纯展示 `display_order`、enabled、`manual|automatic`、允许/排除地区、可选的 `prefer_region_from` 和两个门槛覆盖；
-- `region`：稳定 region ID、显示名、可选国旗、纯展示 `display_order` 和 `automatic|manual_only`；
-- 出口可选的 `scope` 对地区、订阅和订阅内节点分别设置 `allow`、`exclude`、`manual_only` 列表。维度之间取交集，节点按订阅 ID 和精确名称识别。省略允许列表表示继承。显式空允许列表关闭该维度的候选。手动选择仍受允许和排除列表约束。
+- `providers`：稳定 ID、所选后端 subscription section、`subscription|buyout` 计费类型、enabled，以及必需的 `primary|reserve` 故障层级；
+- `regions`：稳定 region ID、显示名、可选国旗、纯展示 `display_order` 和 `automatic|manual_only`；
 - `provider_regions`：provider 到 region 的显式 filter mapping；
-- `selection`：`region_switch_margin_ms: 150` 和 `leaf_switch_margin_ms: 150` 默认值，不拥有模式；
-- `automation`：`scheduler.control` 的选择开关、选择周期、轻量状态周期和 runtime grace；
-- `checks`：Mihomo delay 与 quota 适配合同；
+- `egresses`：出口策略映射，每项声明 `display_name`、`display_order`、`enabled`、`mode`（`automatic|manual`）、`exhaustion_action`（`direct|reject`）、可选 `scope`（对地区、订阅和订阅内节点分别设置 `allow`、`exclude`、`manual_only` 列表，维度间取交集，显式排除优先，手动选择同样受其约束）和可选切换门槛覆盖；
+- `service_overrides`：可选的服务级出口覆写（将指定服务从默认出口改绑到另一个已启用 `egress` 或 `direct`）；
+- `legacy_bindings`：仅 `policy_source.kind == "profile"` 允许的可选外部策略组到 `egress` 单向映射；
+- `routing_rules`：可选的有序 target-local 规则，`kind` 为 `domain_suffix` 或 `ip_cidr`，`value` 为域名后缀或 IPv4/IPv6 网络前缀；目标二选一：`egress` 引用已启用出口，或 `target:"direct"` 表示直连且不得同时携带 `egress`。地址由平台 IP 解析器校验，CIDR 必须没有主机位，IPv6 规范化后判重。compiler 只将规则投影到生成 Profile，不写入后端全局 mixin，也不改变 Recovery Profile；
+- `selection`：`region_switch_margin_ms: 150`、`leaf_switch_margin_ms: 150`、`max_probe_candidates_per_unit: 8` 和 `unknown_grace_rounds: 1` 默认值，不拥有模式；
+- `automation`：`scheduler.control` 的选择开关、选择周期、订阅刷新开关与周期、轻量状态周期和 runtime grace；
+- `checks`：整机场 `provider_healthcheck_timeout_ms`、Mihomo 节点级 `latency` 与 `quota` 适配合同；
 - `evidence`：唯一固定路径，仅保存有界显示证据；
 - `fail_open`：protected probe 列表，以及 path/guard probe ID、timeout、interval 和失败次数组成的 Mihomo fallback healthcheck；
-- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`capability`、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls|disney_region`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。`disney_region` 使用当前出口查询官方播放器入口；从该页面的公开播放器配置获得本轮匿名客户端参数，在同一条路径上请求设备会话。普通网页可达或通用 HTTP 403 返回未知，播放器明确跳转至地区不可用页可报告受限，仅保存资格（`supported|restricted|unknown`）、服务端地区码与耗时。匿名鉴权或传输失败记作未知，首次安装的流媒体出口使用必要资格模式。探针通过本地代理隧道检验业务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
+- `service_probes`：可选的有序业务实测探针列表（最多 16 项），声明 `id`、`label`、`service`（绑定具体服务 ID，而非整个出口）、`enabled`、`mode`（`required|advisory`）、`kind`（`http|tls|disney_region|netflix_region`）及 `timeout_ms`；`http` 声明 `url`、`method`（`GET|HEAD`）、`expected_status`（单状态码或非空状态码数组）及可选正文包含/排斥匹配；`tls` 声明 `host`、`port`、可选 `sni` 与 `verify_cert`。`disney_region` 与 `netflix_region` 各自采用独立可复现的服务端判据，互不借用，仅保存资格（`supported|restricted|unknown`）、服务端地区码与耗时。探针通过隔离本地代理隧道检验服务与协议真实可用性，不进入 Mihomo fallback 或速度排序。
 
-不创建 `ProviderBinding` 与 `ProviderPolicy` 两套存储，不提交订阅 URL、token、节点、resolver 或完整配置。跨设备安装所需的订阅凭据、target-local `routing_rules`、provider bootstrap DNS mixin 和 `platform.json` 属于用户私有 OPL Instance 所生成的 deployment bundle；只有稳定 section ID 被 policy 引用。deployment bundle 中的 mixin 只投影确有设备证据的 provider 入口 DNS 例外，不能重新拥有规则、策略组或全局平台值；设备独立网络 owner 的高级配置则按[管理合同](management.md)持有本平台私有覆写，不能回写为业务 policy；platform 不是 engine 配置，也不能成为算法分支。未知组、未知能力、歧义引用和未授权地区必须在 compile 阶段拒绝或排除；地区排除由 capability 配置决定。provider source、生成文件和运行快照留在设备私有 state，Git 只保存脱敏合同、机场无关规则与真正被 caller 消费的实现。
+不创建 `ProviderBinding` 与 `ProviderPolicy` 两套存储，不提交订阅 URL、token、节点、resolver 或完整配置。跨设备安装所需的订阅凭据、target-local `routing_rules`、provider bootstrap DNS mixin 和 `platform.json` 属于用户私有 OPL Instance 所生成的 deployment bundle；只有稳定 section ID 被 policy 引用。deployment bundle 中的 mixin 只投影确有设备证据的 provider 入口 DNS 例外，不能重新拥有规则、策略组或全局平台值；设备独立网络 owner 的高级配置则按[管理合同](management.md)持有本平台私有覆写，不能回写为业务 policy；platform 不是 engine 配置，也不能成为算法分支。未知服务、未知出口、歧义引用和未授权地区必须在 compile 阶段拒绝或排除；地区排除由 `egress.scope` 决定。provider source、生成文件和运行快照留在设备私有 state，Git 只保存脱敏合同、机场无关规则与真正被 caller 消费的实现。
 
-设备配置 owner 可以通过结构化请求增删上述 policy 中的 provider、region、capability、binding 和 `routing_rules`，但只能引用设备已经存在的稳定 subscription、共享地区目录及当前 Policy Source 已存在的策略组。provider ID 使用 subscription section；自动发现与高级编辑共用同一个地区目录和 filter owner，浏览器不能创建正则或节点副本。该能力只把单设备的 policy 结构从 private renderer 迁入 target-local owner，不改变订阅 owner、mixin、platform 或 Mihomo 的责任。
+设备配置 owner 可以通过结构化请求增删上述 policy 中的 `providers`、`regions`、`egresses`、`service_overrides`、`service_probes` 和 `routing_rules`（外部 Profile 模式下另含 `legacy_bindings`），但只能引用设备已经存在的稳定 subscription、共享地区目录及当前 Policy Source 已声明的服务或策略组。provider ID 使用 subscription section；自动发现与高级编辑共用同一个地区目录和 filter owner，浏览器不能创建正则或节点副本。该能力只把单设备的 policy 结构从 private renderer 迁入 target-local owner，不改变订阅 owner、mixin、platform 或 Mihomo 的责任。
 
 原生网络声明与本地配置文件属于独立管理对象，不增加 policy 分区。network owner 的受限
 表单修改当前平台网络 owner 已消费的配置；maintenance owner 管理私有 Profile 和备份。
@@ -181,7 +181,7 @@ target-local 配置只保留下列 owner 分区：
 
 ### CompiledProfile
 
-同批生成的 JSON 与无秘密 manifest：
+同批生成的 JSON 与无秘密 manifest（`schema_version: 3`）：
 
 - `staged`：已验证但未控制数据面；
 - `active`：所选后端当前 Profile 精确指向该 artifact，且 manifest 身份一致。

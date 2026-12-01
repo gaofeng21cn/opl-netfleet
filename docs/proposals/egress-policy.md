@@ -1,163 +1,461 @@
-# 出口、业务分组与探针的统一设计
+# 出口、服务路由与探针的统一重构设计
 
-本文定义 NetFleet 下一轮选路与配置调整的目标模型。当前已发布行为仍以[产品对象](../architecture/domain-model.md)、[测量与选择](../architecture/selection.md)和[运行与恢复](../architecture/runtime-and-recovery.md)为准。完成迁移并发布后，再把成立的合同合入这些架构文档并删除本文。
+本文定义 NetFleet 面向破坏性重构的目标模型，用于替换当前 v0.9.51 中 `capability` / `binding` / `qualified` 双轨并存的设计。当前已发布行为仍以[产品对象](../architecture/domain-model.md)、[测量与选择](../architecture/selection.md)、[运行与恢复](../architecture/runtime-and-recovery.md)与[状态呈现](../architecture/ui-state.md)为准。完成迁移并发布后，再把成立的合同合入这些架构文档并删除本文。
 
-## 一眼看懂的对象关系
+## 背景与重构目标
+
+v0.9.51 在实际运行（尤其是 Home 291 组与 Lab 选路故障复盘）中暴露出四类结构性问题：
+
+1. **`qualified` 与原生 `fallback` 双轨分叉**：编译器只要发现某个 capability 挂有任意 `required` 探针，就跳过原生 `fallback` 与机场梯队，改为为每个 `(capability, provider, region)` 生成独立的 `已验证` `select` 组；默认三个出口都带 `required` 探针，导致全部出口退化为无 run-time fallback 的 `REJECT` 起步拓扑，并膨胀出近两百个内部组。
+2. **探针挂在共享出口上产生连带误杀**：Gmail 的 IMAP/SMTP 探针挂在 `standard`（海外加速）上，单个机场封锁 465 端口就会拖垮 YouTube、Google Drive 与普通外网；Gemini 与 OpenAI 探针共同绑定在 `ai-compatible` 上，单项失败影响整条 AI 出口。
+3. **对抗 Mihomo 嵌套 `URLTest` 的双重测速与单叶子盲区**：每轮选路先对机场执行 `/providers/proxies/{source}/healthcheck`，再逐组 `DELETE /proxies/{group}` 并按是否含耗尽订阅分叉调用 `/group/.../delay` 或 `/proxies/.../delay`，最后靠比对 `extra[url].history` 时间戳补齐结果。且 `url-test` 每组只暴露一个 `now` 节点，服务探针失败时无法尝试同地区同机场的次快节点。
+4. **面向第三方 YAML 的 `bindings` 间接层污染核心模型**：内置 `base-v1.json` 把 AI 域名直接指向 `AI 出口`，缺少服务级对象，前端只能从规则文本倒推业务名称。
+
+本重构采用**四层收敛模型**，彻底删除 `qualified` 特殊拓扑、嵌套组二次测速与兼容字段，使编译组数在典型 4 机场 10 地区场景下从 **291 组收敛到约 50–70 组**。
+
+## 四层核心模型
 
 ```mermaid
 flowchart LR
-    R[域名规则与网络规则] --> B[业务分组]
-    B --> S[服务路由]
-    S --> E[出口策略]
-    E --> C[地区候选池]
-    C --> N[候选节点]
-    N --> P[订阅与机场]
-    S -.服务资格探针.-> Q[资格结果]
-    N -.通道探针.-> H[路径健康]
-    E -->|候选全部耗尽| D[自动直连降级]
+    S[服务目录与规则<br/>base-v2 / routing_rules] --> E[出口策略<br/>Egress Policy]
+    E --> U[去重路由单元<br/>Route Unit]
+    P[单次节点测速<br/>/providers/proxies] --> C[共享节点候选池<br/>region × provider × node]
+    C --> G[按节点批探针与选路<br/>Selection & Probe Gate]
+    U -.绑定.-> G
+    G -->|全部确认耗尽| T[策略终端<br/>DIRECT 降级 或 REJECT 阻断]
 ```
 
-| 对象 | 负责的问题 | 用户应看到的内容 |
-| --- | --- | --- |
-| 规则 | 这笔流量属于哪个服务 | Netflix、Disney+、Gmail、Gemini、OpenAI 等 |
-| 业务分组 | 用户怎样理解同类服务 | 常规外网、AI、流媒体、国内直连 |
-| 服务路由 | 该服务使用哪个出口以及哪些资格条件 | 服务名、出口名、资格和当前线路 |
-| 出口策略 | 地区、机场和节点如何筛选与选优，以及耗尽后怎样降级 | 当前地区、选择方式、当前线路、健康或降级原因 |
-| 订阅与机场 | 节点来自哪个订阅，属于主用还是备用 | 机场和账户、额度、节点身份 |
-| 探针 | 通道能否连接，或某个服务是否接受这条线路 | 通道状态、服务端资格、最近证据及时间 |
-
-业务分组提供稳定的流量标签。一个标签引用一份出口策略。出口策略消费共享机场目录，在获准地区内比较真实节点。服务路由为出口增加服务自身的资格要求。Mihomo 内部组承载编译后的实现，用户界面只呈现业务、出口和可读的线路结果。
-
-机场订阅保持为共享资源。每个候选保留地区、订阅和节点身份。多个出口按各自授权范围复用同一候选数据与测速快照。订阅的主用或备用角色是明确的优先级。主用候选在所有地区均不可用后才使用备用候选。用户选择地区后，仍由核心在该地区的获准节点中选优。
-
-## Home 的目标归属
-
-| 业务分组 | 包含服务 | 出口策略 | 必要资格 |
+| 层级 | 核心对象 | 唯一职责 | 用户界面呈现 |
 | --- | --- | --- | --- |
-| 常规外网 | 普通 Google、Gmail、Google Drive、YouTube、Telegram、社交媒体等 | 海外加速 | 仅当单项服务有可靠线路资格判据时，才对该服务启用资格约束。Gmail 的 IMAP 与 SMTP 状态只约束 Gmail 路由 |
-| AI | Gemini、OpenAI、Claude、Antigravity、Copilot 等 | AI 出口 | 每项服务各自记录 API 可达、客户端会话或服务端地区资格。探针证据按服务归属 |
-| 流媒体 | Netflix、Disney+ | 流媒体 | Netflix 与 Disney+ 分别检验服务端资格。两项服务可以选到不同的实际地区与节点 |
-| 国内直连 | 明确需要本地网络的国内服务 | 固定直连分类 | 不参加海外出口的测速 |
+| 第一层 | 服务目录与规则（Services） | 决定流量归属哪个服务（Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube、国内媒体等），以及该服务隶属的业务分组、目标出口与启用探针 | 业务分组与具体服务清单（与 Mihomo 规则取自同一份数据） |
+| 第二层 | 出口策略（Egress Policy） | 纯资源范围与策略模板：定义允许/排除的地区、订阅、节点范围、主备角色消费、人工锁定地区（`manual_region`）、切换门槛及耗尽终点（`direct` 或 `reject`） | 出口卡片（常规外网、AI 出口、流媒体）、当前模式与人工选区控制 |
+| 第三层 | 去重路由单元（Route Unit） | 编译期按 `(egress_id, sorted(required_probe_ids))` 去重生成的实际 Mihomo 流量入口；共享同一签名的服务共用一个选择器，仅资格要求不同的服务独立成单元 | 默认展示出口主线路；当单项服务因资格筛选落到不同地区/节点时，在服务行展示分叉线路与证据 |
+| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | 每轮对未耗尽订阅并发执行一次 `/providers/proxies/{source}/healthcheck`，直接读取节点级 `extra[url]` 延迟与健康，在 ucode 中按 `provider_regions` 投影出完整候选列表；对带 `required` 探针的路由单元按 `(provider, node)` 合并批次验证并锁定节点 | 订阅额度、通道延迟、各服务资格等级（`supported` / `restricted` / `unknown`）及采样时间 |
 
-Google 的具体 AI 域名先命中 AI 路由。普通 Google 规则在更宽泛的 Google 分类之前解析，从而 Gmail、Drive、YouTube 与普通搜索保留各自可说明的归属。Netflix 与 Disney+ 共属流媒体。它们共用出口策略和候选资源，服务端资格分别判断。
+### 关键边界约定
 
-AI 用户组完整列出 Gemini、OpenAI、Claude 等真实服务。可检测到的业务域名与用户界面的服务清单取自同一份业务路由数据，避免只显示“谷歌服务”一个泛化名称。
+- **业务分组（Business Group）** 仅是用户理解的展示分类（常规外网、AI、流媒体、国内直连），不参与选路，不复制选择器。
+- **出口策略与路由单元解耦**：例如在 `流媒体` 出口下，用户把 `流媒体` 手动锁定为“日本”时，该约束作用于其下全部服务（Netflix 与 Disney+ 均只在“日本”内选优），但两项服务仍可因各自资格探针选到日本内的不同节点；若未锁定地区，两项服务各自在获准地区中独立选优。
+- **耗尽终点由策略字段控制而非硬编码**：所有出口共用完全相同的候选耗尽判定、UI 状态展示与低频恢复探测，仅在最终终端通过 `exhaustion_action: "direct" | "reject"` 区分行为：
+  - `direct`（常规外网默认）：全部主备候选确认不可用后切至 `DIRECT`，UI 显示“直连降级”，不计为代理健康或选优成功。
+  - `reject`（AI、流媒体默认）：全部主备候选确认不可用后切至 `REJECT` 并清理违规连接，防止在国内直连泄露本地 IP 或触发长时间 TCP 超时；用户可在策略中显式改为 `direct`。
+- **`bindings` 降级为外部 Profile 适配层**：内置 `bundle:base-v2` 直接声明服务目录与规则；仅当 `policy_source.kind == "profile"` 导入第三方原生 Profile 时，才由适配层把外部策略组映射到出口。
 
-## 一套地区与节点选择规则
+## 目标业务归属（默认基线 `base-v2`）
 
-所有代理服务使用同一候选生成、筛选、排序和降级算法。算法按 policy 数据工作，出口类型、服务名称、地区名称和机场名称不触发代码分支。
+| 业务分组 | 服务 ID（`services`） | 目标出口（`egress`） | 默认必填资格探针（`required_probes`） | 耗尽终点 |
+| --- | --- | --- | --- | --- |
+| 常规外网 | `youtube`、`google-drive`、`telegram`、`social`、`microsoft`、`nintendo`、`google-general`、`overseas-default` | `overseas`（海外加速） | 无（全部共享 1 个 `overseas` 主路由单元） | `direct` |
+| 常规外网 | `gmail` | `overseas`（海外加速） | `gmail-imap`、`gmail-smtp` | `direct` |
+| AI | `gemini` | `ai`（AI 出口） | `ai-gemini` | `reject` |
+| AI | `openai` | `ai`（AI 出口） | `ai-openai` | `reject` |
+| AI | `claude` | `ai`（AI 出口） | `ai-claude`（可选，默认 `advisory` 或按实测启用） | `reject` |
+| AI | `ai-other`（`ai-domain` 兜底） | `ai`（AI 出口） | 无（跟随 `ai` 出口主路由单元） | `reject` |
+| 流媒体 | `disney-plus` | `streaming`（流媒体） | `disney-region` | `reject` |
+| 流媒体 | `netflix` | `streaming`（流媒体） | `netflix-region`（独立可复现判据，不借用 Disney+） | `reject` |
+| 国内直连 | `domestic-media`、`steam`、`xbox`、`playstation`、`apple`、`cn-direct`、`private-direct`、`tailscale-direct` | `direct`（固定直连分类） | 无（不参与海外测速） | `direct` |
 
-1. 根据有序规则确定业务服务与出口策略。
-2. 对该业务的候选应用地区、订阅和节点范围。资源授权、出口允许范围取交集，显式排除优先。人工限定地区继续受同一范围约束。
-3. 读取订阅额度并验证真实节点。明确耗尽的订阅退出候选。未知额度保持未知，不能凭额度字段提升节点或认定耗尽。
-4. 先确认通道健康，再执行该服务启用的必要资格探针。对每个获准地区，在主用层选择一个合格代表节点。同一地区内按实际延迟排序，完全同速时按已知可用额度和稳定订阅、节点身份排序。
-5. 在合格地区代表间选出当前出口地区。替换健康地区需满足统一切换门槛。当前地区失去合格节点时立即比较其他有合格节点的地区。
-6. 所有地区的主用候选均耗尽后，再比较备用层。候选状态、地区证据或服务资格都绑定到准确的出口、订阅内容、地区、节点和探针版本。
-7. 主用与备用候选均无可用线路时，流量使用 DIRECT。页面将该出口显示为“直连降级”，同时保留触发原因、探针结果和恢复进度。DIRECT 只表示网络已恢复可达，不计为代理健康、服务资格通过或自动选优成功。
+规则优先级继续保持“具体业务优先于泛化厂商与地域兜底”：Tailscale/管理直连 → target-local `routing_rules` → 私网 → `gemini`/`openai`/`claude`/`ai-other` → `disney-plus`/`netflix` → `youtube`/`gmail`/`google-drive` → `telegram`/`social`/游戏平台/大厂 → `google-general` → 国内媒体/CN → `overseas-default`（`geolocation-!cn` + `MATCH`）。普通外网代理服务不再提供手工 `DIRECT` 选项，直连仅在候选全部确认耗尽时由统一故障状态机触发。
 
-地区选择和节点选择属于同一个流程。地区代表由当地实际合格节点产生，节点归属的机场在同一候选层中共同参与。只有明确标为备用的订阅跨过主用层统一参与。用户看到一个地区及其当前机场、节点，不需要切换隐藏的机场子组。
+## 单次测速、统一选路与批探针算法
 
-### 失败确认与直连降级
+所有代理路由单元（无论是否带 `required` 探针、无论自动还是手动锁定地区）执行同一套确定性流水线，engine 不按出口名、服务名、地区名或机场名分支：
 
-假失败曾导致策略误判，因此单次失败不能清空候选集或触发直连。候选状态统一为“通过”“确认失败”“未知”。服务资格另标为“支持”“明确受限”“未知”。
+1. **单次全量节点采样（消除嵌套 `URLTest` 竞态）**：
+   - 读取各订阅配额，跳过明确 `exhausted` 的订阅（`unknown` 保持未知，不排除也不加权）。
+   - 记录采样起点时间戳 `round_started_at`，并发调用每个非耗尽订阅的 `/providers/proxies/{source}/healthcheck`（仅此一次，不执行 `DELETE /proxies/{group}`，不执行 `/group/.../delay` 或 `/proxies/.../delay` 二次测速）。
+   - 一次读取 `/providers/proxies`，对每个节点校验：`extra[latency_url].alive == true`、最新历史时间戳严格晚于 `round_started_at`、`delay > 0`（或满足 0ms 刷新特例）且节点类型非控制面原语。
+   - 在 ucode 中按 `provider_regions` 规则与 `PSEUDO_PROXY_FILTER` 过滤，生成本轮共享节点候选池：每个元素为 `(provider_id, role, region_id, node_name, delay_ms, quota)`。
+2. **按出口策略裁剪候选池**：
+   - 对目标路由单元所属 `egress` 的 `scope`（`regions`、`providers`、`nodes` 的 `allow`/`exclude`/`manual_only` 取交集，显式排除优先）及人工锁定地区（`manual_region`）进行过滤。
+   - 严格分层：先构造 `primary` 层候选，仅当 `primary` 层在所有获准地区均无合格节点时，再进入 `reserve` 层。
+3. **地区代表与同地区多节点排序**：
+   - 在当前层中，每个地区以该地区最快节点作为代表（完全同速时按已知剩余额度降序、稳定 `provider_id`、`node_name` 升序）。
+   - 若处于自动模式且当前地区仍有合格代表，新地区需满足 `current_delay_ms - alternative_delay_ms >= region_switch_margin_ms`（默认 150ms）才切换地区；当前地区无合格代表或处于 `manual_region` 模式时直接比较获准地区。
+   - 同地区逐节点展开：当路由单元声明了 `required_probes` 时，候选验证序列按“当前在用且通道健康的节点 → 目标地区内按延迟升序的同地区其余节点（跨主用机场）→ 次优地区节点 → 备用层节点”展开（设置总验证上限，例如单路由单元每轮最多尝试 8 个节点），彻底解决以往单节点被拒就丢弃整个地区的问题。
+4. **按 `(provider, node)` 批处理隔离探针与防抖**：
+   - 所有服务探针继续经独立回环监听 `NetFleet · 候选验证` 发出，不改动线上选择器。
+   - 若同轮有多个路由单元（如 `gemini`、`openai`、`claude`）待测同一个 `(provider, node)`，只切换一次 `NetFleet · 候选验证`，将该节点关联的全部待测服务探针放入同一批并发执行，结果按 `(artifact_sha, policy_sha, provider_digest, service_id, provider_id, node_name, probe_version)` 独立缓存。
+   - 证据三态与防抖规则：
+     - `passed`：在 `selection_interval_seconds` 内有效；对当前在用节点到期复测时，先复测自身。
+     - `denied`（明确地区受限页、403/1060、`reject_body_contains`）：立即淘汰该节点并进入 300s 冷却。
+     - `unknown`（超时、瞬时传输错、5xx、核心重载中）：不直接清空候选或触发降级；对当前在用且通道仍健康的节点间隔 2s 重试 1 次，仍为 `unknown` 时本轮保活当前线路并标注“资格未知，等待复测”（连续 2 轮 `unknown` 后再切换其他候选）；对非在用候选进入 30s 短退避。
+5. **统一提交与运行期容灾**：
+   - 无 `required` 探针的路由单元（如 `overseas` 主干）：保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → 直连护栏/`REJECT`），保证控制面周期间隙内的数据面秒级容灾；手动选区时直接指向对应地区聚合 `fallback`。
+   - 带 `required` 探针的路由单元（如 `gmail`、`gemini`、`openai`、`disney-plus`、`netflix`）：编译器只为每个启用订阅生成 1 个无地区过滤的共享 `select`（或路由单元直接 `use` 对应 provider），路由单元本身是一个扁平 `select`，成员为 `[provider_pin_slots..., terminal]`。验证通过后写入具体节点并回读确认；若所有主备候选确认耗尽，切换到 `exhaustion_action` 指定的 `DIRECT`（直连降级）或 `REJECT`（阻断保护），并由 `scheduler.control` 低频恢复探测。
+   - 业务降级与平台恢复分离：业务级 `DIRECT` / `REJECT` 仅运行在健康的 Mihomo 核心内；核心崩溃、控制面失联或网关接管损坏仍由 `recovery.control` 执行 Recovery Profile 恢复或后端 passthrough 清理，两者状态在 UI 中严格分开展示。
 
-| 证据状态 | 选择处理 |
-| --- | --- |
-| 通道与必要服务资格均通过 | 参与选优 |
-| quota 明确耗尽、反复确认的连接失败或服务明确地区受限 | 从对应候选集合剔除，并记录原因 |
-| 超时、核心重载中、证据来源异常或探针暂时无法判断 | 限时重试。当前有效线路继续使用。首次选路等待有界评估 |
-| 一个节点失败且其他候选尚未检查 | 继续检查同地区节点，再继续其他地区和备用层 |
-| 全部候选都有确认失败，或有界评估结束后仍无一条可验证线路 | 显示直连降级并继续低频恢复探测 |
+## 编译拓扑与组数收敛估算
 
-服务资格失败只约束该服务。Disney+ 对某地区返回受限，不影响 Netflix、Gmail 或普通 Google 的候选。Gmail IMAP 失败也不使同一海外出口上的 YouTube 失去线路资格。探针未知保留为未知，不能写成“资格通过”或“服务不支持”。
+以 Home 典型规模（4 机场、10 地区、3 出口、6 项带 `required` 探针的服务）对比：
 
-运行中的健康线路保留最后一次有效的通道和服务资格，在有效期内不因其他出口的选优或一个临时超时被替换。候选评估使用隔离代理入口，不改动用户正在使用的出口。地区切换、手动意图、运行期备用与一次性选优共用该算法和状态含义。
+| 编译组类别 | v0.9.51（现状） | 新模型（目标） | 变化原因 |
+| --- | --- | --- | --- |
+| 可见出口与业务组 | ~20 | ~12 | 仅生成出口策略 + 独立路由单元 + 必要业务分类 |
+| `已验证 · provider · region` 选择器 | ~120–180 | 0 | 彻底删除；改由路由单元直选节点或按 `(unit, provider)` 复用槽位 |
+| `(provider, region)` `url-test` 候选组 | ~40–60 | 0（或仅手动选区无探针出口保留 ~10 地区聚合） | 测速直接读取 `/providers/proxies`，不再为选路生成 `url-test` 矩阵 |
+| 原生 `fallback` 机场/梯队组（仅无探针出口） | ~25 | ~16 | 只有无 `required` 探针的共享出口需要运行期 `fallback` |
+| 隔离探针组与直连护栏 | ~6 | ~6 | 1 个 `NetFleet · 候选验证` + 4 个订阅槽位 + 1 个直连护栏 |
+| **合计 Mihomo `proxy-groups`** | **291** | **约 50–70** | 减少约 75%–80%，且新增服务不再乘数级放大组数 |
 
-业务级 DIRECT 降级运行在健康的代理核心内。代理核心、网关或路由 owner 整体停止时，仍由平台恢复 owner 完成网络接管恢复。两种事件分开显示，防止核心重载空窗伪装成已完成的业务降级。
+## Schema 草案（`schema_version: 3`）
 
-## 探针按责任分层
+### 1. 内置服务目录 `base-v2.json`（脱敏示例）
 
-| 探针类别 | 负责内容 | 使用范围 |
+```json
+{
+  "bundle_version": 2,
+  "id": "base-v2",
+  "rule-providers": {
+    "private-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/private-domain.mrs" },
+    "ai-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/ai-domain.mrs" },
+    "netflix-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/netflix-domain.mrs" },
+    "youtube-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/youtube-domain.mrs" },
+    "google-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/google-domain.mrs" },
+    "cn-domain": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/cn-domain.mrs" },
+    "geolocation-non-cn": { "type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/geolocation-non-cn.mrs" }
+  },
+  "business_groups": [
+    { "id": "overseas", "display_name": "常规外网", "display_order": 10 },
+    { "id": "ai", "display_name": "AI", "display_order": 20 },
+    { "id": "streaming", "display_name": "流媒体", "display_order": 30 },
+    { "id": "direct", "display_name": "国内直连", "display_order": 40 }
+  ],
+  "services": [
+    {
+      "id": "tailscale-direct",
+      "display_name": "Tailscale / 管理直连",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "DOMAIN-SUFFIX,tailscale.com",
+        "DOMAIN-SUFFIX,tailscale.io",
+        "SRC-PORT,41641",
+        "DST-PORT,41641",
+        "DST-PORT,3478"
+      ]
+    },
+    {
+      "id": "gemini",
+      "display_name": "Gemini",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,gemini.google.com",
+        "DOMAIN,generativelanguage.googleapis.com",
+        "DOMAIN,robinfrontend-pa.googleapis.com",
+        "DOMAIN,signaler-pa.clients6.google.com"
+      ]
+    },
+    {
+      "id": "openai",
+      "display_name": "OpenAI",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,chatgpt.com",
+        "DOMAIN,api.openai.com"
+      ]
+    },
+    {
+      "id": "claude",
+      "display_name": "Claude",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": [
+        "DOMAIN,claude.ai",
+        "DOMAIN,api.anthropic.com"
+      ]
+    },
+    {
+      "id": "ai-other",
+      "display_name": "其他 AI 服务",
+      "business_group": "ai",
+      "default_egress": "ai",
+      "rules": ["RULE-SET,ai-domain"]
+    },
+    {
+      "id": "disney-plus",
+      "display_name": "Disney+",
+      "business_group": "streaming",
+      "default_egress": "streaming",
+      "rules": [
+        "DOMAIN-SUFFIX,disneyplus.com",
+        "DOMAIN-SUFFIX,disney-plus.net",
+        "DOMAIN,disney.api.edge.bamgrid.com",
+        "DOMAIN,disney.playback.edge.bamgrid.com",
+        "DOMAIN-SUFFIX,dssott.com",
+        "DOMAIN-SUFFIX,disneystreaming.com"
+      ]
+    },
+    {
+      "id": "netflix",
+      "display_name": "Netflix",
+      "business_group": "streaming",
+      "default_egress": "streaming",
+      "rules": ["RULE-SET,netflix-domain", "RULE-SET,netflix-ip,no-resolve"]
+    },
+    {
+      "id": "gmail",
+      "display_name": "Gmail",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": ["DOMAIN-SUFFIX,gmail.com", "DOMAIN-SUFFIX,googlemail.com", "DOMAIN,mail.google.com"]
+    },
+    {
+      "id": "youtube",
+      "display_name": "YouTube",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": ["RULE-SET,youtube-domain"]
+    },
+    {
+      "id": "google-general",
+      "display_name": "普通 Google",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": ["RULE-SET,google-domain"]
+    },
+    {
+      "id": "overseas-default",
+      "display_name": "其余海外流量",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": ["RULE-SET,geolocation-non-cn", "MATCH"]
+    }
+  ]
+}
+```
+
+### 2. Target-local Policy `schema_version: 3`（脱敏示例）
+
+```json
+{
+  "schema_version": 3,
+  "main": {
+    "target": "example-target",
+    "enabled": true
+  },
+  "policy_source": {
+    "kind": "bundle",
+    "ref": "bundle:base-v2"
+  },
+  "recovery_profile": {
+    "ref": "subscription:provider_a"
+  },
+  "providers": {
+    "provider_a": {
+      "section": "provider_a",
+      "enabled": true,
+      "role": "primary",
+      "billing": "subscription"
+    },
+    "provider_b": {
+      "section": "provider_b",
+      "enabled": true,
+      "role": "reserve",
+      "billing": "buyout"
+    }
+  },
+  "regions": {
+    "japan": { "display_name": "日本", "flag": "JP", "display_order": 10, "mode": "automatic" },
+    "singapore": { "display_name": "新加坡", "flag": "SG", "display_order": 20, "mode": "automatic" },
+    "united-states": { "display_name": "美国", "flag": "US", "display_order": 30, "mode": "automatic" },
+    "hong-kong": { "display_name": "香港", "flag": "HK", "display_order": 40, "mode": "automatic" }
+  },
+  "provider_regions": {
+    "provider_a": [
+      { "region": "japan", "filter": "日本|JP|Tokyo|Osaka" },
+      { "region": "singapore", "filter": "新加坡|SG|Singapore" }
+    ],
+    "provider_b": [
+      { "region": "japan", "filter": "日本|JP" },
+      { "region": "united-states", "filter": "美国|US" }
+    ]
+  },
+  "egresses": {
+    "overseas": {
+      "display_name": "海外加速",
+      "display_order": 10,
+      "enabled": true,
+      "mode": "automatic",
+      "exhaustion_action": "direct",
+      "scope": {
+        "regions": { "exclude": [] }
+      },
+      "region_switch_margin_ms": 150
+    },
+    "ai": {
+      "display_name": "AI 出口",
+      "display_order": 20,
+      "enabled": true,
+      "mode": "automatic",
+      "exhaustion_action": "reject",
+      "scope": {
+        "regions": { "exclude": ["hong-kong"] }
+      },
+      "region_switch_margin_ms": 150
+    },
+    "streaming": {
+      "display_name": "流媒体",
+      "display_order": 30,
+      "enabled": true,
+      "mode": "automatic",
+      "exhaustion_action": "reject",
+      "scope": {},
+      "region_switch_margin_ms": 150
+    }
+  },
+  "service_overrides": {
+    "netflix": { "egress": "streaming" }
+  },
+  "routing_rules": [
+    { "kind": "domain_suffix", "value": "example.internal", "target": "direct" }
+  ],
+  "service_probes": [
+    {
+      "id": "gmail-imap",
+      "label": "Gmail IMAP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "imap.gmail.com",
+      "port": 993,
+      "verify_cert": true,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "gmail-smtp",
+      "label": "Gmail SMTP",
+      "service": "gmail",
+      "enabled": true,
+      "mode": "required",
+      "kind": "tls",
+      "host": "smtp.gmail.com",
+      "port": 465,
+      "verify_cert": true,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "ai-gemini",
+      "label": "Gemini API",
+      "service": "gemini",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "url": "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
+      "method": "GET",
+      "expected_status": 400,
+      "expected_body_contains": "API_KEY_INVALID",
+      "timeout_ms": 5000
+    },
+    {
+      "id": "ai-openai",
+      "label": "OpenAI API",
+      "service": "openai",
+      "enabled": true,
+      "mode": "required",
+      "kind": "http",
+      "url": "https://api.openai.com/v1/models",
+      "method": "GET",
+      "expected_status": 401,
+      "timeout_ms": 5000
+    },
+    {
+      "id": "disney-region",
+      "label": "Disney+ 地区资格",
+      "service": "disney-plus",
+      "enabled": true,
+      "mode": "required",
+      "kind": "disney_region",
+      "timeout_ms": 6500
+    }
+  ],
+  "selection": {
+    "region_switch_margin_ms": 150,
+    "leaf_switch_margin_ms": 150,
+    "max_probe_candidates_per_unit": 8,
+    "unknown_grace_rounds": 1
+  },
+  "checks": {
+    "provider_healthcheck_timeout_ms": 20000,
+    "latency": {
+      "method": "mihomo_delay",
+      "url": "https://www.gstatic.com/generate_204",
+      "timeout_ms": 2000,
+      "expected_status": 204
+    },
+    "quota": {
+      "source": "nikki_subscription_metadata",
+      "zero_is_exhausted": true
+    }
+  },
+  "fail_open": {
+    "healthcheck": {
+      "path_probe_id": "default-egress",
+      "guard_probe_id": "default-egress",
+      "timeout_ms": 5000,
+      "interval_seconds": 300,
+      "max_failed_times": 2
+    },
+    "probes": [
+      { "id": "default-egress", "url": "https://www.cloudflare.com/robots.txt", "expected_status": 200 }
+    ]
+  },
+  "automation": {
+    "enabled": true,
+    "selection_interval_seconds": 1800,
+    "subscription_refresh_enabled": true,
+    "subscription_refresh_interval_seconds": 43200,
+    "poll_interval_seconds": 15,
+    "startup_grace_seconds": 120,
+    "runtime_grace_seconds": 45
+  },
+  "evidence": {
+    "path": "/etc/opl-netfleet/evidence.json"
+  }
+}
+```
+
+说明：当 `policy_source.kind == "profile"` 时，额外允许可选分区 `legacy_bindings`（替代原 `bindings`），仅做外部策略组到 `egress` 的单向映射；`bundle:base-v2` 禁止携带 `legacy_bindings`。不再保留 `capabilities`、`prefer_region_from`、`proxy_only` 旧字段。
+
+## 各插件与前端改动清单
+
+下表按当前仓库真实模块列出破坏性重构的精确边界（同一批次删除退役实现与旧测试，不保留兼容 alias）：
+
+| 插件 / 目录 | 涉及文件 | 具体改动 |
 | --- | --- | --- |
-| 管理和网关保护 | NetFleet API、设备控制面、管理域可达性 | 运维验收，不参与出口排序 |
-| 通道探针 | 候选节点的连接、路径和延迟 | 可按来源、过滤条件和 interval 跨出口共享 |
-| 服务资格探针 | Disney+ 地区支持、单项服务的地区拒绝或服务路径要求 | 只作用于声明该服务资格的流量 |
-| 业务回执 | Gemini 实际客户端 RPC、模型回答、Netflix 或 Disney+ 节目播放 | 独立显示终端业务验证等级 |
+| 内置基线 | `openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json`（新增，迁移后删 `base-v1.json`） | 定义 `business_groups` 与服务原生 `services` 清单；拆分 `gemini` / `openai` / `claude` / `ai-other`，将 `netflix` 归入 `streaming`，去掉普通外网代理服务的默认 `DIRECT` |
+| `plugins/models` | `lib/policy.uc`、`lib/ordering.uc`、`lib/selector.uc`、`lib/status.uc`、`lib/evidence.uc`、`lib/activation.uc` | 1. `policy.uc`：升级为 `schema_version: 3` 校验（`egresses`、`service_overrides`、`service_probes[].service`、`exhaustion_action`），删除 `capabilities`、`prefer_region_from` 与 `proxy_only`。<br/>2. `selector.uc`：新增基于 `/providers/proxies` 的节点级过滤、地区正则归属与时间戳新鲜度校验；删除 `newer_group_success` 等嵌套组补丁。<br/>3. `status.uc` / `evidence.uc`：按 `egress -> route_unit -> services` 投影运行态、分叉线路、降级原因（`direct_degraded` / `blocked`）与服务级证据。 |
+| `plugins/compilation` | `lib/compiler.uc`、`lib/control.uc` | 1. 彻底删除 `qualified` 编译分支、`已验证 · provider · region` 组生成与 `(provider, region)` 测速 `url-test` 矩阵。<br/>2. 实现 `build_route_units()`：按 `(egress_id, sorted(required_probe_ids))` 去重，生成扁平路由单元；无探针共享出口保留原生 `fallback` 机场梯队，带探针路由单元生成紧凑的 `select` 槽位。<br/>3. manifest 升级为 `schema_version: 3`，记录 `egresses`、`route_units`、`services` 与精确规则归属。 |
+| `plugins/mihomo` | `lib/latency.uc`、`lib/paths.uc`、`lib/controller.uc`、`lib/qualification.uc`、`lib/probes.uc` | 1. `latency.uc`：保留 `measure_providers` 并新增 `read_provider_node_latencies(secret, sources, round_started_at, checks)`；删除 `measure_groups` 与 `complete_from_fresh_history`。<br/>2. `paths.uc`：删除 `activate_preferred_choice` / `commit_qualified` 双轨逻辑、删除 `reset_candidate_groups` 与 `wait_for_candidate_provider_leaves`；统一为 `activate_route_unit()` 与 `apply_exhaustion_terminal()`。<br/>3. `controller.uc`：`service_probes` 支持传入多个 `service_id` 对同一 `(provider, node)` 单次切换并并发跑批；`qualification_history` 键加入 `service_id` 与 `probe_version`，实现 `unknown` 重试与 1 轮宽限计数。 |
+| `plugins/selection-algorithm` | `lib/algorithm.uc` | 输入改为标准化节点级候选数组；输出同一地区内跨机场的有序节点队列（支持“当前健康节点优先 → 同地区次快节点 → 次优地区 → 备用层”），删除 `prefer_region_from` 依赖图分支。 |
+| `plugins/selection` | `lib/round.uc`、`lib/control.uc` | 1. `round.uc`：单轮只做一次 `measure_providers` + `/providers/proxies` 读取，构造全出口共享的 `NodePool`，不再分叉 `has_exhausted` 路径。<br/>2. `control.uc`：按 `NodePool` 遍历所有活跃路由单元，聚合待测 `(provider, node)` 执行批探针，统一提交或进入 `exhaustion_action` 降级，彻底移除 `withdraw` / `restore_qualified` 特判。 |
+| `plugins/activation` | `lib/control.uc`、`lib/mode.uc` | 启用/热替换事务改用统一 `route_units` 初始化与回读；人工锁定地区（`manual_region`）按 `egress` 维度持久保存并下发到所属全部路由单元；保留既有 Recovery Profile 与 passthrough 平台恢复边界。 |
+| `plugins/configuration` | `lib/onboarding-model.uc`、`lib/model.uc`、`lib/editor.uc` | 1. `onboarding-model.uc`：默认生成 `schema_version: 3` 与 `bundle:base-v2` 配置，内置探针按 `service` 归属（`gmail`、`gemini`、`openai`、`disney-plus`）。<br/>2. `editor.uc` / `model.uc`：提供 `egresses`、`service_overrides`、`service_probes` 的结构化编辑与 v2 → v3 迁移预览生成。 |
+| `plugins/scheduler` & `plugins/status` | `plugins/scheduler/lib/control.uc`、`plugins/status/lib/control.uc` | 1. `scheduler`：当任一路由单元处于 `direct_degraded` 或 `blocked` 时，按低频退避周期触发恢复探测。<br/>2. `status`：首页投影按逻辑对象（业务分组、出口策略、服务分叉、订阅机场）计数；291→~60 的 Mihomo 内部组仅在诊断视图展开。 |
+| `ui/src` & `plugins/product-ui` | `types.ts`、`config/model.ts`、`views/Tables.tsx`、`desktop/panels.tsx`、`plugins/product-ui/` | 适配 `schema_version: 3` 状态投影：首页展示业务分组与真实服务清单（含 Gemini/OpenAI/Claude、Netflix/Disney+），出口详情按服务列出各自资格等级与分叉节点，明确区分“直连降级”与“阻断保护”，移除普通外网服务的手动 `DIRECT` 选项。 |
+| `plugins/site-sync` & `cloud/src` | `plugins/site-sync/`、`cloud/src/{contracts,heartbeat}.ts`、`cloud/src/web/{views,inspector}.tsx` | 同步将云端心跳、`policy_summary` 与远程下发协议从 `capabilities` 升级至 `egresses` / `route_units` / `services` 及降级/阻断态投影，避免设备升 v3 后云端控制面不兼容。 |
+| `tests/` | `compiler_contract.uc`、`service_probes_contract.uc`、`onboarding_contract.uc`、`config_contract.uc`、`test_mvp_layout.py` 等 | 同步替换为 v3 契约测试，新增合成 fixture 覆盖：单订阅耗尽（复现 Lab 0.9.43 场景）、同地区首节点被服务拒绝后自动切同地区次快节点、单次 `unknown` 超时保活不降级、全候选耗尽后按 `direct`/`reject` 分别降级与恢复。 |
 
-服务探针使用候选绑定的隔离路径，不切换线上选择器。证据至少记录时间、探针版本、出口策略、实际地区、订阅、节点、请求目标和结果等级。套餐订阅变更、节点身份变化、探针语义更新或证据过期时重新验证。未知结果不得与通过共享。
+## 落地顺序与通过条件
 
-Gemini API 返回鉴权错误只能说明请求到达 API 鉴权层。Google 客户端 RPC 正常返回且无 1060 才能证明该会话通过了客户端地区校验。Disney+ 匿名地区响应能证明该出口被服务端识别的地区资格，账号和节目播放仍单独验收。Netflix 使用独立且可复现的服务判据，不能借用 Disney+ 结果。
+### 实施阶段
 
-轻量路径检查、出口选优和服务资格测量采用不同周期与预算。用户设置的自动选优周期不额外启动逐业务高频巡检。可共享的检查按照完全相同的节点集合、健康目标、资格要求和故障动作去重。
+0. **阶段零：SSOT 冻结与基线留档**：将四层收敛模型先期固化入 `docs/architecture/` 作为重构唯一架构 SSOT，拉出独立开发 worktree（如 `refactor/egress-v3`），并记录 `v0.9.51` 在脱敏 4 机场 10 地区 fixture 下的编译组数与单轮请求量基线。
+1. **阶段一：Schema v3 与 `base-v2` 建模**：完成 `base-v2.json`、`models.policy` 与迁移预览工具（v2 → v3 差异输出），确保规则优先级与服务归属逐条可比对。
+2. **阶段二：单次节点直读测速与统一选路器**：重写 `mihomo.latency`、`selection-algorithm`、`selection.round` 与批探针逻辑，先用合成 fixture 在本地跑通全套选路与防抖测试。
+3. **阶段三：编译器去重与统一故障终点**：重写 `compilation.compiler`、`mihomo.paths`、`selection.control` 与 `activation.control`，删除退役的 `base-v1.json`，完成 QEMU OpenWrt qualification 验证组数收敛与故障恢复。
+4. **阶段四：全端 UI 与 Cloud 控制面适配**：更新 `status` 投影、`ui/src`、`plugins/product-ui`、`plugins/site-sync` 与 `cloud/src`，以实测数据对比同一订阅 fixture 下新旧模型的生成组数、Mihomo 请求量、选优耗时、CPU 与 RSS。
+5. **阶段五：统一升版（`v0.10.0`）与分目标灰度推广**：逐目标审阅迁移预览（Netflix 归属变更、手工 `DIRECT` 移除、探针新归属、终端动作变化），独立执行 `validate`/`apply`、`disable -> enable` 拓扑重编与 6 层 target-local readback，依次推进 macOS、Cloud Run、Home 与 Lab（Lab 保持 `active=false` 直到单独验证恢复）；全目标验收后删除本文。
 
-## 用户界面呈现
+### 通过条件
 
-首页首先显示用户关心的业务分组和出口，例如“流媒体包含 Netflix 与 Disney+”。出口状态显示自动或手动、当前地区、实际机场与节点、健康证据和故障降级状态。服务资格逐项列在出口详情，不能让一项服务的结果冒充整个出口资格。
-
-故障时显示“Netflix 资格未知，正在复测”“Disney+ 地区不支持，正在检查其他地区”或“所有获准线路均确认不可用，当前直连降级”。DIRECT 作为耗尽后的明确状态，不作为 Google、Gmail、Drive、YouTube、AI 或流媒体的常规手动策略选项。国内媒体等本来就应直连的分类仍显示为直连分类。
-
-用户界面将策略计数按逻辑对象统计。用户看到业务分组、出口策略和订阅机场。291 个 Mihomo 编译组仅作为支持诊断数据，展开时给出编译来源与健康用途。内部组的数量不表示新增了多少个用户策略组。
-
-## 开发与配置 Owner
-
-- Policy Source 维护规则命中次序、应用域名组和显式直连业务。
-- target-local policy 将业务组绑定到服务标识与出口策略，并维护各出口地区、订阅、节点授权和主备角色。
-- service probe 定义可证实的服务级资格，不决定共享通道健康。
-- 共享 compiler 生成线路和出口绑定，不按 AI、流媒体或地区名称写特殊分支。
-- selection owner 对手动地区、自动地区、节点层和运行期故障备用执行同一状态迁移。
-- runtime/backend owner 负责核心恢复、网关接管和设备级 DIRECT-first 清理。
-- UI 从当前 owner readback 展示业务归属、出口路线、候选原因和证据等级，不从组名推测。
-- 用户私有策略与机场订阅保留在设备或 OPL Instance。Git 只保存通用规则、当前合同、脱敏身份和可复现 fixture。
-
-一个逻辑流量入口只对应一项出口策略选择。业务标签不会复制独立机场排序器。只有服务资格不同导致可用线路集合不同，服务路由才建立各自的过滤结果。它们仍复用同一候选身份、测速快照、切换门槛和故障恢复语义。
-
-## Home 当前差距
-
-v0.9.51 的设备回读与目标口径存在以下具体差距。
-
-| 配置面 | v0.9.51 回读 | 目标口径 |
-| --- | --- | --- |
-| 出口数量 | 海外加速、AI 出口、流媒体，共三项 | 保留三类用户概念，名称与业务覆盖按服务整理 |
-| AI 业务呈现 | AI capability 的具名 `policy_groups` 为空，具体 AI 域名由规则直接指向 AI 出口 | 同一服务目录显示 Gemini、OpenAI、Claude 等名称及各自的路由证据 |
-| 业务绑定 | Netflix 仍在海外加速。Disney+ 是流媒体入口 | Netflix 与 Disney+ 都归入流媒体，分别保存资格结果 |
-| 普通外网直连 | Google、Gmail、Drive、YouTube 等业务组存在 DIRECT 选择项 | 这些业务固定使用代理出口。线路耗尽时由统一故障动作自动直连 |
-| 探针归属 | Gmail IMAP/SMTP、Gemini API 与 OpenAI API 探针分别挂在整个 capability 上 | 服务资格绑定到 Gmail、Gemini、OpenAI 各自的服务路由 |
-| 资格粒度 | 一个 capability 的 required 探针共同影响该出口的自动资格选择 | 探针只过滤声明该要求的服务流量 |
-| 运行失败 | 带 required 探针的选择器可停在 REJECT，其他 capability 由 `proxy_only` 决定末端动作 | 同一套候选耗尽流程后直连，并公开显示降级原因 |
-| 内部实现 | 当前生成 291 组，包括大量资格 selector | 按候选与健康合同共享可复用内部对象，并持续测量编译组、请求量和运行内存 |
-
-当前六项实测中，Gmail IMAP、Gmail SMTP、Gemini API、OpenAI API 和 Disney+ 地区资格都标记为 required。编译器按 capability 聚合 required 项，所以 Gmail 的两项 TLS 探针改变海外加速整个候选链的资格，Gemini 和 OpenAI 的 API 结果共同影响 AI 出口。Netflix 仍使用海外加速，当前没有 Netflix 地区资格探针。
-
-## 落地顺序与验收
-
-### 第一阶段建模
-
-为规则组、用户服务、出口策略和探针建立稳定引用。把 Netflix 映射到流媒体服务。把普通 Google、Gmail、Drive、YouTube 设为没有手动 DIRECT 项的代理路由。保留明确属于国内直连的业务分类。迁移前后逐条对比规则优先级与命中服务。
-
-### 第二阶段统一候选选择
-
-将地区与节点候选构造成共同的确定性目录。按一个选择器实现主用与备用层、服务资格过滤、手动地区保存、切换门槛和候选状态。所有代理服务运行同一算法。用合成 fixture 覆盖 quota 已耗尽、地区无节点、某服务地区受限、探针超时、HTTP 2xx/4xx、DNS 与核心瞬时重启。
-
-### 第三阶段统一故障终点
-
-在运行期代理仍然可控时，确认全部候选层均已执行完且证据满足失败阈值后，再把相应业务出口切到 DIRECT。DIRECT 状态不参加代理健康统计。出口恢复有效线路后自动回到代理，并回读状态和新连接终点。单服务失败只改变对应服务路线。
-
-### 第四阶段信息呈现与资源收敛
-
-从域名规则投影服务名称，统一首页、出口页和 Mihomo 诊断的层级名称。记录现有与新模型在同一订阅和节点 fixture 下的生成组数、实际 URLTest 调用、服务请求流量、CPU、RSS、选优时延和故障恢复时间。只合并语义完全相同的候选组。性能改善以实测数据报告。
-
-### 第五阶段推广
-
-先做迁移预览，展示 Netflix 归属、手工 DIRECT 选项删除、所有 required probe 的新 owner 和 fallback 变化。通过 schema、配置回读、候选资格、代理耗尽直连及恢复测试后，再依次更新 Home、Mac、Cloud Run 和 Lab 软件包。Lab 保持 `active=false`。每个目标单独进行 config validate/apply 和运行回读。现有用户的意图只有在迁移差异准确、可审阅后才进入写入事务。
-
-## 通过条件
-
-1. Netflix 与 Disney+ 在用户界面同属流媒体，运行证据分别显示。
-2. Gmail 探针失败只改变 Gmail 服务候选，普通 Google、Drive 和 YouTube 仍按同一海外线路选择。
-3. AI 服务各自有归属清楚的探针。API 鉴权响应、客户端会话与实际生成的证据等级互不替代。
-4. 每种代理业务都先执行地区选优，再执行该地区内跨机场节点选优。
-5. 单个失败不会触发直连。确认耗尽全部主用与备用节点后才进入直连降级，并显示原因和探针状态。
-6. 探针期间线上选择器不变化。手动地区意图跨配置应用和核心重载保持。
-7. 新出口没有额外的独立选路算法。具有相同资源和健康合同的检查只执行一份。
-8. DIRECT 降级不会伪装为代理可用、服务资格通过或应用完成。
-9. 设备级核心重启与网关交接各自完成生命周期验证，业务级 DIRECT 降级不能替代核心恢复 owner。
+1. Netflix 与 Disney+ 同属 `流媒体` 出口，服务资格与运行证据各自独立；手动锁定 `流媒体` 地区时同时约束两项服务，两项服务仍可在该地区内选到不同节点。
+2. Gmail 的 IMAP/SMTP 探针失败只影响 `gmail` 路由单元，YouTube、Google Drive 与普通 Google 保持共享 `overseas` 主线路不受连带淘汰。
+3. Gemini、OpenAI、Claude 等 AI 服务在规则与 UI 中由同一服务目录驱动，各自探针独立归属，API 鉴权响应与客户端会话证据互不替代。
+4. 单轮选路只对每个非耗尽订阅执行一次原生 health-check；存在已耗尽订阅时不再走不同测速 API 分支，且服务探针失败时能继续尝试同地区同机场的次快节点。
+5. 单次 `unknown` 探针异常不会清空候选或触发降级；全部主备候选确认耗尽后，按出口的 `exhaustion_action` 进入“直连降级”或“阻断保护”，且不伪装为代理健康，并支持低频自动恢复。
+6. 同轮多服务复用同一候选节点时合并为单次隔离路径批探针，探针期间不改动线上选择器，人工锁定地区跨配置应用与核心重载保持。
+7. 典型 4 机场 10 地区场景下编译出的 Mihomo 组数较 v0.9.51（291 组）显著收敛，且业务级降级与设备级核心恢复 / Recovery Profile 生命周期严格分离。
