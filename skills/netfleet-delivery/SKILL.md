@@ -14,18 +14,12 @@ description: 用于 NetFleet OpenWrt 插件构建、资格验证、Feed 更新�
 
 先判断当前请求：
 
-- **安装已发布插件**：读取 `AGENTS.local.md` 和
-  `docs/operations/canary-promotion.md` 的有限插件组合更新段。使用现有
-  `scripts/update-openwrt-plugins.py` Feed 入口；APK 求解依赖，不手配 HTTPS 包对。
-  常规 Feed 更新省略 `--rollback-dir`，先用设备原事务保存的签名归档，确实缺失时才补外部包；
-  同版本不代表相同归档，不能覆盖已有原始回退材料。
-  复用本轮快照与有效签名索引；过期时走原组件检查入口刷新一次。正式更新器内含预览、
-  事务与回读，不在外层重复全部检查。`no_change` 即结束；一次事务覆盖的依赖不再逐包执行。
-  不为另一设备重新构建、运行 QEMU 或发布相同资产；浏览器登录不阻塞后台更新验收。
+- **安装已发布版本**：读取 `AGENTS.local.md` 和
+  `docs/operations/canary-promotion.md`。使用现有
+  `scripts/install-netfleet.sh` 或设备包管理器 `apk` 更新；由 APK 求解依赖，不手配包对。
+  复用本轮快照与有效签名索引；已满足请求时结束，不为另一设备重新构建或跑 QEMU。
 - **交付新版本**：读取 `docs/development/delivery.md` 的构建前预检与候选复用段，
-  再按 `docs/development/validation.md` 选择资格。检查 `plugins/` 与设备载荷同步、
-  实际变更包版本和目录投影后冻结 ref。使用构建入口 `--preflight`；macOS 不能直接
-  运行 Linux SDK 宿主工具。发布时复用仓库 `scripts/openwrt-apk.py` 和同一 `NETFLEET_SDK`。
+  再按 `docs/development/validation.md` 选择资格。检查 `core/`、`openwrt/` 与 `product-version.json` 同步后冻结 ref。使用构建入口 `--preflight`；macOS 经 Docker 或显式 SDK 执行构建。发布时复用仓库 `scripts/openwrt-apk.py` 和同一 `NETFLEET_SDK`。
   先检查现有构建/资格进程和产物，不启动第二批重复任务。
 - **流程耗时诊断**：读取构建 `<候选目录>.build-timings.json`、宿主更新回执 `timings`、设备
   `device_timings` 和事务 journal，找到最慢的实际阶段再改对应入口。缺少计时的历史

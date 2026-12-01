@@ -1,8 +1,9 @@
 # 产品对象与 Owner
 
 本文是 NetFleet 当前产品边界、核心对象、唯一 owner 和依赖方向的权威合同。测量与选择、
-运行事务和公开接口分别由同目录其他文档负责。插件发现、服务绑定、命令路由和代码
-生命周期由[微内核与功能插件](microkernel.md)定义；本文只定义各功能服务的业务归属。
+运行事务和公开接口分别由同目录其他文档负责。控制面模块收敛在统一 Go 常驻守护进程
+`netfleetd` 的 6 个内部包（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`api`），
+三类纯数据叶子扩展契约由[模块与叶子扩展](extensions.md)定义；本文定义产品对象、运行模型与 owner 边界。
 
 ## 后端与订阅归属
 
@@ -15,21 +16,18 @@
 
 ## 产品定位
 
-NetFleet 通过微内核组合共享业务插件和平台实现，提供跨机场、跨地区的策略、订阅、配置、
-诊断和运行管理。不同平台共用 policy、compiler、manifest、activation、selection、
-evidence 与调度规则。后端适配器负责平台机制，不以核心自身能力冒充完成了接管与恢复。
-当前后端选择、迁移和平台范围见[平台实现](../platform/README.md)。
+NetFleet 由静态编译的跨平台 Go 控制面常驻进程 `netfleetd` 与极薄平台适配层构成，提供跨机场、跨地区的策略、订阅、配置、诊断和运行管理。OpenWrt 与 macOS 共用同一套 `policy`、`compiler`、`prober`、`reconciler`、`subscriptions` 与 `api` 实现；平台后端与网关只负责各自系统原语，不以核心自身能力冒充完成了接管与恢复。当前后端选择、迁移和平台范围见[平台实现](../platform/README.md)。
 
 ## 四层收敛模型与使用逻辑
 
-Mihomo 始终负责节点连接、订阅级健康检查、原生 `fallback` 与规则执行；所选运行后端负责订阅、Profile、DNS、透明代理和进程生命周期。NetFleet 增强层按**四层收敛模型**（服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针）组织跨 provider/地区资源与可验证的生成、启用、退回事务。平台后端不另写一套流量分类或选择算法。
+Mihomo 退化为纯哑数据面，只负责规则执行、订阅节点加载、无探针主干的原生 `fallback` 与连接转发；`netfleetd` 控制面按**四层收敛模型**（服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针）组织跨 provider/地区资源与原子编译、热重载、选路及故障恢复事务。平台适配层与 UI 不另写一套流量分类、测速或选择算法。
 
 | 模型层级 | 核心对象 | 唯一职责 |
 | --- | --- | --- |
-| 第一层 | 服务目录与规则（Services） | 决定流量归属哪个具体服务（Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube、国内媒体等），以及该服务隶属的业务分组、目标出口与启用探针 |
+| 第一层 | 服务目录与规则（Services） | 决定流量归属哪个具体服务（Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube、国内媒体等），以及该服务隶属的业务分组、目标出口与启用探针（`probes.v1`） |
 | 第二层 | 出口策略（Egress Policy） | 纯资源范围与策略模板：定义允许/排除的地区、订阅、节点范围、主备角色消费、人工锁定地区（`manual_region`）、切换门槛与出口回退关系（`fallback_egress`）；回退链无环且末端统一为直连 |
-| 第三层 | 去重路由单元（Route Unit） | 编译期按 `(egress_id, sorted(required_probe_ids))` 去重生成的实际 Mihomo 流量入口；共享同一签名的服务共用一个选择器，仅必填资格不同的服务独立成单元 |
-| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | 每轮对未耗尽订阅按有界顺序逐一触发 `/providers/proxies/{source}/healthcheck`，通过前后 `/providers/proxies` 差量读取节点级 `extra[url]` 延迟与健康（支持部分新鲜样本即就绪与断点续测），在 ucode 中按 `provider_regions` 投影共享候选池，对带 `required` 探针的路由单元按 `(provider, node)` 批验证并锁定节点 |
+| 第三层 | 去重路由单元（Route Unit） | 编译期按 `(egress_id, sorted(required_probe_ids))` 去重生成的扁平 `select` 流量入口；共享同一签名的服务共用一个选择器，仅必填资格不同的服务独立成单元 |
+| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | `prober` 令牌桶限流并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果流式写入内存节点池支持 `Early Commit`，按 `provider_regions` 投影候选，经固定 `K` 个（默认 2 个）独立回环槽位并发执行 `(provider, node)` 批探针并锁定最优合格节点 |
 
 `egress` 是 policy 中的可组合出口策略单元，与提供代码和服务的功能插件分别建模。`main.enabled` 是全局启用许可；每个 `egress` 独立声明 `enabled`、`manual|automatic`、资源范围 `scope`、可选 `fallback_egress` 与切换门槛；可选 `display_order` 只控制 Profile/status 的显示顺序，同值时按稳定 ID 排序，不能影响选路。**业务分组（Business Group）**只用于用户理解与界面分类（常规外网、AI、流媒体、国内直连），不参与选路，不复制选择器。
 
@@ -37,7 +35,7 @@ Mihomo 始终负责节点连接、订阅级健康检查、原生 `fallback` 与�
 
 `policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的服务目录、规则与外部 Profile 输入；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取服务原生的机场无关 JSON 基线（`bundle:base-v2`），`kind=profile` 仍可只读引用完整所选后端 Profile 并通过 `legacy_bindings` 适配外部策略组；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
 
-每轮选路对未耗尽的启用 provider 按有界顺序逐一触发一次原生 `/providers/proxies/{source}/healthcheck`，在每次调用前后读取 `/providers/proxies` 校验节点级 `extra[url]` 历史增量并把新鲜样本写入全出口共享节点池（允许出现新鲜可用样本后提前激活线路，再在有界预算内继续其余采样，且未检查完的主用 provider 不得被当作耗尽或被备用层越过）。所有路由单元共用同一节点池，按 `(provider, node)` 合并待测服务探针批次执行并提交。所有 selector 写入、protected probes、服务探针与失败恢复均属于同一锁内的选择或激活事务，并共享 `recovery.control`。`scheduler.control` 只负责到期调度、回退链与直连降级后的低频恢复探测与进程失联 grace，不实现 comparator、不持久化排名，也不增加第二循环。
+每轮选路由常驻 `prober` 触发：按全局并发与单订阅令牌桶速率调用 Mihomo `GET /proxies/{name}/delay` 并将新鲜可用样本实时流式写入内存态共享节点池（允许首个合格样本到达后 `Early Commit`，再在有界预算内继续采样）；所有路由单元共用同一内存池，按 `(provider, node)` 合并待测服务探针并通过固定 `K` 个（默认 2 个）独立探测监听器槽位并发实测后原子写入 selector。所有写入、热重载（`PUT /configs?force=true`）、protected probes、服务探针与失败恢复均串行经过 `netfleetd` 单写入锁与 `reconciler`。内部调度周期直接运行在 `netfleetd` 内存事件循环内，负责到期选优、回退链低频恢复与进程失联检测。
 
 模块与策略只通过 policy 组合：全局开关不改变 `egress` 配置；`egress` 开关不改变 provider/region 资源；`manual|automatic` 决定是否参与周期地区选优，不改变资源事实；provider `role` 只决定主用/备用层级；`region_switch_margin_ms` 与 `leaf_switch_margin_ms` 可由 `egress` 覆盖全局默认。不再存在 `capabilities`、`prefer_region_from`、`proxy_only` 与 `qualified` 双轨字段。
 
@@ -66,26 +64,14 @@ Mihomo 始终负责节点连接、订阅级健康检查、原生 `fallback` 与�
 | Platform declaration | 声明本平台可配置的运行与接入参数，由平台 owner 校验、快照、应用和回读，业务模型不生成系统网络规则 |
 | Ruleset lock | 公共 `rulesets.lock.json` 锁定上游 commit、URL、格式、大小、SHA-256 和许可证；提供内置 Policy Source 已引用的业务、地域和私网 MRS，不拥有规则顺序或自动更新 |
 | Runtime backend | `platform.runtime` 解析后端身份与 namespace；`mihomo.backend` 统一 Profile、服务和运行回读。具体资源监督、网络接管和更新交接由平台实现 |
-| Subscription owner | `subscriptions.store` 持有原生订阅的私有编辑、验证下载、有效缓存和元数据；`subscriptions.providers` 与 `subscriptions.facts` 提供编译输入和事实投影。运行中应用统一交给 `refresh.control` |
-| Mihomo | 节点连接、订阅级健康检查、原生 `fallback` 与规则执行 |
-| latency adapter | `mihomo.latency` 按有界顺序对非耗尽订阅逐一触发一次原生 `/providers/proxies/{source}/healthcheck`，通过前后 `/providers/proxies` 回读确认节点级 `extra[checks.latency.url]` 历史增量；分别投影新鲜成功、新鲜失败与未采样，支持部分成功提前就绪与断点续测，不以控制器 HTTP 状态码推断节点健康；不执行嵌套组二次测速，不判断服务资格 |
-| quota adapter | `platform.subscriptions.subscription_quota` 只读所选后端的 subscription metadata，输出 `available|exhausted|unknown` 和可选剩余量 |
-| qualification/comparator | `selection.algorithm` 纯函数消费标准化节点池和 policy，输出同地区跨机场有序节点候选队列；`selection.round` 编排单次全量节点采样，`selection.control` 持有按 `(provider, node)` 批探针与路由单元提交事务 |
-| NetFleet compiler | `compilation.compiler` 执行纯转换，按 `(egress_id, sorted(required_probe_ids))` 去重生成扁平路由单元；`compilation.control` 读取显式配置和后端缓存、校验并安装 staged Profile。用户可见 Mihomo 组名使用 compiler 的固定中文模板，不是 UI i18n 或 policy 字段 |
-| NetFleet onboarding owner | `configuration.onboarding-model` 从当前 Profile、稳定 subscription cache 和节点名称生成初始 `schema_version: 3` policy 与脱敏预览；`configuration.onboarding` 持有确认后的写入与接管事务，复用编译和激活服务 |
-| 平台能力提供者 | 存储、路径、profile、凭据、订阅元数据、设备状态和进程调用分别绑定服务；`platform.files` 与 `platform.service` 提供限定范围的私有文件和服务操作，不形成第二配置源。接口边界见[微内核](microkernel.md#平台能力边界) |
-| Policy configuration owner | `configuration.editor` 持有 policy 的资源发现、受限编辑、v2→v3 迁移预览和应用事务，复用编译、激活与恢复命令 |
-| Network management owner | `network.editor` 通过受限结构管理平台支持的网络接入与监听；只保存声明并调用既有 runtime owner，保留未公开字段，不持有第二套系统网络实现 |
-| Maintenance owner | `maintenance.editor` 管理本地 Profile、限定范围的配置备份恢复、核心维护与有界诊断；所有运行变化继续复用既有 activation/runtime owner |
-| Dashboard resource owner | `dashboard.control` 管理原生 Zashboard 的已安装资源身份、显式版本检查和可恢复更新；不拥有核心包、controller 或后台更新循环 |
-| NetFleet activation owner | `activation.control` 持有 enable、disable 和 resume 事务；`models.activation` 只提供前置条件、active 判定和 passthrough 纯函数 |
-| NetFleet recovery owner | `recovery.control` 持有原生恢复、故障直通和事务异常处理；`recovery.state` 保存自动恢复意图；低层路由单元激活与耗尽终端切换由 `mihomo.paths` 执行 |
-| NetFleet scheduler | `scheduler.control` 按 policy 调度共享选优、刷新、耗尽低频恢复探测和进程失联恢复命令，返回下一轮定时状态；supervisor 引导内核每轮加载当前调度服务，不判断候选、不保存排名、不清理 DNS/nft/路由 |
-| Status and events | `status.control`、`status.events`、`status.connections` 组合当前事实；`events.record` 与 `events.store` 持有有界事件，`events.operation` 持有操作进度，均不参与候选排名 |
-| Component update owner | `components.control` 发现已安装包和显式 Feed 候选，管理默认产品包组合与可恢复更新；功能插件安装状态来自内核清单 |
-| canonical deploy owner | 为 Fleet/可重复运维从精确 Git commit/tree 和私有 deployment bundle 完成兼容性预检、依赖补齐、平台运行基线准备、NetFleet 安装/恢复和 installed parity；它不是独立插件首次设置的前置条件 |
-| NetFleet UI | owner 状态的只读投影和有限命令，不拥有配置或算法；门槛、周期、着色和说明只读 status 投影 |
-| Plugin host | 按[微内核合同](microkernel.md)解析各插件 manifest 中的服务依赖与命令；Zashboard 等模块按插件清单提供服务方法，不维护静态业务注册表 |
+| Subscription owner | `subscriptions` 包持有原生订阅的私有编辑、验证下载、有效缓存、元数据与历史记录；运行中应用统一交由 `reconciler` 热重载 |
+| Mihomo | 纯哑数据面：节点连接、单节点 `/delay` 执行通道、无探针主干原生 `fallback` 与规则转发 |
+| prober | `core/internal/prober` 持有内存健康表，按令牌桶限流并发触发 `GET /proxies/{name}/delay` 与 `K` 槽位隔离服务探针批测，不持久化中间锁文件 |
+| quota adapter | 只读所选后端的 subscription metadata，输出 `available|exhausted|unknown` 和可选剩余量 |
+| compiler / policy | `core/internal/policy` 与 `core/internal/compiler` 执行强类型校验与无副作用编译，按 `(egress_id, sorted(required_probe_ids))` 去重生成扁平 `select` 路由单元，仅在必要前缀处叠加 `override.additional-prefix`；组名模板固定 |
+| 平台能力提供者 | OpenWrt 适配层（`platform/openwrt`）复用 procd/UCI/Nikki GPLv3 网关模板及薄 `rpcd` socket 转发；macOS 适配层（`platform/macos`）持有本机路径、钥匙串与 helper IPC，不复制算法 |
+| API 与配置写队列 | `core/internal/api` 提供 Control API v1（`/v1/*`），将配置编辑、v2→v3 迁移、网络接入、备份恢复、Zashboard 管理与云同步请求统一路由到 `reconciler` 单写入队列 |
+| NetFleet UI / Cloud | 仅消费 Control API v1 投影与受限写动作的只读展示面与外部控制端，不持有第二份算法或可写配置源 |
 
 依赖只能向下流动，不能由投影反向写入事实：
 
@@ -103,11 +89,11 @@ RecoveryProfileRef
     -> selected backend Recovery Profile (cleanup only if recovery fails)
 ```
 
-解耦规则如下：Policy Source 只提供服务目录、规则或外部 Profile 输入；Recovery Profile 只负责原生恢复；`legacy_bindings` 仅在外部 `kind=profile` 模式下把外部策略组单向映射到 `egress`；`egress` 只负责开关、资源范围、手动选区、切换门槛和耗尽终点；`route_unit` 由编译器按 `(egress_id, sorted(required_probe_ids))` 自动去重生成；region/provider 是全部出口复用的网络资源；provider 只引用所选后端的 subscription section；measurement adapters 只负责单次订阅级采样与节点直读；qualification/comparator 只处理标准化节点候选池；compiler 只做一次性转换，并拥有生成 Profile 的用户可见组名模板。`main.uc` 只引导内核，命令由 manifest 路由到对应功能服务；配置、订阅、编译、激活、选择和恢复各自持有事务，复用同一设备 mutation lock。UI/transport 只投影和转发。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置；订阅和 gateway 各自在其限定写集内执行已授权事务。若设备不能消费 `type:file` provider source，compile 必须失败并保持 Recovery Profile，不得引入第二下载器或节点副本。新的功能插件通过声明服务依赖组合现有 owner，不能借插件边界复制订阅事实、恢复路径或后台循环。
+解耦规则如下：Policy Source 只提供服务目录、规则或外部 Profile 输入；Recovery Profile 只负责原生恢复；`legacy_bindings` 仅在外部 `kind=profile` 模式下把外部策略组单向映射到 `egress`；`egress` 只负责开关、资源范围、手动选区、切换门槛和耗尽终点；`route_unit` 由 `compiler` 按 `(egress_id, sorted(required_probe_ids))` 自动去重生成；region/provider 是全部出口复用的网络资源；provider 只引用所选后端的 subscription section；`prober` 负责限流并发节点采样与独立槽位批探针；`reconciler` 统一协调启停、热重载（`PUT /configs?force=true`）与故障恢复。所有配置、订阅、编译、激活、选择和恢复事务共用 `netfleetd` 单写入锁。UI/Cloud/transport 只通过 Control API v1 投影和转发命令。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置。
 
-### YAML 适配边界
+### 格式与解析边界
 
-NetFleet 自有 policy、platform、ruleset lock、evidence、manifest 和 artifact 均使用 JSON，避免设备版 YAML 工具参与核心对象解析。Mihomo 的外部 Profile 仍是 YAML，因此 adapter 只允许用 `yq -M -p yaml -o json` 做一次只读转换；禁止原地编辑、复杂表达式或把 YAML 转换变成第二配置源。Mihomo 可直接校验 JSON artifact，因此不保留 JSON -> YAML 转换。yq 不可执行或不支持该最小转换时，compile 直接失败且不改变当前 Profile、DNS、nft 或路由。
+NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evidence、manifest 与生成 artifact 均统一使用 JSON，核心编译链路已彻底移除运行时外部 `yq` 进程依赖。仅面向少数第三方纯 YAML 外部 Profile（`kind=profile`）或原始订阅解析时，由 Go `subscriptions`/`policy` 包按只读方式安全解码所需结构，禁止原地修改输入文档或将其作为第二配置源。Mihomo 直接加载生成的 JSON artifact 并执行 `mihomo -t` 校验。
 
 ## 最小对象
 

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Align the product version without changing independent plugin versions."""
+"""Align the unified NetFleet product version across Go, OpenWrt, and macOS."""
 import json
 from pathlib import Path
 import plistlib
 import re
-import subprocess
 
 root = Path(__file__).resolve().parents[1]
 product_meta = json.loads((root / 'product-version.json').read_text())
@@ -28,5 +27,3 @@ if plist_data.get('CFBundleShortVersionString') != version:
     plist_data['CFBundleVersion'] = str(current_build + 1)
     with plist_path.open('wb') as handle:
         plistlib.dump(plist_data, handle, sort_keys=False)
-
-subprocess.run(['python3', 'scripts/plugin-catalog.py', 'write'], cwd=root, check=True)

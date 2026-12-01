@@ -45,8 +45,8 @@ case "$lane_mode" in all|native|package) ;; *) echo 'Unknown VM lane' >&2; exit 
 [ "$lane_mode" != package ] || [ -n "$package_archive" ] || { echo 'Package lane requires candidate' >&2; exit 1; }
 if [ -n "$release_fixture_sha" ]; then
 	case "$lane_mode" in
-		native|migration) [ -z "$package_archive" ] ;;
-		setup|package) [ -n "$package_archive" ] ;;
+		native) [ -z "$package_archive" ] ;;
+		package) [ -n "$package_archive" ] ;;
 		*) echo 'Unsupported release lane' >&2; exit 1 ;;
 	esac
 fi
@@ -317,7 +317,7 @@ disk_size=512M
 # Core update qualification keeps archives, an extracted core and rollback bytes.
 # Its explicit disk-fill fixture still verifies rejection before stopping the core.
 if [ -n "$release_fixture_sha" ] || [ "$lane_mode" = all ] ||
-	[ "$lane_mode" = setup ] || [ "$lane_mode" = opkg ]; then
+	[ "$lane_mode" = package ]; then
 	root_size=512M
 	disk_size=768M
 fi
@@ -471,20 +471,6 @@ actual_transfer=$(ssh $ssh_common root@127.0.0.1 \
 	exit 1
 }
 ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf /tmp/runtime-source.tar && rm -f /tmp/runtime-source.tar'
-if [ -n "${NETFLEET_PLUGIN_PACKAGES:-}" ]; then
-	[ "$lane_mode" = native ] || [ "$lane_mode" = all ] || exit 1
-	tar -cf "$work/plugin-packages.tar" -C "$NETFLEET_PLUGIN_PACKAGES" .
-	tar -cf - -C "$work" plugin-packages.tar | ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf -'
-	expected_plugin_sha=$(sha256_file "$work/plugin-packages.tar")
-	actual_plugin_sha=$(ssh $ssh_common root@127.0.0.1 "sha256sum /tmp/plugin-packages.tar | cut -d ' ' -f 1")
-	[ "$expected_plugin_sha" = "$actual_plugin_sha" ] || exit 1
-	ssh $ssh_common root@127.0.0.1 'mkdir -p /tmp/netfleet-plugin-packages && tar -C /tmp/netfleet-plugin-packages -xf /tmp/plugin-packages.tar'
-fi
-if [ -n "${NETFLEET_CORE_PACKAGE:-}" ]; then
-  tar -cf "$work/core-package.tar" -C "$NETFLEET_CORE_PACKAGE" .
-  ssh $ssh_common root@127.0.0.1 'mkdir -p /tmp/netfleet-core-package; tar -xf - -C /tmp/netfleet-core-package' <"$work/core-package.tar"
-  ssh $ssh_common root@127.0.0.1 'cat >/tmp/guest-core-package-qualify.sh' <"$workspace/scripts/openwrt-vm/guest-core-package-qualify.sh"
-fi
 transfer_elapsed_ms=$((transfer_elapsed_ms + $(now_ms) - transfer_started_ms))
 }
 run_guest() {
@@ -496,23 +482,12 @@ run_guest() {
 	guest_script=guest-${guest_kind}-qualify.sh
 	guest_arguments="'$probe_port'"
 	case "$guest_kind" in
-		management) guest_script=guest-qualify.sh; guest_arguments= ;;
-		package|opkg|bundle|migrate-bundle) guest_arguments="'$package_manifest_sha' '$probe_port' '$feed_url'" ;;
-		native|setup|migration)
+		package) guest_arguments="'$package_manifest_sha' '$probe_port' '$feed_url'" ;;
+		native)
 			ssh $ssh_common root@127.0.0.1 "touch /tmp/netfleet-${guest_kind}-vm-authorized" ;;
 	esac
-	if [ "$guest_kind" = setup ] && [ -n "$package_archive" ]; then
-		guest_arguments="$guest_arguments '$feed_url'"
-	fi
-	if [ "$result_name" = package-runtime ]; then
-		guest_arguments="$guest_arguments '$feed_url'"
-	fi
 	guest_source_commit=$source_commit
-    guest_source_tree=$source_tree
-    if [ "$guest_kind" = setup ] && [ -n "${NETFLEET_CORE_PACKAGE:-}" ]; then
-      guest_source_commit=$(python3 -c 'import json,os;print(json.loads(os.environ["NETFLEET_BASE_IDENTITY"])["source_commit"])')
-      guest_source_tree=$(python3 -c 'import json,os;print(json.loads(os.environ["NETFLEET_BASE_IDENTITY"])["source_tree"])')
-    fi
+	guest_source_tree=$source_tree
 	# Leave guest diagnostics connected to the runner so they survive a job
 	# timeout. Only stdout belongs to the lane's JSON result.
 	if ! ssh $ssh_common root@127.0.0.1 \
@@ -575,7 +550,7 @@ for name in sorted(required):
 native_lane = lanes.get("native", {})
 value = {
     "schema": "opl-netfleet-openwrt-vm-qualification.v2" if "package" in lanes else "opl-netfleet-openwrt-vm-qualification.v1",
-    "qualified": mode == "all",
+    "qualified": mode == "all" and not os.environ.get("NETFLEET_VM_RELEASE_FIXTURE_SHA256"),
     "source_commit": sys.argv[2],
     "source_tree": sys.argv[3],
     "openwrt_version": sys.argv[4],
@@ -611,10 +586,22 @@ value = {
         **{f"{name}_guest_ms": int((work / f"{name}-ms").read_text()) for name in lanes},
     },
 }
-if "package" in lanes:
-    value["package_qualified"] = mode == "all"
+release_fixture_sha = os.environ.get("NETFLEET_VM_RELEASE_FIXTURE_SHA256", "")
+if release_fixture_sha:
+    value.update(
+        schema="opl-netfleet-openwrt-vm-release-lane.v1",
+        release_lane=mode,
+        qualified=False,
+        package_qualified=False,
+        candidate_manifest_sha256=package_sha,
+        component_fixtures_sha256=release_fixture_sha,
+        started_at_ms=int(sys.argv[19]),
+        release_harness=json.loads(os.environ.get("NETFLEET_VM_RELEASE_HARNESS_IDENTITY") or "null"),
+    )
+elif "package" in lanes and mode == "all":
+    value["package_qualified"] = True
     value["package"] = lanes["package"]
-if mode != "all":
+if not release_fixture_sha and mode != "all":
     value.update(schema="opl-netfleet-openwrt-vm-diagnostic.v1", diagnostic_passed=True,
                  diagnostic_lane=mode)
 target = Path(sys.argv[1])

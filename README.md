@@ -8,8 +8,8 @@
 
 <h1 align="center">OPL NetFleet</h1>
 
-<p align="center"><strong>基于微内核的 OpenWrt 代理与网络管理平台</strong></p>
-<p align="center">独立管理 Mihomo · 多机场自动选优 · 功能插件组合 · 独立热替换</p>
+<p align="center"><strong>统一 Go 控制面驱动的 OpenWrt 与 macOS 代理网络管理平台</strong></p>
+<p align="center">单二进制 netfleetd · 并发节点测速与隔离批探针 · 无中断热重载 · 独立安全退出</p>
 
 <p align="center">
   <a href="https://github.com/gaofeng21cn/opl-netfleet/actions"><img src="https://img.shields.io/github/actions/workflow/status/gaofeng21cn/opl-netfleet/netfleet-check.yml?label=checks" alt="Checks" /></a>
@@ -17,16 +17,16 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 许可证" /></a>
 </p>
 
-NetFleet 将订阅管理、业务分流、自动选路、DNS、透明代理和运行维护整合到同一个 LuCI 界面。原生模式直接管理 Mihomo，可在没有运行 Nikki 的 OpenWrt 设备上完成首次接入；已有 Nikki 用户也可以沿用现有环境，或通过迁移入口转到 NetFleet 原生后端。
+NetFleet 将订阅管理、业务分流、并发测速选优、DNS、透明代理和运行维护整合到同一套声明式策略与控制面。原生模式直接管理 Mihomo，可在没有运行 Nikki 的 OpenWrt 设备上完成首次接入；已有 Nikki 用户也可以沿用现有环境，或通过迁移入口转到 NetFleet 原生后端。
 
-它围绕“机场、地区、业务出口”组织网络：用实时测量选择路径，以主用、备用和直连分层处理故障。微内核负责服务组合与生命周期，订阅、策略、后端、选择、恢复和管理由功能插件提供，单台设备配置和多设备声明式部署共用同一套运行逻辑。
+它围绕“服务目录 → 出口策略 → 去重路由单元 → 共享节点池与批探针”四层收敛模型组织网络：以常驻 Go 守护进程 `netfleetd` 作为跨平台唯一控制面与 Control API v1 提供方，让 Mihomo 专注做纯数据面转发，单台设备配置、macOS 桌面端和多设备声明式部署共用同一套核心逻辑。
 
 ## 你会得到什么
 
 - **独立完成代理管理。** 原生模式覆盖订阅、配置文件、DNS、透明代理、核心维护和备份恢复。
 - **统一组织多个机场。** 查看地区、节点、延迟与用量，设置主用和备用，让局部线路故障有替代路径。
-- **按业务自动选择出口。** 常规网络与有地区要求的服务可以使用不同出口能力，选择结果和切换原因可见。
-- **自由组合功能插件。** 服务、业务动作、配置和页面通过同一插件协议接入，支持独立安装、更新和热替换；自有与第三方开发者共用接口和工具。
+- **按业务自动选择出口。** 常规外网与有地区要求的服务（如 Gemini、OpenAI、Disney+、Netflix、Gmail）各自使用独立路由单元与隔离批探针，三层回退至海外加速后再直连降级。
+- **极简可维护底座。** 核心收敛为单一静态编译 Go 二进制 `netfleetd`（OpenWrt 与 macOS 共享）+ 三类纯数据叶子扩展（`probes.v1`、`base-v2`/MRS、Zashboard 面板），彻底取消多插件微内核与运行时 `yq`/Node.js 依赖。
 - **明确切换网络运行模式。** 在 OpenWrt 原生直连、Mihomo 原生代理和 NetFleet 增强代理间切换，分别控制核心、网络接管与增强调度；实际行为见[运行模式](docs/architecture/runtime-and-recovery.md#用户运行模式)。
 - **复现多设备配置。** Fleet 入口按明确版本部署，在设备端校验、编译并回读结果。
 
@@ -53,38 +53,27 @@ NetFleet 把“访问需求”和“具体节点”分开管理。规则只需�
 
 每一轮都使用最新测量结果，并设置切换门槛，避免线路在细小延迟波动中来回跳动。历史数据用于帮助用户理解运行情况，当前选择始终以当轮可用性和实时测量为准。
 
-### 微内核、插件组合与热更新
+### 统一 Go 控制面与纯数据面设计
 
-NetFleet 将业务、平台能力和界面组织为功能插件。内核处理发现、服务绑定、依赖解析、调用准入和资源生命周期；订阅、选路、配置编译、恢复、后端与调度通过服务组合运行。插件可同时声明服务、CLI 命令、浏览器业务动作、配置和页面，独立安装后由宿主发现，无需为新功能修改宿主的 RPC 或导航表。
+`netfleetd`（源码位于 `core/`）替代了历史 UCode 微内核与多运行时脚手架，将内部职责收敛为六个单一边界的 Go 包（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`api`），对外提供强类型 Control API v1（`/v1/*`）：
 
-系统配置明确选择服务提供者，并支持具名实例的局部绑定与配置。同一插件可以组合出不同用途的实例；服务和页面的作用域统一管理监听、连接及清理函数，在调用结束、退出页面或卸载时撤销所属资源。管理员可在“插件与更新 → 服务组合”编辑组合 JSON，先校验依赖和预览影响，再确认应用；失败恢复原组合与资源状态。
+- **并发节点采样与独立槽位批探针**：`prober` 对非耗尽订阅执行令牌桶限流并发单节点 `GET /proxies/{name}/delay` 并实时写入内存节点池（支持 `Early Commit`），同时通过固定 `K` 个（默认 2 个）独立回环槽位并发执行按 `(provider, node)` 合批的业务资格探针。
+- **原子热重载与四级故障隔离**：策略或订阅变更经 `reconciler` 在内存中编译并通过 `PUT /configs?force=true` 热重载，紧接从内存健康表原地恢复各路由单元选择，全程不撤销 TProxy/TUN 接管。
+- **三类纯数据叶子扩展**：扩展面收敛为 `probes.v1` 探针声明、`base-v2`/MRS 分流规则集以及 LuCI/Zashboard 观测静态资源，详见[模块与叶子扩展](docs/architecture/extensions.md)。
 
-选择算法已独立成包；存储、OpenWrt 配置和运行管理分别由平台插件提供，内核的系统操作也通过注入的宿主适配器完成。业务服务可以通过能力绑定复用，跨平台分工见[平台能力边界](docs/architecture/microkernel.md#平台能力边界)。
-
-插件有两种开发方式：**UCode 服务插件**通过声明依赖和 `context.use()` 组合能力；**进程插件**通过 Extension API v1 使用 Shell、Python 等设备支持的语言。两者共用安装目录、管理入口和软件包流程，任何符合协议的插件都能被发现、加载和热替换。
-
-每次调用使用当前插件代码，升级先等待在途调用结束，新调用随即使用新版本。选优算法等不在 Mihomo 长期依赖链中的插件可独立更新，无需重启 Mihomo；资源插件自身或其依赖更新时，通过该资源插件的排空与恢复方法完成交接。浏览器自动发现插件清单变化，撤销旧页面并加载新版本；页面、子模块与样式使用同一代码 revision 的资源目录。
-
-| 功能插件 | 作用 | 交付与运行方式 |
+| 组件层级 | 核心职责 | 交付与运行方式 |
 | --- | --- | --- |
-| **默认网络功能** | 订阅、编译、选优、启停、恢复、配置和调度 | 随签名纯源码 Release Bundle 与薄系统包壳 `opl-netfleet` 统一交付，原子符号链接切换与即时回退 |
-| **产品界面** | 概览、出口、机场、地区、配置、组件和诊断 | `product-ui` 贡献七个页面，LuCI 壳只负责发现、导航和页面生命周期 |
-| **Zashboard** | 查看 Mihomo 实时连接、流量、规则命中和代理组 | 独立 Dashboard 插件管理入口和资源；面板资源可单独更新，无需重启 Mihomo |
-| **开发示例** | 独立服务、配置保存与可交互页面 | `workspace-note` 提供完整外部插件；`host-info` 和 `device-info` 分别演示最小服务组合与进程入口 |
-
-自有和第三方开发者使用同一套脚手架、声明校验、OpenWrt 软件包和签名分发流程。可直接从[插件开发与安装指南](docs/development/plugins.md)开始；服务与热替换合同见[微内核与功能插件](docs/architecture/microkernel.md)，进程接口与组件管理见[模块与扩展](docs/architecture/extensions.md)。
+| **`netfleetd` 控制面** | 模型校验、去重编译、限流测速、批探针、调度、调谐与 Control API v1 | OpenWrt 静态二进制包 `opl-netfleet` / macOS `.app` 内置同源核心 |
+| **极薄平台适配层** | OpenWrt TProxy/DNS（复用 Nikki GPLv3 `hijack.ut`/`mixin.uc`）、薄 `rpcd`、macOS 系统代理/TUN helper | 各端原生系统接口，不复制选择或编译算法 |
+| **产品 UI 与 Zashboard** | OpenWrt 版本化 LuCI 前端、macOS React 桌面端、Zashboard 实时连接观测面板 | 通过 Control API v1 / 核心控制器交互 |
 
 ### 设备本地运行，恢复优先
 
-UCode 运行服务在 OpenWrt 本地执行，Mihomo 负责连接和组内节点健康检查，LuCI 展示状态并提交受限操作。运行和恢复不依赖浏览器持续打开，也不要求云端控制器或 Node.js 宿主。
+`netfleetd` 在 OpenWrt 本地常驻运行，Mihomo 专注规则匹配、节点连接与主干原生容灾，LuCI 通过薄 `rpcd` 代理展示状态并提交受限操作。运行和恢复不依赖浏览器持续打开，也不要求云端控制器、Node.js 或 `yq`。
 
-配置先校验、生成候选，再显式启用并检查真实运行结果。退出增强或故障恢复时优先切回可独立运行的 Recovery Profile；主动选择 OpenWrt 原生直连则直接清理自身网络接管、停止代理。恢复插件协调统一恢复路径，各资源插件承担自己的故障退出。
+配置先校验、生成候选，再显式启用或无中断热重载，并检查真实运行结果。退出增强或故障恢复时优先切回可独立运行的 Recovery Profile；主动选择 OpenWrt 原生直连则直接清理自身网络接管、停止代理。完整设计理念见[产品白皮书](docs/product/whitepaper.md)，当前实现与运行行为见[架构总览](docs/architecture/overview.md)。
 
-完整设计理念见[产品白皮书](docs/product/whitepaper.md)，当前实现与运行行为见[架构总览](docs/architecture/overview.md)。
-
-NetFleet 脚本与界面包为 `noarch`；当前随 Feed 提供的 Mihomo 核心只覆盖 ARM64
-`aarch64_generic`。其他架构需已有兼容核心，不能把代码包可安装等同于空白设备完整支持。
-安装范围以所选 Release 和[软件包合同](docs/architecture/packaging.md)为准。
+NetFleet OpenWrt 安装包随 `netfleetd` 主二进制按 CPU 架构封装；当前签名 Feed 默认覆盖 ARM64 `aarch64_generic`（与官方 `mihomo-meta` 匹配）。其他架构可经同源 `CGO_ENABLED=0` Go 交叉编译并配合兼容核心部署，具体边界以所选 Release 和[软件包合同](docs/architecture/packaging.md)为准。
 
 ## 安装
 
@@ -104,7 +93,7 @@ macOS 本机 MVP 的构建、使用和验证见[macOS 开发指南](docs/develop
 - 原生接入：包含原生后端支持的包、可用上游 DNS 和一个有效机场订阅；接入前不得有其他代理核心占用网络；
 - Nikki 接入：已正常运行的 Nikki、一份可独立使用的原生配置，以及至少一个有效订阅缓存。
 
-在 OpenWrt 25.12+（`apk`）或 OpenWrt 24.10 / iStoreOS（`opkg`）上，用统一安装入口写入可信验签公钥与软件源，并安装薄系统包壳、LuCI 与签名 Release Bundle（空白架构支持 `mihomo-meta`）：
+在 OpenWrt 25.12+（`apk`）上，用统一安装入口写入可信验签公钥与软件源，并安装 `opl-netfleet`、`luci-app-netfleet`（空白架构按需自动补齐 `mihomo-meta`）：
 
 ```sh
 uclient-fetch -q -O /tmp/install-netfleet.sh https://github.com/gaofeng21cn/opl-netfleet/releases/latest/download/install-netfleet.sh && sh /tmp/install-netfleet.sh
@@ -131,12 +120,9 @@ OpenWrt 固件更新使用 LuCI“系统 → Attended Sysupgrade”的原生流�
 独立核心资源及服务开关。安装需明确确认，设备随后重启；不依赖操作电脑或虚拟化宿主。
 适用条件、第三方包信任和恢复边界见[OpenWrt 平台实现](docs/platform/openwrt.md#原生固件更新)。
 
-LuCI 的“插件与更新”页显示组件安装版本、Mihomo 运行版本及关键依赖，可手动检查软件源。
-“功能插件”中可安装、升级和卸载受信软件源提供的独立插件。操作前会列出实际软件包变化，
-确认后在后台执行并显示进度；卸载须先禁用插件，存在服务引用时拒绝卸载，私有配置保留。
-NetFleet 默认产品的脚本、插件与前端资源通过单一签名 Release Bundle 原子更新：页面自动校验 `min_shell_version` 与完整服务依赖后再原子切换 `current` 符号链接，失败或重启可即时回退到 `previous`（支持 `apk` 与 `opkg` 设备）。独立扩展插件（`/etc/opl-netfleet/extensions/`）与原生 Mihomo 核心包继续通过系统包管理器独立升级或按需确认，在保持已有策略与订阅缓存的前提下完成无扰或可恢复更新。
+LuCI 的“插件与更新”页显示组件安装版本、Mihomo 运行版本及关键依赖，可手动检查软件源。日常软件包升级由 `scripts/install-netfleet.sh` 或 `apk upgrade` 执行，保留已有策略、订阅缓存与系统服务启停意图，升级后轮询确认 `/usr/bin/netfleetd` 控制面就绪后再提交。三类纯数据叶子扩展（`probes.v1`、`base-v2`/MRS、Zashboard 静态资源）在校验摘要后生效，无需重启数据面或重新接管网络。
 
-升级保留现有策略、订阅缓存和系统服务绑定，生命周期协调者负责代码替换前后的排空与恢复。升级后在组件页和状态页检查版本及运行结果；新配置仍通过显式应用生效。插件安装、升级和卸载步骤见[开发与安装指南](docs/development/plugins.md)。
+升级后在组件页和状态页检查版本及运行结果；具体交付与升级境界见[OpenWrt 平台实现](docs/platform/openwrt.md#设备端组件维护)与[打包合同](docs/architecture/packaging.md)。
 
 ## 日常使用
 
@@ -185,28 +171,25 @@ deployment bundle 由私有 OPL Instance 生成，包含策略、订阅引用、
 
 ## 开发
 
-创建带服务、配置动作和页面的完整插件：
+运行离线契约与拓扑自检：
 
 ```bash
-python3 scripts/netfleet-plugin.py scaffold my-plugin /tmp/my-plugin --kind service --template complete
-python3 scripts/netfleet-plugin.py validate /tmp/my-plugin
+(cd core && go test -race ./...)
 ```
 
-生成目录可以作为独立仓库开发、打包和分发。省略 `--template complete` 使用最小服务模板，使用 `--kind process` 创建进程插件。完整 `workspace-note` 示例、实例配置、SDK 打包和签名安装流程见[插件开发与安装](docs/development/plugins.md)。
-
-快速检查：
+快速跨栈检查（Go + UI + Cloud + Python）：
 
 ```bash
 scripts/check-fast.sh
 ```
 
-完整 fake-device 部署矩阵：
+完整部署与扩展验证矩阵：
 
 ```bash
 scripts/check-full.sh
 ```
 
-设备端由 LuCI 壳加载已安装插件贡献的页面；macOS 桌面端 UI 位于 `ui/`，通过 `bun run test` 与 `bun run build` 验证与构建桌面产物：
+设备端 LuCI 资源由 `openwrt/luci-app-netfleet` 随包构建；macOS 桌面端 UI 位于 `ui/`，通过 `bun run test` 与 `bun run build` 验证与构建桌面产物：
 
 ```bash
 cd ui
@@ -219,10 +202,8 @@ bun run build
 
 - [文档索引](docs/README.md)
 - [架构总览](docs/architecture/overview.md)
-- [微内核与功能插件](docs/architecture/microkernel.md)
 - [设备独立管理](docs/architecture/management.md)
-- [模块与扩展](docs/architecture/extensions.md)
-- [插件开发与安装](docs/development/plugins.md)
+- [模块与叶子扩展](docs/architecture/extensions.md)
 - [macOS 开发](docs/development/macos.md)
 - [UI 设计](docs/design/ui.md)
 - [能力与平台归属](docs/product/capabilities.md)

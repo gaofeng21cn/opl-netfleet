@@ -301,3 +301,54 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 		t.Fatalf("expected active=false offline, got %v", off)
 	}
 }
+
+func TestRunActionOfflineLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	stateRoot := filepath.Join(dir, "state")
+	if err := os.MkdirAll(filepath.Join(stateRoot, "policy-sources"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyBytes, err := os.ReadFile(filepath.Join(repoRoot, "openwrt", "files", "etc", "opl-netfleet", "policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBytes, err := os.ReadFile(filepath.Join(repoRoot, "openwrt", "files", "etc", "opl-netfleet", "policy-sources", "base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot, "policy.json"), policyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot, "policy-sources", "base-v2.json"), baseBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sock := filepath.Join(dir, "missing.sock")
+	for _, tc := range []struct {
+		action string
+		args   []string
+	}{
+		{action: "validate"},
+		{action: "validate-schema", args: []string{filepath.Join(stateRoot, "policy.json")}},
+		{action: "prepare-recovery", args: []string{"subscription:example"}},
+		{action: "status"},
+	} {
+		out, code := RunAction(context.Background(), sock, stateRoot, tc.action, tc.args)
+		if code != 0 {
+			t.Fatalf("action %s returned code %d: %s", tc.action, code, string(out))
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(out, &parsed); err != nil || parsed["ok"] != true {
+			t.Fatalf("action %s unexpected output: %s (%v)", tc.action, string(out), err)
+		}
+	}
+
+	out, code := RunAction(context.Background(), sock, stateRoot, "validate-schema", []string{filepath.Join(dir, "missing.json")})
+	if code == 0 {
+		t.Fatalf("expected invalid validate-schema to return non-zero, got %s", string(out))
+	}
+}

@@ -19,49 +19,25 @@ PR 与 `main` 更新运行 `NetFleet 双平台检查`。检查结果只证明所
 先完成本地验证，再进入主线。正式交付从干净、已吸收的源码构建，记录精确 commit/tree，
 不要把可移动的 `main` 名称当作永久身份。主线继续前进不表示已安装版本同步更新。
 
-产品版本与最低系统壳要求均由 `product-version.json` 维护（含 `version` 与 `min_shell_version`），由 `scripts/prepare-product-release.py` 校验版本单调关系并统一同步 `openwrt/Makefile`、macOS `desktop/app/Info.plist`（含 `CFBundleShortVersionString` 与单调递增的 `CFBundleVersion`）及 `docs/development/plugin-catalog.json`，并由 `scripts/netfleet-bundle-build.py` 与 `scripts/netfleet-ipk-build.py` 消费；OpenWrt 插件继续独立版本化。各平台制品使用同一个产品 tag 和源码身份，
-安装情况以目标实际产物为准。某个平台待验收时保留该状态，修复后验证原候选。
+产品版本由 `product-version.json` 维护，并由 `scripts/prepare-product-release.py` 校验版本单调关系及同步 `openwrt/Makefile`、`openwrt/luci-app-netfleet/Makefile` 与 macOS `desktop/app/Info.plist`（含 `CFBundleShortVersionString` 与单调递增的 `CFBundleVersion`）。各平台制品使用同一个产品 tag 和源码身份，安装情况以目标实际产物为准；某个平台待验收时保留该状态，修复后验证原候选。
 
 统一每日产品任务检测交付变化并经 PR/CI 准备版本。正式产品 tag 同时触发 OpenWrt 云端发布
 和 macOS 签名候选构建。macOS 完成净机验证后，由维护者推进 Sparkle 更新源。
-设备安装按[有限插件组合更新](../operations/canary-promotion.md#有限插件组合更新)执行。
+设备安装按[设备升级与 Feed 事务](../operations/canary-promotion.md#设备升级与-feed-事务)执行。
 
 ## OpenWrt 公开发布
 
-本节用于开发并发布新版本。“把设备更新到最新版”使用
-[有限插件组合更新](../operations/canary-promotion.md#有限插件组合更新)，默认消费已发布
-Feed；不能因为源码领先、另有开发任务或构建工具可用，就重新进入本节。
+本节用于开发并发布新版本。“把设备更新到最新版”使用[设备升级与 Feed 事务](../operations/canary-promotion.md#设备升级与-feed-事务)，默认消费已发布 Feed；不能因为源码领先、另有开发任务或构建工具可用，就重新进入本节。
 
 ### 构建前预检与候选复用
 
-先检查源码与设备载荷，而不是先启动编译。修改 `plugins/` 后，只递增真实变更插件的 manifest 版本，
-再执行 `python3 scripts/plugin-catalog.py write`。检查和提交必须包含这些更新；OpenWrt 打包与部署脚本在构建阶段直接从 `plugins/` 取用服务插件。
-冻结前同时核对新版调用者所需的最低提供者版本；新字段保存等能力即使未改变服务 API，
-也须在真实 APK 依赖中约束最低版本，不能让页面升级后仍组合到不具备该能力的旧存储。
-构建入口会对归档 ref 再运行载荷一致性检查；本地工作区同步不能补救旧 ref 的缺失。
+先检查源码与设备载荷，而不是先启动编译：确认 `core/`、静态资源、`openwrt/` 与 `product-version.json` 均已就绪并提交。构建入口会对归档 ref 运行载荷一致性检查（如拒绝已退役 `plugins/` 目录、要求 `core/go.mod`、`probes.v1.json` 与 `base-v2.json`）；本地工作区未提交字节不进入候选包。
 
-Linux x86_64 SDK 不能由 macOS 的 Make、OpenSSL 直接执行。构建入口在非 Linux x86_64
-宿主上自动使用本地 `opl-netfleet-openwrt-sdk-builder:latest` Docker 镜像；可通过
-`NETFLEET_SDK_IMAGE` 指定已准备的构建镜像。首次准备镜像执行
-`docker build --platform linux/amd64 -f scripts/openwrt-sdk.Dockerfile -t opl-netfleet-openwrt-sdk-builder:latest .`。源码与签名材料只读挂载，SDK 与输出目录可写。GitHub 候选构建固定使用 Ubuntu 24.04，与本地 SDK 容器的宿主工具链一致。
-原生 Linux 路径检查 GNU Make 4+、工具和 SDK OpenSSL，所有 Make 调用遵循 `MAKE`。
-SDK UCode 构建前按 SDK 自带的固定提交初始化 base feed，再安装 host 构建依赖；新解压的 SDK 与已有缓存使用同一路径。准备后使用本 SDK 的动态库路径，并执行 fs/socket 导入自检，避免 SDK 搬迁后失效的旧 RPATH。
-架构优先从 SDK `.config` 读取，未配置时才查询 Make。共享 SDK 由构建锁保护，冲突立即
-返回；不要启动第二个构建、抢锁或清空别人使用的 SDK。
+OpenWrt SDK 工具链按主机平台自动选择：非 Linux x86_64 宿主自动通过 Docker 构建容器执行，或使用 `--sdk <path>` 指向本地解压的 OpenWrt SDK。架构从 SDK 绑定读取；共享 SDK 由构建锁保护，冲突立即返回，不抢锁或清空他人使用的 SDK。
 
-构建入口通过 `scripts/netfleet-bundle-build.py` 打包经 `NETFLEET_BUNDLE_SIGN_KEY`（Ed25519 / `usign`）签名的纯源码 Release Bundle，再调用 OpenWrt SDK 封装薄系统包壳 `.apk`（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta`）及零 SDK 确定性构建入口 `scripts/netfleet-ipk-build.py` 输出对应 `.ipk` 与 `usign` 签名 `Packages*` 索引。只改文档或开发工具且产品
-载荷未变时，不为新的 Git 提交重建已冻结的包；验证仍以原候选的准确身份为准。
-完整 VM 的测试夹具修复可用 `openwrt-vm.sh --ref <候选提交> --test-ref <测试提交>`；
-入口只允许测试与文档差异，设备源、依赖或其他包输入变化会拒绝复用，回执另记测试身份。
-生成与校验顺序覆盖包结构校验、签名验签、`FILES.sha256` 一致性及 Release Bundle 完整性门禁，不再执行构建期跨分支 `ucode -c` 字节码预编译。
+构建入口 `scripts/netfleet-package-build.sh` 直接静态交叉编译 Go `netfleetd` 二进制、调用 OpenWrt SDK 生成架构匹配签名 `.apk`（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta`）以及同私钥签名的 `packages.adb`、`index.json`、`opl-netfleet-apk.pem` 与 `opl-netfleet-package-manifest.v3`（`delivery_model: "direct-binary"`）。只改文档或测试且产品载荷未变时，不为新 Git 提交重建已冻结包；完整 VM 的测试夹具修复仍支持 `--test-ref`。
 
-候选目录旁的 `<候选目录>.build-timings.json` 记录预检、编译、打包和总秒数；编译桶再拆成
-`sdk_prepare_seconds`、`clean_seconds`、`product_compile_seconds`。诊断时结合 SDK 日志的
-`time: package/...#user#system#elapsed` 行；这些子项可能嵌套，不直接相加冒充总耗时。
-同一次构建已经产出有效候选后，不为收集计时再构建一次。失败时先定位最早失败阶段，
-修复后只重跑受影响检查；不把一次快速预检失败统计为编译耗时。合格候选供多个设备
-复用一次，部署不重新构建。设备更新与阶段计时的唯一 SOP 见
-[有限插件组合更新](../operations/canary-promotion.md#有限插件组合更新)。
+候选目录旁的 `<候选目录>.build-timings.json` 记录预检、编译、打包和总秒数；设备升级实测见[Canary 推广与复原](../operations/canary-promotion.md)。
 
 ### 资格冻结与阶段化交付
 

@@ -8,8 +8,8 @@
 
 <h1 align="center">OPL NetFleet</h1>
 
-<p align="center"><strong>A microkernel-based proxy and network management platform for OpenWrt</strong></p>
-<p align="center">Independent Mihomo management · multi-provider selection · composable plugins · independent hot replacement</p>
+<p align="center"><strong>Cross-platform OpenWrt & macOS proxy management platform powered by unified Go control plane</strong></p>
+<p align="center">Single binary netfleetd · Concurrent node probing & isolated service checks · Seamless hot reload · Safe fallback</p>
 
 <p align="center">
   <a href="https://github.com/gaofeng21cn/opl-netfleet/actions"><img src="https://img.shields.io/github/actions/workflow/status/gaofeng21cn/opl-netfleet/netfleet-check.yml?label=checks" alt="Checks" /></a>
@@ -22,19 +22,19 @@ proxying, and maintenance into one LuCI interface. Native mode manages Mihomo
 directly and supports first-time setup on OpenWrt without a running Nikki service.
 Existing Nikki users can keep their environment or migrate to NetFleet's native backend.
 
-It organizes connectivity around providers, regions, and business exits, using
-current measurements to choose paths and primary, reserve, and direct tiers to
-handle failures. The microkernel coordinates service composition and lifecycle;
-plugins provide subscriptions, policy, backends, selection, recovery, and
-management. Single-device setup and declarative Fleet deployment share the same
-runtime logic.
+It organizes connectivity around services, egress policies, deduplicated route units,
+shared node pools, and batch probes. The unified Go daemon `netfleetd` drives
+policy compilation, concurrent probing, atomic reconciliation, and recovery
+through Control API v1 (`/v1/*`), while Mihomo runs as a pure data plane for
+rules, connections, and trunk fallback. Single-device setup, macOS desktop, and
+declarative Fleet deployment share the same core engine.
 
 ## What You Get
 
 - **Independent proxy management.** Native mode covers subscriptions, profiles, DNS, transparent proxying, core maintenance, and backup/restore.
 - **Multiple providers in one place.** View regions, nodes, latency, and usage; assign primary and reserve roles to provide alternatives when individual paths fail.
-- **Automatic exits for each purpose.** Standard traffic and region-constrained services can use distinct capabilities, with visible selections and switching reasons.
-- **Composable feature plugins.** Services, business actions, configuration, and pages use one plugin protocol with independent installation, updates, and hot replacement. First-party and third-party developers share the same interfaces and tools.
+- **Automatic exits for each purpose.** Standard traffic and region-constrained services use independent route units with isolated batch probing and deterministic fallback chains.
+- **Unified Go binary & pure-data leaf extensions.** `netfleetd` runs across OpenWrt and macOS without a multi-plugin microkernel, Node.js, or runtime `yq`, supporting data-only leaf extensions (`probes.v1`, `base-v2`/MRS, and static UI/Zashboard assets).
 - **Explicit network operating modes.** Switch between native OpenWrt direct networking, native Mihomo proxying, and NetFleet enhanced proxying, with separate control of the core, network interception, and scheduling. See [operating modes](docs/architecture/runtime-and-recovery.md#用户运行模式).
 - **Reproducible device configuration.** Fleet deploys an explicit version, validates and compiles on the device, and reads back the result.
 
@@ -70,80 +70,40 @@ Each round uses current measurements and a switch margin, keeping the active
 path stable during small latency fluctuations. History helps explain what the
 device has seen; the current choice follows the latest healthy measurements.
 
-### Microkernel, Plugin Composition, And Hot Updates
+### Unified Control Plane And Hot Reload
 
-NetFleet organizes business logic, platform capabilities, and interfaces into
-feature plugins. The kernel handles discovery, service binding, dependency
-resolution, call admission, and resource lifecycle. Subscriptions, selection,
-compilation, recovery, backends, and scheduling run through composed services.
-A plugin can contribute services, CLI commands, browser actions, configuration,
-and pages. The host discovers installed contributions without changes to its RPC
-or navigation tables.
+`netfleetd` (under `core/`) consolidates policy, compilation, concurrent probing,
+reconciliation, subscription management, and Control API v1 into six focused Go
+packages (`policy`, `compiler`, `prober`, `reconciler`, `subscriptions`, `api`):
 
-System configuration selects service providers and supports named instances with
-local bindings and configuration. One plugin can serve multiple distinct
-compositions. Service and page scopes own listeners, connections, and cleanup
-callbacks, releasing their resources when a call ends, a page closes, or a plugin
-unloads. Administrators can edit the composition JSON under **Components and
-Updates -> Service Composition**, validate dependencies and preview affected
-plugins, then confirm application. A failed change restores the previous
-composition and resource state.
+- **Concurrent single-node probing & isolated batch verification:** Token-bucket-limited `GET /proxies/{name}/delay` calls populate the in-memory health pool with early commit, while `K` (default 2) isolated loopback listeners batch-verify service eligibility per `(provider, node)`.
+- **Atomic hot reload:** Structural policy and rule changes compile in memory and apply via Mihomo `PUT /configs?force=true` while restoring healthy selections in place—without disabling TProxy/TUN interception during updates.
+- **Pure-data leaf extensions:** External customization is scoped strictly to `probes.v1`, `base-v2`/MRS rulesets, and static LuCI/Zashboard observation assets. See [Modules and leaf extensions](docs/architecture/extensions.md).
 
-The selection algorithm has its own package. Separate platform plugins provide
-storage, OpenWrt configuration, and runtime management; the kernel also receives
-system operations through an injected host adapter. Business services can be
-reused through capability bindings. See the
-[platform capability boundary](docs/architecture/microkernel.md#平台能力边界).
-
-There are two development paths. **UCode service plugins** compose capabilities
-through declared dependencies and `context.use()`. **Process plugins** use
-Extension API v1 with Shell, Python, or another runtime available on the device.
-Both share the installation directory, management entry points, and packaging
-workflow. Any plugin implementing the protocol can be discovered, loaded, and
-hot-replaced.
-
-Each call uses current plugin code. Updates wait for in-flight calls to finish,
-and new calls use the new version. Updating a plugin outside Mihomo's resource
-dependency graph, such as the selection algorithm, does not restart Mihomo.
-Resource plugins run their drain and resume lifecycle when their code or
-dependencies change. The browser discovers changes to the plugin inventory,
-disposes the old page, and loads the current version. Pages, imported modules,
-and styles share a resource directory bound to the same code revision.
-
-| Feature plugin | Purpose | Delivery and runtime behavior |
+| Component | Role | Delivery & Runtime |
 | --- | --- | --- |
-| **Default network functions** | Subscriptions, compilation, selection, activation, recovery, configuration, and scheduling | Delivered together with the thin system shell `opl-netfleet` via a signed pure-source Release Bundle, with atomic symlink switching and instant rollback |
-| **Product interface** | Overview, exits, providers, regions, configuration, components, and diagnostics | `product-ui` contributes seven pages; the LuCI shell handles discovery, navigation, and page lifecycle |
-| **Zashboard** | Live Mihomo connections, traffic, rule matches, and proxy groups | A separate Dashboard plugin manages the entry and resources; dashboard assets can be updated without restarting Mihomo |
-| **Developer examples** | Independent services, saved configuration, and interactive pages | `workspace-note` is a complete external plugin; `host-info` and `device-info` demonstrate minimal service composition and process entry points |
-
-First-party and third-party developers use the same scaffolding, manifest
-validation, OpenWrt packaging, and signed distribution workflow. Start with the
-[plugin development and installation guide](docs/development/plugins.md). See
-[Microkernel and feature plugins](docs/architecture/microkernel.md) for service
-and hot-replacement contracts, and [Modules and extensions](docs/architecture/extensions.md)
-for process interfaces and component management.
+| **`netfleetd` control plane** | Schema validation, compilation, probing, selection, reconciliation & Control API v1 | Architecture-matched OpenWrt `opl-netfleet` / bundled macOS binary |
+| **Thin platform adapter** | OpenWrt TProxy/DNS (Nikki GPLv3 `hijack.ut`/`mixin.uc`), thin `rpcd`, macOS proxy/TUN helper | Native OS primitives without duplicated routing logic |
+| **Product UI & Zashboard** | Versioned LuCI frontend, macOS React desktop UI, standalone Zashboard | Consumes Control API v1 / Mihomo controller |
 
 ### Local Execution And Recovery First
 
-The UCode runtime runs on OpenWrt, Mihomo handles connections and health checks
-within node groups, and LuCI presents state and submits scoped operations.
-Runtime and recovery work without an open browser, cloud controller, or Node.js host.
+`netfleetd` runs locally on OpenWrt while Mihomo handles data-plane connections
+and trunk fallback. Runtime and recovery work without an open browser, cloud
+controller, `yq`, or Node.js host.
 
-Configuration is validated and staged before explicit activation and runtime
-checks. Leaving enhanced mode or recovering first returns to an independently usable
-Recovery Profile. Explicitly choosing native OpenWrt direct mode stops the proxy
-and removes its network takeover. The recovery plugin coordinates this
-shared path, while resource plugins handle their own failure exits.
+Configuration is validated and applied atomically with runtime verification.
+Leaving enhanced mode or recovering first returns to an independently usable
+Recovery Profile; explicitly choosing native OpenWrt direct mode stops the proxy
+and removes its network takeover.
 
 Read the [product whitepaper](docs/product/whitepaper.md) for the full rationale
 and the [architecture overview](docs/architecture/overview.md) for current
 implementation behavior.
 
-NetFleet script and UI packages are `noarch`; the Mihomo core currently supplied
-by the feed covers ARM64 `aarch64_generic` only. Other architectures need an
-already compatible core. Portable code packages do not imply complete fresh-device
-support. See the chosen release and the [package contract](docs/architecture/packaging.md).
+OpenWrt packages ship compiled binaries matching target CPU architectures;
+the signed feed currently provides ARM64 `aarch64_generic` builds (matching
+upstream `mihomo-meta`). See [package contract](docs/architecture/packaging.md).
 
 ## Installation
 
@@ -166,9 +126,7 @@ The target device should have:
 - for native setup: a package containing native-backend support, working upstream DNS, and a valid subscription, without another proxy core occupying the network;
 - for Nikki mode: a working Nikki installation, an independently usable native profile, and at least one valid subscription cache.
 
-On OpenWrt 25.12+ (`apk`) or OpenWrt 24.10 / iStoreOS (`opkg`), use the unified
-installer to add the signed verification key and feed, and install the thin
-system shell, LuCI, and signed Release Bundle (plus `mihomo-meta` when needed):
+On OpenWrt 25.12+ (`apk`), use the unified installer to add the signed verification key and feed, and install `opl-netfleet` and `luci-app-netfleet` (plus `mihomo-meta` when needed):
 
 ```sh
 uclient-fetch -q -O /tmp/install-netfleet.sh https://github.com/gaofeng21cn/opl-netfleet/releases/latest/download/install-netfleet.sh && sh /tmp/install-netfleet.sh
@@ -204,9 +162,13 @@ normal package upgrade and never establishes permanent dual writes.
 ## Upgrading
 
 The LuCI **Components and Updates** page shows installed versions, the running
-Mihomo version, and key dependencies, with an explicit feed check. Default product scripts, plugins, and frontend assets update atomically via a single signed pure-source Release Bundle on both `apk` and `opkg` devices: the updater verifies `min_shell_version` and full microkernel service composition before swapping the `current` symlink, with instant rollback and startup crash recovery to `previous`. Third-party extension plugins (`/etc/opl-netfleet/extensions/`) and the native Mihomo core package remain managed independently by the system package manager, preserving existing policies and subscription caches.
-
-Upgrades retain policy, subscription caches, and system service bindings. Lifecycle coordination handles drain and resume around replacement. Review versions and runtime state on the component and status pages after upgrading; new configurations still require explicit application. See the [development and installation guide](docs/development/plugins.md) for plugin installation, upgrades, and removal.
+Mihomo version, and key dependencies, with an explicit feed check. Routine package
+upgrades run via `scripts/install-netfleet.sh` or `apk upgrade`, preserving existing
+policies, subscription caches, and service enabled/running state, then polling until
+`/usr/bin/netfleetd` reports `ready=true`. Leaf data extensions (`probes.v1`,
+`base-v2`/MRS, and Zashboard assets) apply atomically after checksum validation
+without restarting the data plane. Review versions and runtime state on the component
+and status pages after upgrading.
 
 ## Everyday Use
 
@@ -287,18 +249,11 @@ The repository owns [netfleet-delivery](skills/netfleet-delivery/SKILL.md), whic
 
 ## Development
 
-Create a complete plugin with a service, configuration actions, and a page:
+Run Go core checks:
 
 ```bash
-python3 scripts/netfleet-plugin.py scaffold my-plugin /tmp/my-plugin --kind service --template complete
-python3 scripts/netfleet-plugin.py validate /tmp/my-plugin
+(cd core && go test -race ./...)
 ```
-
-The generated directory can be developed, packaged, and distributed from an
-independent repository. Omit `--template complete` for the minimal service
-template, or use `--kind process` for a process plugin. The complete `workspace-note`
-example, instance configuration, SDK packaging, and signed installation are covered in
-[Plugin development and installation](docs/development/plugins.md).
 
 Fast source and contract checks:
 
@@ -326,10 +281,8 @@ bun run build
 
 - [Documentation index](docs/README.md)
 - [Architecture overview](docs/architecture/overview.md)
-- [Microkernel and feature plugins](docs/architecture/microkernel.md)
 - [Independent device management](docs/architecture/management.md)
-- [Modules and extensions](docs/architecture/extensions.md)
-- [Plugin development and installation](docs/development/plugins.md)
+- [Modules and leaf extensions](docs/architecture/extensions.md)
 - [macOS development](docs/development/macos.md)
 - [UI design](docs/design/ui.md)
 - [Capabilities and platform ownership](docs/product/capabilities.md)

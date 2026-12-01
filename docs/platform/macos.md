@@ -22,35 +22,15 @@ macOS 不复制选择算法，不包含 LAN 网关管理。
 
 ## 运行与进程监督
 
-桌面运行由本机 Node 进程协调，UCode 微内核加载同一份模型、编译、选择与恢复业务服务。
-macOS 提供平台路径、凭据、Profile、订阅、进程与 Mihomo 后端服务，明确替换 OpenWrt 实现；
-不能把 UCI、procd、nft 或 APK 的状态解释为 macOS 状态。窗口关闭不等于停止代理；退出应用
-必须完成自身网络状态恢复。退出的安全条件是核心已停止、自身平台接管已释放；写回停止运行
-记录只是运行记录，不构成退出门槛——状态目录被外部清理或不可写时仍须完成退出并结束进程，
-下次启动重建目录后从停止、直连状态开始，不能把应用永久留在“保持打开”。
+桌面端控制面由独立静态编译的 Go 常驻进程 **`netfleetd desktop`** 承担，直接消费统一的 `core/internal/{policy,compiler,prober,reconciler,subscriptions,api}` 核心能力与 `core/internal/platform/macos` 平台适配层（路径、Keychain、CoreOwner 与特权网络 helper IPC）；彻底移除随包 Node.js、UCode 与 `yq` 多重运行时。
 
-### 组合根与替换面
+窗口关闭不等于停止代理；退出应用必须完成自身网络状态恢复。退出的安全条件是核心已停止、自身平台接管已释放；写回停止运行记录只是运行记录，不构成退出门槛——状态目录被外部清理或不可写时仍须完成退出并结束进程，下次启动重建目录后从停止、直连状态开始，不能把应用永久留在“保持打开”。
 
-共享业务实现在 `openwrt/files/usr/libexec/opl-netfleet`，该目录下的内核、模型、编译、选择、
-证据与恢复插件由两个平台共同消费；macOS 构建时把它复制为应用的 `Resources/shared`，再叠加
-`desktop/ucode`，因此同名路径以桌面副本为准。平台差异集中在两个组合根：
-`openwrt/files/usr/share/opl-netfleet/system.json` 与 `desktop/ucode/system.json`。
-
-`desktop/ucode` 提供 `platform-macos` 插件、桌面入口 `main.uc`、宿主适配器与文件桥。macOS
-组合根用显式重绑替换平台服务（路径、运行时、进程、Profile、凭据、订阅、文件与 Mihomo
-后端），并只绑定本平台使用的共享服务：没有 gateway、TProxy 拦截与设备部署面。桌面宿主
-调用的 owner 命令、以及每个已绑定服务的依赖闭包，由 `tests/test_platform_composition.py`
-按内核解析语义静态校验，不需要 UCode、设备或已构建应用即可发现另一平台的漂移。
-
-显式代理核心由持有桌面所有权管道的独立父进程监督，管道断开后停止并回收核心；启动时核对
-持久 PID、启动时间与命令身份，清理上次自身遗留进程，不按进程名称批量终止代理。
+显式代理核心由持有桌面所有权管道的 `netfleetd` 监督进程回收管理；启动时核对持久 PID、启动时间与命令身份，清理上次自身遗留进程，不按进程名称批量终止代理。
 
 ## 私有状态与凭据
 
-每个状态目录先取得内核文件锁，再读取或修改状态、socket 和业务代码投影；探活本身不授予
-替换运行入口的权限。用户私有目录保存 policy、evidence、recovery、订阅缓存、原生配置、运行
-状态及操作锁；订阅更新记录由共享 SubscriptionOwner 写入状态目录的 `subscription-history.json`，重启后继续读取同一份记录。目录与文件分别使用 0700、0600；订阅凭据和控制密钥不得进入状态摘要、日志或
-仓库。
+`netfleetd` 启动时对每个状态目录取得独占进程文件锁并暴露私有 HTTP/Unix Socket 服务；所有策略读写、订阅刷新、热重载与网络接管均在单写队列内顺序执行。用户私有目录保存 policy、evidence、recovery、订阅缓存、原生配置、运行状态与更新记录（`subscription-history.json`），目录与文件分别限制为 0700、0600；订阅凭据和控制密钥不得进入状态摘要、日志或仓库。
 
 导入和备份恢复拒绝任意路径写入，候选配置先经真实 Mihomo 校验再原子保存；正在使用的配置
 不能被导入直接覆盖，失败保持之前可运行状态或恢复直连。
@@ -62,10 +42,7 @@ macOS 提供平台路径、凭据、Profile、订阅、进程与 Mihomo 后端�
 事务应用结构化配置：先保存旧 Profile、选择器与业务探针状态，编译或激活失败时恢复旧运行
 状态；未运行时保存并编译，不隐式启动核心。
 
-构建器从共享 `policy-sources/base-v1.json` 与 `rulesets.lock.json` 准备 `Resources/builtin`，
-按同一锁文件的 URL、大小和 SHA-256 获取规则，不在应用启动时联网下载。桌面 owner 取得
-状态锁并停止自身旧核心后，先验证完整规则集，再将策略投影到私有 `policy-sources`、MRS
-投影到 `backend/run/rulesets`。订阅写入不接触这些资源。
+构建器从共享基线 `policy-sources/base-v2.json`、`probes.v1.json` 与 `rulesets.lock.json` 准备 `Resources/builtin`，按同一锁文件的 URL、大小和 SHA-256 获取规则，不在应用启动时联网下载。`netfleetd` 取得状态锁并停止自身旧核心后，先验证完整规则集，再将策略投影到私有 `policy-sources`、MRS 投影到 `backend/run/rulesets`。订阅写入不接触这些资源。
 
 Zashboard 面板用同一方式固定：`scripts/macos/dashboard.json` 记录上游 release、资产名、
 大小和 SHA-256，构建器校验 ZIP 结构后把 `dist/` 装入 `Resources/dashboard`，并随包提供
@@ -119,17 +96,11 @@ TUN 会话专属参数由特权组件报告，而不是由界面推测：`prepar
 只在会话运行期间随 helper 状态返回。没有会话时不显示这些行，也不把 `projectProfile` 里
 尚未被会话替换的值说成 TUN 实际值。覆写记录不包含 controller secret、订阅凭据或完整配置。
 
-运行组件按随包二进制现场回读版本（Node 取当前进程身份、Mihomo 与 yq 执行自身版本命令）；
-UCode 没有版本开关，退回随包清单里的固定源码身份。应用构建身份同样来自包内
-`Contents/Resources/build.json`，由平台路径交给共享 `status.build` 投影，与设备页使用同一字段形状。
+运行组件按随包二进制现场回读版本（`netfleetd` 与 `mihomo` 执行各自版本标识）。应用构建身份来自包内 `Contents/Resources/build.json`，通过 Control API v1 投影为 `status.build`，与设备页使用同一字段形状。
 
 ## 打包与签名
 
-应用由本地构建入口生成 `.app`，内含固定版本的 Node、UCode、Mihomo 和 yq，包内动态库使用
-相对路径。本地构建使用 ad-hoc 签名；分发构建使用 Developer ID Application、hardened runtime
-和可信时间戳。只有 Node 启用 V8 所需的 `allow-jit` entitlement。源码运行、签名、公证和
-下载后首次运行是独立证据层，
-构建与验证入口见[macOS 开发](../development/macos.md)。
+应用由本地构建入口生成 `.app`，内含 Swift AppKit 原生宿主、`netfleetd`、固定版本 `mihomo` 与特权 helper（不再包含 Node.js、UCode 或 `yq`）。本地构建使用 ad-hoc 签名；分发构建使用 Developer ID Application、hardened runtime 和可信时间戳，不再需要 V8 JIT 相关特殊 entitlement。源码运行、签名、公证和下载后首次运行是独立证据层，构建与验证入口见[macOS 开发](../development/macos.md)。
 
 产品版本由 `product-version.json` 维护，发布准备同步 Info.plist 的
 `CFBundleShortVersionString` 并递增内部 `CFBundleVersion`。构建器读取这些值，连同完整 `source_commit`、
@@ -169,34 +140,12 @@ Sparkle 2 自动定期检查更新并在应用菜单、菜单栏与“核心与�
 `applicationShouldTerminate` 先停止核心并撤销系统代理或 TUN 接管，清理确认完成后再替换
 应用并重启。
 
-特权网络组件（helper 与 root 核心）是独立于应用包的副本：应用更新后它们可能落后于包内
-版本，“核心与网络”会按字节比较报告状态，需要时由用户重新授权安装，应用不在后台静默提升
-权限。
-
-### 签名插件覆盖
-
-桌面运行宿主取得独占锁后，从随包代码重建私有运行副本，再处理私有目录
-`Application Support/OPL NetFleet/plugins/<id>` 中的可选插件覆盖。打包应用使用包内
-`SUPublicEDKey` 验证 `overlay-signature.json`（`opl-netfleet-plugin-overlay.v1`）及排序后的
-全量文件 SHA-256 清单。覆盖只接受随包已存在且版本更高的服务插件，拒绝 `platform-macos`、
-未知插件 ID、符号链接、越权权限、目录穿越和未登记的额外文件。
-
-候选先写入私有临时目录，由当前 UCode 内核校验 API 版本、manifest 描述符和模块文件，再按
-`system.json` 的服务绑定验证候选组合的命令和依赖图。检查通过后提交替换，拒绝时保留随包插件。
-若替换失败且无法恢复原插件目录，宿主终止启动，下次启动从随包代码重建运行副本。
-快照的只读 `plugin_overlays` 字段报告已应用和已拒绝列表。
+特权网络组件（helper 与 root 核心）是独立于应用包的副本：应用更新后它们可能落后于包内版本，“核心与网络”会按字节比较报告状态，需要时由用户重新授权安装，应用不在后台静默提升权限。桌面端仅接受内置纯数据 `base-v2` / `probes.v1` 与随包受校验的 Zashboard 资源，不加载第三方可执行插件覆盖。
 
 ## 本机接口
 
-界面 HTTP 仅监听回环地址，使用每次启动生成的随机令牌，并限制来源和请求大小。私有 Unix
-socket 供当前 UCode 调用平台方法，socket 和所在目录限定当前用户访问，浏览器不可使用该
-接口。用户操作串行，调度器复用同一入口，平台回调不得建立第二轮选优。连接诊断只返回本应用
-所管理核心的连接摘要；控制接口读取失败时报告失败，不伪装为空列表。
+桌面 HTTP 与私有 Unix Socket 由 `netfleetd desktop` 直接托管：界面请求仅监听回环地址并使用每次启动生成的随机令牌与来源限制，业务与状态均通过 Control API v1（`/v1/*`）串行访问；OPL 连接模块复用同一本机 socket 的 `GET /miniapp/status` 只读摘要入口（受当前用户权限隔离）。连接诊断只返回本应用所管理核心的连接摘要；控制接口读取失败时报告失败，不伪装为空列表。
 
-同一私有 socket 为 OPL 连接模块提供 `GET /miniapp/status`。此入口只信任当前用户对
-socket 的访问权限，不接受任意路径、URL、bundle ID 或业务命令；`/rpc` 继续要求原有
-独立随机令牌。连接模块不读取状态文件、RPC token 或 UI token，
-也不建立凭证存储、共享授权或常驻进程。socket 路径由当前用户 ID 与默认状态目录摘要确定；
 自定义状态目录只允许由本机运行环境 `NETFLEET_STATE_DIR` 选择，不接受页面输入。
 
 状态读取只调用现有 core/network owner，并按[接口合同](../architecture/interfaces.md#opl-mini-app-连接模块)
@@ -240,12 +189,6 @@ macOS 固定使用左侧图标导航、右侧内容区；侧栏在窗口缩窄�
 显式代理、系统代理和 TUN 是互斥选择；选择后仍需应用，系统接管另有确认。网络
 组件安装、授权和接管生效分别按真实读回呈现，不以核心运行代替系统接管成功。
 
-## 状态读取与平台回调
+## 状态读取与内存调度
 
-桌面页可见且未编辑、未执行操作时，每十秒读取一次快照；配置草稿不被刷新覆盖。
-Node 串行业务请求，UCode 通过自身 socket 模块直接调用有限平台方法，不为每次回调启动
-客户端进程；响应验证状态、长度与大小并设定超时。代码身份摘要由 Node 在本次私有代码
-投影内计算，保留内核的有序双层 SHA-256 算法；不缓存执行身份、不放宽文件信任检查。回调不得再次
-启动需获取同一网络锁的业务事务；订阅下载只保存原始元数据，配额解释在当前共享调用内完成。
-旧缓存已保存的配额在真实刷新前保留；刷新后由共同解析器解释完整计数，缺失用量保持未知，
-不把缺失字段当作零。隔离资格回执记录调用耗时，不把测试性能写入产品状态或选择规则。
+桌面页可见且未编辑、未执行操作时，按固定节拍经 Control API v1 读取 `/v1/status` 快照；配置草稿不被刷新覆盖。所有订阅下载、配额解释、节点测速、批探针与热重载均在 `netfleetd` 单写入队列中完成，不重启子进程或跨语言回调。旧缓存已保存的配额在真实刷新前保留；缺失用量保持未知，不把缺失字段当作零。

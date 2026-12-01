@@ -18,13 +18,8 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).parents[1]
 WRAPPER = ROOT / "scripts" / "openwrt-vm.sh"
 RUNNER = ROOT / "scripts" / "openwrt-vm" / "qualify.sh"
-GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-qualify.sh"
-RUNTIME_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-runtime-qualify.sh"
 PACKAGE_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-package-qualify.sh"
 NATIVE_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-native-qualify.sh"
-SETUP_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-setup-qualify.sh"
-COMPONENTS_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-components-qualify.sh"
-MIGRATION_GUEST = ROOT / "scripts" / "openwrt-vm" / "guest-migration-qualify.sh"
 INSTALLER = ROOT / "scripts" / "install-netfleet.sh"
 RECOVERY = ROOT / "scripts" / "recover-openwrt-local.sh"
 
@@ -41,30 +36,29 @@ source_commit=fixture-commit
 source_tree=fixture-tree
 probe_port=443
 package_archive=
-unset NETFLEET_CORE_PACKAGE
 now_ms() { echo 0; }
 progress() { :; }
 wait_for_probe() { :; }
 ssh() {
     case "$*" in
-        *guest-setup-qualify.sh*)
-            guest_stage component_update_transactions
+        *guest-native-qualify.sh*)
+            guest_stage enable
             read -r proceed
             printf '%s\\n' '{"ok":true}'
             ;;
     esac
 }
-''' + run_guest + '\nrun_guest setup setup\n'
+''' + run_guest + '\nrun_guest native native\n'
         with tempfile.TemporaryDirectory() as directory:
             common = RUNNER.with_name('guest-common.sh')
-            with subprocess.Popen(['sh', '-c', program, SETUP_GUEST.name, str(common), directory],
+            with subprocess.Popen(['sh', '-c', program, NATIVE_GUEST.name, str(common), directory],
                                   stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
                 try:
                     self.assertTrue(select.select([process.stderr], [], [], 3)[0],
                                     'guest stage was buffered until SSH completed')
                     self.assertEqual(process.stderr.readline().strip(),
-                                     'OpenWrt guest guest-setup-qualify.sh | component_update_transactions')
-                    result = Path(directory, 'setup-result.json')
+                                     'OpenWrt guest guest-native-qualify.sh | enable')
+                    result = Path(directory, 'native-result.json')
                     self.assertEqual(result.read_text(), '')
                     _, stderr = process.communicate(input='continue\n', timeout=3)
                     self.assertEqual(process.returncode, 0, stderr)
@@ -73,88 +67,6 @@ ssh() {
                     if process.poll() is None:
                         process.kill()
                         process.communicate()
-
-    def test_component_rollback_wait_is_bounded_and_uses_exact_operation(self):
-        source = COMPONENTS_GUEST.read_text()
-        wait = source[source.index('wait_operation() {'):source.index('\nrequest() {')]
-        program = """set -eu
-work=$1
-scenario=$2
-polls=0
-operation_uptime() { echo "$((polls * 5))"; }
-sleep() { :; }
-ubus() {
-    polls=$((polls + 1))
-    echo "$polls" >"$work/polls"
-}
-jsonfilter() {
-    case "$4" in
-        *.id) if [ "$scenario" = unrelated ]; then echo other; else echo requested; fi ;;
-        *.phase) if [ "$polls" -ge 170 ]; then echo rolling_back; else echo installing; fi ;;
-        *.state)
-            if [ "$scenario" = terminal ] && [ "$polls" -ge 200 ]; then echo failed
-            else echo running
-            fi ;;
-    esac
-}
-""" + wait + '\nwait_operation requested\n'
-        with tempfile.TemporaryDirectory() as directory:
-            for scenario, expected_status, expected_polls in (
-                ('terminal', 0, 200),
-                ('unrelated', 1, 180),
-                ('stalled', 1, 350),
-            ):
-                with self.subTest(scenario=scenario):
-                    result = subprocess.run(['sh', '-c', program, 'rollback-wait', directory, scenario],
-                                            text=True, capture_output=True, timeout=5)
-                    self.assertEqual(result.returncode, expected_status, result.stderr)
-                    self.assertEqual(int(Path(directory, 'polls').read_text()), expected_polls)
-
-    def test_setup_probe_keeps_failure_when_called_from_if(self):
-        source = SETUP_GUEST.read_text()
-        start = source.index('direct_probe() {')
-        probe = source[start:source.index('\npackage_transaction()', start)]
-        program = '''set -eu
-work=$1
-probe_port=443
-curl() { [ "$NETFLEET_READY_TEST_FAILURE" != tls ]; }
-ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
-''' + probe + '\nif direct_probe; then exit 0; else exit 17; fi\n'
-        with tempfile.TemporaryDirectory() as directory:
-            Path(directory, 'client-ready').touch()
-            for failure, expected in (('dns', 17), ('tls', 17), ('', 0)):
-                with self.subTest(failure=failure):
-                    result = subprocess.run(['sh', '-c', program, 'probe-test', directory],
-                                            env={**os.environ, 'NETFLEET_READY_TEST_FAILURE': failure},
-                                            text=True, capture_output=True)
-                    self.assertEqual(result.returncode, expected, result.stderr)
-
-    def test_signed_plugin_fixtures_stage_real_sdk_payload_and_upgrade_hooks(self):
-        spec = importlib.util.spec_from_file_location("netfleet_plugin_fixtures", ROOT / "scripts/openwrt-vm/plugin-fixtures.py")
-        fixtures = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(fixtures)
-        with tempfile.TemporaryDirectory(prefix="netfleet-fixture-stage-") as temporary:
-            root = Path(temporary)
-            for identity in ("device-info", "workspace-note"):
-                before = fixtures.stage_plugin(ROOT / "examples/plugins" / identity, root / f"{identity}-before", "0.1.0")
-                after = fixtures.stage_plugin(ROOT / "examples/plugins" / identity, root / f"{identity}-after", "0.1.1")
-                self.assertNotEqual(before["revision"], after["revision"])
-                self.assertIn("opl-netfleet-kernel>=0.8.1", before["dependencies"])
-                self.assertNotIn("opl-netfleet-kernel", before["dependencies"])
-                for kind in ("pre-install", "post-install", "pre-deinstall", "post-deinstall", "pre-upgrade", "post-upgrade"):
-                    hook = before["scripts"][kind].read_text()
-                    self.assertIn(f"/usr/libexec/opl-netfleet-plugin-package {identity}", hook)
-                    if kind.endswith("upgrade"):
-                        self.assertIn("export PKG_UPGRADE=1", hook)
-                if identity == "workspace-note":
-                    for staged in (before, after):
-                        runtime = staged["payload"] / "usr/libexec/opl-netfleet/plugins/workspace-note"
-                        public = staged["payload"] / "www/luci-static/resources/netfleet/plugins/workspace-note"
-                        self.assertEqual((runtime / "resources/page.js").read_bytes(),
-                                         (public / staged["revision"] / "resources/page.js").read_bytes())
-                        self.assertFalse((public / "resources").exists())
-                    self.assertEqual((ROOT / "examples/plugins/workspace-note/lib/document.uc").read_bytes(),
-                                     (before["payload"] / "usr/libexec/opl-netfleet/plugins/workspace-note/lib/document.uc").read_bytes())
 
     def test_probe_serves_mihomo_head_and_business_get(self):
         snippet = (ROOT / 'scripts/openwrt-vm/probe-server.py').read_text()
@@ -196,15 +108,6 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
             )
             self.assertEqual(0, parsed.returncode, f"{script}: {parsed.stderr}")
 
-        runner = ROOT / "tests" / "run_deploy_matrix.py"
-        parsed = subprocess.run(
-            ["python3", "-m", "py_compile", str(runner)],
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(0, parsed.returncode, parsed.stderr)
-
     def test_vm_architecture_and_assets_are_pinned(self):
         runner = RUNNER.read_text()
         wrapper = WRAPPER.read_text()
@@ -212,8 +115,8 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
 
         self.assertIn("qemu-system-aarch64", runner)
         self.assertIn("armsr-armv8-generic-ext4-combined-efi.img.gz", runner)
-        for digest in ("image_sha", "yq_sha"):
-            self.assertRegex(runner, rf"(?m)^{digest}=[0-9a-f]{{64}}$")
+        self.assertRegex(runner, r"(?m)^image_sha=[0-9a-f]{64}$")
+        self.assertNotIn("yq_sha", runner)
         core = json.loads((ROOT / "openwrt/mihomo-meta/source.json").read_text())
         self.assertRegex(core["sha256"], r"^[0-9a-f]{64}$")
         self.assertIn("openwrt/mihomo-meta/source.json", runner + wrapper)
@@ -269,7 +172,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
             git('config', 'user.name', 'Qualification Test')
             git('config', 'user.email', 'qualification@example.test')
             runner = 'scripts/openwrt-vm/qualify.sh'
-            guest = 'scripts/openwrt-vm/guest-runtime-qualify.sh'
+            guest = 'scripts/openwrt-vm/guest-native-qualify.sh'
             retired = 'scripts/openwrt-vm/guest-retired.sh'
             inputs = ('openwrt/Makefile', 'scripts/deploy-openwrt-remote.sh',
                       'scripts/openwrt-vm/component-fixtures.py')
@@ -288,7 +191,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
             result = subprocess.run(['bash', '-ec', 'die() { echo "$1" >&2; exit 1; }\n' + recovery],
                                     env={**os.environ, 'release_harness': harness, 'source_commit': source,
                                          'repo_dir': str(repo), 'source_dir': str(staging),
-                                         'work_dir': str(work), 'diagnostic': 'setup'},
+                                         'work_dir': str(work), 'diagnostic': 'native'},
                                     capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             for name in (runner, guest):
@@ -297,7 +200,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
                 self.assertEqual((staging / name).read_text(), 'frozen\n')
             self.assertFalse((staging / retired).exists())
 
-    def test_default_schedule_uses_clean_native_setup_migration_and_package_vms(self):
+    def test_default_schedule_uses_clean_native_and_package_vms(self):
         source = RUNNER.read_text()
         schedule = source.split('if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then', 1)[1].split('\nstage=receipt', 1)[0]
         schedule = 'if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then' + schedule
@@ -307,41 +210,35 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
                 env={**os.environ, 'lane_mode': 'all', 'package_archive': packages},
                 text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            expected = ['boot', 'native', 'boot', 'setup', 'boot', 'management', 'runtime', 'migration']
+            expected = ['boot', 'native']
             if packages:
-                expected += ['boot', 'package-management', 'package-runtime', 'package']
+                expected += ['boot', 'package']
             self.assertEqual(result.stdout.splitlines(), expected)
-
-    def test_migration_fixture_interface_names_fit_linux_limit(self):
-        pairs = re.findall(r'ip link add (\S+) type veth peer name (\S+)', MIGRATION_GUEST.read_text())
-        self.assertTrue(pairs)
-        for pair in pairs:
-            for name in pair:
-                self.assertLessEqual(len(name.encode()), 15, name)
 
     def test_aggregate_receipt_requires_all_lanes_exact_identity_and_true_checks(self):
         program = RUNNER.read_text().rsplit("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
-        names = ('native', 'setup', 'management', 'runtime', 'migration',
-                 'package-management', 'package-runtime', 'package')
+        names = ('native', 'package')
         for failure in (None, 'missing', 'false', 'empty', 'identity', 'package'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 for name in names:
                     value = {'ok': True, 'source_commit': 'a' * 40, 'source_tree': 'b' * 40,
                              'checks': {'real_path': True}, 'metrics': {}, 'runtime': {}}
-                    if name == 'package': value['manifest_sha256'] = 'c' * 64
-                    if name == 'setup':
+                    if name == 'package':
+                        value['manifest_sha256'] = 'c' * 64
+                    if name == 'native':
                         if failure == 'missing': continue
                         if failure == 'false': value['checks']['real_path'] = False
                         if failure == 'empty': value['checks'] = {}
                         if failure == 'identity': value['source_tree'] = 'd' * 40
-                    if name == 'package' and failure == 'package': value['manifest_sha256'] = 'd' * 64
+                    if name == 'package' and failure == 'package':
+                        value['manifest_sha256'] = 'd' * 64
                     (work / f'{name}-result.json').write_text(json.dumps(value))
                     (work / f'{name}-ms').write_text('1')
                 receipt = work / 'receipt.json'
                 args = [str(receipt), 'a' * 40, 'b' * 40, '25.12.5', 'e' * 64,
-                        str(work), 'f' * 64, '1' * 64, 'arm64', 'aarch64', '10.0',
-                        '1', '1', '1', '1', '5', 'all', 'c' * 64]
+                        str(work), 'f' * 64, '', 'arm64', 'aarch64', '10.0',
+                        '1', '1', '1', '1', '5', 'all', 'c' * 64, '1000']
                 env = {**os.environ, 'NETFLEET_QEMU_ACCELERATOR': 'hvf'}
                 result = subprocess.run(['python3', '-c', program, *args], text=True, capture_output=True, env=env)
                 self.assertEqual(result.returncode == 0, failure is None, result.stderr)
@@ -355,7 +252,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
                                            env={**env, 'NETFLEET_QEMU_ACCELERATOR': 'tcg'})
                     self.assertEqual(linux.returncode, 0, linux.stderr)
                     self.assertEqual(json.loads(receipt.read_text())['platform']['accelerator'], 'tcg')
-                    args[-2:] = ['native', '']
+                    args[-3:] = ['native', '', '1000']
                     diagnostic = subprocess.run(['python3', '-c', program, *args], text=True, capture_output=True, env=env)
                     self.assertEqual(diagnostic.returncode, 0, diagnostic.stderr)
                     parsed = json.loads(receipt.read_text())
@@ -368,9 +265,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
         program = RUNNER.read_text().rsplit("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
         groups = {
             'native': ('native',),
-            'setup': ('setup',),
-            'migration': ('management', 'runtime', 'migration'),
-            'package': ('package-management', 'package-runtime', 'package'),
+            'package': ('package',),
         }
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -393,7 +288,7 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
                 receipt = work / f'{lane}.json'
                 lane_receipts.append(receipt)
                 args = [str(receipt), *identity.values(), '25.12.5', 'e' * 64, str(work), 'f' * 64,
-                        '1' * 64, 'aarch64', 'aarch64', '8.2.2', '1', '1', '1', '1', '50',
+                        '', 'aarch64', 'aarch64', '8.2.2', '1', '1', '1', '1', '50',
                         lane, manifest_sha, str(1000 + offset)]
                 env = {**os.environ, 'NETFLEET_QEMU_ACCELERATOR': 'tcg',
                        'NETFLEET_VM_RELEASE_FIXTURE_SHA256': fixture_sha,
@@ -416,11 +311,11 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
             self.assertEqual(parsed['package']['manifest_sha256'], manifest_sha)
             self.assertEqual(parsed['platform']['accelerator'], 'tcg')
             self.assertEqual(parsed['release_harness'], harness)
-            self.assertEqual(parsed['qualification_metrics']['total_ms'], 53)
+            self.assertEqual(parsed['qualification_metrics']['total_ms'], 51)
 
             output.unlink()
-            setup = lane_receipts[1]
-            valid_setup = json.loads(setup.read_text())
+            pkg_receipt = lane_receipts[1]
+            valid_pkg = json.loads(pkg_receipt.read_text())
             for key, value in (
                 ('schema', 'opl-netfleet-openwrt-vm-diagnostic.v1'),
                 ('source_tree', 'c' * 40),
@@ -431,126 +326,49 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
                 ('release_lane', 'native'),
             ):
                 with self.subTest(key=key):
-                    setup.write_text(json.dumps({**valid_setup, key: value}))
+                    pkg_receipt.write_text(json.dumps({**valid_pkg, key: value}))
                     result = subprocess.run([*command, *lane_receipts], text=True, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertFalse(output.exists())
 
-    def test_vm_keeps_real_management_runtime_and_recovery_gates(self):
-        runtime_source = RUNTIME_GUEST.read_text()
+    def test_vm_keeps_real_native_and_package_gates(self):
+        native_source = NATIVE_GUEST.read_text()
         package_source = PACKAGE_GUEST.read_text()
-        guest_source = GUEST.read_text()
-        source = RUNNER.read_text() + guest_source + runtime_source + package_source
-        self.assertNotIn('ruleset_index" -eq 3', runtime_source)
-        required_gates = (
-            "var_symlink",
-            "ubus",
-            "deploy_failure_rollback",
-            "post_failure_management",
-            "ucode_runtime",
-            "mihomo_runtime",
-            "connections_readback",
-            "config_get",
-            "config_validate",
-            "config_save_inactive",
-            "config_apply_saved",
-            "config_apply_active",
-            "config_apply_rollback",
-            "compile_staged",
-            "enable_readback",
-            "direct_history_isolated",
-            "supervisor_native_recovery",
-            "supervisor_lan_ingress_passthrough",
-            "supervisor_lock_retry",
-            "supervisor_dns_ingress_passthrough",
-            "disable_native",
-        )
-        for gate in required_gates:
-            self.assertIn(gate, source)
-        self.assertNotIn('cat >"$bin/ucode"', runtime_source)
-        self.assertNotIn('cat >"$bin/mihomo"', runtime_source)
-        self.assertIn("netfleet-probe.test", runtime_source)
-        self.assertIn("probe_url=https://netfleet-probe.test:$probe_port/generate_204", runtime_source)
-        self.assertIn("run_locked", runtime_source)
-        self.assertIn("apk --timeout 300 add curl flock coreutils-date", runtime_source)
-        self.assertIn("nft add table ip netfleet_vm_runtime_probe", runtime_source)
-        self.assertIn('dnat to "192.168.1.2:$probe_port"', runtime_source)
-        self.assertIn('"www.gstatic.com":"192.168.1.2"', runtime_source)
-        self.assertNotIn("socat TCP-LISTEN:443", runtime_source)
-        self.assertIn("flock -w 60 /var/lock/opl-netfleet-deploy.lock true", runtime_source)
-        self.assertIn("prepare-recovery subscription:base", runtime_source)
-        self.assertIn('"value": "private.example.invalid", "capability": "standard"', runtime_source)
-        self.assertIn('qualification_temporary=$qualification.tmp', runtime_source)
-        self.assertIn('[ "$stage" != complete ] || [ ! -s "$work/qualification.json" ]', runtime_source)
-        self.assertIn('jsonfilter -i "$qualification_temporary" -e \'@.ok\'', runtime_source)
-        self.assertIn('cat "$qualification"', runtime_source)
-        self.assertNotIn("&& cat /tmp/netfleet-runtime-fixture/qualification.json", source)
-        self.assertNotRegex(runtime_source, r"(?m)^/etc/init\.d/[^ ]+ (?:running|status)$")
-        self.assertIn("call session create", guest_source)
-        self.assertIn('"objects":[["luci","getFeatures"]]', guest_source)
-        self.assertIn("-v list luci", guest_source)
-        self.assertIn('\t"probe":{}', guest_source)
-        self.assertIn("http://127.0.0.1/ubus", guest_source)
         for gate in (
-            "feed_bootstrap",
-            "feed_install",
-            "feed_install_inactive",
-            "feed_upgrade_transaction",
-            "package_database",
-            "package_contents",
-            "installed_bytes",
-            "rpcd_methods",
-            "onboarding_get",
+            "isolated_lan",
+            "fixture_configuration",
+            "start_daemon",
+            "negative_control",
             "onboarding_apply",
+            "enable",
+            "dataplane_traffic",
+            "hot_reload",
+            "selection",
             "probe_rpc",
-            "disable_native",
+            "disable_and_fail_open",
+            "crash_cleanup",
+        ):
+            self.assertIn(gate, native_source)
+        self.assertIn("! command -v yq >/dev/null 2>&1", native_source)
+        self.assertIn("! command -v yq >/dev/null 2>&1", package_source)
+        self.assertIn('"no_yq":true', native_source)
+        for gate in (
+            "feed_readback",
+            "install",
+            "fresh_fail_open",
+            "package_contents",
+            "rpcd_and_rss",
+            "lifecycle_over_package",
+            "installer_reinstall",
             "uninstall",
-            "active_artifact_removed",
         ):
             self.assertIn(gate, package_source)
-        self.assertIn('real_apk=$(command -v apk)', package_source)
-        self.assertIn('add --virtual yq=0.0.1-r1', package_source)
-        self.assertIn('cp "$fixture/bin/yq" /usr/bin/yq', package_source)
-        self.assertIn('env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin yq --version', package_source)
         self.assertIn('uclient-fetch -q -O "$candidate/install-netfleet.sh"', package_source)
         self.assertIn('NETFLEET_FEED_BASE="$feed_url" NETFLEET_ALLOW_INSECURE_FEED=1', package_source)
-        self.assertNotIn('add "$candidate/$runtime_apk"', package_source)
-        self.assertIn('policy_before=absent', package_source)
-        self.assertIn('sha256sum /etc/opl-netfleet/policy.json', package_source)
-        self.assertIn("uci set network.wan.proto=none", package_source)
-        self.assertIn("ubus call network.interface.wan status", package_source)
-        self.assertIn("ip -4 route show default", package_source)
-        self.assertNotIn('add --force-broken-world', package_source)
-        self.assertNotIn('add --allow-untrusted', package_source)
-        self.assertIn('installed_manifest=$("$real_apk" list --manifest)', package_source)
-        self.assertIn('"$real_apk" info -e "$package_name"', package_source)
-        self.assertNotIn('apk info -v opl-netfleet', package_source)
-        self.assertIn('ubus -v list opl-netfleet', package_source)
-        self.assertNotIn('ubus -S -v list opl-netfleet', package_source)
-        self.assertIn('ubus -t 300 call opl-netfleet onboarding_apply', package_source)
-        self.assertIn('[ "$rpcd_timeout" -ge 300 ]', package_source)
-        self.assertIn("uhttpd.main.script_timeout", package_source)
         self.assertIn('/etc/apk/keys/opl-netfleet-apk.pem', package_source)
         self.assertIn('/etc/apk/repositories.d/opl-netfleet.list', package_source)
-        self.assertIn('package_arch\":\"noarch', package_source)
-        self.assertIn('build_target_arch\":\"aarch64_generic', package_source)
-        self.assertIn('package_metadata\":true', package_source)
-        self.assertIn('policy.example.json.apk-new', package_source)
-        self.assertIn("printf '{\"legacy\":true}", package_source)
-        self.assertIn('probe_port=${4:?}', package_source)
-        self.assertIn("DNS:www.gstatic.com", source)
-        self.assertIn("dnat to \"192.168.1.2:$probe_port\"", package_source)
-        self.assertIn("www.gstatic.com: 192.168.1.2", package_source)
-        self.assertIn('"$fixture/bin/netfleet-test-primary"', package_source)
-        self.assertIn('"$fixture/bin/netfleet-test-reserve"', package_source)
-        self.assertIn('"$helpers_ready" = true', package_source)
-        self.assertIn("'$package_manifest_sha' '$probe_port' '$feed_url'", RUNNER.read_text())
-
-        self.assertIn('/etc/nikki/profiles/opl-netfleet/mvp.manifest.json', package_source)
-        self.assertNotIn('/etc/nikki/profiles/opl-netfleet/manifest.json', package_source)
-        for cache in ('base.yaml', 'alpha.yaml', 'beta.yaml'):
-            self.assertIn(f'cat >/etc/nikki/subscriptions/{cache}', package_source)
-        self.assertIn('[ "$runtime_ready" = true ]', package_source)
+        self.assertIn('app/entry.js', package_source)
+        self.assertIn("! grep -q 'opl-netfleet.plugins'", package_source)
 
     def test_vm_and_deployment_scripts_cannot_operate_device_power_or_firmware(self):
         forbidden = re.compile(
@@ -559,12 +377,9 @@ ip() { [ "$NETFLEET_READY_TEST_FAILURE" != dns ]; }
         for path in (
             WRAPPER,
             RUNNER,
-            GUEST,
-            RUNTIME_GUEST,
-            PACKAGE_GUEST,
+            RUNNER.with_name('guest-common.sh'),
             NATIVE_GUEST,
-            SETUP_GUEST,
-            MIGRATION_GUEST,
+            PACKAGE_GUEST,
             INSTALLER,
             ROOT / "scripts" / "deploy-openwrt.sh",
             ROOT / "scripts" / "deploy_openwrt.py",

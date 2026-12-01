@@ -8,21 +8,18 @@ Usage: scripts/openwrt-vm.sh --output <receipt.json> [--ref <git-ref>] [--packag
 
 Boot a pinned official ARM64 OpenWrt image with QEMU and the available
 HVF/KVM/TCG accelerator; qualify the exact Git commit/tree.
-The default suite verifies native runtime, first setup without Nikki, and
-Nikki migration in independent clean VMs. Package candidates add a clean lane.
+The default suite verifies the native netfleetd runtime and Fail-Open gateway
+lifecycle in clean VMs. Signed APK package candidates add the clean package lane.
 Individual diagnostic lanes cannot authorize deployment. No real devices are contacted.
 
 Options:
   --ref <git-ref>   Source ref to qualify (default: origin/main)
   --test-ref <ref>  Use revised VM tests with identical product source
-  --packages <dir>  Also install and qualify the exact APK or IPK candidate directory
+  --packages <dir>  Also install and qualify the exact APK candidate directory
   --openwrt-version <ver>  Official OpenWrt VM image version (25.12.5 or 24.10.2; default 25.12.5)
-  --diagnostic <lane>  Run native, setup, migration, runtime, package, opkg, bundle, or migrate-bundle diagnostics
-  --release-lane <lane>  Run one isolated release lane (native, setup, migration, or package)
+  --diagnostic <lane>  Run native or package diagnostics
+  --release-lane <lane>  Run one isolated release lane (native or package)
   --release-harness <commit>  Use the named VM runner and guest tests for release recovery
-  --core-package <dir>  Qualify a same-binary core architecture variant against --base-qualification
-  --base-qualification <file>  Reuse an unchanged qualified base for core-package setup diagnostics
-  --plugin-packages <dir>  Signed plugin tests in the full suite or native diagnostic lane
   --output <path>   Qualification receipt path outside the repository
   -h, --help        Show this help
 EOF
@@ -41,9 +38,6 @@ packages=""
 diagnostic=all
 release_lane=""
 release_harness=""
-core_package=""
-plugin_packages=""
-base_qualification=""
 while (($#)); do
 	case "$1" in
 		--ref)
@@ -75,31 +69,18 @@ while (($#)); do
 		--diagnostic)
 			(($# >= 2)) || die "--diagnostic requires a lane"
 			diagnostic=$2
-			case "$diagnostic" in native|setup|migration|runtime|package|opkg|bundle|migrate-bundle) ;; *) die "unknown diagnostic lane: $diagnostic" ;; esac
+			case "$diagnostic" in native|package) ;; *) die "unknown diagnostic lane: $diagnostic" ;; esac
 			shift 2
 			;;
 		--release-lane)
 			(($# >= 2)) || die "--release-lane requires a lane"
 			release_lane=$2
-			case "$release_lane" in native|setup|migration|package) ;; *) die "unknown release lane: $release_lane" ;; esac
+			case "$release_lane" in native|package) ;; *) die "unknown release lane: $release_lane" ;; esac
 			shift 2
 			;;
 		--release-harness)
 			(($# >= 2)) || die "--release-harness requires a commit"
 			release_harness=$2
-			shift 2
-			;;
-		--core-package)
-			(($# >= 2)) || die "--core-package requires a directory"
-			core_package=$(cd "$2" && pwd); shift 2 ;;
-		--plugin-packages)
-			(($# >= 2)) || die "--plugin-packages requires a directory"
-			plugin_packages=$(cd "$2" && pwd)
-			shift 2
-			;;
-		--base-qualification)
-			(($# >= 2)) || die "--base-qualification requires a file"
-			base_qualification=$2
 			shift 2
 			;;
 		-h|--help)
@@ -111,17 +92,11 @@ while (($#)); do
 done
 
 [[ -n "$output" ]] || die "--output is required"
-[[ -z "$base_qualification" || -n "$packages" && "$diagnostic" == setup && -n "$core_package" ]] || die 'base qualification requires core-package setup diagnostics'
-[[ -z "$core_package" || "$diagnostic" == setup && -f "$base_qualification" ]] || die "core variants require a qualified unchanged base and setup lane"
-[[ -z "$plugin_packages" || "$diagnostic" == all || "$diagnostic" == native ]] || die "plugin packages require the full suite or native diagnostic lane"
 [[ "$diagnostic" != package || -n "$packages" ]] || die "package diagnostic requires --packages"
-[[ "$diagnostic" != opkg || -n "$packages" ]] || die "opkg diagnostic requires --packages"
-[[ "$diagnostic" != bundle || -n "$packages" ]] || die "bundle diagnostic requires --packages"
-[[ "$diagnostic" != migrate-bundle || -n "$packages" ]] || die "migrate-bundle diagnostic requires --packages"
-[[ "$diagnostic" == all || "$diagnostic" == package || "$diagnostic" == setup || "$diagnostic" == opkg || "$diagnostic" == bundle || "$diagnostic" == migrate-bundle || -z "$packages" ]] || die "this diagnostic does not accept --packages"
+[[ "$diagnostic" == all || "$diagnostic" == package || -z "$packages" ]] || die "this diagnostic does not accept --packages"
 if [[ -n "$release_lane" ]]; then
-	[[ "$diagnostic" == all && -z "$test_ref$plugin_packages" ]] ||
-		die 'release lanes require the candidate source and cannot be combined with diagnostics or plugin tests'
+	[[ "$diagnostic" == all && -z "$test_ref" ]] ||
+		die 'release lanes require the candidate source and cannot be combined with diagnostics'
 	[[ -n "$packages" && -n "${NETFLEET_VM_COMPONENT_FIXTURES:-}" ]] ||
 		die 'release lanes require the signed candidate and its sealed component fixtures'
 	diagnostic=$release_lane
@@ -231,8 +206,7 @@ if [[ -n "$test_ref" ]]; then
     git -C "$repo_dir" diff --quiet "$source_commit" "$test_commit" -- . \
         ':(exclude)scripts/openwrt-vm' ':(exclude)scripts/openwrt-vm.sh' \
         ':(exclude)scripts/openwrt-apk.py' ':(exclude)scripts/netfleet-package-build.sh' \
-        ':(exclude)scripts/update-openwrt-plugins.py' \
-        ':(exclude)tests' ':(exclude)desktop/tests' ':(exclude)docs' || die "test ref changes product inputs"
+        ':(exclude)tests' ':(exclude)docs' || die "test ref changes product inputs"
     rm -rf "$source_dir/scripts/openwrt-vm" "$source_dir/tests"
     git -c tar.umask=0022 -C "$repo_dir" archive "$test_commit" scripts/openwrt-vm scripts/openwrt-apk.py tests >"$work_dir/tests.tar"
     tar -C "$source_dir" -xf "$work_dir/tests.tar"
@@ -243,77 +217,29 @@ fi
 package_archive=""
 package_manifest_sha=""
 release_fixture_sha=""
-base_identity=""
 if [[ -n "$packages" ]]; then
 	packages=$(cd "$packages" 2>/dev/null && pwd) || die "package candidate directory is unavailable"
-	package_commit=$source_commit
-	package_tree=$source_tree
-	if [[ -n "$base_qualification" ]]; then
-        base_identity=$(python3 - "$packages/manifest.json" "$base_qualification" "$core_package/core-manifest.json" "$source_commit" "$repo_dir" <<'PYBASE'
-import hashlib,json,subprocess,sys
-m=json.load(open(sys.argv[1])); r=json.load(open(sys.argv[2])); c=json.load(open(sys.argv[3]))
-assert r.get('qualified') is True and r.get('package_qualified') is True
-assert all(r[k]==m[k] for k in ['source_commit','source_tree'])
-assert r['package']['manifest_sha256']==hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest()
-assert c['source_commit']==sys.argv[4]
-subprocess.run(['git','-C',sys.argv[5],'diff','--exit-code',m['source_commit'],sys.argv[4],
- '--','openwrt/files','plugins','openwrt/luci-app-netfleet'],check=True,stdout=subprocess.DEVNULL)
-old=json.loads(subprocess.check_output(['git','-C',sys.argv[5],'show',m['source_commit']+':openwrt/mihomo-meta/source.json']))
-assert all(c['upstream'][k]==old[k] for k in ['version','sha256','filename','source_commit'])
-print(json.dumps({k:m[k] for k in ['source_commit','source_tree']}))
-PYBASE
-)
-		package_commit=$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["source_commit"])' "$base_identity")
-		package_tree=$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["source_tree"])' "$base_identity")
-	fi
-	if [[ "$diagnostic" == opkg || ( "$diagnostic" == bundle && "$openwrt_version" == 24.10.2 ) ]]; then
-		python3 - "$packages" "$repo_dir/scripts/netfleet_usign.py" "$package_commit" "$package_tree" <<'PY'
-import importlib.util, json, sys
-from pathlib import Path
-pkg_dir = Path(sys.argv[1])
-manifest = json.loads((pkg_dir / "manifest.json").read_text())
-has_ipk_index = manifest.get("package_format") == "ipk" or (
-    manifest.get("delivery_model") == "release-bundle" and isinstance(manifest.get("opkg_index"), dict)
-)
-if (not has_ipk_index
-        or manifest.get("build_target_arch") != "aarch64_generic"
-        or manifest.get("source_commit") != sys.argv[3]
-        or manifest.get("source_tree") != sys.argv[4]):
-    raise SystemExit("openwrt-vm: ipk candidate metadata mismatch")
-spec = importlib.util.spec_from_file_location("netfleet_usign", sys.argv[2])
-usign = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(usign)
-if not usign.verify_file(pkg_dir / "opl-netfleet-usign.pub", pkg_dir / "Packages", pkg_dir / "Packages.sig"):
-    raise SystemExit("openwrt-vm: invalid opkg index signature")
-if not usign.verify_file(pkg_dir / "opl-netfleet-bundle.pub", pkg_dir / "release-manifest.json", pkg_dir / "release-manifest.json.sig"):
-    raise SystemExit("openwrt-vm: invalid release bundle signature")
-PY
-	else
-		"$source_dir/scripts/verify-netfleet-release.py" \
-			--directory "$packages" --source-commit "$package_commit" --source-tree "$package_tree" >/dev/null
-		python3 - "$packages/manifest.json" <<'PY'
+	"$source_dir/scripts/verify-netfleet-release.py" \
+		--directory "$packages" --source-commit "$source_commit" --source-tree "$source_tree" >/dev/null
+	python3 - "$packages/manifest.json" <<'PY'
 import json, sys
 from pathlib import Path
 manifest = json.loads(Path(sys.argv[1]).read_text())
 if (
     manifest.get("package_format") != "apk"
-    or manifest.get("package_arch") not in ("noarch", "aarch64_generic")
+    or manifest.get("delivery_model") != "direct-binary"
+    or manifest.get("package_arch") != manifest.get("build_target_arch")
     or manifest.get("build_target_arch") != "aarch64_generic"
 ):
-    raise SystemExit("openwrt-vm: package candidate must be an APK set built for aarch64_generic")
+    raise SystemExit("openwrt-vm: package candidate must be a direct-binary APK set built for aarch64_generic")
 PY
-	fi
-	if [[ "$diagnostic" == bundle ]]; then
-		bundle_sign_key=${NETFLEET_BUNDLE_SIGN_KEY:-$HOME/.config/opl-netfleet/keys/netfleet-ed25519-private.pem}
-		[[ -f "$bundle_sign_key" ]] || die "bundle diagnostic requires NETFLEET_BUNDLE_SIGN_KEY"
-	fi
 	package_manifest_sha=$(shasum -a 256 "$packages/manifest.json" | awk '{print $1}')
 	if [[ -n "$release_lane" ]]; then
 		python3 "$source_dir/scripts/openwrt-vm/component-fixtures.py" \
 			"$packages" "$NETFLEET_VM_COMPONENT_FIXTURES" --verify-existing
 		release_fixture_sha=$(shasum -a 256 "$NETFLEET_VM_COMPONENT_FIXTURES/fixture.json" | awk '{print $1}')
 	fi
-	if [[ "$release_lane" != native && "$release_lane" != migration ]]; then
+	if [[ "$release_lane" != native ]]; then
 		package_archive=$work_dir/package-candidate.tar
 		tar -cf "$package_archive" -C "$packages" .
 	fi
@@ -322,7 +248,6 @@ fi
 rm -f -- "$output_dir/$output_name"
 cache_root=${XDG_CACHE_HOME:-$HOME/.cache}
 NETFLEET_OPENWRT_VERSION=$openwrt_version \
-NETFLEET_CORE_PACKAGE="$core_package" \
 NETFLEET_TEST_IDENTITY="$test_identity" \
 NETFLEET_SOURCE_COMMIT=$source_commit \
 NETFLEET_SOURCE_TREE=$source_tree \
@@ -336,12 +261,8 @@ NETFLEET_QEMU_CPU=$qemu_cpu \
 	NETFLEET_VM_LANE=$diagnostic \
 	NETFLEET_VM_RELEASE_FIXTURE_SHA256="$release_fixture_sha" \
 	NETFLEET_VM_RELEASE_HARNESS_IDENTITY="$release_harness_identity" \
-	NETFLEET_BASE_IDENTITY="$base_identity" \
-	NETFLEET_PLUGIN_PACKAGES="$plugin_packages" \
 	NETFLEET_PACKAGE_ARCHIVE="$package_archive" \
 	NETFLEET_PACKAGE_MANIFEST_SHA256="$package_manifest_sha" \
-	NETFLEET_VM_LEGACY_FEED="${NETFLEET_VM_LEGACY_FEED:-$cache_root/opl-netfleet/packages/v0.9.32-3fd1e5bd}" \
-	NETFLEET_BUNDLE_SIGN_KEY="${NETFLEET_BUNDLE_SIGN_KEY:-$HOME/.config/opl-netfleet/keys/netfleet-ed25519-private.pem}" \
 	sh "$source_dir/scripts/openwrt-vm/qualify.sh"
 
 [[ -f "$output_dir/$output_name" ]] || die "qualification receipt was not produced"

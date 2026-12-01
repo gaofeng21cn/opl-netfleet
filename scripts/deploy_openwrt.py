@@ -49,8 +49,9 @@ REQUIRED_VM_CHECKS = (
     "ssh",
     "var_symlink",
     "ubus",
-    "deploy_failure_rollback",
-    "post_failure_management",
+    "native.enable_tproxy",
+    "native.disable_fail_open",
+    "native.crash_cleanup",
 )
 
 PLATFORM_BOOL_FIELDS = frozenset({
@@ -208,17 +209,19 @@ def validate_instance_bundle(instance_dir: Path) -> str:
     policy_source = policy.get("policy_source") if isinstance(policy.get("policy_source"), dict) else {}
     recovery_profile = policy.get("recovery_profile") if isinstance(policy.get("recovery_profile"), dict) else {}
     providers = policy.get("providers") if isinstance(policy.get("providers"), dict) else {}
-    capabilities = policy.get("capabilities") if isinstance(policy.get("capabilities"), dict) else {}
+    egresses = policy.get("egresses") if isinstance(policy.get("egresses"), dict) else {}
+    if not egresses and isinstance(policy.get("capabilities"), dict):
+        egresses = policy.get("capabilities")
     provider_roles = ",".join(
-        f"{sanitize_log_token(name)}:{sanitize_log_token(value.get('role', 'unspecified'))}"
+        f"{sanitize_log_token(name)}:{sanitize_log_token(value.get('section', value.get('role', 'unspecified')))}"
         for name, value in sorted(providers.items())
         if isinstance(value, dict)
     ) or "none"
-    capability_ids = ",".join(sanitize_log_token(name) for name in sorted(capabilities)) or "none"
+    egress_ids = ",".join(sanitize_log_token(name) for name in sorted(egresses)) or "none"
     return (
         f"policy_source={sanitize_log_token(policy_source.get('ref', 'unset'))} "
         f"recovery_profile={sanitize_log_token(recovery_profile.get('ref', 'unset'))} "
-        f"providers={provider_roles} capabilities={capability_ids}"
+        f"providers={provider_roles} egresses={egress_ids}"
     )
 
 
@@ -359,10 +362,12 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
     except (OSError, json.JSONDecodeError) as exc:
         die(f"package manifest is unreadable: {exc}")
 
-    if manifest.get("schema") != "opl-netfleet-package-manifest.v2":
+    if manifest.get("schema") != "opl-netfleet-package-manifest.v3":
         die("package manifest schema is unsupported")
     if manifest.get("source_commit") != source_commit or manifest.get("source_tree") != source_tree:
         die("package manifest does not match the selected source")
+    if manifest.get("delivery_model") != "direct-binary":
+        die("package delivery model is unsupported")
 
     package_format = manifest.get("package_format")
     if package_format not in {"apk", "ipk"}:
@@ -372,16 +377,11 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
     if not isinstance(arch, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", arch):
         die("package architecture is invalid")
 
-    package_version = manifest.get("package_version")
     build_target_arch = manifest.get("build_target_arch")
-    if build_target_arch is None and package_version not in LEGACY_PACKAGE_VERSIONS:
-        die("package build target architecture is missing")
-    if build_target_arch is not None and (
-        not isinstance(build_target_arch, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", build_target_arch)
-    ):
+    if not isinstance(build_target_arch, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", build_target_arch):
         die("package build target architecture is invalid")
-    if package_format == "apk" and package_version not in LEGACY_PACKAGE_VERSIONS and arch != "noarch":
-        die("release APK architecture must be noarch")
+    if arch != build_target_arch:
+        die("direct-binary package architecture must match build_target_arch")
 
     files_manifest = manifest.get("files_manifest")
     if not isinstance(files_manifest, dict):
@@ -393,18 +393,13 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
         if isinstance(artifacts, list)
         else []
     )
-    required_packages = (
-        {"opl-netfleet", "luci-app-netfleet"}
-        if manifest.get("delivery_model") == "release-bundle"
-        else {"opl-netfleet", "opl-netfleet-kernel", "luci-app-netfleet"}
-    )
+    required_packages = {"opl-netfleet", "luci-app-netfleet"}
     if (
         len(package_names) != len(artifacts or [])
         or len(set(package_names)) != len(package_names)
         or not required_packages.issubset(package_names)
         or any(
-            not isinstance(name, str)
-            or not re.fullmatch(r"(?:opl-netfleet(?:-kernel|-plugin-[a-z][a-z0-9-]*)?|luci-app-netfleet)", name)
+            not isinstance(name, str) or name not in required_packages
             for name in package_names
         )
     ):
@@ -414,8 +409,15 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
     if not isinstance(artifact_files, dict) or artifact_files != {item["package"]: item["name"] for item in artifacts}:
         die("package artifact mapping is invalid")
 
-    required_items: list[dict[str, Any]] = [files_manifest, *artifacts]
-    bundle_files: list[str] = list(artifact_files.values())
+    dependencies = manifest.get("dependency_artifacts", [])
+    if not isinstance(dependencies, list) or len(dependencies) > 1:
+        die("package dependency artifact set is invalid")
+    for dep in dependencies:
+        if not isinstance(dep, dict) or dep.get("package") != "mihomo-meta":
+            die("package dependency artifact identity is invalid")
+
+    required_items: list[dict[str, Any]] = [files_manifest, *artifacts, *dependencies]
+    bundle_files: list[str] = list(artifact_files.values()) + [str(dep["name"]) for dep in dependencies]
     key = manifest.get("apk_public_key")
     if package_format == "apk":
         if not isinstance(key, dict):
@@ -428,7 +430,7 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
                 die("APK release feed index identity is invalid")
             required_items.append(feed_index)
             bundle_files.append(str(feed_index["name"]))
-        elif package_version not in LEGACY_PACKAGE_VERSIONS:
+        else:
             die("APK release is missing packages.adb feed index")
     elif key is not None:
         die("IPK release must not declare an APK key")
@@ -446,8 +448,8 @@ def verify_package_release(packages_dir: Path, source_commit: str, source_tree: 
         seen_names.add(name)
 
     policy_schema = manifest.get("policy_schema")
-    if not isinstance(policy_schema, int) or isinstance(policy_schema, bool) or policy_schema < 0:
-        die("policy schema is unreadable")
+    if not isinstance(policy_schema, int) or isinstance(policy_schema, bool) or policy_schema < 3:
+        die("policy schema is unsupported")
 
     files_lines = (resolved_dir / "FILES.sha256").read_text(encoding="utf-8").splitlines()
     runtime_lines: list[str] = []

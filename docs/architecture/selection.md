@@ -5,18 +5,18 @@
 
 ## 测量、资格与比较合同
 
-通道延迟、Mihomo 节点健康、订阅配额、服务资格探针与关键业务保护探针是五种独立事实。延迟与配额由独立适配器标准化，节点健康来自同轮 `/providers/proxies` 中 `extra[checks.latency.url]` 的独立健康状态，不能使用由其他 URL 测试覆盖的全局 `alive`。protected probes 既决定一次 enable/select 事务的通道确认，也为无必填探针路由单元的 Mihomo 原生 `fallback` 提供运行期健康目标，但其耗时与结果不进入 comparator。这些事实不能互相代换。
+通道延迟、Mihomo 节点健康、订阅配额、服务资格探针与关键业务保护探针是五种独立事实。节点延迟由常驻 `prober` 直接通过限流单节点 `/proxies/{name}/delay` 采样并维护内存健康表，不触发阻塞式的整订阅 `/providers/proxies/{source}/healthcheck`；配额由 `subscriptions` 标准化读取。protected probes 决定事务确认与无探针主干的 Mihomo 原生 `fallback` 健康目标，但其耗时与结果不进入 comparator。这些事实不能互相代换。
 
 ### 测量事实
 
 | 事实 | 目标与方法 | 标准化结果 | 明确禁止 |
 | --- | --- | --- | --- |
-| 节点延迟与通道健康 | 每轮先读取订阅配额，排除明确 `exhausted` 的订阅，按有界顺序对每个非耗尽启用订阅逐一触发**一次** `/providers/proxies/{source}/healthcheck`（并在每次调用前后读取 `/providers/proxies` 核对节点 `extra[checks.latency.url]` 历史增量）；只接受时间戳确已推进且类型非控制面原语的节点，分别投影新鲜成功（`available`）、新鲜失败（`failed`）与未采样（`unknown`），在 ucode 中按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 投影全出口共享节点候选池 | 每个节点元素为 `(provider_id, role, region_id, node_name, delay_ms, sample_state, quota)`；出现新鲜可用样本后允许先激活线路，再在有界预算内继续其余采样（含断点续测状态）；未采完样的主用订阅不得被当作耗尽 | 逐组 `DELETE /proxies/{group}`、调用 `/group/.../delay` 或 `/proxies/.../delay` 做嵌套组二次测速、以控制器 HTTP 状态码推断节点健康、按 `has_exhausted` 分叉两套测速路径、向已明确 `exhausted` 订阅发测速、用旧历史时间戳补位、用业务探针耗时或历史平均值参与排序 |
-| 服务资格探针（`service_probes`） | 对声明了 `required`（或 `advisory`）服务探针的路由单元，在通道健康过滤后经隔离回环监听 `NetFleet · 候选验证` 并发执行所属 HTTP/TLS/流媒体地区实测；同轮多服务待测同一 `(provider, node)` 时合并为单次切换的批探针 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因，按 `(artifact_sha, policy_sha, provider_digest, service_id, provider_id, node_name, probe_version)` 独立缓存 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务、另建高频后台业务轮询 daemon |
-| 运行期通道健康 | 无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速）保留 Mihomo 原生 `fallback`：手动地区聚合使用 `fail_open.healthcheck.path_probe_id`，自动链路与机场梯队统一使用 `guard_probe_id`，复用同一 timeout、interval 与 `max_failed_times` | 数据面在当前优选、主用机场池、备用机场池与直连护栏间由 Mihomo 原生容灾 | 把 protected probe 耗时写入排序、另建 NetFleet 轮询 daemon、用测速 URL 冒充关键业务健康 |
+| 节点延迟与通道健康 | `prober` 读取配额并排除明确 `exhausted` 订阅，在全局并发上限与单机场令牌桶限流下直接调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果实时流式写入内存节点池；在首个合格样本就绪时触发 `Early Commit`，随后在有界预算内完成剩余探测 | 每个节点元素为 `(provider_id, role, region_id, node_name, delay_ms, sample_state, quota)`；内存池直接按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 投影共享候选池，无磁盘 `pending.json` | 阻塞式 `/providers/proxies/{source}/healthcheck` 整包请求、禁用或改写 Mihomo 内置 `url-test` 矩阵、向明确 `exhausted` 订阅测速、把历史均值或业务探针耗时混入排序 |
+| 服务资格探针（`service_probes`） | 对声明 `required`（或 `advisory`）探针（来自 policy 或 `probes.v1`）的路由单元，经 `K` 个（默认 2 个）独立回环 HTTP listener 槽位（`NetFleet · 验证槽位-1..K`）并发验证：同节点多服务单槽批测、多节点跨槽位安全并行 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因，结果仅保存在控制面内存缓存与有界证据中 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务 |
+| 运行期通道健康 | 无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速）保留少量轻量原生 `fallback` 容灾链：复用 `path_probe_id` / `guard_probe_id` 的 timeout、interval 与 `max_failed_times` | 数据面在当前优选、主用机场池、备用机场池与直连护栏间保持控制面间隔内的秒级容灾 | 把 protected probe 耗时写入排序、用测速 URL 冒充关键业务健康 |
 | 配额 | 读取当前后端 subscription metadata，不发额外业务请求 | `available`、`exhausted` 或 `unknown`，可带 `remaining_bytes`；手工月重置日仅供 UI 参考，见[订阅对象](domain-model.md#后端与订阅归属) | 把 ping 不通或 `unknown` 判为耗尽、按参考日期清零用量、假定买断一定无限量 |
 
-整机场批量 health-check 的总等待预算属于 target-local `checks.provider_healthcheck_timeout_ms`；测速目标 URL、单节点 delay timeout 和期望 HTTP status 属于 `checks.latency`。每轮选路对非耗尽启用订阅按有界顺序逐一触发原生 health-check 并以调用前后 `/providers/proxies` 差量确认新鲜样本；若某订阅请求超时而核心仍在后台写入历史，记录断点状态并在后续轮次复用，不并发重发第二个整订阅测速；本轮共享节点候选池在所有路由单元之间直接复用，不为单个出口或单个服务重复测速。
+`checks.latency` 定义测速目标 URL、单节点 delay timeout 与期望 HTTP 状态，`checks.provider_healthcheck_timeout_ms` 约束单轮测速预算。测速触发的延迟样本保留在常驻内存健康表中按有效期复用，不依赖跨进程文件差量；所有路由单元共享同一内存候选池。
 
 首次接入的通道健康探针默认使用独立的轻量 HTTPS 静态端点 `https://www.cloudflare.com/robots.txt`，HEAD/GET 均预期 200；速度比较继续使用 GStatic 204 端点。已有设备的探针和预期状态保持其配置 owner 的声明，不自动迁移。`fail_open.probes` 中 `expected_status` 验证事务 GET，可选 `head_expected_status` 验证 Mihomo HEAD（未设置时沿用 `expected_status`）。`max_failed_times` 是拨号失败触发 Mihomo 健康检查的门槛，不是连续定时探测失败次数。
 
@@ -51,15 +51,15 @@
 
 所有代理路由单元（无论是否带 `required` 探针、无论自动还是手动锁定地区）执行同一套确定性流水线，engine 不按出口名、服务名、地区名或机场名分支：
 
-1. **单次有界逐订阅节点采样**：排除明确 `exhausted` 订阅，按有界顺序逐一调用非耗尽订阅的 `/providers/proxies/{source}/healthcheck`，以调用前后 `/providers/proxies` 的节点级 `extra[checks.latency.url]` 历史差量确认新鲜样本，并排除控制面类型（按 Mihomo 真实类型排除 `compatible/direct/reject/global/pass/block`，不得按显示名猜测），在 ucode 中按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 构造本轮共享节点候选池；未采完样的主用订阅标为 `unknown`，不得被视作耗尽。
+1. **限流并发单节点延迟采样与 `Early Commit`**：排除明确 `exhausted` 订阅，在全局与单机场令牌桶限流保护下并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，排除控制面类型（`compatible/direct/reject/global/pass/block`）并按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 写入共享内存候选池；首批合格节点到达后立即触发选路就绪。
 2. **按出口策略裁剪候选池**：对路由单元所属 `egress` 的 `scope`（`regions`、`providers`、`nodes` 的 `allow`/`exclude`/`manual_only` 取交集，显式排除优先）以及该出口的 `manual_region` 进行过滤。严格分层：先构造 `primary` 层候选，仅当 `primary` 层在所有获准地区均确认无合格节点时，再进入 `reserve` 层。
 3. **地区代表与切换门槛**：在当前层中，每个地区以本轮最快节点作为地区代表（完全同速时按已知剩余额度降序、稳定 `provider_id`、`node_name` 升序；跨地区同速再按稳定 `region_id` 升序）。若处于自动模式且当前地区仍有合格代表，新地区必须满足 `current_delay_ms - alternative_delay_ms >= region_switch_margin_ms`（默认 150ms）才切换地区；当前地区无合格代表或处于 `manual_region` 模式时直接比较获准地区。
 4. **同地区逐节点展开**：
    - 无 `required` 探针的路由单元直接选用获胜地区及对应运行期 `fallback` 链；
    - 带 `required` 探针的路由单元必须生成有序节点验证队列：**当前在用且通道健康的节点 → 获胜地区内按延迟升序的同地区其余节点（跨主用机场）→ 次优地区节点 → 备用层节点**，单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点，避免单节点被服务拒接就跳离获胜地区。
-5. **按 `(provider, node)` 批处理隔离探针与防抖**：
-   - 所有服务探针经独立回环监听 `NetFleet · 候选验证` 发出，监听器与控制端口同进程校验，探测期间不改动任何线上选择器。
-   - 若同轮有多个路由单元（如 `gemini`、`openai`、`claude`）待测同一 `(provider, node)`，只切换一次 `NetFleet · 候选验证`，将该节点关联的全部待测服务探针放入同一批并发执行，结果按 `(artifact_sha, policy_sha, provider_digest, service_id, provider_id, node_name, probe_version)` 独立缓存。
+5. **跨槽位隔离批探针与防抖**：
+   - 所有服务探针经独立回环监听槽位（`K` 槽位池，默认 `K=2`）发出，探测期间不改动任何线上选择器。
+   - 同一 `(provider, node)` 的多个待测服务合并为一个批次单次切换并并发实测，多个候选节点可跨不同空闲槽位安全并发验证；结果保存在内存缓存并投影至脱敏诊断状态。
    - 三态证据与防抖规则：
      - `passed`：在 `selection_interval_seconds` 内有效；当前在用节点到期复测时优先复测自身。
      - `denied`（明确地区受限页、403/1060、`reject_body_contains`）：立即淘汰该节点并进入 300s 冷却。

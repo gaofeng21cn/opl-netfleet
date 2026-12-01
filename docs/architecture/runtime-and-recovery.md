@@ -1,10 +1,9 @@
 # 运行、激活与故障恢复
 
-本文是 compiler、staged/active 转换、activation、supervisor 和 Fail-Open 恢复顺序的
+本文是 compiler、热重载、`reconciler` 事务、内置调度与四级 Fail-Open 恢复顺序的
 权威合同。对象身份见[产品对象与 Owner](domain-model.md)，选择规则见
-[测量、资格与选择](selection.md)。命令路由、服务绑定和代码热替换由
-[微内核合同](microkernel.md)负责；下文的周期检查由 `scheduler.control` 执行，
-supervisor 只承载内核调用循环。
+[测量、资格与选择](selection.md)。叶子数据扩展契约由
+[模块与叶子扩展](extensions.md)负责；下文的周期检查直接运行在常驻 `netfleetd` 控制面内。
 
 ## 用户运行模式
 
@@ -77,9 +76,9 @@ refresh 复用现有编译、应用、探针及失败回滚；内容及节点 DN
 已运行的旧 Profile 缺少当前订阅 DNS 投影时，成功刷新后自动重新编译并应用一次，
 不要求修改订阅地址或制造策略变更；后续无变化刷新不再重新应用。
 
-选路测速直接消费 `/providers/proxies` 的节点级 `extra[checks.latency.url]` 结果，编译器不再生成 `(provider, region)` `url-test` 候选矩阵或 `已验证 · provider · region` 选择器。典型 4 机场 10 地区场景下编译出的 Mihomo `proxy-groups` 收敛至约 50–70 组，且新增服务不再乘数级放大组数。
+选路测速直接消费 `prober` 并发测速的内存节点池，编译器完全废除 `(provider, region)` 哑筛选组、`url-test` 测速组与 `U×P` 嵌套中间组，改用扁平引用与最小 `override.additional-prefix`，典型 4 机场 10 地区场景下编译组数收敛至约 20–30 组。
 
-对于无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速），保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → `DIRECT` 护栏）：手动地区聚合使用 `path_probe_id`，自动 Provider 池、梯队与外层 fallback 使用 `guard_probe_id`，确保控制面周期间隙内的数据面秒级容灾。对于带 `required` 探针的路由单元，编译器只生成 1 个全局隔离探测组 `NetFleet · 候选验证`、每个启用订阅 1 个共享槽位以及扁平路由单元 `select`，由控制面批探针验证通过后写入具体节点并回读确认；自身全部主备候选确认耗尽后先回退至 `fallback_egress`（默认 `overseas`），整条回退链确认耗尽后再切至 `DIRECT`。
+对于无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速），保留轻量 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → `DIRECT` 护栏）：复用 `path_probe_id` / `guard_probe_id` 保证控制面周期间隙内的数据面秒级容灾。对于带 `required` 探针的路由单元，编译器只生成 `K` 个（默认 2 个）隔离探测槽位组以及扁平路由单元 `select`，由 `prober` 批探针验证通过后写入具体节点并回读确认；自身全部主备候选确认耗尽后先回退至 `fallback_egress`（默认 `overseas`），整条回退链确认耗尽后再切至 `DIRECT`。
 
 Profile 顺序固定为出口与独立路由单元、其他保留组和 NetFleet 内部组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部组仍设置 hidden 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。`fail_open.probes` 是 enable/select 的通道成功条件；`DIRECT`、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。`schema_version: 3` manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存 `egresses`（含 `fallback_egress` 链）、`route_units`、`services`、规则归属、Fail-Open stages、provider section、runtime source path 和 policy digest。
 
@@ -107,16 +106,13 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 没有数据变更时只推进成功时间，不重载核心或修改防火墙。状态中的成功必须同时包含
 核心规则与国内集合生效证据；文件时间不能代替上游 commit 或生效结果。
 
-## Activation
+## Activation 与无中断热重载
 
-`main.uc` 引导内核按插件 manifest 路由前台命令。`configuration.onboarding`、
-`configuration.editor`、`subscriptions.store`、`setup.native`、`setup.migration` 和
-`maintenance.editor` 分别拥有接管、配置、订阅、首次设置、迁移及维护事务；
-`compilation.control`、`activation.control`、`selection.control`、`refresh.control` 和
-`recovery.control` 持有编译、启停、选择、刷新及恢复动作，`models.activation` 只提供纯函数判定。
-所有网络 mutation 由宿主串行，不能并行替换运行输入。宿主调用 `scheduler.control.tick`，
-调度服务复用共享 `maintain|refresh|recover|resume` 命令，不建立第二个状态 writer。
-锁的实现及嵌套调用方式归平台适配器。
+`netfleetd` 是唯一控制面及写队列 owner。所有接入（`onboarding`）、配置保存应用、订阅管理、首次设置、迁移、启停（`enable`/`disable`）、热重载、选路与恢复均经 Control API v1（`/v1/*`）或 `netfleetd action` CLI 进入同一互斥写锁，不建立第二个状态 writer 或锁外改配路径。
+
+- onboarding 预览与状态查询完全只读；apply 在同一写锁内绑定后端 Profile、订阅缓存与 policy revision，安装软件包本身不触发隐式接管；
+- 运行中的配置变更、规则/探针热更新或订阅内容变化均走无中断热重载流程：先保存旧运行身份、artifact 与当前选中节点，在内存中编译校验新配置，经 Mihomo `PUT /configs?force=true` 原地重载并紧接着从内存健康表/已选节点恢复各 `route_unit` selector，全程不执行先 `disable` 再 `compile`，不撤销 TProxy/TUN 接管；若重载或保护探针失败，立即原位恢复旧配置与选择，不因为局部变更轻率制造断网或泄漏窗口；
+- 独立 `compile` 与跨后端切换仍在非 active 状态或明确迁移事务下生成 staged artifact；`enable` 在切到 NetFleet Profile 并验证核心就绪后立刻完成首批候选选择与保护探针回读，失败先建立出口护栏、再恢复 `RecoveryProfileRef`，原生后端也失败时才执行清理进入 passthrough。
 
 - onboarding preview 完全只读；apply 在同一锁内重新绑定所选后端当前 Profile、subscription cache
   和生成 policy revision。package 安装不触发 apply；只有用户明确确认才进入事务；
@@ -161,12 +157,8 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 - 订阅状态投影来源、有效缓存、摘要、额度、尝试/成功时间及当前 pending/LKG 状态；
   refresh 事件只记录 section、结果和 digest，不包含凭据或正文。
 - 用户已在所选后端切到其他原始 Profile 时，NetFleet 不再把旧派生 Profile 视为 active，不擅自重新接管；
-- 默认产品退出与卸载先执行同一 disable 合同并停止 supervisor，再通过精确 symlink target
-  所有权检查删除 NetFleet 生成的 Profile、manifest 和 provider links；恢复失败或
-  生成物所有权不匹配时拒绝卸载，不删除运行文件或第三方 Profile。原生核心包卸载另须
-  停止平台所管理核心并回读接管清理，不能把仍依赖待卸载核心的恢复 Profile 当作终点。
-  单个功能插件的替换与卸载还须通过服务依赖检查和资源交接；具体准入由[微内核合同](microkernel.md#热替换与资源)负责。
-- `scheduler.control` 每轮读取平台就绪结果；自动出口按 `selection_interval_seconds` 选优，手动保持地区的出口仅暂停跨地区切换（不影响其他自动出口，且其带必填探针的路由单元仍可在锁定地区内复验健康节点）。当任一路由单元处于 `fallback_degraded`（已回退至上级出口）或 `direct_degraded`（直连降级）时，按低频退避周期触发恢复探测。订阅刷新默认每 43200 秒执行，锁忙不算已执行。连续失联超过 `runtime_grace_seconds` 后调用同一恢复 owner；锁忙和恢复失败不重置失联起点。进程/controller 失联先恢复 Recovery Profile；平台接入故障若影响所有 Profile，直接由后端清理接管。恢复后重新回读，不在同轮反复重启。
+- 默认产品退出与卸载先执行同一 disable 合同并停止 `netfleetd` 守护服务，再通过精确所有权检查清理 NetFleet 生成的 Profile、manifest 和 provider links；恢复失败或所有权不匹配时拒绝卸载，不删除运行文件或第三方 Profile。原生核心包卸载另须停止平台所管理核心并回读接管清理，不能把仍依赖待卸载核心的恢复 Profile 当作终点。
+- `reconciler` 内置周期循环：自动出口按 `selection_interval_seconds` 选优，手动保持地区的出口仅暂停跨地区切换（不影响其他自动出口，且其带必填探针的路由单元仍可在锁定地区内复验健康节点）。当任一路由单元处于 `fallback_degraded`（已回退至上级出口）或 `direct_degraded`（直连降级）时，按低频退避周期触发恢复探测。订阅刷新默认每 43200 秒执行，锁忙不算已执行。连续失联超过 `runtime_grace_seconds` 后触发平台恢复；进程/controller 失联先恢复 Recovery Profile，平台接入故障若影响所有 Profile 则直接清理接管，恢复后重新回读，不在同轮反复重启。
 
 
 网络 mutation 必须使用 fresh precondition digest。是否需要分离的 `plan -> apply` 公开接口由第一条真实远程 caller 决定；不得为了没有 caller 的协议预先维护 worker、Host、schema 或 operation history。
@@ -207,4 +199,4 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 
 自动降级不撤销启用意图：`recovery.state` 在设备私有 `recovery.json` 中保存绑定后端和 Recovery Profile 的恢复请求与重试时间，重启后仍有效。调度服务每隔至少 300 秒调用 `activation.control` 的 `resume`，经过上游检查、恢复配置准备、重新编译、启用和业务回读；失败继续保留安全恢复配置或 passthrough，成功清除请求。关闭周期选优不关闭故障恢复。手工 disable 即使当前已降级也清除请求；策略关闭、后端变更或用户切换到其他 Profile 时不自动接管。状态保留真实 `active`，另投影 `recovery`，界面将自动降级显示为“降级恢复中”，不冒充手工关闭。
 
-调度插件只向宿主返回失联起点、选择期限、上一轮就绪状态和等待时间；代码在下一轮重新加载，这些定时状态保留在宿主内存。订阅刷新期限每轮从 SubscriptionOwner 的持久记录计算，不保存在宿主内存中。插件不修改后端 respawn 参数、不捕获每个进程事件、不轮询远端业务 URL；平台就绪检查与业务探针分别解释，业务验证仅发生在恢复事务内。自动恢复意图与运行事实不依赖该内存状态。
+调度、启动等待、退避恢复状态保留在常驻 `netfleetd` 内存循环中，重启后自动恢复Intent从设备私有 `recovery.json` 与 `subscription-history.json` 重新装载，不再按调用重载脚本或序列化临时定时状态到插件宿主。

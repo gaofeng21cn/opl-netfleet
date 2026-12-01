@@ -5,11 +5,11 @@
 const PAGES = [
   { id: 'overview', title: '概览' },
   { id: 'exits', title: '出口' },
+  { id: 'providers', title: '机场' },
   { id: 'regions', title: '地区' },
-  { id: 'providers', title: '订阅' },
   { id: 'config', title: '配置' },
-  { id: 'events', title: '事件' },
-  { id: 'components', title: '组件' }
+  { id: 'components', title: '插件与更新' },
+  { id: 'events', title: '诊断' }
 ];
 
 const NAV_STYLES = `

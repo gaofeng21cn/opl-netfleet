@@ -32,5 +32,5 @@
 
 | 平台 | 机制事实当前 owner | 源码 |
 | --- | --- | --- |
-| OpenWrt | [openwrt.md](openwrt.md)、`docs/operations/`、`docs/development/` | `openwrt/`、`plugins/` |
-| macOS | `docs/platform/macos.md`、`docs/development/macos.md` | `desktop/`、`ui/src/desktop/` |
+| OpenWrt | [openwrt.md](openwrt.md)、`docs/operations/`、`docs/development/` | `core/`、`openwrt/` |
+| macOS | `docs/platform/macos.md`、`docs/development/macos.md` | `core/`、`desktop/`、`ui/src/desktop/` |

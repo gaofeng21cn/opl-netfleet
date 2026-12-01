@@ -158,8 +158,9 @@ def build(candidate, output, baseline=None):
             root.mkdir()
             run("--allow-untrusted", "extract", "--destination", root, archive)
             if name == "opl-netfleet":
-                system = json.loads((root / "usr/share/opl-netfleet/releases" / manifest["package_version"] / "share/system.json").read_text())
-                product_packages = sorted({"opl-netfleet", "luci-app-netfleet", *system["product_packages"]})
+                product_packages = sorted({
+                    item["package"] for item in [*manifest["artifacts"], *manifest.get("dependency_artifacts", [])]
+                })
             script_args = []
             for kind, content in metadata.get("scripts", {}).items():
                 script = scratch / f"{name}.{kind}"
@@ -182,7 +183,7 @@ def build(candidate, output, baseline=None):
                         value = prior_dependencies(value, current_versions)
                     if key == "depends" and name == "luci-app-netfleet" and target_version == prior:
                         value = [dep for dep in value if dep != "luci-app-attendedsysupgrade"]
-                    if key == "depends" and name == "opl-netfleet-plugin-configuration" and feed in ("bad", "bad-hook", "interrupted"):
+                    if key == "depends" and name == "opl-netfleet" and feed in ("bad", "bad-hook", "interrupted"):
                         value = [*value, "netfleet-qualification-dependency"]
                     arguments.extend(("--info", f"{key}:{' '.join(value) if isinstance(value, list) else value}"))
                 arguments.extend(script_args)
@@ -195,18 +196,16 @@ def build(candidate, output, baseline=None):
             if name == "mihomo-meta":
                 package(prior, "unsigned-core", signed=False)
                 shutil.copy2(archive, output / "core-current" / archive.name)
-            if name == "opl-netfleet-plugin-dashboard":
+            if name == "opl-netfleet":
                 package_versions[name]["independent"] = independent_version
                 package(independent_version, "independent")
-            if name == "opl-netfleet-plugin-configuration":
-                # A real APK lifecycle failure, independent of a broken core binary.
                 original_scripts = list(script_args)
                 failed_hook = scratch / "failed-pre-upgrade"
                 failed_hook.write_text("#!/bin/sh\nexit 1\n")
                 script_args = [f"pre-upgrade:{failed_hook}" if value.startswith("pre-upgrade:") else value
                                for value in script_args]
-                extra = root / "usr/libexec/opl-netfleet/plugins/configuration/lib/fixture-extra.uc"
-                extra.write_text("return true;\n")
+                extra = root / "etc/opl-netfleet/fixture-extra.marker"
+                extra.write_text("fixture\n")
                 package(following, "bad-hook")
                 extra.unlink()
                 pause_hook = scratch / "pause-pre-upgrade"
@@ -215,7 +214,6 @@ def build(candidate, output, baseline=None):
                                for value in original_scripts]
                 package(following, "interrupted")
                 script_args = original_scripts
-            if name == "opl-netfleet-plugin-mihomo":
                 init = root / "etc/init.d/opl-netfleet-core"
                 source = init.read_text()
                 if source.count("start_service() {\n") != 1:
@@ -270,7 +268,7 @@ def build(candidate, output, baseline=None):
         baseline_dir = Path(native_baseline).resolve()
         cohort_dir = output / "native-cohort"
         cohort_dir.mkdir()
-        for name in ("opl-netfleet", "opl-netfleet-plugin-mihomo", "opl-netfleet-plugin-network"):
+        for name in ("opl-netfleet", "luci-app-netfleet", "mihomo-meta"):
             archives = list(baseline_dir.glob(f"{name}-[0-9]*.apk"))
             if len(archives) != 1:
                 raise SystemExit(f"Native baseline requires one exact archive for {name}")

@@ -22,13 +22,17 @@ const arrayLiteral = (source: string, start: string): string => {
 
 describe('共享词汇表', () => {
   it('设备插件清单的页面顺序与页面名来自同一份词汇表', () => {
-    const manifest = JSON.parse(read('plugins/product-ui/manifest.json')) as { ui: Array<{ id: string; title: string }> };
-    expect(manifest.ui.map((page) => [page.id, page.title])).toEqual(pagesFor('openwrt').map((page) => [page.id, page.label]));
+    const source = read('openwrt/luci-app-netfleet/htdocs/luci-static/resources/view/netfleet/overview.js');
+    const literal = arrayLiteral(source, 'const PAGES =');
+    const pages = JSON.parse(
+      literal.replace(/([{,]\s*)([A-Za-z_][\w]*)\s*:/g, '$1"$2":').replace(/'/g, '"'),
+    ) as Array<{ id: string; title: string }>;
+    expect(pages.map((page) => [page.id, page.title])).toEqual(pagesFor('openwrt').map((page) => [page.id, page.label]));
     expect(pagesFor('desktop').some((page) => page.id === 'components')).toBe(false);
   });
 
   it('设备页面的标题映射只使用词汇表里的名称', () => {
-    const source = read('plugins/product-ui/resources/product-pages.js');
+    const source = read('openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/product-pages.js');
     const at = source.indexOf('const title = ({');
     const end = source.indexOf('})[this.currentView]', at);
     expect(at).toBeGreaterThan(-1);
@@ -38,7 +42,7 @@ describe('共享词汇表', () => {
   });
 
   it('设备配置分类的标识、名称和顺序与词汇表一致', () => {
-    const source = read('plugins/product-ui/resources/config.js');
+    const source = read('openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/config.js');
     const literal = arrayLiteral(source, 'const SECTIONS =');
     const parsed = JSON.parse(literal.replace(/([{,[]\s*)'/g, '$1"').replace(/'(\s*[,\]])/g, '"$1')) as Array<[string, string]>;
     expect(parsed).toEqual(configSectionsFor('openwrt').map((section) => [section.id, section.label]));

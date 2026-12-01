@@ -6,38 +6,27 @@
 
 ## 平台组合
 
-共享业务源码位于 `openwrt/files/usr/libexec/opl-netfleet`；OpenWrt 通过
-`openwrt/files/usr/share/opl-netfleet/system.json` 组合，macOS 消费同一份业务源码并显式
-替换平台服务。源码路径不是业务归属；模型与选择服务不能依赖 UCI、procd 或网关实现。
-OpenWrt 默认绑定在 `/usr/share/opl-netfleet/system.json`，私有覆盖在
-`/etc/opl-netfleet/system.json`，evidence 只写 `/etc/opl-netfleet/evidence.json`。订阅更新记录独立保存到
-`/etc/opl-netfleet/subscription-history.json`，使用私有权限和同目录原子替换，保留跨服务重启、设备重启和软件包升级的时间基准。
+核心控制面源码位于 `core/`（静态编译 Go 二进制 `/usr/bin/netfleetd`）；OpenWrt 平台适配位于 `core/internal/platform/openwrt` 与 `openwrt/`，保留基于 GPLv3 Nikki `mixin.uc`/`hijack.ut` 的原生网关与 nftables TProxy 模板（[ADR 0006](../decisions/0006-nikki-gplv3-boundary.md)），模型、选择、热重载、订阅与 API 合同由 `netfleetd` 统一拥有，不依赖 UCI/procd 复制业务规则。evidence 仅写持久路径 `/etc/opl-netfleet/evidence.json`，订阅更新记录独立保存到 `/etc/opl-netfleet/subscription-history.json`（私有权限同目录原子替换）。
 
 ## 软件包、更新与部署输入
 
-### 软件包组合与 Release Bundle 布局
+### 软件包组合与二进制交付布局（`manifest.v3` / `direct-binary`）
 
-默认 OpenWrt 产品收敛为两个与 CPU 架构无关的薄系统包壳（`opl-netfleet`、`luci-app-netfleet`，`.apk` 标 `noarch`，`.ipk` 标 `all`），配合单一架构匹配的代理核心包 `mihomo-meta` 以及纯源码签名 Release Bundle：
+默认 OpenWrt 产品收敛为**按 CPU 架构静态交叉编译**的签名包组合（`opl-netfleet` 与 `luci-app-netfleet` 标为目标架构，如 `aarch64_generic`），配合单一架构匹配的代理核心包 `mihomo-meta`，彻底废除纯源码 Release Bundle、`noarch` 23 插件体系及 zero-SDK `.ipk`：
 
-- **`opl-netfleet`**：声明全部系统运行时依赖（`ucode`、`ucode-mod-fs`、`ucode-mod-uci`、`ucode-mod-ubus`、`ucode-mod-uloop`、`ucode-mod-socket`、`ucode-mod-digest`、`yq`、`curl`、`ca-bundle`、`flock`、`coreutils-timeout`、`unzip`、`ip-full`、`nftables-json`、`kmod-nft-socket`、`kmod-nft-tproxy`、`usign`），安装固定宿主入口（`/etc/init.d/opl-netfleet`、`/etc/init.d/opl-netfleet-core`、`/etc/init.d/opl-netfleet-update-recovery`、`/usr/libexec/opl-netfleet/{main,supervisor}.uc`、`/usr/libexec/opl-netfleet-plugin-package`、`/usr/libexec/opl-netfleet-transfer`、`/usr/libexec/rpcd/opl-netfleet*`、默认策略基线 `/etc/opl-netfleet/{policy.example.json,policy-sources/,rulesets.lock.json}`），提供虚拟能力 `netfleet-plugin-api-v1`，并置入 `/usr/share/opl-netfleet/shell.json`、验签公钥 `/usr/share/opl-netfleet/keys/release-bundle.pub` 与初始版本目录 `/usr/share/opl-netfleet/releases/<version>/`。
-- **`luci-app-netfleet`**：声明 `+luci-base` 与 `+opl-netfleet`（APK 目标附带可选 `luci-app-attendedsysupgrade` 与 `uclient-fetch`），安装菜单、ACL 与薄宿主视图入口，并将 `/www/luci-static/resources/netfleet/bundle` 符号链接到 `/usr/share/opl-netfleet/current/www`。
-- **`/usr/share/opl-netfleet/` 不可变目录布局**：
-  - `releases/<version>/`：包含当前版本的纯源码 `runtime/`（`kernel/`、`adapters/`、`plugins/<id>/`）与 `share/`（`build.json`、`system.json`、`nikki/`、`netfleet.config`、`LICENSE.Apache-2.0`）以及版本化前端资源 `www/`。
-  - `current`、`previous`：分别通过同目录临时符号链接原子切换至有效 generation，并随 `current/share/{system.json,build.json,nikki,netfleet.config,LICENSE.Apache-2.0}` 暴露顶层固定读取入口；磁盘最多保留最近 2 个完整 generation。
-- **第三方与独立扩展插件**：继续在独立扩展目录 `/etc/opl-netfleet/extensions/` 或独立包空间 `/usr/libexec/opl-netfleet/plugins/<id>/` 中安装，微内核合并发现时保留独立启用状态，不受 Release Bundle 切换覆盖。需要原生二进制或内核依赖的组件（`mihomo-meta` 及独立扩展）仍由系统包管理器（`.apk` / `.ipk`）拥有。服务组合与插件边界合同见[微内核与功能插件](../architecture/microkernel.md)。
+- **`opl-netfleet`**：内含静态编译 Go 常驻控制面 `/usr/bin/netfleetd`（`CGO_ENABLED=0`）、init 脚本（`/etc/init.d/opl-netfleet`、`/etc/init.d/opl-netfleet-core`）、thin `/usr/libexec/rpcd/opl-netfleet`（转发 Control API v1 Unix Socket 请求）、Nikki GPLv3 网关模板（`/usr/share/opl-netfleet/nikki/{hijack.ut,mixin.uc}`）及纯数据基线（`/etc/opl-netfleet/{policy.example.json,probes.v1.json,policy-sources/base-v2.json,rulesets.lock.json}`），依赖系统运行时工具（`curl`、`ca-bundle`、`flock`、`ip-full`、`nftables-json`、`kmod-nft-socket`、`kmod-nft-tproxy` 及仅供 Nikki 模板渲染使用的 `ucode`/`utpl`），不再依赖 `yq` 或微内核 UCode 扩展包。
+- **`luci-app-netfleet`**：声明 `+luci-base` 与 `+opl-netfleet`（APK 目标附带可选 `luci-app-attendedsysupgrade` 与 `uclient-fetch`），通过 `stage-assets.sh` 安装按产品版本号目录隔离的纯静态前端资源（`/www/luci-static/resources/netfleet/<version>/` 与 `/www/luci-static/resources/view/netfleet/`）、菜单及 rpcd ACL。
+- **三类纯数据叶子扩展边界**：仅支持业务资格探针包（`probes.v1`）、服务目录与锁定 MRS 规则集（`base-v2`/`rulesets.lock.json`）与独立前端/Zashboard 静态资产，不运行第三方可执行插件。服务契约与叶子边界见[模块与叶子扩展](../architecture/extensions.md)。
 
 ### 版本化分发
 
-`scripts/netfleet-bundle-build.py` 直接从源码与 `plugins/` 组装签名纯源码 Release Bundle（`opl-netfleet-bundle-<version>.tar.gz`、`release-manifest.json`、`release-manifest.json.sig` 与 `opl-netfleet-bundle.pub`），绑定 `source_commit`、`source_tree`、`runtime_payload_sha256`、`min_shell_version` 与逐文件摘要。所有 `.uc` 与前端静态模块保持纯源码分发，彻底取消跨设备构建期 `ucode -c` 字节码预编译；安装与运行时不写入调试源码目录，也不依赖固件自带特定的 UCode 字节码 ABI。
-
-`scripts/netfleet-package-build.sh` 同时产出两套可独立验收的包格式与同一 Release Bundle 绑定在发布目录的 `manifest.json`（`schema: "opl-netfleet-package-manifest.v2"`, `delivery_model: "release-bundle"`）：
+`scripts/netfleet-package-build.sh` 通过 OpenWrt SDK 构建按目标架构静态编译的签名包与索引，产出符合 `opl-netfleet-package-manifest.v3`（`delivery_model: "direct-binary"`）的候选目录：
 
 - **OpenWrt 25.12+（`apk`）**：通过 `openwrt/Makefile` 构建签名 `opl-netfleet-*.apk`、`luci-app-netfleet-*.apk` 与 `mihomo-meta-*.apk`，以及同私钥签名的 `packages.adb`、`index.json` 和 `opl-netfleet-apk.pem`。
-- **OpenWrt 24.10 / iStoreOS（`opkg`）**：通过零 SDK 确定性构建器 `scripts/netfleet-ipk-build.py` 直接输出标准 Debian/OPKG 格式的 `*_all.ipk` 与 `mihomo-meta_*_<arch>.ipk`，并由 `scripts/netfleet_usign.py` 生成经 `usign` 签名的 `Packages`、`Packages.gz`、`Packages.sig` 及公钥 `opl-netfleet-usign.pub`，无需为每个旧 OpenWrt 分支维护独立 SDK。
 
-NetFleet 自有包的 `PKG_VERSION` 使用[插件版本合同](../architecture/packaging.md#插件版本)中的三段数字、`PKG_RELEASE` 留空；发布清单完整记录 `source_commit`、`source_tree`、`artifacts`、`ipk_artifacts`、`dependency_artifacts`、`release_bundle`、`opkg_index` 与 `FILES.sha256`。
+NetFleet 自有包的 `PKG_VERSION` 由 `product-version.json` 维护并通过 `scripts/prepare-product-release.py` 同步，不再维护多插件版本矩阵或 `.ipk` 发布。
 
-`scripts/install-netfleet.sh` 根据目标机包管理器自动切换 `apk` 与 `opkg` 引导逻辑：安装签名公钥、写入可信源并完成最小产品集合安装或升级；薄壳 `apk` 升级与 `28` 包（`opl-netfleet-kernel` + 24 个内置服务插件）单事务迁移均先预下载并验签目标 `.apk` 与签名索引 `packages.adb` 到临时签名本地仓库再执行 `--no-network` 离线升级，防止 `native-mihomo` 设备在 `pre-upgrade` 停核后断流，同时清理历史 `/etc/apk/world` 校验和 pin（若缺少新增系统依赖则自动回退到标准联网解析）；迁移前快照服务启停状态并停止 `opl-netfleet`/`opl-netfleet-core`、确认干净退出后，通过 `/tmp/opl-netfleet-microkernel-migration` 标记与过渡保护包装隔离旧代 `prerm`/`postrm` 对已升级 UCode ABI 的重试死循环，再以 `apk add --upgrade opl-netfleet luci-app-netfleet !<legacy>...` 原子切换至薄系统包壳并恢复原服务状态。该脚本不写入 policy、订阅、Nikki mixin，也不隐式接管网络；当目标机已安装 `mihomo-meta` 或存在 `/etc/init.d/nikki` 宿主时，不主动升级或跨源替换既有核心；旧单体无内核布局在改动源之前直接拒绝。
+`scripts/install-netfleet.sh` 用于签名包源引导与安装/升级：安装签名公钥 `/etc/apk/keys/opl-netfleet-apk.pem` 与 `/etc/apk/repositories.d/opl-netfleet.list`，先预下载并验签目标 `.apk` 与签名索引 `packages.adb` 到临时本地仓库再优先尝试 `--no-network` 离线升级（保留旧版服务启停意图，升级前校验干净退出，升级后在 `postinst` 轮询等待 `/usr/bin/netfleetd` `ready=true`）。该脚本不写入 policy、订阅或 Nikki mixin，也不隐式接管网络；当目标机已安装 `mihomo-meta` 或存在 `/etc/init.d/nikki` 时不主动替换已有核心。
 
 OpenWrt 默认 package lifecycle 会启动新安装或升级后的 init script；因此 `opl-netfleet` 首次安装显式停止并禁用服务，升级则预先快照并在 `postinst` 按服务就绪状态轮询恢复原 `enabled`/`running` 意图。
 
@@ -69,35 +58,13 @@ VM 与 SDK 都消费它。SDK 只校验、解压和封装，不编译 Go。核�
 `apk --print-arch` 的通用 CPU 名称当作设备包架构。构建入口的 `--core-only --core-arch`
 只封装这一核心，不重建其他组件；架构变体必须独立验签、验证安装与回退，并证明核心
 字节与已获运行资格的固定资产一致。其他目标必须先增加对应经验证资产，不能
-把 ARM64 核心标为 `noarch`。NetFleet 代码包可用于其他已具备兼容核心的架构，
-但完整 feed 的空白设备安装能力受核心架构限制。已安装的 `mihomo` 提供者满足依赖时，
-NetFleet 定向升级不升级或替换它；核心更新是独立显式操作。
+把 ARM64 核心标为 `noarch`。NetFleet 包随主二进制按目标架构（如 `aarch64_generic`）封装，其他架构需要以相同 `CGO_ENABLED=0` Go 交叉编译并匹配对应兼容 `mihomo` 核心；已安装的 `mihomo` 提供者满足依赖时，NetFleet 定向升级不升级或替换它，核心更新仍是独立显式操作。
 
 ### 设备端组件维护
 
-LuCI 的“插件与更新”及 CLI `components-*` 入口由设备端 `plugins/components/lib/{bundle,control}.uc` 统一管理两类更新面：
+LuCI 的“插件与更新”及 Control API v1 `/v1/components/*` 入口统一展示已安装组件版本、Mihomo 运行版本、三类纯数据叶子扩展（`probes.v1`、`base-v2`/MRS、Zashboard）及系统软件源状态；软件包自身升级由原生 `apk`（或 `scripts/install-netfleet.sh` / Fleet 部署器）在受控事务内完成，核心与 Zashboard 面板静态资产均受签名与 SHA-256 校验保护，安全与 fail-open 边界见[打包合同](../architecture/packaging.md#更新与恢复)。
 
-1. **Release Bundle 默认产品原子更新（跨 `apk` 与 `opkg` 统一）**：
-   - 刷新来自受信任 Release Feed（`/etc/opl-netfleet/release-feed.json`）的 `release-manifest.json` 及其 `usign` 签名，对比当前 `/usr/share/opl-netfleet/shell.json`、`current/share/build.json` 与 `previous` 状态；
-   - 通过 `components_check`、`components_plan` 与 `components_apply` 执行七步原子事务：验签解压 staging（拒绝路径越界与非 regular 条目）-> 离线 `loadfile()` 编译校验及 `composition_report` 图验证 -> 按需保活交接（网关/启动脚本不变时保留核心与数据面持续运行，仅暂停持代码读锁的 supervisor/管理实例）-> 原子切换 `current` / `previous` 符号链接并同步 `rpcd` -> 有界就绪、构建身份及保护探针验证 -> 清理超出最近 2 版的历史 generation 并提交；
-   - 任一预检或运行验证失败立即把 `current` 切回 `previous`、恢复原服务状态并清理 staging；写期中断或断电由 `/etc/init.d/opl-netfleet-update-recovery` 在重启后依据持久事务目录 `/etc/opl-netfleet/package-transactions/pending.json` 自动回退或补完；
-   - 页面同时提供手动“回退到上一版本”入口，直接在有效 `previous` generation 之间秒级切换。
-2. **原生二进制与第三方插件包管理**：
-   - `mihomo-meta`（按 CPU 架构封装，先核验空间与配置 `mihomo -t` 再确认替换）与独立第三方 `opl-netfleet-plugin-*` 插件继续由系统包管理器拥有；
-   - 在 `apk` 目标机上，`components_plugin_plan` 与 `components_plugin` 解析签名 APK 索引完成独立插件的预览、安装、升级、卸载、保活交接与失败回退；在 `opkg` 目标机上，`components-get` 明确报告受支持的 Release Bundle 更新通道与只读系统包状态，不假冒不存在的 `apk` 子命令。
-
-正在运行原生后端时的保留核心交接、私有事务快照隔离、以及取消控制（`components_cancel`）继续严格遵守[打包合同](../architecture/packaging.md#更新与恢复)定义的安全与 fail-open 边界。
-
-独立插件模式不要求开发机生成 deployment bundle。已有 Nikki 的设备可以复用当前原生
-Profile 和有效 subscription cache；空白设备则由原生后端维护订阅和配置。安装 package
-后由 LuCI 首次设置完成设备端发现和用户确认。package post-install 只刷新 LuCI/rpcd，并在
-rpcd 或 uhttpd 当前执行上限低于 300 秒时提升到 300 秒、保留更高值并重启对应控制面；它不自动改变网络，用户确认后才由
-target-local owner 创建 `/etc/opl-netfleet/policy.json` 并启用。
-复用 Nikki 的路径沿用当前原生 Profile 的规则、DNS 与策略组，不下载第二份订阅；
-原生路径由 NetFleet 维护订阅与其运行配置，具体边界见[运行与恢复](../architecture/runtime-and-recovery.md)。
-`policy.example.json`、内置 Policy Source 和 ruleset lock 是 package 拥有的只读基线；APK
-升级若为它们生成 `.apk-new`，拥有这些基线的 configuration 插件 post-install 必须原子采用新字节。用户
-policy、订阅、mixin、生成 Profile 和证据不在该名单中，package 不得借此覆盖。
+首次安装与升级不改变既有配置或隐式接管网络；已有 Nikki 的设备可复用当前原生 Profile 和有效 subscription cache，空白设备由原生网关维护订阅和配置，用户确认后才创建 `/etc/opl-netfleet/policy.json` 并启用。`postinst` 仅刷新 `rpcd` 并在超时低于 300 秒时同步调整 `rpcd`/`uhttpd` 执行上限、在原运行状态下等待 `netfleetd` `ready=true`。`policy.example.json`、`probes.v1.json`、`policy-sources/base-v2.json` 与 `rulesets.lock.json` 为包拥有的只读基线；用户 `policy.json`、订阅、mixin、生成 Profile 与 `evidence.json` 保留在私有目录，package 升级不覆盖。
 
 原生核心使用 NetFleet 自有 init/procd 服务，首次安装停止并禁用。卸载前置脚本先停止并回读本包注册的 procd 核心；
 存在不匹配的服务身份或无法确认停止时拒绝卸载。没有 Nikki 配置或服务的设备不调用
@@ -121,8 +88,7 @@ package source。workflow 只产生短期候选，不直接创建 Release。候�
 只接受已被该主线包含的候选提交；后续无关提交不要求重建已经通过资格验收的同一候选。发布完成后必须从公开 Release
 重新下载全部文件，校验文件集合、逐文件摘要以及 manifest 中的 source commit/tree，才可
 报告发布成功；已有 Release 不允许覆盖资产。VM 的 HTTP feed 覆盖只允许用于本机受控资格
-验证，公开安装入口默认只接受 HTTPS。NetFleet 的 `noarch` 代码包可跨 CPU 架构复用，
-核心依赖仍按其真实架构匹配，发布验收以 manifest 中记录的 SDK 构建目标为准。
+验证，公开安装入口默认只接受 HTTPS。NetFleet 主包随架构静态编译封装，发布验收与升级匹配 `manifest.json` 中记录的 `build_target_arch` 与 `package_arch`。
 
 术语固定：OPL Instance 是用户私有 desired-configuration 权威；deployment bundle
 只是从该权威生成、供部署器消费的四文件产物，不是第二个 Instance，也不得手工维护。
@@ -146,31 +112,15 @@ rollback 和 owner readback。代码包与 deployment bundle 相同重放时不�
 这些指标只用于运维观测，不参与选择或激活决策。重复部署在身份和文件校验通过后
 直接返回 `already_installed`，不得重新安装 package。
 
-### 插件与内核更新
+### 固定架构包维护
 
-独立插件更新只替换该包。包钩子先关闭调用准入、排空使用该代代码的在途调用，再允许
-包管理器写入；持有资源的插件通过自己的 drain/resume 接口完成交接。多个包共同影响
-同一资源 owner 时，只保存一次恢复状态，待全部相关包替换完成再恢复。普通诊断、页面、
-编译或选路插件更新不执行全产品升级事务；涉及常驻网络 owner 的代码则按真实依赖完成
-退出、恢复与回读。插件私有配置和数据不由包管理器代写。
+独立固件与签名包升级均由原生 `apk` 在系统包管理器事务内执行：升级前 `preinst` 与 `prerm` 检查运行状态及数据面干净退出，安装完成后 `postinst` 刷新 `rpcd`、按升级前记录还原服务启用意图并在原先处于运行态时等待 `netfleetd` `ready=true`。所有私有配置、订阅缓存、规则锁与证据保留在 `/etc/opl-netfleet/` 与对应数据目录。
 
-内核自身更新先保存已安装插件名单并批量排空，再取得内核代码独占租约。替换标记
-阻止新调用读取半套文件；新内核安装后恢复插件，supervisor 下一次调度加载新的内核。
-从单体包迁移时，内核 pre-install 在旧实现完整时停止旧服务并确认清理，再由默认产品
-聚合包恢复原运行意图。旧目录随原包更新删除，不提供退役模块的运行别名。
-
-源码部署采用同样的代码准入和资源交接。默认组合拥有的插件随源码集合替换，另外安装的
-插件目录保留；写入失败先恢复旧代码，再使用旧 owner 恢复状态。代码升级不要求重新生成
-deployment bundle 或刷新订阅。实际耗时以目标机包管理器与 owner 回读为准，完整 VM
-qualification 时间不是设备升级耗时。
+源码部署与本地开发候选共享相同的 `/usr/bin/netfleetd` 二进制与只读叶子基线；代码升级不要求重新生成 deployment bundle 或刷新订阅。实际耗时以目标机包管理器与 owner 回读为准，完整 VM qualification 时间不是设备升级耗时。
 
 ## 运行后端、网关与迁移
 
-后端选择和 namespace 见[产品对象](../architecture/domain-model.md#后端与订阅归属)。两种后端
-共用下文的 compiler、activation 和选择合同；`mihomo.backend` 是 Profile、
-服务启停和运行回读边界。Nikki 模式调用官方服务；原生模式由
-`mihomo.gateway` 与 `opl-netfleet-core` 管理，不增加第二控制器。生命周期命令通过
-`main.uc native-gateway-*` 进入内核，再路由到 gateway 服务。
+后端选择和 namespace 见[产品对象](../architecture/domain-model.md#后端与订阅归属)。两种后端共用相同的编译、热重载（`PUT /configs?force=true`）与选择流水线。Nikki 模式调用官方 `/etc/init.d/nikki` 服务；原生模式由 `/usr/bin/netfleetd gateway` 子命令及 `/etc/init.d/opl-netfleet-core` 管理，不增加第二控制器。
 
 原生服务使用固定版本的 Nikki `mixin.uc`、`hijack.ut` 和所需辅助模块。上游来源与
 许可证保留，UCI namespace 和受控路径映射到 NetFleet。gateway 从当前 Profile、
@@ -208,19 +158,9 @@ procd 直接持有 Mihomo 子进程，并提供有限 respawn。gateway 通过�
 服务正常退出、崩溃后的恢复与停止都必须取得实际运行或清理证据；不能用 procd 注册、
 配置文件或源码存在代替就绪。VM 只证明其隔离环境内的路径，真实设备与发布包另行验收。
 
-`mihomo.lifecycle` 持有该插件的更新交接：先保存原运行状态、Profile、可见选择和
-supervisor 状态，再退出核心及生命周期实例并回读清理；恢复时验证同一配置身份，
-恢复原运行状态与选择。交接失败保留恢复所需状态，由[微内核维护流程](../architecture/microkernel.md#热替换与资源)
-控制后续代码替换，不能在 owner 尚未退出时删除其实现。
-Nikki 已运行独立原生 Profile 时，交接只暂停 NetFleet supervisor 并回读 Nikki 身份，
-不停止或重启 Nikki；永久卸载在退出完成后删除本插件的临时交接记录。
+维护边界由常驻 `netfleetd` 写队列及 `openwrt/Makefile` 生命周期钩子统一拥有：升级或停止前先保存原运行状态与选择并确保核心与网关安全退出，恢复后验证同一配置身份与运行状态；Nikki 运行独立原生 Profile 时只暂停/升级 `opl-netfleet` 控制面而不中断 Nikki。
 
-网络表单、配置备份恢复和显式核心维护同样进入上述运行 owner，不直接写生成的
-nft/路由对象。network owner 先校验候选配置，再保存旧声明和运行选择，调用原生服务
-应用并回读；maintenance owner 的重启、重载及备份恢复也保留用户选择并验证网络，
-失败恢复原文件和运行状态，无法证明恢复时停止核心并执行正式清理。Zashboard 资源
-更新只交换经校验的静态目录，不重启核心或修改连接凭据。各事务的输入与持久化范围见
-[设备独立管理](../architecture/management.md)，不得由 UI 另建恢复路径。
+网络表单、配置备份恢复和显式核心维护均经 Control API v1 进入同一 `netfleetd` 写队列，不直接手写生成 nft/路由对象。失败恢复原文件和运行状态，无法证明恢复时停止核心并执行正式清理。Zashboard 资源更新只交换经校验的静态目录，不重启核心或修改连接凭据；各事务边界见[设备独立管理](../architecture/management.md)。
 
 ### 首次设置与迁移
 
@@ -260,65 +200,21 @@ LAN ingress 以 effective `allow_lan`、TCP/UDP `7892` wildcard listener 和所�
 
 服务状态读取使用文件 API 和有界 ubus 调用；自启动选择仍由 rc.common 的 enabled 动作确认。同次状态或调度观察复用已读取的核心身份，下一次调用重新读取，不缓存健康结论。
 
-## 平台服务绑定与宿主
+## 平台适配边界
 
-首次设置由 `setup.native` 持有，后端迁移由 `setup.migration` 持有；两者只负责本平台输入、运行基线与交接，成功后调用共享 onboarding、编译与激活服务，失败恢复原状态。
+OpenWrt 端由常驻 Go 守护进程 `/usr/bin/netfleetd`（`/etc/init.d/opl-netfleet`）统一承担模型、订阅、编译、并发探针、选路、内存调度与 Control API v1 服务（监听 `/var/run/opl-netfleet/netfleetd.sock`）。系统专用细节保留在极薄适配边界内：
 
-默认安装组合按能力划分包边界。`selection-algorithm` 独立提供选择算法，仅依赖纯模型；
-`selection` 提供控制流程和选路轮次。`platform` 提供运行描述、路径、进程调用和服务管理；
-`platform-storage` 提供文件、JSON/YAML 存储与产品文档，拥有 yq 依赖；`platform-openwrt`
-提供 UCI Profile、凭据、订阅事实和设备状态，拥有 UCI、ip-full 及默认 UCI 配置。
-安装算法和模型不会拉入 Mihomo、UCI 或平台包。
-
-`mihomo.profile-storage` 共享 Profile 引用解析、生成文件和 provider link 生命周期；
-OpenWrt 与 macOS 后端组合该服务，各自只持有平台核心启停与网络回读。
-订阅来源配置快照的位置由 `platform.runtime.SUBSCRIPTION_CONFIG_PATH` 提供；
-OpenWrt 对应实际 UCI 文件，其他平台的存储机制见对应平台文档。
-
-上述能力涉及的 UCI 字段、WAN/路由探测和 CLI 路径封装在对应提供者中。共享选择控制器依赖
-profile、credentials、documents 和 paths；调度器通过 process 调用业务动作，不直接拼接
-OpenWrt 安装路径。文件工具不会因读取 JSON 而加载凭据、订阅或 UCI 实现。
-
-## 内核宿主适配
-
-OpenWrt 内核包显式依赖 `ucode-mod-digest`，插件文件摘要由原生 SHA-256 模块计算，保持有序逐文件摘要及最终摘要格式；不缓存执行授权，也不启动外部摘要命令。
-
-宿主通过 `options.adapter` 注入路径、信任身份、进程调用、包查询、文件摘要、mutation 锁
-和协调者身份方法。共享内核不读取 `/proc` 或调用包管理器；OpenWrt 的 main/supervisor
-入口加载 `adapters/openwrt.uc`，适配器保留实际祖先进程锁验证。平台适配器承接进程执行，
-统一进程插件模块校验响应信封、输出大小与生命周期回读。
-
-平台能力解耦与完整宿主移植分别验证。Linux 代码租约、进程身份、APK/procd 生命周期
-及 DNS/TProxy 接管属于 OpenWrt 宿主实现。[macOS MVP](macos.md)通过独立适配器提供
-当前用户的真实文件锁、进程身份、核心和网络生命周期；不加载 OpenWrt 平台服务。
-订阅持久管理、后端设置及维护等 OpenWrt 专用服务仍包含 UCI 和本机操作。
-跨平台产品方向见[设计白皮书](../product/whitepaper.md)，插件开发使用同一服务声明与绑定合同。
+- **网关与拦截模板**：`core/internal/platform/openwrt/gateway.go` 调用内置固定的 Nikki `hijack.ut` / `mixin.uc` 模板及系统 `utpl`/`ucode`/`nft`，继续遵循 [ADR 0006](../decisions/0006-nikki-gplv3-boundary.md)，不复制或重写 nft 规则引擎；
+- **UCI 与服务控制**：`core/internal/platform/openwrt/platform.go` 与 `daemon.go` 通过标准系统命令接口读取 UCI 配置、操作 `procd` init 服务及校验核心运行时，不引入外部 `yq` 工具或跨进程 `pending.json` 锁状态；
+- **CLI 与离线生命周期兼容**：`/usr/bin/netfleetd action [--socket ...] [--state-dir ...] <action>` 同时支持在线转发至守护进程与核心停机期的离线声明式维护（如 `validate`、`compile`、`prepare-recovery`、`disable`），供 `openwrt/Makefile` 钩子与 `deploy-openwrt-remote.sh` 调用。
 
 ## 管理接口与浏览器宿主
 
-### 原生接入与管理
+### 薄 `rpcd` 代理与访问边界
 
-功能服务插件和进程插件统一使用内核自带 `opl-netfleet.plugins` ubus 对象的
-`plugins_list`、`plugin_read`、`plugin_call`。清单只发现安装文件，读取和写入分别授权；
-请求为 `{request:{id,action,instance?,revision?,confirm?,params?}}`，写入必须携带当前
-revision 和明确确认。组件页管理已安装插件的加载、重载、退出及声明的自定义动作。
-服务插件的 `actions` 将业务动作绑定到本插件服务方法，进程插件由 `control` 执行动作。
-`configuration` 引用自身配置动作，`ui` 贡献页面；清单按已配置实例投影这些声明，
-浏览器不能提交模块路径或即时绑定。默认产品既有业务 RPC 继续由功能插件在
-`opl-netfleet` 对象提供，通用插件管理不依赖该业务对象。
-内核包和状态插件包在文件替换与插件恢复完成后刷新 `rpcd` 注册，使实际 ubus 方法与已安装接口一致；该刷新不重启代理数据面。执行插件的请求签名使用 JSON 对象占位 `"request":{}`，由 rpcd 按值类型注册为 ubus Table，保留嵌套请求内容。
-状态与私有配置由插件持有；进程插件回读 loaded/ready，服务插件回读启用状态与绑定依赖是否可用。
-包管理器专用 `plugin-drain` 与 `plugin-package-*` 不暴露给 RPC。
-同一管理对象提供 `system_get`、`system_validate`、`system_apply`，均要求写权限，避免
-向只读会话泄露可能含凭据的实例配置。后两者接受 `{request:{revision,config,confirm?}}`；
-apply 必须明确确认。组件页的“服务组合”先读取私有覆盖、校验依赖并预览影响，再应用。
-输入限制为 64 KiB；编辑后的配置不能沿用旧预览，过期 revision 必须重新读取。
-服务组合编辑器按默认与具名实例展示插件开关和服务提供者选择；默认值、有效绑定与
-可选提供者由同一管理 owner 返回。表单和高级 JSON 编辑同一份待提交私有覆盖，
-实例继承通过删除局部覆盖表达；界面不自行解析依赖或保存另一份组合。
-接口及安装切换合同见[模块与扩展](../architecture/extensions.md)和[微内核合同](../architecture/microkernel.md)。
+`/usr/libexec/rpcd/opl-netfleet` 与 `/usr/share/rpcd/acl.d/luci-app-netfleet.json` 仅作为 ubus 访问控制与 HTTP 转发薄层，将 LuCI 提交的 `status`、`events`、`connections`、`probe`、`config_*`、`enable`、`disable`、`select_auto`、`refresh` 等标准方法转发至 `/var/run/opl-netfleet/netfleetd.sock` 对应的 Control API v1 接口。所有写请求在 `netfleetd` 单写入队列中顺序执行，并返回带新鲜 revision 与脱敏错误信息的强类型响应。
 
-组件页按插件的 `configuration` 和 `ui` 声明提供配置跳转，不硬编码插件 ID。
+前端资源由 `openwrt/luci-app-netfleet/stage-assets.sh` 在构建期放入带产品版本号的路径（`/www/luci-static/resources/netfleet/vX_Y_Z/`）并在 `overview.js` 中按版本精确加载，保证软件升级后浏览器自动避开旧版静态缓存；组件与扩展契约见[模块与叶子扩展](../architecture/extensions.md)。
 
 `native_setup_get / native_setup_apply` 为没有已配置后端的设备提供首次接入：预检只读，
 apply 接受绑定 revision 的明确确认和一份私有订阅输入，完成来源下载、原生核心与数据面
@@ -483,7 +379,7 @@ URL 构造，不得进入 NetFleet status、日志、展示缓存或文档。Zas
 的进度读取与业务状态读取分别管理；supervisor 周期不触发浏览器业务请求。
 `connections` 不随页面首次加载或展示缓存刷新读取。
 
-LuCI 的启用、单次选优、立即更新订阅、关闭和配置应用都必须二次确认，mutation 完成后重新读取 owner 投影。这些网络操作由 rpcd 调用 one-shot UCode owner；软件包更新由下述一次性后台事务执行。React 的实时设备桥接始终只读；React 配置页、向导、保存、校验和应用按钮只能改变浏览器内的本地预览草稿，必须持续标明“不会写入设备”，不得转发任何配置或 mutation 到 SSH bridge。浏览器不解析订阅、不实现编译、排序、候选资格、回滚或探测逻辑；生产按钮是否可用来自实时 owner 投影，浏览器缓存只能延续显示，不能延续操作授权。事件 owner 仍返回有界事件窗口，LuCI 的“选路事件”在这个窗口内按最新优先每 20 条一页展示，刷新后回到最新一页；分页不触发额外设备读取。所有涉及网络的 LuCI mutation、supervisor 网络动作和设备部署使用同一个短生命周期 lock，不能形成并行网络 writer。仅访问插件私有数据的服务动作可使用插件锁，与组合及备份事务的数据租约配合；锁与实例合同由[微内核](../architecture/microkernel.md#作用域与实例)统一定义。
+LuCI 的启用、单次选优、立即更新订阅、关闭和配置应用都必须二次确认，mutation 完成后经 Control API v1 重新读取状态投影。React 的实时设备桥接仅用于开发环境只读预览；前端缓存只能延续显示，不能延续操作授权。所有涉及网络的写操作均串行经过 `netfleetd` 单写入队列，不形成并行 writer。
 
 ### 组件与操作进度
 

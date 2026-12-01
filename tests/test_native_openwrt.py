@@ -2,6 +2,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -24,42 +25,58 @@ feed = _load_module('feed_metadata', 'scripts/openwrt-feed-metadata.py')
 
 
 class NativeLifecycleTest(unittest.TestCase):
-    def run_init(self, body):
-        script = '\n'.join([
-            'extra_command() { :; }',
-            '. "$1"',
-            'procd_lock() { echo lock; }',
-            'procd_kill() { echo "kill:$1"; }',
-            body,
-        ])
+    def run_init(self, body, *, gateway_hook=''):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            package = root / 'plugin-package'
-            package.write_text('#!/bin/sh\nexit "${PLUGIN_READY_EXIT:-0}"\n')
-            package.chmod(0o755)
+            log = root / 'gateway.log'
+            netfleetd = root / 'netfleetd'
+            netfleetd.write_text('#!/bin/sh\nif [ "$1" = gateway ]; then\n  shift\n  printf "gateway:%s\\n" "$1" >>"$NETFLEET_GATEWAY_LOG"\n' + (gateway_hook or '  exit 0\n') + 'fi\n')
+            netfleetd.chmod(0o755)
+            mihomo = root / 'mihomo'
+            mihomo.write_text('#!/bin/sh\nexit 0\n')
+            mihomo.chmod(0o755)
             source = root / 'init'
-            source.write_text(INIT.read_text().replace('/usr/libexec/opl-netfleet-plugin-package', str(package)))
-            return subprocess.run(
+            source.write_text(
+                INIT.read_text()
+                .replace('/usr/bin/netfleetd', str(netfleetd))
+                .replace('/usr/bin/mihomo', str(mihomo))
+            )
+            script = '\n'.join([
+                'extra_command() { :; }',
+                'ubus() { :; }',
+                'jsonfilter() { :; }',
+                '. "$1"',
+                'procd_lock() { echo lock; }',
+                'procd_kill() { echo "kill:$1"; }',
+                body,
+            ])
+            result = subprocess.run(
                 ['sh', '-c', script, 'test', str(source)],
+                env={**os.environ, 'NETFLEET_GATEWAY_LOG': str(log)},
                 check=False, text=True, capture_output=True,
             )
+            result.gateway_calls = log.read_text().splitlines() if log.exists() else []
+            return result
 
-    def test_plugin_maintenance_prevents_starting_core_resources(self):
-        result = self.run_init('''
-export PLUGIN_READY_EXIT=1
-gateway_action() { echo unexpected-prepare; }
-start_service
-''')
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, '')
+    def test_package_upgrade_guard_prevents_starting_core_resources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            guard = Path(directory) / 'upgrade-state'
+            guard.write_text('native-mihomo 1 1 1 1\n')
+            script = INIT.read_text().replace('/tmp/opl-netfleet-package-upgrade-state', str(guard))
+            res = subprocess.run(
+                ['sh', '-c', 'extra_command() { :; }\ngateway_action() { echo unexpected-prepare; }\n. /dev/stdin\nstart_service', 'test'],
+                input=script, check=False, text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, '')
 
     def test_reconcile_shares_service_lock_and_propagates_failure(self):
-        result = self.run_init('''
-ucode() { echo "gateway:$2"; return 7; }
-reconcile
-''')
+        result = self.run_init(
+            'reconcile\n',
+            gateway_hook='  echo "gateway:$1"\n  exit 7\n',
+        )
         self.assertEqual(result.returncode, 7)
-        self.assertEqual(result.stdout.splitlines(), ['lock', 'gateway:native-gateway-reconcile'])
+        self.assertEqual(result.stdout.splitlines(), ['lock', 'gateway:reconcile'])
 
     def test_running_checks_core_not_lifecycle_observer(self):
         result = self.run_init('''
@@ -70,22 +87,18 @@ service_running
         self.assertEqual(result.stdout.strip(), 'opl-netfleet-core:core')
 
     def test_failed_attach_cleans_before_core_stop(self):
-        result = self.run_init('''
-ucode() { echo "gateway:$2" >&2; [ "$2" != native-gateway-attach ]; }
-service_started
-''')
+        result = self.run_init(
+            'service_started\n',
+            gateway_hook='  [ "$1" != attach ]\n  exit $?\n',
+        )
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stderr.splitlines(), ['gateway:native-gateway-attach', 'gateway:native-gateway-cleanup'])
+        self.assertEqual(result.gateway_calls, ['gateway:attach', 'gateway:cleanup'])
         self.assertEqual(result.stdout.splitlines(), ['kill:opl-netfleet-core'])
 
     def test_normal_stop_uses_same_cleanup_owner(self):
-        result = self.run_init('''
-ucode() { echo "gateway:$2" >&2; }
-stop_service
-service_stopped
-''')
+        result = self.run_init('stop_service\nservice_stopped\n')
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stderr.splitlines(), ['gateway:native-gateway-cleanup', 'gateway:native-gateway-cleanup'])
+        self.assertEqual(result.gateway_calls, ['gateway:cleanup', 'gateway:cleanup'])
 
     def test_core_and_notification_observer_have_distinct_instances(self):
         result = self.run_init('''
@@ -103,14 +116,16 @@ procd_close_instance() { :; }
 start_service
 ''')
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.splitlines(), [
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[:4], [
             'instance:core',
-            'command /usr/bin/mihomo -d /etc/opl-netfleet/native/run -f /etc/opl-netfleet/native/run/config.yaml',
+            'command ' + lines[1].split(' ', 1)[1].split(' ')[0] + ' -d /etc/opl-netfleet/native/run -f /etc/opl-netfleet/native/run/config.yaml',
             'respawn 3600 5 5',
             'instance:lifecycle',
-            'command /usr/bin/ucode /usr/libexec/opl-netfleet/main.uc native-gateway-watch',
-            'respawn 3600 1 0',
         ])
+        self.assertTrue(lines[1].endswith('/mihomo -d /etc/opl-netfleet/native/run -f /etc/opl-netfleet/native/run/config.yaml'), lines[1])
+        self.assertTrue(lines[4].endswith('/netfleetd gateway watch'), lines[4])
+        self.assertEqual(lines[5], 'respawn 3600 1 0')
 
 
 class NativeRuntimeGate(unittest.TestCase):
@@ -262,20 +277,13 @@ class FeedReadbackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'ASU feed metadata differs'):
                 verifier.verify(root, 'a' * 40, 'b' * 40)
 
-    def test_product_ui_pins_batch_backend_dependency_and_auto_update_is_async(self):
+    def test_package_dependency_contract_drops_yq_and_keeps_core_netfleetd(self):
         makefile = (ROOT / 'openwrt/Makefile').read_text()
-        self.assertIn('+ucode-mod-digest', makefile)
-        self.assertIn('+usign', makefile)
+        self.assertIn('./netfleetd-bin $(1)/usr/bin/netfleetd', makefile)
+        self.assertIn('+ip-full +nftables-json', makefile)
+        self.assertNotIn('+yq', makefile)
         luci_mk = (ROOT / 'openwrt/luci-app-netfleet/Makefile').read_text()
         self.assertIn('EXTRA_DEPENDS:=opl-netfleet (>=', luci_mk)
-        bundle_src = (ROOT / 'plugins/components/lib/bundle.uc').read_text()
-        self.assertIn('release_bundle: true', bundle_src)
-        components_src = (ROOT / 'plugins/components/lib/control.uc').read_text()
-        auto_start = components_src.index('auto_update = function(trigger)')
-        auto_end = components_src.index('command = function(argv)', auto_start)
-        auto_body = components_src[auto_start:auto_end]
-        self.assertIn('start("check")', auto_body)
-        self.assertNotIn('apk --timeout 90 update', auto_body)
 
 
 if __name__ == '__main__':

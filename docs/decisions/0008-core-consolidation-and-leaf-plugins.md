@@ -1,4 +1,4 @@
-# 0008：统一 Go 控制面（netfleetd）、极薄平台层与纯数据叶子扩展
+# 0008：统一 Go 控制面（netfleetd）、极薄平台层与纯数据叶子扩展（已实施）
 
 ## 上下文
 
@@ -29,7 +29,7 @@
    - 纯策略/规则变更经 `PUT /configs?force=true` 热重载并原地恢复选择，严格隔离数据面切换、业务降级、热重载与平台 `RecoveryProfileRef` / `DIRECT-first` 恢复四层边界。
 5. **固化版本化 Control API v1 契约**：所有 UI、Cloud 同步客户端与验收测试统一消费 `/v1/*` 强类型接口。
 
-详细目标架构、拓扑设计、三层探针、四级容灾与分阶段落地计划由[下一代统一控制面与策略/探针/容灾架构方案](../proposals/core-engine-consolidation.md)维护；实现验收完成后吸收进 [`docs/architecture/`](../architecture/overview.md)，届时正式淘汰并删除[`微内核合同`](../architecture/microkernel.md)。
+该架构已完成双端实现并取代 [ADR 0007](0007-microkernel-service-composition.md) 与旧微内核实现；当前可执行架构合同与运行拓扑已吸收至[当前架构](../architecture/overview.md)及其主题子文档。
 
 ## 后果
 

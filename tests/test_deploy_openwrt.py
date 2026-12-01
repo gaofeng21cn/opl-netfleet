@@ -124,7 +124,7 @@ class DeployOpenWrtTests(unittest.TestCase):
         tree: str | None = None,
         *,
         package_format: str = "apk",
-        release_bundle: bool = False,
+        delivery_model: str = "direct-binary",
     ) -> Path:
         if commit is None:
             commit = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT, text=True).strip()
@@ -134,12 +134,12 @@ class DeployOpenWrtTests(unittest.TestCase):
         payload = directory / "payload"
         release.mkdir(parents=True, exist_ok=True)
         files = {
-            "usr/libexec/opl-netfleet/main.uc": "candidate-main\n",
-            "usr/libexec/opl-netfleet/supervisor.uc": "candidate-supervisor\n",
-            "usr/libexec/opl-netfleet/kernel/host.uc": "candidate-host\n",
-            "usr/libexec/rpcd/opl-netfleet": "candidate-rpcd\n",
+            "usr/bin/netfleetd": "#!/bin/sh\nexit 0\n",
             "etc/init.d/opl-netfleet": "candidate-init\n",
-            "etc/opl-netfleet/policy.example.json": '{"schema_version":2}\n',
+            "etc/init.d/opl-netfleet-core": "candidate-core-init\n",
+            "usr/libexec/rpcd/opl-netfleet": "candidate-rpcd\n",
+            "etc/opl-netfleet/policy.example.json": '{"schema_version":3}\n',
+            "etc/opl-netfleet/probes.v1.json": "{}\n",
             "www/luci-static/resources/netfleet/api.js": "candidate-api\n",
             "www/luci-static/resources/netfleet/native.css": "candidate-style\n",
             "www/luci-static/resources/view/netfleet/overview.js": "candidate-view\n",
@@ -158,9 +158,6 @@ class DeployOpenWrtTests(unittest.TestCase):
             "opl-netfleet": f"opl-netfleet_0.4.3-r1.{ext}",
             "luci-app-netfleet": f"luci-app-netfleet_0.4.3-r1.{ext}",
         }
-        if not release_bundle:
-            package_files["opl-netfleet-kernel"] = f"opl-netfleet-kernel_0.4.3-r1.{ext}"
-            package_files["opl-netfleet-plugin-models"] = f"opl-netfleet-plugin-models_0.4.3-r1.{ext}"
         for name in package_files.values():
             (release / name).write_text(name + "\n")
         runtime_lines = []
@@ -175,15 +172,16 @@ class DeployOpenWrtTests(unittest.TestCase):
                 runtime_lines.append(line)
         runtime_digest = hashlib.sha256(("\n".join(runtime_lines) + "\n").encode()).hexdigest()
         manifest: dict = {
-            "schema": "opl-netfleet-package-manifest.v2",
+            "schema": "opl-netfleet-package-manifest.v3",
+            "delivery_model": delivery_model,
             "source_commit": commit,
             "source_tree": tree,
             "package_version": "0.4.3",
             "package_release": "1",
             "package_format": package_format,
-            "package_arch": "noarch" if package_format == "apk" else "all",
+            "package_arch": "aarch64_generic",
             "build_target_arch": "aarch64_generic",
-            "policy_schema": 2,
+            "policy_schema": 3,
             "runtime_payload_sha256": runtime_digest,
             "files_manifest": {"name": "FILES.sha256", "sha256": sha256(release / "FILES.sha256")},
             "artifact_files": package_files,
@@ -192,8 +190,6 @@ class DeployOpenWrtTests(unittest.TestCase):
                 for package, name in package_files.items()
             ],
         }
-        if release_bundle:
-            manifest["delivery_model"] = "release-bundle"
         if package_format == "apk":
             (release / "opl-netfleet-apk.pem").write_text("test-public-key\n")
             (release / "packages.adb").write_bytes(b"test-feed-index\n")
@@ -227,9 +223,10 @@ class DeployOpenWrtTests(unittest.TestCase):
         self.assertRegex(receipt["product_version"], r"^[0-9][0-9A-Za-z.+~-]*$")
         self.assertIsInstance(receipt["prepare_elapsed_ms"], int)
 
-    def test_host_dry_run_accepts_release_bundle_manifest(self):
+    def test_host_dry_run_accepts_direct_binary_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
-            release = self._make_host_package_release(Path(directory), release_bundle=True)
+            base = Path(directory)
+            release = self._make_host_package_release(base / "ok")
             result = subprocess.run(
                 [str(HOST), "openwrt-target", "--ref", "HEAD", "--packages", str(release), "--dry-run"],
                 cwd=ROOT,
@@ -240,7 +237,18 @@ class DeployOpenWrtTests(unittest.TestCase):
             self.assertEqual(0, result.returncode, result.stderr + result.stdout)
             receipt = json.loads(result.stdout)
             self.assertTrue(receipt["ok"])
-            self.assertEqual("release-bundle", json.loads((release / "manifest.json").read_text())["delivery_model"])
+            self.assertEqual("direct-binary", json.loads((release / "manifest.json").read_text())["delivery_model"])
+
+            legacy = self._make_host_package_release(base / "legacy", delivery_model="release-bundle")
+            bad = subprocess.run(
+                [str(HOST), "openwrt-target", "--ref", "HEAD", "--packages", str(legacy), "--dry-run"],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(0, bad.returncode)
+            self.assertIn("package delivery model is unsupported", bad.stderr)
 
     def test_host_rejects_deploy_without_packages_or_release(self):
         result = subprocess.run(
@@ -260,7 +268,7 @@ class DeployOpenWrtTests(unittest.TestCase):
             instance = base / "instance"
             instance.mkdir()
             (instance / "policy.json").write_text(json.dumps({
-                "schema_version": 2,
+                "schema_version": 3,
                 "private": "policy-secret",
                 "main": {"target": "fixture", "enabled": True},
                 "policy_source": {"kind": "profile", "ref": "subscription:alpha"},
@@ -269,7 +277,7 @@ class DeployOpenWrtTests(unittest.TestCase):
                     "alpha": {"role": "primary"},
                     "beta": {"role": "primary"},
                 },
-                "capabilities": {"standard": {"enabled": True}},
+                "egresses": {"overseas": {"enabled": True}},
             }) + "\n")
             (instance / "subscriptions.json").write_text(
                 '{"schema_version":1,"subscriptions":[{"section":"base","name":"Base","url":"https://secret.invalid/token"}]}\n'
@@ -293,7 +301,7 @@ class DeployOpenWrtTests(unittest.TestCase):
         self.assertIn("policy_source=subscription:alpha", result.stderr)
         self.assertIn("recovery_profile=subscription:alpha", result.stderr)
         self.assertIn("providers=alpha:primary,beta:primary", result.stderr)
-        self.assertIn("capabilities=standard", result.stderr)
+        self.assertIn("egresses=overseas", result.stderr)
         self.assertNotIn("policy-secret", combined)
         self.assertNotIn("secret.invalid", combined)
 
@@ -308,7 +316,7 @@ class DeployOpenWrtTests(unittest.TestCase):
         receipt = json.loads(result.stdout)
         self.assertEqual("package", receipt["release_mode"])
         self.assertEqual("apk", receipt["release_format"])
-        self.assertIn("format=apk arch=noarch build_target=aarch64_generic", result.stderr)
+        self.assertIn("format=apk arch=aarch64_generic build_target=aarch64_generic", result.stderr)
 
     def test_host_activation_requires_matching_vm_qualification(self):
         commit = subprocess.check_output(
@@ -334,8 +342,9 @@ class DeployOpenWrtTests(unittest.TestCase):
                     "ssh": True,
                     "var_symlink": True,
                     "ubus": True,
-                    "deploy_failure_rollback": True,
-                    "post_failure_management": True,
+                    "native.enable_tproxy": True,
+                    "native.disable_fail_open": True,
+                    "native.crash_cleanup": True,
                 },
             }) + "\n")
             env = os.environ.copy()
@@ -388,8 +397,9 @@ class DeployOpenWrtTests(unittest.TestCase):
                     "ssh": True,
                     "var_symlink": True,
                     "ubus": True,
-                    "deploy_failure_rollback": True,
-                    "post_failure_management": True,
+                    "native.enable_tproxy": True,
+                    "native.disable_fail_open": True,
+                    "native.crash_cleanup": True,
                 },
             }) + "\n")
             env = os.environ.copy()
@@ -491,7 +501,7 @@ class DeployOpenWrtTests(unittest.TestCase):
         self.assertTrue(receipt["ok"])
         self.assertEqual("installed", receipt["state"])
         self.assertTrue(receipt["final_active"])
-        self.assertEqual("new-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: new\n", (self.device / "usr/bin/netfleetd").read_text())
 
     def test_host_pyinfra_preserves_structured_failure_receipt(self):
         module = self._load_deploy_module()
@@ -577,26 +587,140 @@ class DeployOpenWrtTests(unittest.TestCase):
         path.write_text(textwrap.dedent(source).lstrip())
         path.chmod(0o755)
 
-    def _write_fake_commands(self):
-        self._write_executable("mihomo", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
-            "yq",
-            r"""
+    def _fake_netfleetd_script(self, tag: str) -> str:
+        return textwrap.dedent(
+            f"""
             #!/usr/bin/env python3
+            # fake-netfleetd: {tag}
             import json
+            import os
             from pathlib import Path
             import sys
 
-            source = Path(sys.argv[-1])
-            text = source.read_text().strip()
-            if text in {"nikki-rules: []", "nikki-rules: [ ]"}:
-                print(json.dumps({"nikki-rules": []}))
-            elif text.startswith("{"):
-                print(json.dumps(json.loads(text)))
-            else:
-                print("{}")
-            """,
-        )
+            args = sys.argv[1:]
+            if not args or args[0] != "action":
+                sys.exit(2)
+            args = args[1:]
+            if len(args) >= 2 and args[0] == "--state-dir":
+                args = args[2:]
+            action = args[0]
+            rest = args[1:]
+
+            state = Path(os.environ["FAKE_STATE"])
+            uci_path = Path(os.environ["FAKE_UCI_FILE"])
+
+            def uci_data():
+                return json.loads(uci_path.read_text())
+
+            def profile_value():
+                return uci_data().get("config.profile", "")
+
+            def set_profile(value):
+                data = uci_data()
+                data["config.profile"] = value
+                uci_path.write_text(json.dumps(data, sort_keys=True) + "\\n")
+
+            profile = profile_value()
+            active = "file:OPL-NetFleet.json"
+            legacy_active = "file:opl-netfleet/mvp.json"
+            netfleet_profiles = {{active, legacy_active}}
+            base = "subscription:base"
+            with (state / "actions").open("a") as stream:
+                stream.write(f"{{action}}\\n")
+
+            def emit(ok, result=None, error=None, detail=None):
+                value = {{"ok": ok, "action": action}}
+                if ok:
+                    value["result"] = result or {{}}
+                else:
+                    value["error"] = error or f"{{action}}_failed"
+                    if detail is not None:
+                        value["detail"] = detail
+                print(json.dumps(value))
+                sys.exit(0 if ok else 1)
+
+            fail_action = os.environ.get("FAKE_FAIL_ACTION")
+            if (
+                os.environ.get("FAKE_REJECT_CANDIDATE_PREFLIGHT") == "1"
+                and "payload" in Path(__file__).parts
+                and action in {{"status", "probe"}}
+            ):
+                emit(False, error="policy_unreadable")
+            if action == "validate-schema":
+                emit(True, {{"policy_schema": 3}})
+            if action == "validate":
+                emit(True, {{"would_generate": True}})
+            if action == "status":
+                emit(True, {{
+                    "active": profile in netfleet_profiles,
+                    "profile": profile,
+                    "runtime": {{
+                        "netfleet_present": profile in netfleet_profiles,
+                        "mihomo_running": True,
+                        "controller_available": True,
+                    }},
+                }})
+            if action == "probe":
+                if (state / "fail-native-probe").exists() and profile == base:
+                    emit(False, error="protected_probe_failed")
+                if (state / "fail-final-probe").exists() and (state / "enabled-once").exists():
+                    emit(False, error="protected_probe_failed")
+                emit(True, {{"count": 2}})
+            if action == "disable":
+                if fail_action == "disable":
+                    emit(False, error="disable_failed")
+                set_profile(base)
+                (state / "prepared").unlink(missing_ok=True)
+                native_ok = not (state / "fail-native-probe").exists()
+                emit(True, {{
+                    "state": "native_profile",
+                    "business_ok": native_ok,
+                    "protected_probes": {{"ok": native_ok}},
+                }})
+            if action == "compile":
+                if fail_action == "compile":
+                    emit(False, error="compile_failed")
+                (state / "prepared").write_text("1\\n")
+                emit(True, {{"state": "staged"}})
+            if action == "prepare-recovery":
+                expected = rest[0]
+                if profile != expected:
+                    emit(False, error="profile_precondition_stale")
+                if fail_action == "prepare-recovery":
+                    if os.environ.get("FAKE_DROP_UBUS_ON_FAILURE") == "1":
+                        (state / "ubus-unavailable").write_text("1\\n")
+                    emit(False, error="recovery_profile_unhealthy")
+                if fail_action == "prepare-recovery-unexpected":
+                    emit(False, error="unexpected_error", detail={{
+                        "unexpected_stacktrace": [{{"line": 321}}, {{"line": 97}}],
+                    }})
+                data = uci_data()
+                data["config.enabled"] = "1"
+                uci_path.write_text(json.dumps(data, sort_keys=True) + "\\n")
+                set_profile(base)
+                emit(True, {{"profile": base, "business_ok": True}})
+            if action == "restore-recovery":
+                target = rest[0]
+                set_profile(target)
+                emit(True, {{"profile": target, "business_ok": True}})
+            if action == "enable":
+                if fail_action == "enable":
+                    set_profile(base)
+                    emit(False, error="enable_failed")
+                if not (state / "prepared").exists():
+                    emit(False, error="staged_input_stale")
+                is_old = {tag == "old"!r}
+                target = legacy_active if is_old else active
+                set_profile(target)
+                (state / "enabled-once").write_text("1\\n")
+                emit(True, {{"state": "active", "protected_probes": {{"ok": True}}}})
+            emit(False, error="unknown_action")
+            """
+        ).lstrip()
+
+    def _write_fake_commands(self):
+        self._write_executable("sleep", "#!/bin/sh\nexit 0\n")
+        self._write_executable("mihomo", "#!/bin/sh\nexit 0\n")
         self._write_executable(
             "curl",
             r"""
@@ -751,7 +875,6 @@ class DeployOpenWrtTests(unittest.TestCase):
             r"""
             #!/usr/bin/env python3
             import json
-            import os
             from pathlib import Path
             import sys
 
@@ -760,138 +883,7 @@ class DeployOpenWrtTests(unittest.TestCase):
                 left = json.loads(Path(sys.argv[2]).read_text())
                 right = json.loads(Path(sys.argv[3]).read_text())
                 sys.exit(0 if left == right else 1)
-
-            state = Path(os.environ["FAKE_STATE"])
-            uci_path = Path(os.environ["FAKE_UCI_FILE"])
-            main_path = Path(sys.argv[1])
-            action = sys.argv[2]
-
-            def uci_data():
-                return json.loads(uci_path.read_text())
-
-            def profile_value():
-                return uci_data().get("config.profile", "")
-
-            def set_profile(value):
-                data = uci_data()
-                data["config.profile"] = value
-                uci_path.write_text(json.dumps(data, sort_keys=True) + "\n")
-
-            profile = profile_value()
-            active = "file:OPL-NetFleet.json"
-            legacy_active = "file:opl-netfleet/mvp.json"
-            netfleet_profiles = {active, legacy_active}
-            base = "subscription:base"
-            with (state / "actions").open("a") as stream:
-                stream.write(f"{action}\n")
-
-            def emit(ok, result=None, error=None, detail=None):
-                value = {"ok": ok, "action": action}
-                if ok:
-                    value["result"] = result or {}
-                else:
-                    value["error"] = error or f"{action}_failed"
-                    if detail is not None:
-                        value["detail"] = detail
-                print(json.dumps(value))
-                sys.exit(0 if ok else 1)
-
-            fail_action = os.environ.get("FAKE_FAIL_ACTION")
-            if action in {"plugin-package-drain", "plugin-package-remove", "plugin-package-resume"}:
-                plugin_ids = sys.argv[3:]
-                with (state / "plugin-actions.jsonl").open("a") as stream:
-                    stream.write(json.dumps({
-                        "action": action,
-                        "plugins": plugin_ids,
-                        "owner": main_path.read_text().strip(),
-                    }) + "\n")
-                failed = state / "plugin-resume-failed"
-                if fail_action == action and not failed.exists():
-                    failed.write_text("1\n")
-                    emit(False, error="plugin_resume_failed")
-                maintenance = Path(os.environ["OPL_NETFLEET_DEPLOY_ROOT"]) / "var/run/opl-netfleet-plugin-maintenance"
-                maintenance.mkdir(parents=True, exist_ok=True)
-                for plugin_id in plugin_ids:
-                    marker = maintenance / plugin_id
-                    if action == "plugin-package-drain":
-                        marker.write_text("drained\n")
-                    else:
-                        marker.unlink(missing_ok=True)
-                emit(True, {"plugins": plugin_ids})
-            if (
-                os.environ.get("FAKE_REJECT_CANDIDATE_PREFLIGHT") == "1"
-                and "candidate" in main_path.parts
-                and action in {"status", "probe"}
-            ):
-                emit(False, error="policy_unreadable")
-            if action == "validate-schema":
-                emit(True, {"policy_schema": 2})
-            if action == "validate":
-                emit(True, {"would_generate": True})
-            if action == "status":
-                emit(True, {
-                    "active": profile in netfleet_profiles,
-                    "profile": profile,
-                    "runtime": {
-                        "netfleet_present": profile in netfleet_profiles,
-                        "mihomo_running": True,
-                        "controller_available": True,
-                    },
-                })
-            if action == "probe":
-                if (state / "fail-native-probe").exists() and profile == base:
-                    emit(False, error="protected_probe_failed")
-                if (state / "fail-final-probe").exists() and (state / "enabled-once").exists():
-                    emit(False, error="protected_probe_failed")
-                emit(True, {"count": 2})
-            if action == "disable":
-                if fail_action == "disable":
-                    emit(False, error="disable_failed")
-                set_profile(base)
-                (state / "prepared").unlink(missing_ok=True)
-                native_ok = not (state / "fail-native-probe").exists()
-                emit(True, {
-                    "state": "native_profile",
-                    "business_ok": native_ok,
-                    "protected_probes": {"ok": native_ok},
-                })
-            if action == "compile":
-                if fail_action == "compile":
-                    emit(False, error="compile_failed")
-                (state / "prepared").write_text("1\n")
-                emit(True, {"state": "staged"})
-            if action == "prepare-recovery":
-                expected = sys.argv[3]
-                if profile != expected:
-                    emit(False, error="profile_precondition_stale")
-                if fail_action == "prepare-recovery":
-                    if os.environ.get("FAKE_DROP_UBUS_ON_FAILURE") == "1":
-                        (state / "ubus-unavailable").write_text("1\n")
-                    emit(False, error="recovery_profile_unhealthy")
-                if fail_action == "prepare-recovery-unexpected":
-                    emit(False, error="unexpected_error", detail={
-                        "unexpected_stacktrace": [{"line": 321}, {"line": 97}],
-                    })
-                data = uci_data()
-                data["config.enabled"] = "1"
-                uci_path.write_text(json.dumps(data, sort_keys=True) + "\n")
-                set_profile(base)
-                emit(True, {"profile": base, "business_ok": True})
-            if action == "restore-recovery":
-                target = sys.argv[3]
-                set_profile(target)
-                emit(True, {"profile": target, "business_ok": True})
-            if action == "enable":
-                if fail_action == "enable":
-                    set_profile(base)
-                    emit(False, error="enable_failed")
-                if not (state / "prepared").exists():
-                    emit(False, error="staged_input_stale")
-                target = legacy_active if main_path.read_text() == "old-main\n" else active
-                set_profile(target)
-                (state / "enabled-once").write_text("1\n")
-                emit(True, {"state": "active", "protected_probes": {"ok": True}})
-            emit(False, error="unknown_action")
+            sys.exit(1)
             """,
         )
         self._write_executable(
@@ -935,8 +927,10 @@ class DeployOpenWrtTests(unittest.TestCase):
                 sys.exit(1)
             source = Path(os.environ["FAKE_PACKAGE_CANDIDATE"])
             root = Path(os.environ["OPL_NETFLEET_DEPLOY_ROOT"])
+            (root / "usr/bin/netfleetd").unlink(missing_ok=True)
+            (root / "etc/init.d/opl-netfleet-core").unlink(missing_ok=True)
             for owned_dir in (
-                "usr/libexec/opl-netfleet",
+                "etc/opl-netfleet/policy-sources",
                 "www/luci-static/resources/netfleet",
                 "www/luci-static/resources/view/netfleet",
             ):
@@ -966,8 +960,10 @@ class DeployOpenWrtTests(unittest.TestCase):
                 sys.exit(1)
             source = Path(os.environ["FAKE_PACKAGE_CANDIDATE"])
             root = Path(os.environ["OPL_NETFLEET_DEPLOY_ROOT"])
+            (root / "usr/bin/netfleetd").unlink(missing_ok=True)
+            (root / "etc/init.d/opl-netfleet-core").unlink(missing_ok=True)
             for owned_dir in (
-                "usr/libexec/opl-netfleet",
+                "etc/opl-netfleet/policy-sources",
                 "www/luci-static/resources/netfleet",
                 "www/luci-static/resources/view/netfleet",
             ):
@@ -1019,12 +1015,6 @@ class DeployOpenWrtTests(unittest.TestCase):
                     sys.exit(1)
                 print("'luci' @fixture")
                 print('\t"getFeatures":{}')
-                sys.exit(0)
-            if args == ["-v", "list", "opl-netfleet.plugins"]:
-                if not (state / "rpcd-registered").exists():
-                    sys.exit(1)
-                for method in ("plugins_list", "plugin_read", "plugin_call"):
-                    print(f'\t"{method}":{{}}')
                 sys.exit(0)
             if args != ["-v", "list", "opl-netfleet"]:
                 sys.exit(1)
@@ -1092,15 +1082,15 @@ case "$1" in
 esac
 """
         files = {
-            "usr/libexec/opl-netfleet/main.uc": "old-main\n",
-            "usr/libexec/opl-netfleet/supervisor.uc": "old-supervisor\n",
-            "usr/libexec/opl-netfleet/output.uc": "old-output\n",
+            "usr/bin/netfleetd": self._fake_netfleetd_script("old"),
             "usr/libexec/rpcd/opl-netfleet": "old-rpcd\n",
             "etc/init.d/opl-netfleet": supervisor_init,
+            "etc/init.d/opl-netfleet-core": "#!/bin/sh\nexit 0\n",
             "etc/init.d/nikki": nikki_init,
             "etc/nikki/mixin.yaml": "nikki-rules: []\n",
-            "etc/opl-netfleet/policy.example.json": '{"schema_version":1}\n',
-            "etc/opl-netfleet/policy.json": '{"schema_version":1}\n',
+            "etc/opl-netfleet/policy.example.json": '{"schema_version":3}\n',
+            "etc/opl-netfleet/policy.json": '{"schema_version":3}\n',
+            "etc/opl-netfleet/probes.v1.json": "{}\n",
             "etc/nikki/profiles/opl-netfleet/mvp.json": "old-artifact\n",
             "etc/nikki/profiles/opl-netfleet/mvp.manifest.json": '{"old":true}\n',
             "var/lib/opl-netfleet/evidence.json": '{"old":true}\n',
@@ -1117,8 +1107,8 @@ esac
             path = self.device / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        (self.device / "usr/libexec/opl-netfleet/main.uc").chmod(0o755)
-        (self.device / "usr/libexec/opl-netfleet/supervisor.uc").chmod(0o755)
+        (self.device / "usr/bin/netfleetd").chmod(0o755)
+        (self.device / "etc/init.d/opl-netfleet-core").chmod(0o755)
         (self.device / "usr/libexec/rpcd/opl-netfleet").chmod(0o755)
         (self.device / "etc/init.d/opl-netfleet").chmod(0o755)
         (self.device / "etc/init.d/nikki").chmod(0o755)
@@ -1247,12 +1237,12 @@ case "$1" in
 esac
 """
         files = {
-            "usr/libexec/opl-netfleet/main.uc": "new-main\n",
-            "usr/libexec/opl-netfleet/supervisor.uc": "new-supervisor\n",
-            "usr/libexec/opl-netfleet/kernel/host.uc": "new-host\n",
+            "usr/bin/netfleetd": self._fake_netfleetd_script("new"),
             "usr/libexec/rpcd/opl-netfleet": "new-rpcd\n",
             "etc/init.d/opl-netfleet": supervisor_init,
-            "etc/opl-netfleet/policy.example.json": '{"schema_version":2,"new":true}\n',
+            "etc/init.d/opl-netfleet-core": "#!/bin/sh\nexit 0\n",
+            "etc/opl-netfleet/policy.example.json": '{"schema_version":3,"new":true}\n',
+            "etc/opl-netfleet/probes.v1.json": "{}\n",
             "etc/opl-netfleet/rulesets.lock.json": ruleset_lock,
             "www/luci-static/resources/netfleet/api.js": "new-api\n",
             "www/luci-static/resources/netfleet/native.css": "new-native\n",
@@ -1265,8 +1255,8 @@ esac
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
             path.chmod(0o755 if relative in {
-                "usr/libexec/opl-netfleet/main.uc",
-                "usr/libexec/opl-netfleet/supervisor.uc",
+                "usr/bin/netfleetd",
+                "etc/init.d/opl-netfleet-core",
                 "usr/libexec/rpcd/opl-netfleet",
                 "etc/init.d/opl-netfleet",
             } else 0o644)
@@ -1291,7 +1281,7 @@ esac
             "schema": "opl-netfleet-deploy-bundle.v5",
             "source_commit": "a" * 40,
             "source_tree": "b" * 40,
-            "policy_schema": 2,
+            "policy_schema": 3,
             "file_count": len(files),
             "runtime_payload_sha256": runtime_digest,
             "release_mode": "package",
@@ -1353,7 +1343,7 @@ esac
     def _make_instance_bundle(self):
         policy = self.bundle / "policy.json"
         policy.write_text(json.dumps({
-            "schema_version": 2,
+            "schema_version": 3,
             "main": {"target": "fixture", "enabled": True},
             "policy_source": {"kind": "profile", "ref": "subscription:base"},
             "recovery_profile": {"ref": "subscription:base"},
@@ -1390,9 +1380,9 @@ esac
         self._make_instance_bundle()
         policy = self.bundle / "policy.json"
         value = json.loads(policy.read_text())
-        value["policy_source"] = {"kind": "bundle", "ref": "bundle:base-v1"}
+        value["policy_source"] = {"kind": "bundle", "ref": "bundle:base-v2"}
         policy.write_text(json.dumps(value) + "\n")
-        source = self.base / "payload" / "etc/opl-netfleet/policy-sources/base-v1.json"
+        source = self.base / "payload" / "etc/opl-netfleet/policy-sources/base-v2.json"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text('{"proxy-groups":[{"name":"Base","type":"select","proxies":["DIRECT"]}],"rules":["MATCH,Base"]}\n')
         with (self.bundle / "FILES.sha256").open("w") as stream:
@@ -1412,23 +1402,22 @@ esac
         ext = package_format
         package_files = {
             "opl-netfleet": f"opl-netfleet_0.4.3-r1.{ext}",
-            "opl-netfleet-kernel": f"opl-netfleet-kernel_0.4.3-r1.{ext}",
-            "opl-netfleet-plugin-models": f"opl-netfleet-plugin-models_0.4.3-r1.{ext}",
             "luci-app-netfleet": f"luci-app-netfleet_0.4.3-r1.{ext}",
         }
         for name in package_files.values():
             (self.bundle / name).write_text(name + "\n")
         manifest = json.loads((self.bundle / "bundle.json").read_text())
         package_manifest: dict = {
-            "schema": "opl-netfleet-package-manifest.v2",
+            "schema": "opl-netfleet-package-manifest.v3",
+            "delivery_model": "direct-binary",
             "source_commit": manifest["source_commit"],
             "source_tree": manifest["source_tree"],
             "package_version": "0.4.3",
             "package_release": "1",
             "package_format": package_format,
-            "package_arch": "noarch" if package_format == "apk" else "all",
+            "package_arch": "aarch64_generic",
             "build_target_arch": "aarch64_generic",
-            "policy_schema": 2,
+            "policy_schema": 3,
             "runtime_payload_sha256": manifest["runtime_payload_sha256"],
             "files_manifest": {"name": "FILES.sha256", "sha256": sha256(self.bundle / "FILES.sha256")},
             "artifact_files": package_files,
@@ -1455,11 +1444,13 @@ esac
 
     def _make_fresh_device(self):
         for relative in (
-            "usr/libexec/opl-netfleet",
+            "usr/bin/netfleetd",
             "usr/libexec/rpcd/opl-netfleet",
             "etc/init.d/opl-netfleet",
+            "etc/init.d/opl-netfleet-core",
             "etc/opl-netfleet/policy.example.json",
             "etc/opl-netfleet/policy.json",
+            "etc/opl-netfleet/probes.v1.json",
             "etc/opl-netfleet/installed.json",
             "etc/nikki/run/rulesets",
             "etc/nikki/profiles/opl-netfleet",
@@ -1572,7 +1563,7 @@ esac
         self.assertNotEqual(0, result.returncode)
         receipt = json.loads(result.stdout)
         self.assertEqual("package_release_required", receipt["error"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
 
     def test_remote_rejects_payload_tar_in_checksum_manifest(self):
         (self.bundle / "payload.tar").write_bytes(b"legacy-tar\n")
@@ -1582,17 +1573,17 @@ esac
         self.assertNotEqual(0, result.returncode)
         receipt = json.loads(result.stdout)
         self.assertEqual("bundle_checksum_path_invalid", receipt["error"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
 
     def test_package_release_installs_through_opkg_for_ipk_bundles(self):
         self._make_package_bundle(package_format="ipk")
         result = self._run()
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)
         self.assertEqual(
-            ["opkg:opl-netfleet_0.4.3-r1.ipk opl-netfleet-kernel_0.4.3-r1.ipk opl-netfleet-plugin-models_0.4.3-r1.ipk luci-app-netfleet_0.4.3-r1.ipk"],
+            ["opkg:opl-netfleet_0.4.3-r1.ipk luci-app-netfleet_0.4.3-r1.ipk"],
             (self.state / "package-actions").read_text().splitlines(),
         )
-        self.assertEqual("new-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: new\n", (self.device / "usr/bin/netfleetd").read_text())
         installed = json.loads((self.device / "etc/opl-netfleet/installed.json").read_text())
         self.assertEqual("package", installed["release_mode"])
         self.assertEqual("ipk", installed["release_format"])
@@ -1724,7 +1715,7 @@ esac
 
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)
         self.assertEqual("file:OPL-NetFleet.json", self._profile())
-        self.assertTrue((self.device / "etc/opl-netfleet/policy-sources/base-v1.json").is_file())
+        self.assertTrue((self.device / "etc/opl-netfleet/policy-sources/base-v2.json").is_file())
         actions = (self.state / "nikki-actions").read_text().splitlines()
         self.assertEqual(["update:base"], actions)
 
@@ -1785,10 +1776,10 @@ esac
 
         self.assertEqual(0, result.returncode, result.stderr + result.stdout)
         self.assertEqual(
-            ["opl-netfleet_0.4.3-r1.apk opl-netfleet-kernel_0.4.3-r1.apk opl-netfleet-plugin-models_0.4.3-r1.apk luci-app-netfleet_0.4.3-r1.apk"],
+            ["opl-netfleet_0.4.3-r1.apk luci-app-netfleet_0.4.3-r1.apk"],
             (self.state / "package-actions").read_text().splitlines(),
         )
-        self.assertEqual("new-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: new\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertTrue((self.device / "etc/apk/keys/opl-netfleet-apk.pem").is_file())
         installed = json.loads((self.device / "etc/opl-netfleet/installed.json").read_text())
         self.assertEqual("package", installed["release_mode"])
@@ -1836,7 +1827,7 @@ esac
 
     def test_default_stage_rejects_active_target_before_mutation(self):
         profile_before = self._profile()
-        main_before = (self.device / "usr/libexec/opl-netfleet/main.uc").read_bytes()
+        main_before = (self.device / "usr/bin/netfleetd").read_bytes()
 
         result = self._run(stage_only=True)
 
@@ -1844,7 +1835,7 @@ esac
         receipt = json.loads(result.stdout)
         self.assertEqual("active_target_requires_explicit_mode", receipt["error"])
         self.assertEqual(profile_before, self._profile())
-        self.assertEqual(main_before, (self.device / "usr/libexec/opl-netfleet/main.uc").read_bytes())
+        self.assertEqual(main_before, (self.device / "usr/bin/netfleetd").read_bytes())
         self.assertEqual([], (self.state / "actions").read_text().splitlines())
 
     def test_activation_requires_qualified_bundle_before_mutation(self):
@@ -1886,7 +1877,7 @@ esac
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
         self.assertEqual(original_uci, (self.device / "etc/config/nikki").read_bytes())
         self.assertFalse((self.device / "etc/nikki/subscriptions/base.yaml").exists())
-        self.assertFalse((self.device / "usr/libexec/opl-netfleet").exists())
+        self.assertFalse((self.device / "usr/bin/netfleetd").exists())
 
     def test_missing_nikki_service_is_rejected_before_target_state_changes(self):
         self._make_fresh_device()
@@ -1901,7 +1892,7 @@ esac
         self.assertEqual("unsupported_target", receipt["error"])
         self.assertEqual("nikki_service", receipt["detail"])
         self.assertEqual(original_uci, (self.device / "etc/config/nikki").read_bytes())
-        self.assertFalse((self.device / "usr/libexec/opl-netfleet").exists())
+        self.assertFalse((self.device / "usr/bin/netfleetd").exists())
 
     def test_fresh_device_base_prepare_failure_preserves_original_native_state(self):
         self._make_fresh_device()
@@ -1915,7 +1906,7 @@ esac
         self.assertEqual("recovery_profile_unhealthy", receipt["detail"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
         self.assertEqual("", self._profile())
-        self.assertFalse((self.device / "usr/libexec/opl-netfleet").exists())
+        self.assertFalse((self.device / "usr/bin/netfleetd").exists())
         self.assertFalse((self.device / "etc/opl-netfleet/policy.json").exists())
 
     def test_native_prepare_failure_requires_live_owner_readback_for_rollback(self):
@@ -1970,7 +1961,7 @@ esac
         self.assertEqual("enable_failed", receipt["detail"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
         self.assertEqual("", self._profile())
-        self.assertFalse((self.device / "usr/libexec/opl-netfleet").exists())
+        self.assertFalse((self.device / "usr/bin/netfleetd").exists())
         self.assertFalse((self.device / "etc/opl-netfleet/policy.json").exists())
 
     def test_active_instance_update_failure_restores_old_bytes_and_native_profile(self):
@@ -1986,7 +1977,7 @@ esac
         self.assertEqual("enable_failed", receipt["detail"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
         self.assertEqual("subscription:base", self._profile())
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual(original_policy, (self.device / "etc/opl-netfleet/policy.json").read_bytes())
         self.assertEqual(original_evidence, (self.device / "var/lib/opl-netfleet/evidence.json").read_bytes())
         self.assertFalse((self.device / "etc/opl-netfleet/evidence.json").exists())
@@ -2017,7 +2008,7 @@ esac
         receipt = json.loads(first.stdout)
         self.assertEqual("installed", receipt["state"])
         self.assertTrue(receipt["final_active"])
-        self.assertEqual("new-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: new\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("new-view\n", (self.device / "www/luci-static/resources/view/netfleet/overview.js").read_text())
         self.assertEqual("new-native\n", (self.device / "www/luci-static/resources/netfleet/native.css").read_text())
         self.assertFalse((self.device / "www/luci-static/resources/netfleet/ui").exists())
@@ -2160,7 +2151,7 @@ esac
         self.assertEqual(0, first.returncode, first.stderr + first.stdout)
         policy = self.device / "etc/opl-netfleet/policy.json"
         policy.write_text(json.dumps(json.loads(policy.read_text()), sort_keys=True, indent=2) + "\n")
-        (self.device / "etc/nikki/mixin.yaml").write_text("nikki-rules: [ ]\n")
+        (self.device / "etc/nikki/mixin.yaml").write_text("# comment\nnikki-rules: []   \n")
         before = (self.state / "actions").read_text().splitlines()
         self._change_presentation_payload()
         self._rewrite_bundle_manifest(activation_qualified=False, qualification_sha256="")
@@ -2192,7 +2183,7 @@ esac
         self._make_instance_bundle()
         first = self._run(instance=True)
         self.assertEqual(0, first.returncode, first.stderr + first.stdout)
-        main_before = (self.device / "usr/libexec/opl-netfleet/main.uc").read_bytes()
+        main_before = (self.device / "usr/bin/netfleetd").read_bytes()
         identity_before = (self.device / "etc/opl-netfleet/installed.json").read_bytes()
         actions_before = (self.state / "actions").read_text().splitlines()
         self._rewrite_bundle_manifest(
@@ -2208,7 +2199,7 @@ esac
         self.assertNotEqual(0, second.returncode)
         receipt = json.loads(second.stdout)
         self.assertEqual("presentation_only_precondition_failed", receipt["error"])
-        self.assertEqual(main_before, (self.device / "usr/libexec/opl-netfleet/main.uc").read_bytes())
+        self.assertEqual(main_before, (self.device / "usr/bin/netfleetd").read_bytes())
         self.assertEqual(identity_before, (self.device / "etc/opl-netfleet/installed.json").read_bytes())
         actions_after = (self.state / "actions").read_text().splitlines()
         for action in ("disable", "compile", "enable"):
@@ -2231,7 +2222,7 @@ esac
         self.assertFalse((self.state / "supervisor-running").exists())
 
     def test_active_artifact_repairs_unusable_control_plane_without_data_plane_cycle(self):
-        (self.device / "usr/libexec/opl-netfleet/main.uc").chmod(0o644)
+        (self.device / "usr/bin/netfleetd").chmod(0o644)
         before = (self.state / "actions").read_text().splitlines()
 
         result = self._run()
@@ -2244,11 +2235,11 @@ esac
         self.assertEqual(before.count("compile"), after.count("compile"))
         self.assertEqual(before.count("enable"), after.count("enable"))
         self.assertEqual("file:opl-netfleet/mvp.json", self._profile())
-        self.assertEqual("new-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
-        self.assertTrue(os.access(self.device / "usr/libexec/opl-netfleet/main.uc", os.X_OK))
+        self.assertIn("# fake-netfleetd: new\n", (self.device / "usr/bin/netfleetd").read_text())
+        self.assertTrue(os.access(self.device / "usr/bin/netfleetd", os.X_OK))
 
     def test_failed_control_plane_repair_restores_absence_and_keeps_active_profile(self):
-        shutil.rmtree(self.device / "usr/libexec/opl-netfleet")
+        (self.device / "usr/bin/netfleetd").unlink()
 
         (self.state / "rpcd-stale").write_text("1\n")
         result = self._run(fail_rpcd_restart=True)
@@ -2257,7 +2248,7 @@ esac
         self.assertEqual("rpcd_surface_unavailable", receipt["error"])
         self.assertEqual("restored_previous_control_plane_active_profile", receipt["rollback"])
         self.assertEqual("file:opl-netfleet/mvp.json", self._profile())
-        self.assertFalse((self.device / "usr/libexec/opl-netfleet/main.uc").exists())
+        self.assertFalse((self.device / "usr/bin/netfleetd").exists())
 
     def test_rpcd_restart_failure_restores_old_bytes_and_stays_native(self):
         (self.state / "rpcd-stale").write_text("1\n")
@@ -2291,7 +2282,7 @@ esac
         self.assertNotEqual(0, result.returncode)
         receipt = json.loads(result.stdout)
         self.assertEqual("disable_failed", receipt["error"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("file:opl-netfleet/mvp.json", self._profile())
         self.assertFalse((self.device / "etc/opl-netfleet/installed.json").exists())
 
@@ -2302,7 +2293,7 @@ esac
         self.assertEqual("enable_failed", receipt["error"])
         self.assertEqual("enable_failed", receipt["detail"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("subscription:base", self._profile())
         self.assertFalse((self.device / "etc/opl-netfleet/installed.json").exists())
 
@@ -2322,7 +2313,7 @@ esac
         receipt = json.loads(result.stdout)
         self.assertEqual("supervisor_start_failed", receipt["error"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("subscription:base", self._profile())
         self.assertTrue((self.state / "supervisor-enabled").exists())
         self.assertTrue((self.state / "supervisor-running").exists())
@@ -2335,7 +2326,7 @@ esac
         receipt = json.loads(result.stdout)
         self.assertEqual("native_baseline_probe_failed", receipt["error"])
         self.assertEqual("restored_previous_active_profile", receipt["rollback"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("file:opl-netfleet/mvp.json", self._profile())
         actions = (self.state / "actions").read_text().splitlines()
         self.assertLess(actions.index("compile"), actions.index("enable"))
@@ -2347,7 +2338,7 @@ esac
         receipt = json.loads(result.stdout)
         self.assertEqual("protected_probe_failed_after_deploy", receipt["error"])
         self.assertEqual("restored_previous_bytes_native_profile", receipt["rollback"])
-        self.assertEqual("old-main\n", (self.device / "usr/libexec/opl-netfleet/main.uc").read_text())
+        self.assertIn("# fake-netfleetd: old\n", (self.device / "usr/bin/netfleetd").read_text())
         self.assertEqual("subscription:base", self._profile())
 
 

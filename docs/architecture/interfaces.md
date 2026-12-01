@@ -4,12 +4,15 @@
 资源加载、缓存周期与请求预算归 [OpenWrt](../platform/openwrt.md#管理接口与浏览器宿主)
 和 [macOS](../platform/macos.md#本机接口)。视觉和交互归[界面设计](../design/ui.md)。
 
-## 原生接入与管理
+## 控制面 API 契约与管理边界
 
-所有界面通过有限命令进入已有业务 owner，不能提交模块路径、即时绑定或系统命令。
-插件读写动作和具名实例遵守[微内核合同](microkernel.md)。私有配置读取需要管理权限；
-写入绑定新鲜配置或代码 revision，校验、预览、提交和实际生效分别回读。清单和状态读取
-不能执行插件业务写入。是否提供插件管理、后端迁移和网络管理由平台能力决定。
+所有界面（OpenWrt LuCI、macOS Desktop、Cloud Sync）与 CLI/验收测试均消费统一、强类型版本化的 **Control API v1**（Unix Socket HTTP `/v1/*`，契约见 `core/contracts/control-api-v1.schema.json`），不再允许直接耦合内部文件格式、直接调用平台脚本或提交动态模块路径。三类叶子数据更新与管理遵守[模块与叶子扩展](extensions.md)。私有配置读取需要管理权限；写入绑定新鲜配置 revision，校验、预览、提交和实际生效分别回读。
+
+关键接口端点按职责分为四组：
+- **只读投影与诊断**：`GET /v1/health`、`GET /v1/status`、`GET /v1/events`、`GET /v1/connections`、`GET /v1/policy`、`GET /v1/subscriptions`；
+- **运行控制与选路**：`POST /v1/probe`、`POST /v1/service-probe`、`POST /v1/compile`、`POST /v1/enable`、`POST /v1/disable`、`POST /v1/egresses/{id}/select`、`POST /v1/select-auto`、`POST /v1/subscriptions/refresh`；
+- **配置、接入与维护**：`POST /v1/config/validate`、`POST /v1/config/apply`、`POST /v1/onboarding/discover`、`POST /v1/onboarding/apply`、`POST /v1/network/*`、`POST /v1/maintenance/*`；
+- **云配对与同步**：`POST /v1/cloud/enroll`、`POST /v1/cloud/sync`、`POST /v1/cloud/disconnect`。
 
 ## 当前运行接口
 
@@ -77,18 +80,7 @@ status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest�
 
 ## 浏览器宿主与读取边界
 
-页面的 `navigation` 声明决定入口层级：`primary` 为产品主导航，缺省 `plugin` 为扩展配置。
-主导航按插件 ID、实例和 manifest 内声明顺序稳定组合，首次进入选择第一项主导航；没有
-主导航时进入“插件”目录。宿主不按插件名称猜测首页，也不把扩展页提升为默认首页。
-产品导航中的插件目录由页面声明承接，未声明时宿主提供独立目录；声明及地址语义见[微内核](microkernel.md)。
-目录按插件及实例组织配置与运行管理，进入配置页后保留返回入口和同插件页面切换。
-禁用、卸载或资源不可用后移除对应导航，当前页面失效时回到默认入口；清单刷新保留有效页面及实例身份。
-
-页面 context 提供当前挂载节点、绑定插件和实例的读写 API、配置动作、动态 `readOnly`、
-AbortSignal 和资源作用域。宿主校验每次写请求的当前权限，并绑定代码 revision；页面
-声明不能绕过 RPC ACL。`navigate` 接受当前插件内的页面 ID 或清单中存在的全局页面
-身份。具名实例的页面分别显示实例名，动作携带同一 instance。清单读取失败时保留已有
-显示、标明错误并暂停写入；没有页面或加载失败时提供对应空态或重试入口。
+产品界面使用统一固定导航（概览、出口、机场、地区、配置、诊断），按真实平台支持范围呈现能力，不再依赖运行期动态发现可变页面树。各端宿主仅提供窗口/路由挂载、会话认证与受限请求转发，所有状态投影与操作权限直接来自 Control API v1 返回值（OpenWrt 经薄 `rpcd` 代理至 `netfleetd.sock`；macOS 经本机鉴权 HTTP/Unix Socket 直连 `netfleetd`）。读取失败保留已有显示、标明错误并暂停写入；不按前端缓存延续操作授权。
 
 ## 展示缓存与操作授权
 

@@ -1,4 +1,6 @@
-# 微内核服务组合与显式绑定
+# 0007：微内核服务组合与显式绑定（已被 ADR 0008 取代）
+
+> **状态**：已由 [0008：统一 Go 控制面（netfleetd）、极薄平台层与纯数据叶子扩展](0008-core-consolidation-and-leaf-plugins.md) 取代；文中所述重审条件已在 `netfleetd` 统一架构落地中触发，原 23 插件 UCode 微内核与 [`微内核合同`](../architecture/overview.md) 已正式退役。
 
 ## 上下文
 
@@ -14,8 +16,7 @@ NetFleet 的订阅、选择、编译、后端与管理能力需要独立开发�
 
 每次调用使用独立上下文，代码租约使包更新等待在途调用结束。资源插件提供排空和恢复
 方法，持久数据仍由原 owner 管理。进程插件与 UCode 服务并存，为其他语言提供同一
-安装与管理入口。当前行为由[微内核合同](../architecture/microkernel.md)和
-[扩展合同](../architecture/extensions.md)维护。
+安装与管理入口（历史设计参见对应 Git 历史，当前行为已由[当前架构](../architecture/overview.md)与[模块与扩展](../architecture/extensions.md)替代）。
 
 ## 取舍
 

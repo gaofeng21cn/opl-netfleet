@@ -9,9 +9,7 @@ from pathlib import Path
 
 RELEASE_LANES = {
     "native": {"native"},
-    "setup": {"setup"},
-    "migration": {"management", "runtime", "migration"},
-    "package": {"package-management", "package-runtime", "package"},
+    "package": {"package"},
 }
 BOOT_CHECKS = ("boot", "ssh", "var_symlink", "ubus")
 HOST_PHASES = ("assets_ms", "image_ms", "boot_ms", "transfer_ms")
@@ -96,19 +94,18 @@ def combine(receipt_paths, commit, tree, candidate_manifest, fixture_manifest, h
         evidence[lane] = sha256(path)
 
     if set(evidence) != set(RELEASE_LANES):
-        raise ValueError("release qualification requires one receipt for each of the four lanes")
+        raise ValueError("release qualification requires one receipt for each release lane")
     if guest_results["package"].get("manifest_sha256") != manifest_sha:
         raise ValueError("package guest qualification manifest mismatch")
     elapsed_ms = max(lane_ends) - min(lane_starts)
 
-    runtime = guest_results["runtime"]
+    runtime = guest_results["native"]
     platforms = list(lane_platforms.values())
     common_platform = {key: value for key, value in platforms[0].items()
                        if all(platform.get(key) == value for platform in platforms)}
     host_times = {key: sum(timings[key] for timings in lane_times.values()) for key in HOST_PHASES}
     checks = {
         **dict.fromkeys(BOOT_CHECKS, True),
-        **guest_results["management"]["checks"],
         **runtime["checks"],
         **{f"{name}.{key}": passed for name, result in guest_results.items()
            for key, passed in result["checks"].items()},
@@ -147,7 +144,7 @@ def main():
     parser.add_argument("--harness-tree")
     parser.add_argument("--candidate-manifest", required=True, type=Path)
     parser.add_argument("--fixture-manifest", required=True, type=Path)
-    parser.add_argument("--lane-receipts", nargs=4, required=True, type=Path)
+    parser.add_argument("--lane-receipts", nargs=2, required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if bool(args.harness_commit) != bool(args.harness_tree):

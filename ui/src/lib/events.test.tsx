@@ -7,7 +7,7 @@ import { EventsView } from '../views/EventsView';
 import { eventDelay, eventReason, eventResult, latestDecision } from './format';
 import type { DecisionEvent, EventsSnapshot } from '../types';
 
-const nativeSource = readFileSync(new URL('../../../plugins/product-ui/resources/product-views.js', import.meta.url), 'utf8');
+const nativeSource = readFileSync(new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/product-views.js', import.meta.url), 'utf8');
 const native = new Function('baseclass', 'E', nativeSource)(
   { extend: (value: unknown) => value },
   (tag: string, attrs: object, children: unknown) => ({ tag, attrs, children }),

@@ -175,7 +175,7 @@ export function ConnectDeviceDialog({
     () =>
       [
         "printf 'OPL Gateway 邮箱: '; read -r E; printf '密码: '; stty -echo; read -r P; stty echo; echo",
-        `printf '{"email":"%s","password":"%s"}\\n' "$E" "$P" | ucode /usr/libexec/opl-netfleet/main.uc site-sync-enroll`,
+        `printf '{"email":"%s","password":"%s"}\\n' "$E" "$P" | curl --unix-socket /var/run/opl-netfleet/netfleetd.sock -fsS -X POST -H 'Content-Type: application/json' --data-binary @- http://localhost/v1/cloud/enroll`,
       ].join("\n"),
     [],
   );
@@ -271,7 +271,7 @@ export function ConnectDeviceDialog({
               </p>
               <div className="terminal-panel">
                 <div className="terminal-bar">
-                  <span className="mono-xs">OpenWrt 终端命令（site-sync-enroll）</span>
+                  <span className="mono-xs">OpenWrt 终端命令（/v1/cloud/enroll）</span>
                   <button
                     type="button"
                     className="btn-inline"

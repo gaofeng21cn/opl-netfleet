@@ -67,14 +67,12 @@ platform_changed=false
 rulesets_match=false
 rulesets_changed=false
 
-owned_paths='usr/libexec/opl-netfleet
-usr/libexec/opl-netfleet-plugin-package
-usr/libexec/opl-netfleet-transfer
+owned_paths='usr/bin/netfleetd
 usr/libexec/rpcd/opl-netfleet
-usr/libexec/rpcd/opl-netfleet.plugins
 etc/init.d/opl-netfleet
 etc/init.d/opl-netfleet-core
 etc/opl-netfleet/policy.example.json
+etc/opl-netfleet/probes.v1.json
 etc/opl-netfleet/policy-sources
 etc/opl-netfleet/rulesets.lock.json
 etc/opl-netfleet/installed.json
@@ -177,7 +175,7 @@ configure_nikki_apk_feed() {
 }
 
 bootstrap_instance_dependencies() {
-	missing=$(missing_commands curl flock jsonfilter mihomo ucode yq)
+	missing=$(missing_commands curl flock jsonfilter mihomo ucode)
 	nikki_init=$(root_path /etc/init.d/nikki)
 	[ -z "$missing" ] && [ -x "$nikki_init" ] && return 0
 	dep_detail=$missing
@@ -186,8 +184,8 @@ bootstrap_instance_dependencies() {
 	[ -z "$root_prefix" ] || { fail unsupported_target "$dep_detail"; return 1; }
 	if command -v apk >/dev/null 2>&1; then
 		apk --timeout 300 update >/dev/null 2>&1 || { fail dependency_bootstrap_failed "$missing"; return 1; }
-		apk --timeout 300 add ucode yq curl jsonfilter >/dev/null 2>&1 || true
-		core_missing=$(missing_commands curl flock jsonfilter ucode yq)
+		apk --timeout 300 add ucode curl jsonfilter >/dev/null 2>&1 || true
+		core_missing=$(missing_commands curl flock jsonfilter ucode)
 		[ -z "$core_missing" ] || { fail dependency_bootstrap_failed "$core_missing"; return 1; }
 		if [ ! -x "$nikki_init" ] || ! command -v mihomo >/dev/null 2>&1; then
 			configure_nikki_apk_feed || { fail dependency_bootstrap_failed nikki_feed; return 1; }
@@ -197,12 +195,12 @@ bootstrap_instance_dependencies() {
 		fi
 	elif command -v opkg >/dev/null 2>&1; then
 		opkg update >/dev/null 2>&1 &&
-			opkg install nikki luci-app-nikki mihomo ucode yq curl jsonfilter flock >/dev/null 2>&1 ||
+			opkg install nikki luci-app-nikki mihomo ucode curl jsonfilter flock >/dev/null 2>&1 ||
 			{ fail dependency_bootstrap_failed "$missing"; return 1; }
 	else
 		fail unsupported_target "package_manager,$missing"; return 1
 	fi
-	missing=$(missing_commands curl flock jsonfilter mihomo ucode yq)
+	missing=$(missing_commands curl flock jsonfilter mihomo ucode)
 	[ -z "$missing" ] && [ -x "$nikki_init" ] || { fail dependency_bootstrap_incomplete "${missing:-nikki_service}"; return 1; }
 }
 
@@ -301,13 +299,6 @@ rpcd_surface_ready() {
 	for m in status events connections probe config_get config_validate config_save config_apply enable select_auto refresh disable; do
 		printf '%s\n' "$methods" | grep -q "\"$m\":" || return 1
 	done
-	if [ -f "$(root_path /usr/libexec/rpcd/opl-netfleet.plugins)" ]; then
-		[ -x "$(root_path /usr/libexec/rpcd/opl-netfleet.plugins)" ] || return 1
-		pmethods=$(ubus -v list opl-netfleet.plugins 2>/dev/null || true)
-		for m in plugins_list plugin_read plugin_call; do
-			printf '%s\n' "$pmethods" | grep -q "\"$m\":" || return 1
-		done
-	fi
 }
 
 timeout_ge_300() {
@@ -458,13 +449,14 @@ UCODE
 }
 
 yaml_semantically_equal() {
-	lj="$action_dir/yaml-left.$$.json"; rj="$action_dir/yaml-right.$$.json"
-	if yq -M -p yaml -o json "$1" >"$lj" 2>/dev/null &&
-		yq -M -p yaml -o json "$2" >"$rj" 2>/dev/null &&
-		json_semantically_equal "$lj" "$rj"; then
-		rm -f -- "$lj" "$rj"; return 0
-	fi
-	rm -f -- "$lj" "$rj"; return 1
+	[ -f "$1" ] && [ -f "$2" ] || return 1
+	lj="$action_dir/yaml-left.$$.txt"; rj="$action_dir/yaml-right.$$.txt"
+	awk '!/^[[:space:]]*(#|$)/ { sub(/[[:space:]]+$/, ""); print }' "$1" >"$lj" 2>/dev/null &&
+		awk '!/^[[:space:]]*(#|$)/ { sub(/[[:space:]]+$/, ""); print }' "$2" >"$rj" 2>/dev/null &&
+		[ "$(sha_of "$lj")" = "$(sha_of "$rj")" ]
+	rc=$?
+	rm -f -- "$lj" "$rj"
+	return "$rc"
 }
 
 install_identity() {
@@ -479,8 +471,9 @@ install_release_packages() {
 	pkey=$(jf "$pm" '@.apk_public_key.name')
 	parch=$(jf "$pm" '@.package_arch')
 	package_files=""
-	for pf in $(jf "$pm" '@.artifacts[*].name'); do
-		[ -n "$pf" ] && [ -f "$bundle/$pf" ] || { fail package_file_missing; return 1; }
+	for pf in $(jf "$pm" '@.dependency_artifacts[*].name') $(jf "$pm" '@.artifacts[*].name'); do
+		[ -n "$pf" ] || continue
+		[ -f "$bundle/$pf" ] || { fail package_file_missing; return 1; }
 		package_files="$package_files $bundle/$pf"
 	done
 	if [ "$release_format" = "apk" ]; then
@@ -539,7 +532,7 @@ native_owner_ready() {
 
 run_action() {
 	main=$1; action=$2; output=$3; shift 3
-	ucode "$main" "$action" "$@" >"$output" 2>"$output.stderr" && [ "$(jf "$output" '@.ok')" = "true" ]
+	"$main" action --state-dir "$(root_path /etc/opl-netfleet)" "$action" "$@" >"$output" 2>"$output.stderr" && [ "$(jf "$output" '@.ok')" = "true" ]
 }
 
 action_error_detail() {
@@ -574,7 +567,7 @@ install_declared_policy() {
 
 install_declared_mixin() {
 	[ "$instance" = "1" ] || return 0
-	yq -M -p yaml -o json "$bundle/nikki-mixin.yaml" >/dev/null 2>&1 || { fail nikki_mixin_install_failed; return 1; }
+	[ -s "$bundle/nikki-mixin.yaml" ] || { fail nikki_mixin_install_failed; return 1; }
 	atomic_install_verified "$bundle/nikki-mixin.yaml" "$(root_path /etc/nikki/mixin.yaml)" 0644 \
 		"$(jf "$bundle/bundle.json" '@.nikki_mixin_sha256')" nikki_mixin_install_failed || return 1
 	uci set nikki.mixin.mixin_file_content=1 && uci commit nikki || { fail nikki_mixin_install_failed; return 1; }
@@ -656,7 +649,7 @@ subscription_entry_matches() {
 		[ "$(uci_get "nikki.$s_sec.url")" = "$s_url" ] &&
 		[ "$(uci_get "nikki.$s_sec.user_agent")" = "$s_ua" ] &&
 		[ "$(uci_get "nikki.$s_sec.info_url")" = "$s_info" ] &&
-		[ -f "$s_cache" ] && yq -M -p yaml -o json "$s_cache" >/dev/null 2>&1
+		[ -s "$s_cache" ]
 }
 
 validate_instance_inputs() {
@@ -787,7 +780,7 @@ install_instance_subscriptions() {
 			if ! uci commit nikki || [ ! -x "$nikki_init" ] ||
 				! "$nikki_init" update_subscription "$sec" >/dev/null 2>&1 ||
 				[ "$(uci_get "nikki.$sec.success")" != "1" ] ||
-				[ ! -f "$cache" ] || ! yq -M -p yaml -o json "$cache" >/dev/null 2>&1; then
+				[ ! -s "$cache" ]; then
 				fail instance_subscription_update_failed "$sec"; return 1
 			fi
 		fi
@@ -941,8 +934,8 @@ migrate_evidence_state() {
 
 rollback_payload() {
 	profile=$(current_profile)
-	new_main=$(root_path /usr/libexec/opl-netfleet/main.uc)
-	if is_netfleet_profile "$profile" && [ -f "$new_main" ]; then
+	new_main=$(root_path /usr/bin/netfleetd)
+	if is_netfleet_profile "$profile" && [ -x "$new_main" ]; then
 		run_action "$new_main" disable "$action_dir/rollback-disable.json" || true
 		profile=$(current_profile)
 	fi
@@ -951,7 +944,7 @@ rollback_payload() {
 	fi
 	if [ "$instance" = "1" ]; then
 		restore_snapshot_bytes || { rollback_state=original_nikki_state_not_recoverable; return 1; }
-		restored_main=$(root_path /usr/libexec/opl-netfleet/main.uc)
+		restored_main=$(root_path /usr/bin/netfleetd)
 		nikki_init=$(root_path /etc/init.d/nikki)
 		if is_netfleet_profile "$profile_before"; then
 			[ -x "$restored_main" ] && run_action "$restored_main" disable "$action_dir/rollback-old-disable.json" ||
@@ -1063,11 +1056,11 @@ release_format=$(jf "$bundle/bundle.json" '@.release_format')
 rulesets_lock_digest=$(jf "$bundle/bundle.json" '@.rulesets_lock_sha256')
 
 # Legacy file-by-file source-overlay deployments are retired; OpenWrt signed apk/opkg
-# packages own file ownership, upgrades, and plugin drain/resume hooks.
+# packages own file ownership and upgrades for the direct netfleetd binary.
 [ "$release_mode" = "package" ] || fail_exit package_release_required
 case "$release_format" in apk|ipk) ;; *) fail_exit package_release_invalid ;; esac
 [ -f "$bundle/package-manifest.json" ] || fail_exit package_release_incomplete
-[ "$(jf "$bundle/package-manifest.json" '@.schema')" = "opl-netfleet-package-manifest.v2" ] || fail_exit package_manifest_invalid
+[ "$(jf "$bundle/package-manifest.json" '@.schema')" = "opl-netfleet-package-manifest.v3" ] || fail_exit package_manifest_invalid
 [ "$(jf "$bundle/package-manifest.json" '@.source_commit')" = "$source_commit" ] &&
 	[ "$(jf "$bundle/package-manifest.json" '@.source_tree')" = "$source_tree" ] || fail_exit package_manifest_identity_invalid
 
@@ -1091,7 +1084,7 @@ if [ "$instance" = "1" ]; then
 		is_hex "$subscriptions_digest" 64 && [ "$(sha_of "$bundle/subscriptions.json")" = "$subscriptions_digest" ] &&
 		is_hex "$mixin_digest" 64 && [ "$(sha_of "$bundle/nikki-mixin.yaml")" = "$mixin_digest" ] &&
 		is_hex "$platform_digest" 64 && [ "$(sha_of "$bundle/platform.json")" = "$platform_digest" ] &&
-		yq -M -p yaml -o json "$bundle/nikki-mixin.yaml" >/dev/null 2>&1 || fail_exit instance_identity_invalid
+		[ -s "$bundle/nikki-mixin.yaml" ] || fail_exit instance_identity_invalid
 else
 	[ "$bundle_instance" != "true" ] || fail_exit instance_mode_required
 fi
@@ -1113,7 +1106,7 @@ ip -4 route show default 2>/dev/null | grep -q '^default ' || fail_exit upstream
 netfleet_present=false
 preflight_active=false
 live_policy=$(root_path /etc/opl-netfleet/policy.json)
-old_main=$(root_path /usr/libexec/opl-netfleet/main.uc)
+old_main=$(root_path /usr/bin/netfleetd)
 
 if [ "$instance" = "1" ]; then
 	if [ -x "$old_main" ] && [ -f "$live_policy" ] && run_action "$old_main" status "$action_dir/preflight-status.json"; then
@@ -1232,7 +1225,7 @@ if [ "$preserve_state" = "1" ] && [ "$was_active" = "true" ] && [ "$preflight_ac
 	stop_supervisor
 	control_plane_repair=1
 	install_owned_payload || exit 1
-	new_main=$(root_path /usr/libexec/opl-netfleet/main.uc)
+	new_main=$(root_path /usr/bin/netfleetd)
 	run_action "$new_main" validate "$action_dir/repair-validate.json" || fail_exit installed_validate_failed
 	ensure_supervisor || fail_exit supervisor_start_failed
 	run_action "$new_main" status "$action_dir/repair-status.json" || fail_exit final_owner_status_failed
@@ -1250,7 +1243,7 @@ snapshot_current || fail_exit rollback_snapshot_failed
 stop_supervisor
 
 if [ "$was_active" = "true" ] || [ "$netfleet_present" = "true" ]; then
-	[ -f "$old_main" ] || fail_exit active_runtime_missing
+	[ -x "$old_main" ] || fail_exit active_runtime_missing
 	run_action "$old_main" disable "$action_dir/disable.json" || fail_exit disable_failed
 	! is_netfleet_profile "$(current_profile)" || fail_exit disable_readback_failed
 	disable_probe_ok=$(jf "$action_dir/disable.json" '@.result.protected_probes.ok')
@@ -1276,7 +1269,7 @@ install_declared_platform || exit 1
 install_declared_policy || exit 1
 migrate_evidence_state || fail_exit evidence_migration_failed
 
-new_main=$(root_path /usr/libexec/opl-netfleet/main.uc)
+new_main=$(root_path /usr/bin/netfleetd)
 if [ "$instance" = "1" ]; then
 	run_action "$new_main" validate-schema "$action_dir/installed-instance-policy.json" "$bundle/policy.json" || fail_exit instance_policy_schema_invalid
 fi

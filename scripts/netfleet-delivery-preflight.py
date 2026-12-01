@@ -49,10 +49,8 @@ def is_test_only_path(path: str) -> bool:
         path == "scripts/openwrt-vm.sh"
         or path == "scripts/openwrt-apk.py"
         or path == "scripts/netfleet-package-build.sh"
-        or path == "scripts/update-openwrt-plugins.py"
         or path.startswith("scripts/openwrt-vm/")
         or path.startswith("tests/")
-        or path.startswith("desktop/tests/")
         or path.startswith("docs/")
     )
 
@@ -120,19 +118,16 @@ def fixture_inventory(directory: Path) -> dict[str, object]:
 
 
 def source_contract(source_commit: str) -> dict[str, object]:
-    def show(path: str) -> str:
-        return git("show", f"{source_commit}:{path}")
-
-    platform_manifest = json.loads(show("plugins/platform/manifest.json"))
-    components_manifest = json.loads(show("plugins/components/manifest.json"))
-    control = show("plugins/components/lib/control.uc")
-    paths = platform_manifest.get("services", {}).get("platform.paths", {})
-    requires = components_manifest.get("services", {}).get("components.control", {}).get("requires", {})
-    if paths.get("version") != 1 or requires.get("platform.paths") != 1:
-        raise ValueError("components owner is not bound to the platform.paths provider")
-    if re.search(r"const\s+paths\s*=\s*private_paths\s*\(", control):
-        raise ValueError("components owner shadows the platform path provider")
-    return {"platform_paths_provider": True, "components_path_dependency": True, "path_shadowing": False}
+    for path in (
+        "core/go.mod",
+        "openwrt/Makefile",
+        "openwrt/files/etc/opl-netfleet/probes.v1.json",
+        "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json",
+    ):
+        _ = git("show", f"{source_commit}:{path}")
+    if git("ls-tree", "-d", source_commit, "plugins"):
+        raise ValueError("retired plugins directory must not exist in release candidate")
+    return {"go_core": True, "pure_data_extensions": True, "legacy_microkernel_absent": True}
 
 
 def main() -> None:

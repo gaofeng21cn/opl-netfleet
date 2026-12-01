@@ -74,9 +74,14 @@ def write_release(directory: Path, commit: str, tree: str, version: str = '0.4.5
 
 class ReleaseToolsTests(unittest.TestCase):
     def test_transaction_downloader_implements_apk_wget_protocol_without_insecure_options(self):
-        downloader = ROOT / 'plugins/components/lib/apk-fetch/wget'
+        installer_src = INSTALLER.read_text()
+        start = installer_src.index("cat >\"$work/apk-fetch/wget\" <<'FETCH'\n") + len("cat >\"$work/apk-fetch/wget\" <<'FETCH'\n")
+        wget_body = installer_src[start:installer_src.index('\nFETCH\n', start)] + '\n'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            downloader = root / 'wget'
+            downloader.write_text(wget_body)
+            downloader.chmod(0o755)
             curl = root / 'curl'
             curl.write_text('#!' + sys.executable + '\nimport json,os,sys\n'
                             'open(os.environ["CURL_ARGS"],"w").write(json.dumps(sys.argv[1:]))\n'
@@ -198,13 +203,12 @@ class ReleaseToolsTests(unittest.TestCase):
                     for dependency in re.findall(r"L\.resource\('(netfleet/[^']+\.js)'\)", module.read_text()):
                         self.assertTrue(dependency.startswith(f'netfleet/{version}/'), dependency)
                         pending.append(resources / dependency)
-                self.assertEqual({resources / f'netfleet/{version}/api.js', resources / f'netfleet/{version}/plugin-host.js', view}, visited)
+                self.assertEqual({resources / f'netfleet/{version}/app/entry.js', view}, visited)
                 namespaces.append({str(path.relative_to(resources)) for path in visited})
-                for name in ('api.js', 'plugin-host.js'):
-                    self.assertEqual((resources / f'netfleet/{version}/{name}').read_bytes(), (package / f'htdocs/luci-static/resources/netfleet/{name}').read_bytes())
-                    self.assertFalse((resources / f'netfleet/{name}').exists())
-                self.assertFalse((resources / 'netfleet/managed.js').exists())
-                self.assertFalse((resources / 'netfleet/native.css').exists())
+                self.assertEqual((resources / f'netfleet/{version}/api.js').read_bytes(), (package / 'htdocs/luci-static/resources/netfleet/api.js').read_bytes())
+                self.assertEqual((resources / f'netfleet/{version}/app/entry.js').read_bytes(), (package / 'htdocs/luci-static/resources/netfleet/app/entry.js').read_bytes())
+                self.assertFalse((resources / 'netfleet/api.js').exists())
+                self.assertFalse((resources / 'netfleet/app').exists())
                 self.assertFalse((resources / 'view/netfleet/overview.js').exists())
             self.assertFalse(namespaces[0] & namespaces[1])
 
@@ -239,45 +243,6 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertTrue((sdk / '.config').is_file())
             self.assertIn('package_arch=aarch64_generic', result.stdout)
 
-    def test_batch_package_metadata_preserves_versions_and_dependency_solver_inputs(self):
-        script = ROOT / 'openwrt/plugin-packages.py'
-        def query(*args):
-            return subprocess.check_output([sys.executable, str(script), *args], text=True).split()
-        tokens = query('metadata')
-        def field(name):
-            return [token.split('=', 1)[1] for token in tokens if token.startswith(name + '=')]
-        self.assertEqual(field('id'), query('ids'))
-        self.assertEqual(field('default'), query('default-ids'))
-        identities = field('id')
-        self.assertGreater(len(identities), 0)
-        self.assertEqual(field('version.' + identities[0]), query('version', identities[0]))
-        self.assertEqual(field('depends.' + identities[0]), query('dependencies', identities[0]))
-        spec = importlib.util.spec_from_file_location('plugin_packages', script)
-        package_mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(package_mod)
-        plugins, _, graph = package_mod.composition()
-        for identity in identities:
-            self.assertEqual(field('version.' + identity), [plugins[identity]['version']])
-            deps = sorted({*plugins[identity].get('package_dependencies', []), *(plugins[req]['package'] for req in graph[identity])})
-            self.assertEqual(field('depends.' + identity), [f'+{name}' for name in deps])
-        self.assertNotIn('define Package/opl-netfleet-kernel', (ROOT / 'openwrt/Makefile').read_text())
-
-    def test_batch_package_metadata_rejects_invalid_composition(self):
-        with tempfile.TemporaryDirectory() as temp:
-            directory = Path(temp)
-            shutil.copy2(ROOT / 'openwrt/plugin-packages.py', directory)
-            plugins = directory / 'plugins'
-            shutil.copytree(ROOT / 'plugins', plugins)
-            path = sorted(plugins.glob('*/manifest.json'))[0]
-            manifest = json.loads(path.read_text())
-            manifest['package_dependencies'] = ['bad$(shell command)']
-            path.write_text(json.dumps(manifest))
-            result = subprocess.run([sys.executable, str(directory / 'plugin-packages.py'), 'metadata'],
-                                    text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, '')
-            self.assertIn('invalid system package dependency', result.stderr)
-
     def test_packager_rejects_unbounded_jobs_before_sdk_access(self):
         for jobs in ('0', '-1', '17', 'all', '1;true'):
             with self.subTest(jobs=jobs), tempfile.TemporaryDirectory() as temp:
@@ -311,7 +276,8 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertRegex(runtime, r'(?m)^PKG_RELEASE:=$')
         self.assertIn('PKG_LICENSE:=GPL-3.0-only', runtime)
         self.assertIn('PKG_MAINTAINER:=OPL NetFleet', runtime)
-        self.assertIn('PKGARCH:=all', runtime)
+        self.assertNotIn('PKGARCH:=all', runtime)
+        self.assertIn('./netfleetd-bin $(1)/usr/bin/netfleetd', runtime)
         self.assertRegex(luci, r'(?m)^PKG_VERSION:=\d+\.\d+\.\d+$')
         self.assertIn('PKGARCH:=all', luci)
         self.assertIn('include $(INCLUDE_DIR)/package.mk', luci)
@@ -325,7 +291,7 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn('/etc/init.d/rpcd restart', luci)
         self.assertIn('/etc/init.d/uhttpd restart', luci)
         packager = PACKAGER.read_text()
-        self.assertIn('opl-netfleet-package-manifest.v2', packager)
+        self.assertIn('opl-netfleet-package-manifest.v3', packager)
         self.assertNotIn('CONFIG_SIGN_EACH_PACKAGE', packager)
         self.assertIn('adbsign --allow-untrusted --reset-signatures', packager)
         self.assertNotIn('add --allow-untrusted', packager)
@@ -342,7 +308,7 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertIn('stop_netfleet()', runtime)
         self.assertIn('/etc/init.d/opl-netfleet running', runtime)
         init = (ROOT / 'openwrt/files/etc/init.d/opl-netfleet').read_text()
-        self.assertIn('[ -s /etc/opl-netfleet/policy.json ] || return 0', init)
+        self.assertIn('/usr/bin/netfleetd daemon', init)
         self.assertIn('"$$path.apk-new"', runtime)
         self.assertIn('./files/etc/opl-netfleet/rulesets.lock.json', runtime)
         self.assertNotIn('/etc/opl-netfleet/policy.json', runtime)
@@ -634,27 +600,39 @@ class ReleaseToolsTests(unittest.TestCase):
                 'if [ "$1" = info ]; then\n'
                 '  case " $NETFLEET_INSTALLED " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac\n'
                 'fi\n'
+                'if [ "${1:-}" = --timeout ] && [ "${3:-}" = fetch ]; then\n'
+                '  dest=$5\n'
+                '  mkdir -p "$dest"\n'
+                '  printf "pkg" >"$dest/opl-netfleet.apk"\n'
+                '  printf "%s\\n" "$*" >>"$NETFLEET_APK_LOG"\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "${1:-}" = --no-network ] && [ "${2:-}" = verify ]; then exit 0; fi\n'
+                'if [ "${1:-}" = --no-network ] && printf "%s" "$*" | grep -Fq -- "--simulate"; then\n'
+                '  printf "%s\\n" "$*" >>"$NETFLEET_APK_LOG"\n'
+                '  exit 0\n'
+                'fi\n'
                 'printf "%s\\n" "$*" >>"$NETFLEET_APK_LOG"\n'
                 'if [ "$*" = "--timeout 300 update" ]; then\n'
                 '  attempts=$(grep -c -- "--timeout 300 update" "$NETFLEET_APK_LOG")\n'
                 '  [ "$attempts" -gt "${NETFLEET_INDEX_FAILURES:-0}" ] || exit 1\n'
                 'fi\n'
-                'case " $* " in *" query "*) cat "$NETFLEET_FIXTURE_FEED/product.json" ;; esac\n'
             )
             apk.chmod(0o755)
+            mihomo = bin_dir / 'mihomo'
+            mihomo.write_text('#!/bin/sh\nexit 0\n')
+            mihomo.chmod(0o755)
             uci = bin_dir / 'uci'
             uci.write_text('#!/bin/sh\nprintf "%s\\n" "subscription:fixture"\n')
             uci.chmod(0o755)
             jsonfilter = bin_dir / 'jsonfilter'
             jsonfilter.write_text('#!/bin/sh\ntr \'"\' \'\\n\' <"$2" | awk \'NR%2==0 && $0!="depends"\'\n')
             jsonfilter.chmod(0o755)
-            ucode = bin_dir / 'ucode'
-            ucode.write_text('#!/bin/sh\ncat >/dev/null\nprintf \"management-load\\n\" >>\"$NETFLEET_APK_LOG\"\n')
-            ucode.chmod(0o755)
             sleeper = bin_dir / 'sleep'
             sleeper.write_text('#!/bin/sh\nexit 0\n')
             sleeper.chmod(0o755)
             log = root / 'apk.log'
+            (feed / 'packages.adb').write_bytes(b'fixture-index\n')
             env = {
                     **os.environ,
                     'PATH': f'{bin_dir}:{os.environ["PATH"]}',
@@ -665,29 +643,24 @@ class ReleaseToolsTests(unittest.TestCase):
                     'NETFLEET_APK_REPOSITORY_FILE': str(repository),
                     'NETFLEET_APK_LOG': str(log),
                 }
-            for installed in ('', 'opl-netfleet', 'luci-app-netfleet', 'opl-netfleet opl-netfleet-kernel',
-                              'opl-netfleet luci-app-netfleet opl-netfleet-kernel'):
+            for installed in ('', 'opl-netfleet', 'luci-app-netfleet', 'opl-netfleet luci-app-netfleet'):
                 with self.subTest(installed=installed):
                     log.write_text('')
                     result = subprocess.run(
                         [str(INSTALLER)], env={**env, 'NETFLEET_INSTALLED': installed},
                         text=True, capture_output=True, check=False,
                     )
-                    if installed == 'opl-netfleet':
-                        self.assertNotEqual(0, result.returncode)
-                        self.assertIn('legacy monolith migration requires', result.stderr)
-                        self.assertEqual('', log.read_text())
-                        continue
                     self.assertEqual(0, result.returncode, result.stderr)
-                    expected = ['--timeout 300 update',
-                                '--no-network query --from none -X https://fixture.invalid/release/packages.adb '
-                                '--format json --fields depends,provides opl-netfleet']
-                    if 'luci-app-netfleet' not in installed or 'opl-netfleet ' not in installed:
-                        expected.append('--timeout 300 add opl-netfleet luci-app-netfleet '
-                                        'opl-netfleet-kernel opl-netfleet-plugin-dashboard opl-netfleet-plugin-selection')
-                    expected.append('--timeout 300 upgrade opl-netfleet luci-app-netfleet '
-                                    'opl-netfleet-kernel opl-netfleet-plugin-dashboard opl-netfleet-plugin-selection')
-                    self.assertEqual(expected, log.read_text().splitlines())
+                    lines = log.read_text().splitlines()
+                    self.assertEqual('--timeout 300 update', lines[0])
+                    if installed == 'opl-netfleet luci-app-netfleet':
+                        self.assertTrue(any(' fetch ' in line and line.endswith(' opl-netfleet luci-app-netfleet') for line in lines), lines)
+                        self.assertTrue(any(' add --upgrade opl-netfleet luci-app-netfleet' in line for line in lines), lines)
+                    else:
+                        self.assertEqual(
+                            ['--timeout 300 update', '--timeout 300 add opl-netfleet luci-app-netfleet', '--timeout 300 upgrade opl-netfleet luci-app-netfleet'],
+                            lines,
+                        )
             self.assertEqual((feed / 'opl-netfleet-apk.pem').read_bytes(), (keys / 'opl-netfleet-apk.pem').read_bytes())
             self.assertEqual('https://fixture.invalid/release/packages.adb\n', repository.read_text())
             for failures in (1, 3):
@@ -702,10 +675,7 @@ class ReleaseToolsTests(unittest.TestCase):
                     self.assertEqual(min(failures + 1, 3), commands.count('--timeout 300 update'))
                     if failures == 1:
                         self.assertEqual(0, result.returncode, result.stderr)
-                        self.assertEqual(1, commands.count(
-                            '--timeout 300 add opl-netfleet luci-app-netfleet '
-                            'opl-netfleet-kernel opl-netfleet-plugin-dashboard opl-netfleet-plugin-selection'
-                        ))
+                        self.assertEqual(1, commands.count('--timeout 300 add opl-netfleet luci-app-netfleet'))
                         self.assertEqual(1, sum(' upgrade ' in item for item in commands))
                     else:
                         self.assertNotEqual(0, result.returncode)
@@ -904,7 +874,7 @@ class ReleaseToolsTests(unittest.TestCase):
             present_nikki.write_text('#!/bin/sh\nexit 0\n')
             clean_path = os.pathsep.join(p for p in os.environ['PATH'].split(os.pathsep) if not (Path(p) / 'mihomo').exists())
             log = root / 'apk.log'
-            installed = 'opl-netfleet opl-netfleet-kernel opl-netfleet-plugin-mihomo luci-app-netfleet mihomo-meta'
+            installed = 'opl-netfleet luci-app-netfleet'
             base_env = {
                 **os.environ,
                 'PATH': f'{bin_dir}:{clean_path}',
@@ -928,7 +898,7 @@ class ReleaseToolsTests(unittest.TestCase):
                         text=True, capture_output=True, check=False,
                     )
                     self.assertNotEqual(0, res.returncode)
-                    self.assertIn('failed to fetch thin-shell packages', res.stderr)
+                    self.assertIn('failed to fetch NetFleet packages', res.stderr)
                     fetch_lines = [line for line in log.read_text().splitlines() if ' fetch ' in line]
                     self.assertEqual(1, len(fetch_lines), log.read_text())
                     self.assertTrue(fetch_lines[0].endswith(' ' + expected_suffix), fetch_lines[0])
@@ -1132,283 +1102,6 @@ echo '{"tagName":"v0.4.5"}'
                     self.assertIn(expected, result.stderr)
                     self.assertEqual(git("tag"), "")
 
-    def test_bundle_qualification_requires_all_four_gates_and_matching_release_bundle(self):
-        usign_spec = importlib.util.spec_from_file_location("netfleet_usign", ROOT / "scripts/netfleet_usign.py")
-        usign = importlib.util.module_from_spec(usign_spec)
-        usign_spec.loader.exec_module(usign)
-        bundle_spec = importlib.util.spec_from_file_location(
-            "netfleet_bundle_build", ROOT / "scripts/netfleet-bundle-build.py"
-        )
-        bundle_mod = importlib.util.module_from_spec(bundle_spec)
-        bundle_spec.loader.exec_module(bundle_mod)
-
-        def write_bundle_candidate(directory: Path, commit: str, tree: str, version: str = "0.4.5") -> None:
-            key = directory.parent / f"bundle-sign-{directory.name}.pem"
-            usign.generate_private_key(key)
-            bundle_summary = bundle_mod.build_bundle(
-                ROOT, directory, version=version, source_commit=commit, source_tree=tree, sign_key=key
-            )
-            packages = {
-                "opl-netfleet": f"opl-netfleet-{version}-r1.apk",
-                "luci-app-netfleet": f"luci-app-netfleet-{version}-r1.apk",
-            }
-            artifacts = []
-            for package, name in packages.items():
-                path = directory / name
-                path.write_text(f"{package}\n")
-                artifacts.append({
-                    "package": package,
-                    "version": version,
-                    "release": "1",
-                    "name": name,
-                    "sha256": sha256(path),
-                    "size": path.stat().st_size,
-                })
-            files_manifest = directory / "FILES.sha256"
-            files_manifest.write_text("0" * 64 + "  runtime/main.uc\n")
-            public_key = directory / "opl-netfleet-apk.pem"
-            public_key.write_text("fixture-public-key\n")
-            feed_index = directory / "packages.adb"
-            feed_index.write_bytes(b"fixture-feed-index\n")
-            feed_meta = directory / "index.json"
-            feed_meta.write_text(json.dumps({
-                "version": 2,
-                "architecture": "aarch64_generic",
-                "packages": {"opl-netfleet": f"{version}-r1", "luci-app-netfleet": f"{version}-r1"},
-            }))
-            bootstrap = directory / "install-netfleet.sh"
-            bootstrap.write_text("#!/bin/sh\nexit 0\n")
-            manifest = {
-                "schema": "opl-netfleet-package-manifest.v2",
-                "delivery_model": "release-bundle",
-                "source_commit": commit,
-                "source_tree": tree,
-                "package_version": version,
-                "package_release": "1",
-                "package_format": "apk",
-                "package_arch": "noarch",
-                "build_target_arch": "aarch64_generic",
-                "policy_schema": 2,
-                "runtime_payload_sha256": bundle_summary["runtime_payload_sha256"],
-                "files_manifest": {"name": files_manifest.name, "sha256": sha256(files_manifest)},
-                "artifacts": artifacts,
-                "artifact_files": packages,
-                "apk_public_key": {"name": public_key.name, "sha256": sha256(public_key)},
-                "feed_index": {"name": feed_index.name, "sha256": sha256(feed_index)},
-                "feed_metadata": {"name": feed_meta.name, "sha256": sha256(feed_meta)},
-                "feed_bootstrap": {"name": bootstrap.name, "sha256": sha256(bootstrap)},
-                "release_bundle": {
-                    "archive": bundle_summary["archive"],
-                    "archive_sha256": bundle_summary["archive_sha256"],
-                    "archive_size": bundle_summary["archive_size"],
-                    "manifest": "release-manifest.json",
-                    "manifest_sha256": bundle_summary["manifest_sha256"],
-                    "manifest_sig": "release-manifest.json.sig",
-                    "manifest_sig_sha256": bundle_summary["manifest_sig_sha256"],
-                    "public_key": "opl-netfleet-bundle.pub",
-                },
-            }
-            (directory / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
-
-        def write_diag(path: Path, ver: str, lane: str, commit: str, tree: str, manifest_sha: str) -> None:
-            path.write_text(json.dumps({
-                "schema": "opl-netfleet-openwrt-vm-diagnostic.v1",
-                "diagnostic_passed": True,
-                "diagnostic_lane": lane,
-                "openwrt_version": ver,
-                "source_commit": commit,
-                "source_tree": tree,
-                "checks": {"boot": True, "ssh": True, "var_symlink": True, "ubus": True},
-                "lanes": {
-                    lane: {
-                        "ok": True,
-                        "source_commit": commit,
-                        "source_tree": tree,
-                        "manifest_sha256": manifest_sha,
-                        "checks": {"gate": True},
-                    }
-                },
-            }))
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            repo = root / "repo"
-            repo.mkdir()
-
-            def git(*args):
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), *args], text=True, stderr=subprocess.DEVNULL
-                ).strip()
-
-            git("init", "-q", "-b", "main")
-            git("config", "user.email", "test@example.invalid")
-            git("config", "user.name", "Test")
-            scripts = repo / "scripts"
-            scripts.mkdir()
-            for source in (PUBLISHER, VERIFIER, ROOT / "scripts/netfleet_usign.py"):
-                shutil.copy2(source, scripts / source.name)
-            git("add", ".")
-            git("commit", "-qm", "qualified release-bundle candidate")
-            commit = git("rev-parse", "HEAD")
-            tree = git("rev-parse", f"{commit}^{{tree}}")
-            remote = root / "remote.git"
-            subprocess.run(["git", "clone", "--bare", str(repo), str(remote)], check=True, capture_output=True)
-            git("remote", "add", "origin", str(remote))
-
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            gh = bin_dir / "gh"
-            gh.write_text('''#!/bin/sh
-[ "$1 $2" = "release view" ] || exit 90
-echo '{"tagName":"v0.4.5"}'
-''')
-            gh.chmod(0o755)
-            env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"]}
-
-            bundle_dir = root / "bundle-candidate"
-            bundle_dir.mkdir()
-            write_bundle_candidate(bundle_dir, commit, tree)
-            bundle_sha = sha256(bundle_dir / "manifest.json")
-            gates = [("24.10.2", "opkg"), ("24.10.2", "bundle"), ("25.12.5", "bundle"), ("25.12.5", "migrate-bundle")]
-            receipts = []
-            for idx, (ver, lane) in enumerate(gates):
-                p = root / f"diag-{idx}.json"
-                write_diag(p, ver, lane, commit, tree, bundle_sha)
-                receipts.append(p)
-
-            args_ok = [str(scripts / PUBLISHER.name), "--repo", "example/test", "--tag", "v0.4.5",
-                       "--candidate", str(bundle_dir)]
-            for r in receipts:
-                args_ok.extend(["--bundle-qualification", str(r)])
-            res_ok = subprocess.run(args_ok, env=env, capture_output=True, text=True)
-            self.assertNotEqual(res_ok.returncode, 0)
-            self.assertIn("release already exists and is immutable", res_ok.stderr)
-
-            args_missing = [str(scripts / PUBLISHER.name), "--repo", "example/test", "--tag", "v0.4.5",
-                            "--candidate", str(bundle_dir)]
-            for r in receipts[:-1]:
-                args_missing.extend(["--bundle-qualification", str(r)])
-            res_missing = subprocess.run(args_missing, env=env, capture_output=True, text=True)
-            self.assertNotEqual(res_missing.returncode, 0)
-            self.assertIn("missing required gates", res_missing.stderr)
-
-            bad_sha = root / "bad-sha.json"
-            write_diag(bad_sha, "25.12.5", "migrate-bundle", commit, tree, "f" * 64)
-            args_bad_sha = [str(scripts / PUBLISHER.name), "--repo", "example/test", "--tag", "v0.4.5",
-                            "--candidate", str(bundle_dir)]
-            for r in receipts[:-1] + [bad_sha]:
-                args_bad_sha.extend(["--bundle-qualification", str(r)])
-            res_bad_sha = subprocess.run(args_bad_sha, env=env, capture_output=True, text=True)
-            self.assertNotEqual(res_bad_sha.returncode, 0)
-            self.assertIn("bundle VM diagnostic qualification invalid", res_bad_sha.stderr)
-
-            legacy_dir = root / "legacy-candidate"
-            legacy_dir.mkdir()
-            write_release(legacy_dir, commit, tree)
-            legacy_sha = sha256(legacy_dir / "manifest.json")
-            legacy_receipts = []
-            for idx, (ver, lane) in enumerate(gates):
-                p = root / f"legacy-diag-{idx}.json"
-                write_diag(p, ver, lane, commit, tree, legacy_sha)
-                legacy_receipts.append(p)
-            args_legacy = [str(scripts / PUBLISHER.name), "--repo", "example/test", "--tag", "v0.4.5",
-                           "--candidate", str(legacy_dir)]
-            for r in legacy_receipts:
-                args_legacy.extend(["--bundle-qualification", str(r)])
-            res_legacy = subprocess.run(args_legacy, env=env, capture_output=True, text=True)
-            self.assertNotEqual(res_legacy.returncode, 0)
-            self.assertIn("--bundle-qualification requires a release-bundle candidate", res_legacy.stderr)
-
-    def test_release_verifier_rejects_min_shell_above_version(self):
-        usign_spec = importlib.util.spec_from_file_location("netfleet_usign", ROOT / "scripts/netfleet_usign.py")
-        usign = importlib.util.module_from_spec(usign_spec)
-        usign_spec.loader.exec_module(usign)
-        bundle_spec = importlib.util.spec_from_file_location(
-            "netfleet_bundle_build", ROOT / "scripts/netfleet-bundle-build.py"
-        )
-        bundle_mod = importlib.util.module_from_spec(bundle_spec)
-        bundle_spec.loader.exec_module(bundle_mod)
-        commit = "a" * 40
-        tree = "b" * 40
-        version = "0.9.36"
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            key = root / "bundle.pem"
-            usign.generate_private_key(key)
-            cand = root / "candidate"
-            cand.mkdir()
-            bundle_summary = bundle_mod.build_bundle(
-                ROOT, cand, version=version, source_commit=commit, source_tree=tree, sign_key=key
-            )
-            rmf_path = cand / "release-manifest.json"
-            rmf = json.loads(rmf_path.read_text())
-            rmf["min_shell_version"] = "99.0.0"
-            rmf_path.write_text(json.dumps(rmf, indent=2, sort_keys=True) + "\n")
-            sig_path = cand / "release-manifest.json.sig"
-            usign.sign_file(key, rmf_path, sig_path)
-            packages = {
-                "opl-netfleet": f"opl-netfleet-{version}-r1.apk",
-                "luci-app-netfleet": f"luci-app-netfleet-{version}-r1.apk",
-            }
-            artifacts = []
-            for package, name in packages.items():
-                path = cand / name
-                path.write_text(f"{package}\n")
-                artifacts.append({
-                    "package": package,
-                    "version": version,
-                    "release": "1",
-                    "name": name,
-                    "sha256": sha256(path),
-                    "size": path.stat().st_size,
-                })
-            files_manifest = cand / "FILES.sha256"
-            files_manifest.write_text("0" * 64 + "  runtime/main.uc\n")
-            (cand / "opl-netfleet-apk.pem").write_text("fixture-public-key\n")
-            (cand / "packages.adb").write_bytes(b"fixture-feed-index\n")
-            (cand / "index.json").write_text(json.dumps({
-                "version": 2,
-                "architecture": "aarch64_generic",
-                "packages": {"opl-netfleet": f"{version}-r1", "luci-app-netfleet": f"{version}-r1"},
-            }))
-            (cand / "install-netfleet.sh").write_text("#!/bin/sh\nexit 0\n")
-            manifest = {
-                "schema": "opl-netfleet-package-manifest.v2",
-                "delivery_model": "release-bundle",
-                "source_commit": commit,
-                "source_tree": tree,
-                "package_version": version,
-                "package_release": "1",
-                "package_format": "apk",
-                "package_arch": "noarch",
-                "build_target_arch": "aarch64_generic",
-                "policy_schema": 2,
-                "runtime_payload_sha256": bundle_summary["runtime_payload_sha256"],
-                "files_manifest": {"name": "FILES.sha256", "sha256": sha256(files_manifest)},
-                "artifacts": artifacts,
-                "artifact_files": packages,
-                "apk_public_key": {"name": "opl-netfleet-apk.pem", "sha256": sha256(cand / "opl-netfleet-apk.pem")},
-                "feed_index": {"name": "packages.adb", "sha256": sha256(cand / "packages.adb")},
-                "feed_metadata": {"name": "index.json", "sha256": sha256(cand / "index.json")},
-                "feed_bootstrap": {"name": "install-netfleet.sh", "sha256": sha256(cand / "install-netfleet.sh")},
-                "release_bundle": {
-                    "archive": bundle_summary["archive"],
-                    "archive_sha256": bundle_summary["archive_sha256"],
-                    "archive_size": bundle_summary["archive_size"],
-                    "manifest": "release-manifest.json",
-                    "manifest_sha256": sha256(rmf_path),
-                    "manifest_sig": "release-manifest.json.sig",
-                    "manifest_sig_sha256": sha256(sig_path),
-                    "public_key": "opl-netfleet-bundle.pub",
-                },
-            }
-            (cand / "manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
-            res = subprocess.run(
-                [str(VERIFIER), "--directory", str(cand), "--source-commit", commit, "--source-tree", tree],
-                text=True, capture_output=True, check=False,
-            )
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn("min_shell_version is invalid", res.stderr)
 
 
 class PackageLifecycleTests(unittest.TestCase):
@@ -1416,7 +1109,7 @@ class PackageLifecycleTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        for path in ('bin', 'etc/init.d', 'etc/config', 'etc/opl-netfleet',
+        for path in ('bin', 'usr/bin', 'etc/init.d', 'etc/config', 'etc/opl-netfleet',
                      'usr/libexec/opl-netfleet', 'tmp', 'mock-state'):
             (self.root / path).mkdir(parents=True, exist_ok=True)
         self.state_dir = self.root / 'mock-state'
@@ -1431,7 +1124,6 @@ class PackageLifecycleTests(unittest.TestCase):
             self._write_state_file(f'{svc}.generation', '1')
         (self.root / 'etc/opl-netfleet/backend.json').write_text('{"kind":"native-mihomo"}')
         (self.root / 'etc/config/nikki').write_text('fixture')
-        (self.root / 'usr/libexec/opl-netfleet/main.uc').touch(mode=0o755)
         mock_sh = r'''#!/bin/sh
 S="$NETFLEET_TEST_ROOT/mock-state"
 name=${0##*/}
@@ -1461,11 +1153,8 @@ case "$name" in
         ;;
     esac
     ;;
-  ucode)
-    if [ "${1:-}" = -e ]; then
-      cat "$S/backend"
-      printf '\n'
-    elif [ "${2:-}" = native-gateway-status ]; then
+  netfleetd)
+    if [ "${1:-}" = gateway ] && [ "${2:-}" = status ]; then
       run=$(cat "$S/opl-netfleet-core.running")
       nr=$(cat "$S/not_ready")
       dirty=$(cat "$S/dirty")
@@ -1473,10 +1162,10 @@ case "$name" in
       [ "$run" = 1 ] && [ "$nr" = 0 ] && rd=true || rd=false
       [ "$run" = 0 ] && [ "$dirty" = 0 ] && cl=true || cl=false
       printf '{"ok":true,"result":{"core_running":%s,"ready":%s,"clean":%s}}\n' "$cr" "$rd" "$cl"
-    elif [ "${2:-}" = disable ]; then
-      printf 'subscription:recovery' >"$S/nikki_profile"
-    elif [ "${2:-}" = package-cleanup ]; then
+    elif [ "${1:-}" = gateway ] && [ "${2:-}" = cleanup ]; then
       :
+    elif [ "${1:-}" = action ] && [ "${2:-}" = disable ]; then
+      printf 'subscription:recovery' >"$S/nikki_profile"
     else
       code=1
     fi
@@ -1498,10 +1187,13 @@ case "$name" in
 esac
 exit "$code"
 '''
-        for name in ('ucode', 'jsonfilter', 'uci', 'sleep'):
+        for name in ('jsonfilter', 'uci', 'sleep'):
             target = self.root / 'bin' / name
             target.write_text(mock_sh)
             target.chmod(0o755)
+        nf_bin = self.root / 'usr/bin/netfleetd'
+        nf_bin.write_text(mock_sh)
+        nf_bin.chmod(0o755)
         for name in ('opl-netfleet', 'opl-netfleet-core'):
             target = self.root / 'etc/init.d' / name
             target.write_text(mock_sh)
@@ -1552,7 +1244,7 @@ exit "$code"
         source = (ROOT / 'openwrt/Makefile').read_text()
         body = source.split(f'define Package/opl-netfleet/{name}\n', 1)[1].split('\nendef', 1)[0]
         body = body.replace('$$', '$')
-        for prefix in ('/etc/', '/usr/libexec/', '/tmp/opl-netfleet'):
+        for prefix in ('/etc/', '/usr/libexec/', '/usr/bin/netfleetd', '/tmp/opl-netfleet'):
             body = body.replace(prefix, f'{self.root}{prefix}')
         return subprocess.run(['sh', '-c', body], env={**self.env, **environment},
                               capture_output=True, text=True, check=False)
@@ -1603,12 +1295,13 @@ exit "$code"
         self.assertEqual({'enabled': False, 'running': False, 'generation': 1},
                          self.read_state()['opl-netfleet-core'])
 
-    def test_fresh_install_does_not_activate_either_service(self):
+    def test_fresh_install_enables_daemon_and_keeps_core_inactive(self):
         result = self.hook('postinst', PKG_UPGRADE='0')
         self.assertEqual(0, result.returncode, result.stderr)
-        for name in ('opl-netfleet', 'opl-netfleet-core'):
-            self.assertFalse(self.read_state()[name]['running'])
-            self.assertFalse(self.read_state()[name]['enabled'])
+        self.assertTrue(self.read_state()['opl-netfleet']['running'])
+        self.assertTrue(self.read_state()['opl-netfleet']['enabled'])
+        self.assertFalse(self.read_state()['opl-netfleet-core']['running'])
+        self.assertFalse(self.read_state()['opl-netfleet-core']['enabled'])
 
     def test_failed_native_readback_preserves_recovery_state(self):
         self.assertEqual(0, self.hook('preinst').returncode)
@@ -1636,9 +1329,9 @@ exit "$code"
         self.update_state(backend='nikki-mihomo')
         result = self.hook('prerm', PKG_UPGRADE='0')
         self.assertEqual(0, result.returncode, result.stderr)
-        actions = [call[-1] for call in self.read_state()['calls'] if call[0] == 'ucode']
-        self.assertIn('disable', actions)
-        self.assertIn('package-cleanup', actions)
+        netfleetd_calls = [call[1:] for call in self.read_state()['calls'] if call[0] == 'netfleetd']
+        self.assertIn(['action', 'disable'], netfleetd_calls)
+        self.assertIn(['gateway', 'cleanup'], netfleetd_calls)
 
 
 class DeliveryPreflightTests(unittest.TestCase):
@@ -1654,15 +1347,52 @@ class DeliveryPreflightTests(unittest.TestCase):
 
     def test_source_contract_binds_components_to_platform_paths(self):
         module = self._module()
-        result = module.source_contract(module.git('rev-parse', 'HEAD'))
-        self.assertEqual(
-            result,
-            {
-                'platform_paths_provider': True,
-                'components_path_dependency': True,
-                'path_shadowing': False,
-            },
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / 'repo'
+            repo.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(
+                    ['git', '-C', str(repo), *args], text=True, stderr=subprocess.DEVNULL
+                ).strip()
+
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'Test')
+            for rel, body in (
+                ('core/go.mod', 'module example.invalid/netfleet\n'),
+                ('openwrt/Makefile', 'include $(TOPDIR)/rules.mk\n'),
+                ('openwrt/files/etc/opl-netfleet/probes.v1.json', '{}\n'),
+                ('openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json', '{}\n'),
+            ):
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+            git('add', '.')
+            git('commit', '-qm', 'clean netfleetd layout')
+            clean_commit = git('rev-parse', 'HEAD')
+
+            (repo / 'plugins/legacy').mkdir(parents=True, exist_ok=True)
+            (repo / 'plugins/legacy/manifest.json').write_text('{}\n')
+            git('add', '.')
+            git('commit', '-qm', 'legacy plugins layout')
+            legacy_commit = git('rev-parse', 'HEAD')
+
+            original_root = module.ROOT
+            module.ROOT = repo
+            try:
+                self.assertEqual(
+                    module.source_contract(clean_commit),
+                    {
+                        'go_core': True,
+                        'pure_data_extensions': True,
+                        'legacy_microkernel_absent': True,
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, 'retired plugins'):
+                    module.source_contract(legacy_commit)
+            finally:
+                module.ROOT = original_root
 
     def test_fixture_inventory_rejects_editor_files_and_symlinks(self):
         module = self._module()
@@ -1681,7 +1411,7 @@ class DeliveryPreflightTests(unittest.TestCase):
         module = self._module()
         self.assertTrue(module.is_test_only_path('scripts/openwrt-vm/guest-qualify.sh'))
         self.assertTrue(module.is_test_only_path('tests/fixture.uc'))
-        self.assertFalse(module.is_test_only_path('openwrt/files/usr/libexec/opl-netfleet/main.uc'))
+        self.assertFalse(module.is_test_only_path('core/cmd/netfleetd/main.go'))
 
 
 class PrebuiltComponentFixtures(unittest.TestCase):
@@ -1751,23 +1481,60 @@ class IncrementalPackagingTests(unittest.TestCase):
             pub_key.write_text('-----BEGIN PUBLIC KEY-----\ndummy\n-----END PUBLIC KEY-----\n')
             (cand / 'opl-netfleet-apk.pem').write_text(pub_key.read_text())
 
-            base_a = base_feed / 'opl-netfleet-plugin-compilation-0.9.0.apk'
-            base_b = base_feed / 'opl-netfleet-plugin-models-0.8.0.apk'
-            new_a = cand / 'opl-netfleet-plugin-compilation-0.9.1.apk'
-            base_a.write_bytes(b'old-comp-apk')
-            base_b.write_bytes(b'keep-models-apk')
-            new_a.write_bytes(b'new-comp-apk')
-            (cand / 'plugin-release.json').write_text(json.dumps({
-                'schema': 'opl-netfleet-plugin-release.v1',
+            commit = 'a' * 40
+            tree = 'b' * 40
+            version = '0.9.51'
+            base_a = base_feed / 'opl-netfleet-0.9.0.apk'
+            base_b = base_feed / 'luci-app-netfleet-0.9.0.apk'
+            base_m = base_feed / 'mihomo-meta-1.19.30.apk'
+            new_a = cand / f'opl-netfleet-{version}-r1.apk'
+            new_b = cand / f'luci-app-netfleet-{version}-r1.apk'
+            base_a.write_bytes(b'old-core-apk')
+            base_b.write_bytes(b'old-luci-apk')
+            base_m.write_bytes(b'keep-mihomo-apk')
+            new_a.write_bytes(b'new-core-apk')
+            new_b.write_bytes(b'new-luci-apk')
+            files_manifest = cand / 'FILES.sha256'
+            files_manifest.write_text('0' * 64 + '  usr/bin/netfleetd\n')
+            boot = cand / 'install-netfleet.sh'
+            boot.write_text('#!/bin/sh\nexit 0\n')
+            feed_meta = cand / 'index.json'
+            feed_meta.write_text(json.dumps({
+                'version': 2,
+                'architecture': 'aarch64_generic',
+                'packages': {
+                    'opl-netfleet': f'{version}-r1',
+                    'luci-app-netfleet': f'{version}-r1',
+                },
+            }))
+            (cand / 'packages.adb').write_bytes(b'fixture-adb')
+            packages_map = {
+                'opl-netfleet': new_a.name,
+                'luci-app-netfleet': new_b.name,
+            }
+            (cand / 'manifest.json').write_text(json.dumps({
+                'schema': 'opl-netfleet-package-manifest.v3',
+                'delivery_model': 'direct-binary',
+                'source_commit': commit,
+                'source_tree': tree,
+                'package_version': version,
+                'package_release': '1',
+                'package_format': 'apk',
+                'package_arch': 'aarch64_generic',
                 'build_target_arch': 'aarch64_generic',
-                'artifacts': [{
-                    'package': 'opl-netfleet-plugin-compilation',
-                    'name': new_a.name,
-                    'sha256': sha256(new_a),
-                    'size': new_a.stat().st_size,
-                    'version': '0.9.1',
-                }],
+                'policy_schema': 3,
+                'runtime_payload_sha256': '1' * 64,
+                'files_manifest': {'name': files_manifest.name, 'sha256': sha256(files_manifest)},
+                'artifacts': [
+                    {'package': 'opl-netfleet', 'name': new_a.name, 'sha256': sha256(new_a), 'size': new_a.stat().st_size, 'version': version, 'release': '1'},
+                    {'package': 'luci-app-netfleet', 'name': new_b.name, 'sha256': sha256(new_b), 'size': new_b.stat().st_size, 'version': version, 'release': '1'},
+                ],
+                'artifact_files': packages_map,
                 'dependency_artifacts': [],
+                'apk_public_key': {'name': 'opl-netfleet-apk.pem', 'sha256': sha256(cand / 'opl-netfleet-apk.pem')},
+                'feed_index': {'name': 'packages.adb', 'sha256': sha256(cand / 'packages.adb')},
+                'feed_metadata': {'name': feed_meta.name, 'sha256': sha256(feed_meta)},
+                'feed_bootstrap': {'name': boot.name, 'sha256': sha256(boot)},
             }))
 
             fake_apk = root / 'apk'
@@ -1776,8 +1543,8 @@ import json, pathlib, re, sys
 args = sys.argv[1:]
 cmd = args[0]
 def meta(p):
-    m = re.fullmatch(r'(.+)-([0-9]+\\.[0-9]+\\.[0-9]+)\\.apk', pathlib.Path(p).name)
-    return {'name': m.group(1), 'version': m.group(2), 'arch': 'noarch'}
+    m = re.fullmatch(r'(.+?)-([0-9]+\\.[0-9]+\\.[0-9]+(?:-r[0-9]+)?)\\.apk', pathlib.Path(p).name)
+    return {'name': m.group(1), 'version': m.group(2), 'arch': 'aarch64_generic'}
 if cmd == 'verify':
     sys.exit(0)
 if cmd == 'adbdump':
@@ -1802,15 +1569,17 @@ raise SystemExit(f'unexpected apk cmd: {args}')
             )
             self.assertEqual(0, res.returncode, res.stderr)
             self.assertTrue((out / new_a.name).is_file())
-            self.assertTrue((out / base_b.name).is_file())
+            self.assertTrue((out / new_b.name).is_file())
+            self.assertTrue((out / base_m.name).is_file())
             self.assertFalse((out / base_a.name).exists())
+            self.assertFalse((out / base_b.name).exists())
             idx = json.loads((out / 'index.json').read_text())
             self.assertEqual(idx['packages'], {
-                'opl-netfleet-plugin-compilation': '0.9.1',
-                'opl-netfleet-plugin-models': '0.8.0',
+                'luci-app-netfleet': f'{version}-r1',
+                'mihomo-meta': '1.19.30',
+                'opl-netfleet': f'{version}-r1',
             })
-            # Duplicate base package in merge-feed must be rejected cleanly.
-            dup = base_feed / 'opl-netfleet-plugin-models-0.8.1.apk'
+            dup = base_feed / 'mihomo-meta-1.19.31.apk'
             dup.write_bytes(b'dup')
             bad_res = subprocess.run(
                 [str(FEED_BUILDER), '--packages', str(cand), '--merge-feed', str(base_feed),

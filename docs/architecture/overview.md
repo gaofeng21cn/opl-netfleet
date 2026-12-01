@@ -8,33 +8,22 @@
 
 ## 当前产品边界
 
-NetFleet 是跨平台的代理资源与业务出口管理产品，按“服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针”四层收敛模型组织机场、地区、出口与服务资格，提供共享的订阅语义、策略编译、选优、状态证据和安全恢复。Mihomo 负责规则执行、节点连接、订阅级健康检查与原生 fallback；NetFleet 不维护第二个转发核心。
+NetFleet 是跨平台的代理资源与业务出口管理产品，按“服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针”四层收敛模型组织机场、地区、出口与服务资格，以统一的静态编译 Go 常驻控制面 `netfleetd` 承担订阅语义、策略编译、并发节点测速、批探针、原子调谐、状态证据与安全恢复；Mihomo 退化为纯哑数据面，只负责规则匹配、订阅级节点加载、原生干线容灾与实际连接转发。NetFleet 不维护第二个转发核心。
 
-微内核组合功能插件；业务服务通过显式接口使用平台能力。OpenWrt 与 macOS 使用同一份
-共享业务源码，各自组合宿主、存储、进程监督和网络接管。当前平台支持范围归
-[能力表](../product/capabilities.md)，系统机制与专属交互归[平台实现](../platform/README.md)。
-代码所在目录不授予业务所有权，界面或平台适配器不能另写编译、排序与策略合并规则。
+`core/` 目录下的 `netfleetd` 控制面拆分为 6 个单职责 Go 包（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`api`），并通过 Control API v1（`/v1/*`）向 OpenWrt LuCI、macOS App 与跨站点云端客户端提供强类型契约。OpenWrt 与 macOS 复用同一套 Go 核心与前端业务语义，各自经极薄平台适配层承载系统存储、进程监督与网络接管（OpenWrt 侧继续通过进程边界复用上游 Nikki `hijack.ut`/`mixin.uc`）。当前平台支持范围归[能力表](../product/capabilities.md)，系统机制与专属交互归[平台实现](../platform/README.md)。代码所在目录不授予业务所有权，界面或平台适配器不能另写编译、排序与策略合并规则。
 
-UI 统一业务词汇、页面职责和交互语义，具体渲染按平台实现。状态由 owner 投影，界面只
-提交受限操作，不解释节点、重做规则匹配或持有第二份可写策略。插件与系统集成功能按
-真实平台能力呈现；独立插件安装、更新和完整面板不能从一个平台推定到另一个平台。
+UI 统一业务词汇、页面职责和交互语义，具体渲染按平台实现。状态由 `netfleetd` 统一投影，界面只提交受限操作，不解释节点、重做规则匹配或持有第二份可写策略。扩展面严格收敛为 3 类纯数据/静态叶子扩展（业务资格探针包 `probes.v1`、服务目录与规则集 `base-v2`/MRS、独立前端与 Zashboard 观测面板），各端按真实平台支持范围呈现。
 
 ## 当前纵向链
 
-各平台入口加载同一微内核，命令由微内核路由到功能插件
-声明的服务方法。服务接口、依赖与代码生命周期见[微内核与功能插件](microkernel.md)。常用运行动作是 `status`、
-`events`、`probe`、`validate`、`compile`、`enable`、`disable`、`select` 和 `refresh`；内部动作是
-`maintain`、`recover`、`resume`，以及仅供 canonical installer 调用的恢复准备与恢复动作。`refresh`
-复用同一个 one-shot owner 和设备锁，不另建订阅 writer。接入、迁移、订阅与 Dashboard
-管理动作由[接口合同](interfaces.md)统一列出。
+各平台通过常驻 `netfleetd` 控制面（单写入锁 + 内存态健康缓存）执行控制闭环。对外统一通过 Control API v1（Unix Socket `/v1/*`）及 CLI 动作入口（如 `netfleetd check`、`netfleetd action`）路由到 `status`、`events`、`probe`、`service-probe`、`validate`、`compile`、`enable`、`disable`、`select`、`refresh` 与恢复/云同步事务；`refresh` 与策略变更复用同一调谐写队列，通过 `PUT /configs?force=true` 热重载并原地恢复选路，不撤销网络接管。管理与接口动作由[接口合同](interfaces.md)统一列出。
 
 ```text
-target-local policy + PolicySource + selected backend subscription cache
-    -> one-shot compiler
+target-local policy + PolicySource (base-v2 / MRS) + probes.v1 + subscription caches
+    -> netfleetd policy & compiler
     -> staged Profile + manifest
-    -> activation owner
-    -> selected backend Profile switch/restart
-    -> Mihomo current owner state
+    -> reconciler hot-reload / enable (PUT /configs?force=true + restore)
+    -> Mihomo pure-dumb dataplane state
 
 RecoveryProfileRef
     -> rollback / disable / recover
@@ -42,10 +31,8 @@ RecoveryProfileRef
     -> selected backend cleanup / network passthrough
 ```
 
-`validate` 可以只读校验显式 policy 路径；其他动作只读取 canonical target-local policy。
-`compile` 只生成 staged，不改变数据面。首次启用、显式自动选优和 supervisor 到期轮次复用
-同一选择入口。传输适配器、宿主及业务界面只投影 owner 状态并转发已声明的有限操作，不拥有候选资格、排序、
-探测、回滚或配置事实。
+`validate` 可以只读校验显式 policy 路径；`netfleetd check` 支持离线预检策略与扩展契约；运行动作只读取 canonical target-local policy。
+`compile` 只生成 staged，不改变数据面。首次启用、显式自动选优、热重载选路恢复与调度到期轮次复用同一个 `prober`/`reconciler` 流水线。传输适配器、宿主及业务界面只通过 Control API v1 投影 owner 状态并转发有限操作，不拥有候选资格、排序、探测、回滚或配置事实。
 
 ## 跨主题硬下限
 
@@ -62,19 +49,18 @@ RecoveryProfileRef
 
 | 当前主题 | 唯一 owner | 主要内容 |
 | --- | --- | --- |
-| 微内核与功能插件 | [microkernel.md](microkernel.md) | 服务与页面贡献、实例组合、作用域、代码热替换和资源交接 |
-| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、服务目录、出口策略、路由单元和依赖方向 |
-| 测量和选择 | [selection.md](selection.md) | 单次节点测速、共享节点池、同地区多节点排序、批探针与防抖、切换门槛和统一选路 |
-| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 路由单元去重编译、staged/active 事务、出口回退链与直连降级、supervisor 和恢复顺序 |
+| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、服务目录、出口策略、路由单元、6 个 Go 核心包与依赖方向 |
+| 测量和选择 | [selection.md](selection.md) | 限流单节点 `/delay` 采样、`Early Commit`、共享节点池、`K` 槽位隔离批探针与防抖、切换门槛和统一选路 |
+| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 扁平路由单元编译、无锁 `PUT /configs?force=true` 热重载、四级故障隔离与恢复顺序 |
 | 状态呈现 | [ui-state.md](ui-state.md) | 业务分组与服务归属、主线/分叉线路、库存计数、回退至海外加速/直连降级态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
-| RPC 与 UI | [interfaces.md](interfaces.md) | 公开动作、状态投影、插件页面宿主和浏览器边界 |
-| 模块与扩展 | [extensions.md](extensions.md) | 服务与进程插件接入、进程协议、API 准入和组件投影 |
+| RPC 与 API 契约 | [interfaces.md](interfaces.md) | Control API v1（`/v1/*`）、公开动作、状态投影和浏览器边界 |
+| 模块与叶子扩展 | [extensions.md](extensions.md) | 3 类纯数据/静态叶子扩展边界（`probes.v1`、`base-v2`/MRS、Zashboard）及组件投影 |
 | 独立设备管理 | [management.md](management.md) | 网络接入、配置维护、备份恢复和运行面资源 |
-| 软件包与配置输入 | [packaging.md](packaging.md) | versioned package、private Instance 和 deployment bundle |
+| 软件包与配置输入 | [packaging.md](packaging.md) | `direct-binary` `.apk`（`manifest.v3`）、private Instance 和 deployment bundle |
 | UI 视觉设计 | [../design/ui.md](../design/ui.md) | 主题、布局、组件、性能和可访问性 |
 | 部署事务 | [../operations/deployment.md](../operations/deployment.md) | Fleet 输入、资格和目标端安装回滚 |
-| 开发验证 | [../development/validation.md](../development/validation.md) | source、UI、VM 和发布验证入口 |
+| 开发验证 | [../development/validation.md](../development/validation.md) | Go 核心、UI/Cloud、VM 资格和发布验证入口 |
 | 推广与复原 | [../operations/canary-promotion.md](../operations/canary-promotion.md) | canary 到 replica 的通用部署顺序和最短恢复路径 |
 
 长期目标只由[设计白皮书](../product/whitepaper.md)说明。已经批准但尚未实现的技术方案由
@@ -84,13 +70,12 @@ RecoveryProfileRef
 
 ## 修改入口
 
-- 改服务接口、依赖解析、系统绑定或代码生命周期：先更新 [microkernel.md](microkernel.md)。
-- 改进程插件协议或组件接入：先更新 [extensions.md](extensions.md)。
-- 改产品对象、依赖方向或 owner：先更新 [domain-model.md](domain-model.md)。
+- 改叶子扩展边界或面板资源更新：先更新 [extensions.md](extensions.md)。
+- 改产品对象、依赖方向或 Go 核心包责任：先更新 [domain-model.md](domain-model.md)。
 - 改候选资格、测量口径、排序或切换语义：先更新 [selection.md](selection.md)。
-- 改 compile、enable、disable、supervisor 或恢复语义：先更新
+- 改 compile、enable、热重载、disable、调度或恢复语义：先更新
   [runtime-and-recovery.md](runtime-and-recovery.md)。
-- 改公开字段、RPC 动作或 UI 行为：先更新 [interfaces.md](interfaces.md)；视觉规则另改
+- 改 Control API v1 字段、RPC 动作或 UI 行为：先更新 [interfaces.md](interfaces.md)；视觉规则另改
   [UI 设计合同](../design/ui.md)。
 - 改交付与私有配置边界：先更新 [packaging.md](packaging.md)；包格式、系统接管和宿主机制改对应[平台文档](../platform/README.md)。
 - 仅提出未来能力：写 proposal，不得先修改当前架构或让 UI 冒充已经实现。

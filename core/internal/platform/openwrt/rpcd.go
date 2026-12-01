@@ -8,8 +8,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 )
 
 const DefaultDaemonSocket = "/var/run/opl-netfleet/netfleetd.sock"
@@ -111,4 +115,127 @@ func RunRPCD(ctx context.Context, socketPath, stateDir, method string, stdin io.
 func mustMarshal(v any) []byte {
 	b, _ := json.Marshal(v)
 	return append(b, '\n')
+}
+
+// RunAction executes deployment/lifecycle actions against a live netfleetd daemon
+// when running or offline via direct state/policy evaluation during upgrades.
+func RunAction(ctx context.Context, socketPath, stateDir, action string, args []string) ([]byte, int) {
+	if socketPath == "" {
+		socketPath = DefaultDaemonSocket
+	}
+	if stateDir == "" {
+		stateDir = "/etc/opl-netfleet"
+	}
+	validatePolicy := func(policyPath string) (string, error) {
+		p, err := policy.Load(policyPath)
+		if err != nil {
+			return "", err
+		}
+		bundlePath := filepath.Join(stateDir, "policy-sources", "base-v2.json")
+		if _, statErr := os.Stat(bundlePath); statErr == nil {
+			b, berr := policy.LoadBaseV2(bundlePath)
+			if berr != nil {
+				return "", berr
+			}
+			if verr := p.ValidateWithServices(b.Services); verr != nil {
+				return "", verr
+			}
+		} else if verr := p.Validate(); verr != nil {
+			return "", verr
+		}
+		rev, _ := p.Revision()
+		return rev, nil
+	}
+
+	switch action {
+	case "validate":
+		rev, err := validatePolicy(filepath.Join(stateDir, "policy.json"))
+		if err != nil {
+			return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), 1
+		}
+		return mustMarshal(map[string]any{"ok": true, "result": map[string]any{"valid": true, "revision": rev}}), 0
+	case "validate-schema":
+		if len(args) == 0 || strings.TrimSpace(args[0]) == "" {
+			return mustMarshal(map[string]any{"ok": false, "error": "policy_path_required"}), 1
+		}
+		rev, err := validatePolicy(args[0])
+		if err != nil {
+			return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), 1
+		}
+		return mustMarshal(map[string]any{"ok": true, "result": map[string]any{"valid": true, "revision": rev}}), 0
+	case "prepare-recovery":
+		p, err := policy.Load(filepath.Join(stateDir, "policy.json"))
+		if err != nil {
+			return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), 1
+		}
+		ref := strings.TrimSpace(p.RecoveryProfile.Ref)
+		if ref == "" {
+			return mustMarshal(map[string]any{"ok": false, "error": "recovery_profile_missing"}), 1
+		}
+		if len(args) >= 2 && args[1] == "restart" {
+			gw := NewGateway(GatewayConfig{StateRoot: stateDir})
+			if gw.backendKind() == "nikki-mihomo" {
+				if info, serr := os.Stat("/etc/init.d/nikki"); serr == nil && info.Mode().Perm()&0o111 != 0 {
+					if rerr := exec.CommandContext(ctx, "/etc/init.d/nikki", "restart").Run(); rerr != nil {
+						return mustMarshal(map[string]any{"ok": false, "error": rerr.Error()}), 1
+					}
+				}
+			}
+		}
+		return mustMarshal(map[string]any{"ok": true, "result": map[string]any{"recovery_profile": ref}}), 0
+	case "status", "probe", "compile", "enable", "disable":
+		normalize := func(raw []byte) ([]byte, int) {
+			var parsed map[string]any
+			if uerr := json.Unmarshal(raw, &parsed); uerr != nil {
+				return raw, 1
+			}
+			if okVal, _ := parsed["ok"].(bool); !okVal {
+				return raw, 1
+			}
+			if action == "probe" {
+				if res, ok := parsed["result"].(map[string]any); ok {
+					reqOK, hasReq := res["required_ok"].(bool)
+					resOK, hasOK := res["ok"].(bool)
+					if (hasReq && !reqOK) || (hasOK && !resOK) {
+						parsed["ok"] = false
+						parsed["error"] = "protected_probe_failed"
+						return mustMarshal(parsed), 1
+					}
+				}
+			}
+			return raw, 0
+		}
+
+		reqBody, _ := json.Marshal(map[string]any{"method": action, "params": json.RawMessage(`{}`)})
+		cli := UnixHTTPClient(socketPath, 240*time.Second)
+		if req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/openwrt/rpc", bytes.NewReader(reqBody)); rerr == nil {
+			req.Header.Set("Content-Type", "application/json")
+			if resp, derr := cli.Do(req); derr == nil {
+				out, rerr2 := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+				resp.Body.Close()
+				if rerr2 == nil && len(bytes.TrimSpace(out)) > 0 {
+					var probe map[string]any
+					if json.Unmarshal(out, &probe) == nil {
+						return normalize(out)
+					}
+				}
+			}
+		}
+
+		d, derr := NewDaemon(DaemonOptions{
+			StateDir:   stateDir,
+			SocketPath: filepath.Join(os.TempDir(), fmt.Sprintf("nf-act-%d.sock", os.Getpid())),
+		})
+		if derr != nil {
+			return mustMarshal(map[string]any{"ok": false, "error": derr.Error()}), 1
+		}
+		defer d.rec.Close()
+		res, dispErr := d.DispatchRPC(ctx, action, json.RawMessage(`{}`))
+		if dispErr != nil {
+			return mustMarshal(map[string]any{"ok": false, "error": dispErr.Error()}), 1
+		}
+		return normalize(mustMarshal(map[string]any{"ok": true, "result": res}))
+	default:
+		return mustMarshal(map[string]any{"ok": false, "error": "unknown_action"}), 1
+	}
 }

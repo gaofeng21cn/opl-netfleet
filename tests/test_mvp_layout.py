@@ -10,70 +10,30 @@ import unittest
 
 
 ROOT = Path(__file__).parents[1]
-RUNTIME = ROOT / "openwrt" / "files" / "usr" / "libexec" / "opl-netfleet"
-PLUGINS = ROOT / "plugins"
 LUCI = ROOT / "openwrt" / "luci-app-netfleet"
-PAYLOAD_SPEC = importlib.util.spec_from_file_location("netfleet_payload", ROOT / "openwrt/plugin_payload.py")
-PAYLOAD = importlib.util.module_from_spec(PAYLOAD_SPEC)
-PAYLOAD_SPEC.loader.exec_module(PAYLOAD)
+LUCI_APP = LUCI / "htdocs" / "luci-static" / "resources" / "netfleet" / "app"
 
 
 class MvpLayoutTests(unittest.TestCase):
-    def test_dynamic_ui_packages_require_the_composition_host(self):
+    def test_opl_netfleet_and_luci_packages_keep_clean_dependencies(self):
         runtime_mk = (ROOT / "openwrt/Makefile").read_text()
-        self.assertIn("PROVIDES:=netfleet-plugin-api-v1", runtime_mk)
+        self.assertIn("./netfleetd-bin $(1)/usr/bin/netfleetd", runtime_mk)
+        self.assertIn("REPLACES:=opl-netfleet-kernel", runtime_mk)
+        self.assertNotIn("+yq", runtime_mk)
         luci_mk = (LUCI / "Makefile").read_text()
         self.assertIn("DEPENDS:=+luci-base +opl-netfleet", luci_mk)
         self.assertIn("EXTRA_DEPENDS:=opl-netfleet (>=", luci_mk)
+        self.assertIn("PKGARCH:=all", luci_mk)
         self.assertFalse((ROOT / "openwrt/device-identity").exists())
         self.assertFalse((ROOT / "openwrt/https-compat").exists())
 
-    def test_platform_quota_adapter_requires_shared_quota_model(self):
-        script = ROOT / "openwrt/plugin-packages.py"
-        spec = importlib.util.spec_from_file_location("netfleet_pkg_comp", script)
-        comp = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(comp)
-        plugins, _, graph = comp.composition()
-        self.assertEqual({"models", "platform"}, graph["platform-openwrt"])
-        self.assertIn("ucode-mod-ubus", plugins["platform"]["package_dependencies"])
-
-    def test_payload_revision_matches_runtime_directory_order_and_content(self):
-        with tempfile.TemporaryDirectory(prefix="netfleet-payload-revision-") as temporary:
-            root = Path(temporary)
-            (root / "a").mkdir()
-            (root / "a/leaf.txt").write_bytes(b"nested\n")
-            (root / "a.txt").write_bytes(b"sibling\n")
-            (root / "manifest.json").write_bytes(b'{}\n')
-            identities = b"".join(
-                f"{hashlib.sha256(content).hexdigest()}  {name}\n".encode("ascii")
-                for name, content in (("a/leaf.txt", b"nested\n"), ("a.txt", b"sibling\n"),
-                                      ("manifest.json", b'{}\n'))
-            )
-            revision = PAYLOAD.payload_revision(root)
-            self.assertEqual(hashlib.sha256(identities).hexdigest(), revision)
-            (root / "a.txt").chmod(0o755)
-            self.assertEqual(revision, PAYLOAD.payload_revision(root))
-            (root / "a/leaf.txt").write_bytes(b"updated\n")
-            self.assertNotEqual(revision, PAYLOAD.payload_revision(root))
-            (root / "a/link").symlink_to(root / "a.txt")
-            with self.assertRaises(ValueError):
-                PAYLOAD.payload_revision(root)
-
-    def test_luci_shell_and_product_ui_install_as_separate_packages(self):
-        bundle_spec = importlib.util.spec_from_file_location("netfleet_bundle_build", ROOT / "scripts/netfleet-bundle-build.py")
-        bundle_mod = importlib.util.module_from_spec(bundle_spec)
-        bundle_spec.loader.exec_module(bundle_mod)
+    def test_luci_shell_stages_static_app_assets_with_versioned_urls(self):
         with tempfile.TemporaryDirectory(prefix="netfleet-ui-layout-") as temporary:
             root = Path(temporary)
             (root / "include").mkdir()
             (root / "rules.mk").touch()
             (root / "include/package.mk").touch()
             stage = root / "stage"
-            bundle_stage = root / "bundle-stage"
-            bundle_mod.stage_bundle_tree(
-                ROOT, bundle_stage, version="0.9.32", channel="stable",
-                source_commit="a" * 40, source_tree="b" * 40,
-            )
             harness = root / "luci-app-netfleet.mk"
             harness.write_text(
                 "INSTALL_DIR:=mkdir -p\nINSTALL_DATA:=install -m 0644\nCP:=cp -R\n"
@@ -84,126 +44,33 @@ class MvpLayoutTests(unittest.TestCase):
             ], cwd=LUCI, capture_output=True, text=True, check=True)
             public = stage / "www/luci-static/resources/netfleet"
             package_version = re.search(r"^PKG_VERSION:=(\S+)$", (LUCI / "Makefile").read_text(), re.M).group(1)
-            shell_modules = public / f"v{package_version.replace('.', '_')}"
-            self.assertEqual({"api.js", "plugin-host.js"}, {path.name for path in shell_modules.glob("*.js")})
-            self.assertEqual([], list(public.glob("*.js")))
-            self.assertEqual("/usr/share/opl-netfleet/current/www", str((public / "bundle").readlink()))
-            product = PLUGINS / "product-ui/resources"
-            revision = PAYLOAD.payload_revision(product.parent)
-            installed_product = bundle_stage / "www/plugins/product-ui" / revision / "resources"
-            self.assertEqual({path.relative_to(product): path.read_bytes()
-                              for path in product.rglob("*") if path.is_file()},
-                             {path.relative_to(installed_product): path.read_bytes()
-                              for path in installed_product.rglob("*") if path.is_file()})
-            self.assertFalse((public / "plugins/product-ui/resources").exists())
+            versioned = public / f"v{package_version.replace('.', '_')}"
+            self.assertTrue((versioned / "api.js").is_file())
+            self.assertTrue((versioned / "app/entry.js").is_file())
+            self.assertFalse((public / "api.js").exists())
+            self.assertFalse((public / "app").exists())
+            self.assertFalse((public / "plugin-host.js").exists())
+            self.assertFalse((versioned / "plugin-host.js").exists())
             menu = json.loads((stage / "usr/share/luci/menu.d/luci-app-netfleet.json").read_text())
             view = menu["admin/services/netfleet/overview"]["action"]["path"]
             self.assertTrue((stage / f"www/luci-static/resources/view/{view}.js").is_file())
             self.assertFalse((stage / "www/luci-static/resources/view/netfleet/overview.js").exists())
 
-    def test_kernel_package_installs_host_adapters(self):
-        bundle_spec = importlib.util.spec_from_file_location("netfleet_bundle_build", ROOT / "scripts/netfleet-bundle-build.py")
-        bundle_mod = importlib.util.module_from_spec(bundle_spec)
-        bundle_spec.loader.exec_module(bundle_mod)
-        makefile = (ROOT / "openwrt/Makefile").read_text()
-        self.assertIn("+ucode-mod-digest", makefile)
-        self.assertIn("./files/usr/libexec/opl-netfleet-plugin-package", makefile)
-        self.assertIn("./files/usr/libexec/rpcd/opl-netfleet.plugins", makefile)
-        with tempfile.TemporaryDirectory(prefix="netfleet-kernel-layout-") as temporary:
-            stage = Path(temporary) / "bundle-stage"
-            bundle_mod.stage_bundle_tree(
-                ROOT, stage, version="0.9.32", channel="stable",
-                source_commit="a" * 40, source_tree="b" * 40,
-            )
-            installed = stage / "runtime/adapters"
-            expected = {path.name: path.read_bytes() for path in (RUNTIME / "adapters").glob("*.uc")}
-            self.assertIn("openwrt.uc", expected)
-            self.assertEqual(expected, {path.name: path.read_bytes() for path in installed.glob("*.uc")})
-
-    def test_default_composition_preserves_lightweight_algorithm_installation(self):
-        script = ROOT / "openwrt/plugin-packages.py"
-        spec = importlib.util.spec_from_file_location("netfleet_package_composition", script)
-        package_composition = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(package_composition)
-        plugins, services, graph = package_composition.composition()
-
-        def closure(identity):
-            result = {identity}
-            for required in graph[identity]:
-                result.update(closure(required))
-            return result
-
-        algorithm = services["selection.algorithm"][0]
-        self.assertEqual({"selection-algorithm", "models"}, closure(algorithm))
-        self.assertFalse(any(plugins[name]["package_dependencies"] for name in closure(algorithm)))
-        self.assertIn(algorithm, graph["selection"])
-        self.assertEqual("platform-openwrt", services["platform.profile"][0])
-        self.assertEqual("platform-storage", services["platform.storage"][0])
-        self.assertEqual(["ucode-mod-ubus"], plugins["platform"]["package_dependencies"])
-        self.assertNotIn("platform-openwrt", closure("platform-storage"))
-
-        system = json.loads(subprocess.check_output(["python3", str(script), "system"], text=True))
-        checked_in = json.loads((ROOT / "openwrt/files/usr/share/opl-netfleet/system.json").read_text())
-        self.assertEqual(checked_in, system)
-        self.assertEqual(set(plugins), set(system["enabled"]))
-        self.assertEqual({"opl-netfleet-kernel", *(plugin["package"] for identity, plugin in plugins.items() if identity not in package_composition.OPTIONAL_PLUGINS)},
-                         set(system["product_packages"]))
-        self.assertNotIn("https-compat", system["enabled"])
-        self.assertNotIn("https-compat", plugins)
-        self.assertNotIn("device-identity", plugins)
-        defaults = subprocess.check_output(["python3", str(script), "default-ids"], text=True).split()
-        self.assertNotIn("https-compat", defaults)
-
-    def test_default_package_installs_only_public_plugin_resources_to_web_root(self):
-        with tempfile.TemporaryDirectory(prefix="netfleet-package-layout-") as temporary:
-            root = Path(temporary)
-            plugin = root / "plugins/layout-test"
-            (plugin / "lib").mkdir(parents=True)
-            (plugin / "config").mkdir()
-            (plugin / "resources/nested").mkdir(parents=True)
-            (plugin / "manifest.json").write_text(json.dumps({
-                "schema": "opl-netfleet-service-plugin.v1", "id": "layout-test",
-                "package": "opl-netfleet-plugin-layout-test", "version": "1.0.0",
-                "label": "Package layout fixture", "api_version": 1,
-                "services": {"layout-test.reader": {
-                    "version": 1, "module": "lib/private.uc", "requires": {},
-                }}, "commands": {}, "package_dependencies": [],
-            }))
-            (plugin / "lib/private.uc").write_text("return function(context) { return {}; };\n")
-            (plugin / "config/private.json").write_text('{"private":true}\n')
-            (plugin / "resources/page.js").write_text('export default {};\n')
-            (plugin / "resources/nested/page.css").write_text('body { color: black; }\n')
-            www_root = root / "stage/www"
-            PAYLOAD.project_resources(plugin, www_root)
-            plugin_public = www_root / "luci-static/resources/netfleet/plugins/layout-test"
-            public = plugin_public / PAYLOAD.payload_revision(plugin)
-            self.assertEqual({Path("resources/page.js"), Path("resources/nested/page.css")}, {
-                path.relative_to(public) for path in public.rglob("*") if path.is_file()
-            })
-            self.assertEqual((plugin / "resources/page.js").read_bytes(),
-                             (public / "resources/page.js").read_bytes())
-            self.assertFalse((plugin_public / "resources").exists())
-            self.assertFalse((plugin_public / "lib").exists())
-            self.assertFalse((plugin_public / "config").exists())
-
     def test_required_runtime_surfaces_exist_without_a_second_worker(self):
         required = (
-            RUNTIME / "main.uc",
-            RUNTIME / "supervisor.uc",
-            RUNTIME / "kernel" / "host.uc",
-            RUNTIME / "kernel" / "schema.uc",
-            RUNTIME / "kernel" / "io.uc",
-            RUNTIME / "kernel" / "process.uc",
-            ROOT / "openwrt/files/usr/share/opl-netfleet/system.json",
-            ROOT / "openwrt" / "files" / "etc" / "init.d" / "opl-netfleet",
+            ROOT / "core/cmd/netfleetd/main.go",
+            ROOT / "openwrt/files/etc/init.d/opl-netfleet",
+            ROOT / "openwrt/files/etc/init.d/opl-netfleet-core",
+            ROOT / "openwrt/files/usr/libexec/rpcd/opl-netfleet",
+            ROOT / "openwrt/files/usr/share/opl-netfleet/nikki/hijack.ut",
+            ROOT / "openwrt/files/usr/share/opl-netfleet/nikki/mixin.uc",
+            ROOT / "openwrt/files/etc/opl-netfleet/policy.example.json",
+            ROOT / "openwrt/files/etc/opl-netfleet/probes.v1.json",
+            ROOT / "openwrt/files/etc/opl-netfleet/rulesets.lock.json",
+            ROOT / "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json",
         )
         self.assertTrue(all(path.is_file() for path in required))
-        system = json.loads((ROOT / "openwrt/files/usr/share/opl-netfleet/system.json").read_text())
-        for service, plugin in system["bindings"].items():
-            manifest = json.loads((PLUGINS / plugin / "manifest.json").read_text())
-            self.assertIn(service, manifest["services"])
-            self.assertTrue((PLUGINS / plugin / manifest["services"][service]["module"]).is_file())
-
+        self.assertFalse((ROOT / "plugins").exists())
         package_files = [
             path for path in (ROOT / "openwrt" / "files").rglob("*") if path.is_file()
         ]
@@ -219,11 +86,6 @@ class MvpLayoutTests(unittest.TestCase):
         self.assertFalse(
             any("worker" in path.name or "projection" in path.name for path in package_files)
         )
-
-        makefile = (ROOT / "openwrt" / "Makefile").read_text()
-        self.assertIn("./files/usr/libexec/opl-netfleet/main.uc $(1)/usr/libexec/opl-netfleet/main.uc", makefile)
-        self.assertIn("./bundle-stage/. $(1)/usr/share/opl-netfleet/releases/$(PKG_VERSION)/", makefile)
-        self.assertIn('swap(root + "/current"', makefile)
 
     def test_shell_entrypoints_parse_and_expose_current_deployment_modes(self):
         scripts = sorted((ROOT / "scripts").rglob("*.sh"))
@@ -261,7 +123,7 @@ class MvpLayoutTests(unittest.TestCase):
 
     def test_runtime_core_has_no_provider_or_business_literals(self):
         forbidden = ("192.168.", "provider.example.invalid")
-        sources = list((PLUGINS / "models/lib").glob("*.uc"))
+        sources = list((ROOT / "core").rglob("*.go"))
         self.assertTrue(sources)
         for source in sources:
             text = source.read_text()
@@ -270,14 +132,16 @@ class MvpLayoutTests(unittest.TestCase):
     def test_policy_bundle_and_ruleset_lock_are_structurally_consistent(self):
         config_root = ROOT / "openwrt" / "files" / "etc" / "opl-netfleet"
         policy = json.loads((config_root / "policy.example.json").read_text())
-        baseline = json.loads((config_root / "policy-sources" / "base-v1.json").read_text())
+        baseline = json.loads((config_root / "policy-sources" / "base-v2.json").read_text())
+        probes_pkg = json.loads((config_root / "probes.v1.json").read_text())
         lock = json.loads((config_root / "rulesets.lock.json").read_text())
 
-        self.assertEqual(2, policy["schema_version"])
+        self.assertEqual(3, policy["schema_version"])
         self.assertEqual(
-            {"kind": "bundle", "ref": "bundle:base-v1"}, policy["policy_source"]
+            {"kind": "bundle", "ref": "bundle:base-v2"}, policy["policy_source"]
         )
         self.assertNotEqual(policy["policy_source"]["ref"], policy["recovery_profile"]["ref"])
+        self.assertEqual("opl-netfleet-probes.v1", probes_pkg["schema"])
 
         enabled = {
             name for name, provider in policy["providers"].items() if provider["enabled"]
@@ -289,11 +153,7 @@ class MvpLayoutTests(unittest.TestCase):
             )
         )
         self.assertTrue(enabled.issubset(policy["provider_regions"]))
-
-        probe_ids = {probe["id"] for probe in policy["fail_open"]["probes"]}
-        healthcheck = policy["fail_open"]["healthcheck"]
-        self.assertIn(healthcheck["path_probe_id"], probe_ids)
-        self.assertIn(healthcheck["guard_probe_id"], probe_ids)
+        self.assertTrue({"overseas", "ai", "streaming"}.issubset(policy["egresses"]))
 
         for platform_field in (
             "proxies",
@@ -303,10 +163,9 @@ class MvpLayoutTests(unittest.TestCase):
             "allow-lan",
             "external-controller",
             "log-level",
+            "dns",
         ):
             self.assertNotIn(platform_field, baseline)
-
-        self.assertNotIn("dns", baseline)
 
         provider_ids = set(baseline["rule-providers"])
         self.assertEqual(provider_ids, {entry["id"] for entry in lock["rulesets"]})
@@ -316,142 +175,29 @@ class MvpLayoutTests(unittest.TestCase):
                 for name, provider in baseline["rule-providers"].items()
             )
         )
-        groups = {group["name"]: group for group in baseline["proxy-groups"]}
-        self.assertTrue(set(policy["bindings"]).issubset(groups))
+        services = baseline.get("services", [])
+        self.assertTrue(services)
+        self.assertFalse(any(svc.get("id") == "download" for svc in services))
 
-        for group, exit_group in {
-            "YouTube": "海外加速",
-            "Gmail": "海外加速",
-            "Google Drive": "海外加速",
-            "谷歌服务": "海外加速",
-        }.items():
-            self.assertEqual(exit_group, groups[group]["proxies"][0])
-            self.assertEqual(policy["bindings"][exit_group]["capability"], policy["bindings"][group]["capability"])
-        self.assertEqual(["disney-region", "gmail-imap", "gmail-smtp", "ai-gemini", "ai-openai"], [item["id"] for item in policy.get("service_probes", [])])
-        for probe in policy.get("service_probes", []):
-            self.assertEqual("required", probe["mode"])
-            if probe["kind"] == "http":
-                self.assertTrue(probe["url"].startswith("https://"))
-
-        game_defaults = {
-            "Steam": "DIRECT",
-            "Xbox": "DIRECT",
-            "PlayStation": "DIRECT",
-            "Nintendo Switch": "海外加速",
-        }
-        for name, default in game_defaults.items():
-            self.assertEqual(default, groups[name]["proxies"][0])
-            self.assertTrue(any(rule.endswith(f",{name}") for rule in baseline["rules"]))
-        self.assertTrue({"苹果服务", "国内媒体"}.issubset(policy["bindings"]))
-        for name in ("苹果服务", "国内媒体"):
-            self.assertEqual("standard", policy["bindings"][name]["capability"])
-            self.assertEqual("policy", policy["bindings"][name]["kind"])
-        self.assertNotIn("下载", policy["bindings"])
-        self.assertNotIn("下载", groups)
-        self.assertNotIn("Global", groups)
-
-        tailscale_direct_rules = [
-            "DOMAIN-SUFFIX,tailscale.com,DIRECT",
-            "DOMAIN-SUFFIX,tailscale.io,DIRECT",
-            "SRC-PORT,41641,DIRECT",
-            "DST-PORT,41641,DIRECT",
-            "DST-PORT,3478,DIRECT",
-        ]
-        self.assertEqual(tailscale_direct_rules, baseline["rules"][:5])
-
-        ordered_rules = [
-            "RULE-SET,private-domain,DIRECT",
-            "RULE-SET,ai-domain,AI 出口",
-            "RULE-SET,netflix-domain,Netflix",
-            "RULE-SET,youtube-domain,YouTube",
-            "DOMAIN-SUFFIX,gmail.com,Gmail",
-            "DOMAIN,mail.google.com,Gmail",
-            "DOMAIN,drive.google.com,Google Drive",
-            "DOMAIN,docs.google.com,Google Drive",
-            "RULE-SET,telegram-domain,Telegram",
-            "RULE-SET,social-domain,社交媒体",
-            "RULE-SET,steam-domain,Steam",
-            "RULE-SET,xbox-domain,Xbox",
-            "RULE-SET,playstation-domain,PlayStation",
-            "RULE-SET,nintendo-domain,Nintendo Switch",
-            "RULE-SET,microsoft-domain,微软服务",
-            "RULE-SET,apple-domain,苹果服务",
-            "RULE-SET,google-domain,谷歌服务",
-            "RULE-SET,domestic-media-domain,国内媒体",
-            "RULE-SET,cn-domain,DIRECT",
-            "RULE-SET,geolocation-non-cn,海外加速",
-            "MATCH,海外加速",
-        ]
-        self.assertEqual(
-            sorted(baseline["rules"].index(rule) for rule in ordered_rules),
-            [baseline["rules"].index(rule) for rule in ordered_rules],
-        )
-        self.assertLess(
-            baseline["rules"].index("DST-PORT,3478,DIRECT"),
-            baseline["rules"].index("RULE-SET,geolocation-non-cn,海外加速"),
-        )
-
-    def test_yaml_adapter_is_read_only(self):
-        source = "\n".join(path.read_text() for path in (*RUNTIME.rglob("*.uc"), *PLUGINS.rglob("*.uc")))
-        self.assertNotIn("yq -i", source)
-        self.assertNotIn("eval-all", source)
-        self.assertNotIn("yq -M -P -o yaml", source)
-        self.assertIn("yq -M -p yaml -o json", source)
+    def test_runtime_no_longer_depends_on_yq_mutation(self):
+        sources = [path.read_text() for path in (ROOT / "openwrt/files").rglob("*") if path.is_file()]
+        sources.extend(path.read_text() for path in (ROOT / "core").rglob("*.go"))
+        combined = "\n".join(sources)
+        self.assertNotIn("yq -i", combined)
+        self.assertNotIn("eval-all", combined)
+        self.assertNotIn("yq -M", combined)
 
     def test_runtime_fail_open_health_and_lock_contract(self):
-        policy = (PLUGINS / "models/lib/policy.uc").read_text()
-        activation = (PLUGINS / "activation/lib/control.uc").read_text()
-        compilation = (PLUGINS / "compilation/lib/control.uc").read_text()
-        supervisor = (PLUGINS / "scheduler/lib/control.uc").read_text()
-        supervisor_entry = (RUNTIME / "supervisor.uc").read_text()
-        host = (RUNTIME / "kernel/host.uc").read_text()
-        nikki = (PLUGINS / "mihomo/lib/backend.uc").read_text()
         runtime_makefile = (ROOT / "openwrt" / "Makefile").read_text()
         rpcd = (
             ROOT / "openwrt" / "files" / "usr" / "libexec" / "rpcd" / "opl-netfleet"
         ).read_text()
-        api = (PLUGINS / "product-ui/resources/api.js").read_text()
-        overview = (PLUGINS / "product-ui/resources/product-pages.js").read_text()
+        api = (LUCI_APP / "api.js").read_text()
+        overview = (LUCI_APP / "product-pages.js").read_text()
 
-        self.assertIn("startup_grace_seconds: configured.startup_grace_seconds ?? 120", policy)
-        self.assertIn("runtime_grace_seconds: configured.runtime_grace_seconds ?? 45", policy)
-        self.assertIn("automation_config(policy).startup_grace_seconds", activation)
-        self.assertIn('"dns_ingress_unavailable"', supervisor)
-        self.assertIn("lan_runtime?.dns_ready == true", supervisor)
-        self.assertIn('if (run_owner("recover", reason)) unhealthy_since = null', supervisor)
-        self.assertIn("options.adapter.network_lock(options.network_lock, true)", host)
-        self.assertNotIn("flock -n", supervisor)
-        self.assertIn("result(30000)", supervisor)
-        self.assertIn("result(config.poll_interval_seconds * 1000)", supervisor)
-        self.assertIn("sleep(delay)", supervisor_entry)
-        self.assertNotIn('system("sleep ', supervisor)
-        self.assertIn("lan_runtime_state = function(dns_probe_url, observation)", nikki)
-        self.assertIn("dns_hijack_rule_present", nikki)
-        self.assertIn('nslookup ${shell_quote(hostname)} 127.0.0.1', nikki)
-        self.assertIn('(sleep 5; kill "$probe" 2>/dev/null) >/dev/null 2>&1 & watchdog=$!', nikki)
-        self.assertNotIn("timeout 5 nslookup", nikki)
-        self.assertIn('ucode "$main" enable luci 9>&-', rpcd)
-        self.assertIn('ucode "$main" disable luci 9>&-', rpcd)
-        self.assertIn('"onboarding_get":{}', rpcd)
-        self.assertIn('"onboarding_apply":{"request":{}}', rpcd)
-        self.assertIn('"probe":{}', rpcd)
-        self.assertIn('"service_probe":{"capability":"String"}', rpcd)
-        self.assertIn('respond_owner ucode "$main" service-probe', rpcd)
-        self.assertIn('config_request onboarding-apply 1', rpcd)
-        self.assertIn('respond_owner ucode "$main" onboarding-get', rpcd)
-        self.assertIn('respond_owner ucode "$main" probe', rpcd)
-        self.assertIn('respond_owner ucode "$main" enable luci 9>&-', rpcd)
-        self.assertIn('"owner_no_response"', rpcd)
-        self.assertNotIn("exit 1", rpcd)
-        self.assertIn('ucode "$$main" package-cleanup', runtime_makefile)
-        self.assertNotIn('[ "$$1" = "remove" ]', runtime_makefile)
-        commands = json.loads((PLUGINS / "compilation/manifest.json").read_text())["commands"]
-        self.assertEqual("command_package_cleanup", commands["package-cleanup"]["method"])
-        self.assertIn('remove_artifact()', compilation)
-        self.assertIn('"provider_link_cleanup_failed"', compilation)
-        self.assertIn('context.use("subscriptions.providers").load', compilation)
-        self.assertNotIn("function load_provider_profiles", compilation)
-        self.assertIn("return removed", (PLUGINS / "mihomo/lib/profile-storage.uc").read_text())
+        self.assertIn("exec /usr/bin/netfleetd rpcd", rpcd)
+        self.assertIn('/usr/bin/netfleetd action disable', runtime_makefile)
+        self.assertIn('/usr/bin/netfleetd gateway cleanup', runtime_makefile)
         for method in ("enable", "refresh", "selectAuto", "configApply", "onboardingApply"):
             self.assertRegex(api, rf"{method}: function\([^)]*\)\s*\{{\s*return withRpcTimeout\(300")
         self.assertNotIn("withRpcTimeout(120", api)
@@ -473,7 +219,7 @@ class MvpLayoutTests(unittest.TestCase):
                 / "overview.js"
             ).is_file()
         )
-        self.assertTrue((PLUGINS / "product-ui/resources/config.js").is_file())
+        self.assertTrue((LUCI_APP / "config.js").is_file())
         package_makefiles = (ROOT / "openwrt" / "Makefile").read_text() + (
             LUCI / "Makefile"
         ).read_text()
@@ -503,7 +249,7 @@ class MvpLayoutTests(unittest.TestCase):
             acl["luci-app-netfleet"]["read"]["ubus"]["opl-netfleet"],
         )
 
-        native_style = (PLUGINS / "product-ui/resources/native.css").read_text()
+        native_style = (LUCI_APP / "native.css").read_text()
         pagination_rule = re.search(
             r"\.netfleet-native\s+\.netfleet-event-pagination\s*\{([^}]*)\}",
             native_style,
@@ -540,7 +286,7 @@ class MvpLayoutTests(unittest.TestCase):
 
     def test_native_control_spec_has_one_shape_source(self):
         """设备页控件形状只取 token：圆角、控件高度与边框色都不再内联声明。"""
-        native = (PLUGINS / "product-ui/resources/native.css").read_text()
+        native = (LUCI_APP / "native.css").read_text()
         roots = re.findall(r"([^{}]+)\{([^{}]*)\}", native)
 
         # 形状 token 只在根块定义一次。

@@ -7,9 +7,7 @@ NetFleet 同时面对 CLI、rpcd/LuCI、supervisor 和部署器。若这些入�
 
 ## 决定
 
-`main.uc` 是唯一 one-shot activation owner。CLI、rpcd、supervisor 和部署器只调用它并共用
-一个短生命周期 mutation lock。compiler、comparator 和 activation helper 保持纯计算或窄
-适配职责；UI 只投影状态和转发有限命令。
+单一控制面常驻进程（当前实现为 `netfleetd`，最初原型为 `main.uc`）是唯一控制面及配置/运行 mutation owner。CLI、rpcd、LuCI/桌面宿主、后台调度和部署器只经其受控动作接口或锁内入口提交请求并共用全局 mutation lock；纯计算编译器/选择器与平台网关保持窄职责，UI 只投影状态和转发有限命令。详情见 [ADR 0008](0008-core-consolidation-and-leaf-plugins.md)。
 
 ## 后果
 

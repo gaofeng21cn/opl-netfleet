@@ -6,11 +6,11 @@
 
 ## 构建
 
-需要 macOS 13 或更新系统、Xcode Command Line Tools、Python 3、CMake、Make 和
-pkg-config 与 Bun。运行时由固定下载地址与 SHA-256 清单构建，不依赖已安装的 Clash 客户端：
+需要 macOS 13 或更新系统、Xcode Command Line Tools、Go、Python 3 和 Bun。核心与桌面运行时由固定版本清单构建，不依赖已安装的 Clash 客户端：
 
 ```sh
-python3 scripts/macos/bootstrap.py
+python3 scripts/macos/builtin-assets.py
+python3 scripts/macos/dashboard-assets.py
 python3 scripts/macos/build-app.py
 open '.build/macos/OPL NetFleet.app'
 ```
@@ -18,12 +18,10 @@ open '.build/macos/OPL NetFleet.app'
 构建器先按锁文件安装 `ui/` 构建依赖，执行 TypeScript 检查，再通过独立的
 `vite.desktop.config.ts` 编译 React 桌面入口到 `ui/dist-desktop`。静态产物装入应用的
 `Resources/desktop/web`，运行时不启动 Vite、不加载设备预览桥或模拟场景。
-输出包含独立 Node、UCode、Mihomo、yq、内置策略、锁定 MRS 资源和随包 Zashboard 面板及原生窗口。
+输出包含静态编译 Go 二进制 `netfleetd`、`mihomo`、特权网络 helper、内置策略基线（`base-v2.json`、`probes.v1.json`）、锁定 MRS 资源和随包 Zashboard 面板及原生窗口（不再内置 Node.js、UCode 或 `yq`）。
 直接运行源码服务前执行 `python3 scripts/macos/builtin-assets.py` 与
 `python3 scripts/macos/dashboard-assets.py` 准备离线资源；严格平台检查自动完成这一步。构建在任务缓存内完成，不安装
-Homebrew 软件或特权服务。UCode 使用固定源码，Darwin 补丁解决实际 `popen` 及旧
-macOS libc 兼容断点；源码、补丁与下载摘要均保留在构建入口和依赖回执中。
-构建器检查包内动态库路径，默认进行本地 ad-hoc 签名；分发签名参数见下文。
+Homebrew 软件或特权服务。构建器检查包内二进制架构与签名，默认进行本地 ad-hoc 签名；分发签名参数见下文。
 App 图标由仓库现有 logo 通过 AppKit 绘制与 `iconutil` 生成；侧栏使用同一品牌源文件。
 当前持续验证仅覆盖 arm64。依赖清单中的 Intel 记录不代表已经构建或验收。
 
@@ -72,18 +70,14 @@ spctl --assess --type open --context context:primary-signature --verbose=2 '.bui
 打包器拒绝覆盖已有 DMG；初始伴随 JSON 是打包阶段回执，其中 DMG 公证及 VM 验收均为
 未完成。staple 改变 DMG 字节，最终验收另记录最终 SHA-256，不能沿用打包阶段摘要。
 
-冻结最终包后，在隔离的 arm64 macOS VM 内从 DMG 安装。保持 Gatekeeper 启用，以下载
-隔离属性验证首次启动，同时回读 app 签名、staple、包内源码身份与最终 DMG 摘要。
-VM 使用应用自带的 Node，无需开发工具。公开候选运行同时提供
-`netfleet-macos-vm-inputs-<tag>` 制品，解包后保留两份资格脚本与 `desktop/runtime/io.mjs` 的相对目录结构。
-本地签名候选从其对应源码取得这三个文件。然后运行：
+冻结最终包后，在隔离的 arm64 macOS VM 内从 DMG 安装。保持 Gatekeeper 启用，以下载隔离属性验证首次启动，同时回读 app 签名、staple、包内源码身份与最终 DMG 摘要，并运行应用内自带核心契约自检与 helper `--self-test`：
 
 ```sh
-NETFLEET_TEST_APP='/Applications/OPL NetFleet.app' \
-NETFLEET_TEST_OUTPUT='/tmp/netfleet-qualification.json' \
-'/Applications/OPL NetFleet.app/Contents/Resources/runtime/bin/node' /path/to/desktop/tests/qualification.mjs
-NETFLEET_TEST_APP='/Applications/OPL NetFleet.app' \
-'/Applications/OPL NetFleet.app/Contents/Resources/runtime/bin/node' /path/to/desktop/tests/owner-crash.mjs
+'/Applications/OPL NetFleet.app/Contents/Resources/runtime/bin/netfleet-network-helper' --self-test
+'/Applications/OPL NetFleet.app/Contents/Resources/runtime/bin/netfleetd' check \
+  --policy openwrt/files/etc/opl-netfleet/policy.example.json \
+  --bundle openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json \
+  --probes openwrt/files/etc/opl-netfleet/probes.v1.json
 ```
 
 资格脚本外另验收原生首次启动、订阅录入、六页关键交互、管理员授权、系统代理与 TUN
@@ -99,8 +93,6 @@ NETFLEET_TEST_APP='/Applications/OPL NetFleet.app' \
 发布把已签名并公证的 `OPL-NetFleet-macos-arm64.dmg`、`.sha256` 以及由
 `scripts/macos/generate-appcast.sh` 生成并经 Ed25519 签名的 `appcast.xml` 上传至 `vX.Y.Z`
 Release 并刷新浮动 `macos-stable` Feed Release，命令与工作流见[双平台交付](delivery.md#macos-dmg-公开分发)。
-业务服务插件覆盖目录可通过 `scripts/macos/sign-plugin-overlay.py` 使用同一 Ed25519 私钥签名为
-`overlay-signature.json`，由桌面宿主 fail-closed 校验加载。
 发布后回读 Release 资产、GitHub 计算的 `sha256:` 摘要与 `appcast.xml` 中的
 `sparkle:version` / `sparkle:edSignature`。
 
@@ -154,16 +146,13 @@ AI 出口独立。完整机场配置作为恢复配置保留，节点列表生�
 
 ## 验证
 
-严格集成入口在依赖缺失时直接失败；本机先准备固定运行时，再执行：
+严格集成入口在依赖缺失时直接失败；本机在准备固定桌面资产与构建后直接执行：
 
 ```sh
-runtime="$(python3 scripts/macos/bootstrap.py)"
-PATH="$runtime/bin:$PATH" UCODE_LIB="$runtime/lib/ucode/*.so" NETFLEET_RUNTIME_ROOT="$runtime" scripts/check-platform.sh macos
+scripts/check-platform.sh macos
 ```
 
-它执行共享业务、UI 和桌面运行合同、真实核心资格、owner 崩溃回收、React 客户端、应用
-构建和 helper 自检。日常局部修改可使用 `check-fast.sh`；已列为未执行的检查不能算通过。
-OpenWrt 专属的 libuci 与 `/proc` 合同仍由 QEMU 验证，详见[开发验证](validation.md)。
+它依次执行 Go 核心竞态测试（`core`）、UI/Cloud 测试、React 桌面产物构建、`.app` 构建、Sparkle 签名与公证契约检查及 `netfleet-network-helper --self-test`；已列为未执行的检查不能算通过。OpenWrt 专属的 `procd`、UCI 与 TProxy 合同仍由 QEMU 验证，详见[开发验证](validation.md)。
 
 地区选择的界面回归（地区行预选、出口授权过滤、Escape 取消与焦点返回，以及“打开确认框后撤销授权”阻止提交）通过 `ui/` 内的 Vitest 桌面组件测试 (`bun run test`) 覆盖，相关测试不进入应用包。
 

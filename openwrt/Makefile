@@ -88,6 +88,21 @@ umask 077
 printf '%s %s %s %s %s\n' "$$backend" "$$enabled" "$$running" "$$core_enabled" "$$core_running" >"$$upgrade_state" || exit 1
 stop_netfleet || exit 1
 [ "$$backend" != native-mihomo ] || stop_core || exit 1
+if [ "$$backend" = native-mihomo ] && [ -x /usr/bin/netfleetd ]; then
+	core_run=""; core_clean=""
+	for _ in 1 2 3 4 5; do
+		core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+		core_run=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
+		core_clean=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.clean' 2>/dev/null || true)
+		[ "$$core_run" != true ] && [ "$$core_clean" != false ] && break
+		[ "$$core_run" != true ] && break
+		sleep 1
+	done
+	if [ "$$core_run" = true ] || [ "$$core_clean" = false ]; then
+		printf '%s\n' 'opl-netfleet: dataplane cleanup unconfirmed; refusing upgrade' >&2
+		exit 1
+	fi
+fi
 exit 0
 endef
 
@@ -137,6 +152,19 @@ elif [ -s "$$upgrade_state" ]; then
 		fi
 		if [ "$$core_running" = 1 ]; then
 			NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet-core restart >/dev/null 2>&1 || exit 1
+			if [ -x /usr/bin/netfleetd ]; then
+				ready=false
+				for _ in 1 2 3 4 5 6 7 8 9 10; do
+					core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+					ready=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.ready' 2>/dev/null || true)
+					[ "$$ready" = true ] && break
+					sleep 1
+				done
+				if [ "$$ready" != true ]; then
+					/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
+					exit 1
+				fi
+			fi
 		else
 			/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || exit 1
 		fi
@@ -149,8 +177,10 @@ elif [ -s "$$upgrade_state" ]; then
 	else
 		/etc/init.d/opl-netfleet disable >/dev/null 2>&1 || exit 1
 	fi
-	if [ "$$was_running" = 1 ] || [ "$$was_enabled" = 1 ]; then
+	if [ "$$was_running" = 1 ]; then
 		NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet restart >/dev/null 2>&1 || exit 1
+	else
+		/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
 	fi
 	rm -f "$$upgrade_state"
 fi
@@ -179,7 +209,7 @@ define Package/opl-netfleet/prerm
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 [ "$${PKG_UPGRADE:-0}" != 1 ] && [ "$${1:-}" != upgrade ] || exit 0
 if [ -x /usr/bin/netfleetd ]; then
-	/usr/bin/netfleetd rpcd disable </dev/null >/dev/null 2>&1 || true
+	/usr/bin/netfleetd action disable </dev/null >/dev/null 2>&1 || true
 fi
 /etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
 /etc/init.d/opl-netfleet disable >/dev/null 2>&1 || true

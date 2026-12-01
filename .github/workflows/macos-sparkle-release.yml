@@ -46,6 +46,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -80,21 +84,8 @@ jobs:
             test "$(git rev-parse "$tag_ref^{commit}")" = "$RELEASE_SOURCE"
           fi
 
-      - name: Freeze the clean-VM test inputs from the candidate source
-        run: |
-          set -euo pipefail
-          git archive --format=tar.gz --output="$RUNNER_TEMP/netfleet-macos-vm-inputs.tar.gz" HEAD \
-            desktop/tests/qualification.mjs desktop/tests/owner-crash.mjs desktop/runtime/io.mjs
-          mkdir "$RUNNER_TEMP/netfleet-vm-inputs"
-          tar -xzf "$RUNNER_TEMP/netfleet-macos-vm-inputs.tar.gz" -C "$RUNNER_TEMP/netfleet-vm-inputs"
-          bun build --target=node --outdir "$RUNNER_TEMP/netfleet-vm-check" \
-            "$RUNNER_TEMP/netfleet-vm-inputs/desktop/tests/qualification.mjs" \
-            "$RUNNER_TEMP/netfleet-vm-inputs/desktop/tests/owner-crash.mjs"
-
-      - name: Prepare build dependencies
-        run: |
-          command -v cmake >/dev/null || brew install cmake
-          command -v pkg-config >/dev/null || brew install pkgconf
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = arm64
 
       - name: Configure Apple Developer ID signing and notarization
         env:
@@ -138,10 +129,6 @@ jobs:
         run: |
           set -euo pipefail
           : "${SPARKLE_ED25519_PRIVATE_KEY:?Missing SPARKLE_ED25519_PRIVATE_KEY in release environment}"
-          runtime="$(python3 scripts/macos/bootstrap.py)"
-          export PATH="$runtime/bin:$PATH"
-          export UCODE_LIB="$runtime/lib/ucode/*.so"
-          export NETFLEET_RUNTIME_ROOT="$runtime"
 
           APP_PATH=".build/macos/OPL NetFleet.app"
           DMG_PATH="dist/OPL-NetFleet-macos-arm64.dmg"
@@ -181,16 +168,6 @@ jobs:
           OPL_NETFLEET_APP_PATH="$APP_PATH" \
           OPL_NETFLEET_REQUIRE_SPARKLE_KEY_ENV=1 \
             scripts/macos/generate-appcast.sh "$DMG_PATH" "dist/appcast.xml"
-
-      - name: Upload the small clean-VM test inputs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: netfleet-macos-vm-inputs-${{ inputs.release_tag || github.ref_name }}
-          path: ${{ runner.temp }}/netfleet-macos-vm-inputs.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-          retention-days: 7
 
       - name: Report the frozen identity and qualification handoff
         env:

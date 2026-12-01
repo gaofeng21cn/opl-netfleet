@@ -54,6 +54,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "action" {
+		if err := runOpenWrtAction(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "gateway" {
 		if err := runOpenWrtGateway(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -295,6 +302,26 @@ func runOpenWrtRPCD(args []string) error {
 	}
 	_, err = os.Stdout.Write(out)
 	return err
+}
+
+func runOpenWrtAction(args []string) error {
+	fs := flag.NewFlagSet("action", flag.ContinueOnError)
+	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "netfleetd daemon socket")
+	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: netfleetd action <validate|validate-schema|prepare-recovery|status|probe|compile|enable|disable>")
+	}
+	out, code := openwrt.RunAction(context.Background(), *socket, *stateDir, fs.Arg(0), fs.Args()[1:])
+	if _, err := os.Stdout.Write(out); err != nil {
+		return err
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+	return nil
 }
 
 func runOpenWrtGateway(args []string) error {

@@ -39,34 +39,8 @@ if [[ -f "$packages/manifest.json" ]]; then
   while IFS= read -r name; do [[ -n "$name" ]] || continue; new_names+=("$name"); done < <(
     python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["package_format"] == "apk"; print("\n".join(i["name"] for i in m["artifacts"] + m.get("dependency_artifacts", [])))' "$packages/manifest.json"
   )
-elif [[ -f "$packages/plugin-release.json" ]]; then
-  release_meta=$(python3 - "$packages/plugin-release.json" "$packages" <<'PYPREL'
-import hashlib, json, sys
-from pathlib import Path
-manifest = json.loads(Path(sys.argv[1]).read_text())
-pkg_dir = Path(sys.argv[2])
-assert manifest.get('schema') == 'opl-netfleet-plugin-release.v1', 'invalid plugin-release schema'
-arch = manifest['build_target_arch']
-names = []
-for item in manifest.get('artifacts', []) + manifest.get('dependency_artifacts', []):
-    name = item['name']
-    path = pkg_dir / name
-    assert path.is_file() and name.endswith('.apk'), f'missing APK: {name}'
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'], f'checksum mismatch: {name}'
-    assert item['size'] == path.stat().st_size, f'size mismatch: {name}'
-    names.append(name)
-assert names, 'plugin release has no artifacts'
-print(arch)
-for name in names:
-    print(name)
-PYPREL
-  ) || die 'invalid plugin-release metadata'
-  architecture=$(printf '%s\n' "$release_meta" | sed -n '1p')
-  while IFS= read -r name; do [[ -n "$name" ]] || continue; new_names+=("$name"); done < <(
-    printf '%s\n' "$release_meta" | sed -n '2,$p'
-  )
 else
-  die 'packages directory is missing manifest.json or plugin-release.json'
+  die 'packages directory is missing manifest.json'
 fi
 [[ ${#new_names[@]} -ge 1 ]] || die 'feed requires validated NetFleet APK artifacts'
 

@@ -52,12 +52,8 @@ grep -Fq 'Installer.xpc' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Downloader.xpc' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Autoupdate' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Updater.app' "$ROOT_DIR/scripts/macos/build-app.py"
-if [[ -e "$ROOT_DIR/desktop/runtime/update.mjs" || -e "$ROOT_DIR/desktop/runtime/update-install.sh" ]]; then
-  echo "Retired hand-rolled DMG updater files must not exist." >&2
-  exit 1
-fi
-if grep -Eq '0x06054b50|0x02014b50|0x04034b50' "$ROOT_DIR/desktop/runtime/dashboard.mjs"; then
-  echo "desktop/runtime/dashboard.mjs must not hand-parse raw ZIP binary structures." >&2
+if [[ -d "$ROOT_DIR/desktop/runtime" || -d "$ROOT_DIR/desktop/ucode" ]]; then
+  echo "Retired Node/UCode desktop runtime directories must not exist." >&2
   exit 1
 fi
 
