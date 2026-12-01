@@ -9,6 +9,7 @@ work=/tmp/netfleet-setup-fixture
 candidate=$work/feed
 helper_pids=
 package_checks=
+delivery_model=
 legacy_checks=
 
 test -f /tmp/netfleet-setup-vm-authorized
@@ -72,8 +73,13 @@ package_identity() {
 	while read -r expected path extra; do
 		[ -n "$expected" ] || continue
 		[ -z "${extra:-}" ]
-		[ -f "/$path" ]
-		[ "$(digest "/$path")" = "$expected" ]
+		installed_file="/$path"
+		if [ "$delivery_model" = release-bundle ]; then installed_file="/usr/share/opl-netfleet/current/$path"; fi
+		[ -f "$installed_file" ] || { echo "Package file missing: $installed_file" >&2; return 1; }
+		[ "$(digest "$installed_file")" = "$expected" ] || {
+			echo "Package file mismatch: $installed_file" >&2
+			return 1
+		}
 	done <"$candidate/FILES.sha256"
 }
 direct_probe() {
@@ -299,6 +305,7 @@ if [ -n "$feed_url" ]; then
 	assert_json "$candidate/manifest.json" '@.source_commit' "$source_commit"
 	assert_json "$candidate/manifest.json" '@.source_tree' "$source_tree"
 	assert_json "$candidate/manifest.json" '@.package_format' apk
+	delivery_model=$(jsonfilter -i "$candidate/manifest.json" -e '@.delivery_model' || true)
 	[ "$(digest "$candidate/install-netfleet.sh")" = "$(jsonfilter -i "$candidate/manifest.json" -e '@.feed_bootstrap.sha256')" ]
 	[ "$(digest "$candidate/FILES.sha256")" = "$(jsonfilter -i "$candidate/manifest.json" -e '@.files_manifest.sha256')" ]
 	NETFLEET_FEED_BASE="$feed_url" NETFLEET_ALLOW_INSECURE_FEED=1 \
@@ -537,8 +544,8 @@ if [ -n "$feed_url" ]; then
 	run_main probe >"$work/upgraded-probe-result.json"
 	assert_json "$work/upgraded-probe-result.json" '@.ok' true
 	curl -fsS --socks5-hostname 127.0.0.1:7890 --max-time 10 https://www.gstatic.com/generate_204
-	guest_stage component_update_transactions
-	sh /tmp/guest-components-qualify.sh "$feed_url"
+	guest_stage component_qualification
+	sh /tmp/guest-components-qualify.sh "$feed_url" "$delivery_model"
 	assert_json /tmp/netfleet-components-fixture/qualification.json '@.ok' true
 	package_identity
 fi
@@ -600,7 +607,7 @@ if [ -n "$feed_url" ]; then
 	[ -z "$(ip -4 route show table 11900 2>/dev/null || true)" ]
 	[ -z "$(ip -6 route show table 11900 2>/dev/null || true)" ]
 	direct_probe
-	package_checks=',"signed_package_install":true,"installed_build_identity":true,"native_package_upgrade":true,"upgrade_preserves_private_state":true,"upgrade_gateway_ready":true,"component_versions":true,"component_check_worker":true,"component_rejects_wrong_candidate":true,"component_real_apk_upgrade":true,"component_rpcd_restart_continuity":true,"component_failed_upgrade_rollback":true,"component_failed_package_hook_rollback":true,"component_private_inputs_unchanged":true,"component_routes_restored":true,"component_mihomo_upgrade":true,"component_incompatible_core_rejected":true,"package_remove_clean":true,"remove_preserves_private_sources":true'
+	package_checks=',"signed_package_install":true,"installed_build_identity":true,"native_package_upgrade":true,"upgrade_preserves_private_state":true,"upgrade_gateway_ready":true,"package_remove_clean":true,"remove_preserves_private_sources":true'
 fi
 
 guest_stage complete

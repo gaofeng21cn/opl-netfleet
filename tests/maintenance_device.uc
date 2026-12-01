@@ -1,6 +1,5 @@
-import { create } from "/usr/libexec/opl-netfleet/kernel/host.uc";
-import { create as create_adapter } from "/usr/libexec/opl-netfleet/adapters/openwrt.uc";
-const host = create("/usr/libexec/opl-netfleet", { adapter: create_adapter() });
+import { load_runtime } from "./device-runtime.uc";
+const host = load_runtime().create();
 import * as fs from "fs";
 import { cursor } from "uci";
 const get = host.use("maintenance.editor").get;

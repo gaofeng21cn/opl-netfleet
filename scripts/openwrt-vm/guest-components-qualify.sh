@@ -1,6 +1,7 @@
 #!/bin/sh
 . "$(dirname -- "$0")/guest-common.sh"
 feed_url=${1:?}
+delivery_model=${2:-}
 work=/tmp/netfleet-components-fixture
 owner=$main
 test -f /tmp/netfleet-setup-vm-authorized
@@ -35,9 +36,8 @@ snapshot() {
 	sha256sum /etc/config/netfleet /etc/opl-netfleet/policy.json /etc/opl-netfleet/backend.json \
 		/etc/opl-netfleet/native/subscriptions/setup.yaml /usr/libexec/mihomo >"$1.inputs"
 	if [ -f /etc/opl-netfleet/native/mixin.json ]; then sha256sum /etc/opl-netfleet/native/mixin.json >>"$1.inputs"; fi
-	ucode -e 'import { create } from "/usr/libexec/opl-netfleet/kernel/host.uc";
-		import { create as create_adapter } from "/usr/libexec/opl-netfleet/adapters/openwrt.uc";
-		const host = create("/usr/libexec/opl-netfleet", { adapter: create_adapter() });
+	ucode -e 'import { load_runtime } from "/tmp/tests/device-runtime.uc";
+		const host = load_runtime().create();
 		const api_secret = host.use("platform.credentials").api_secret;
 		const proxies = host.use("mihomo.controller").proxies;
 		const values = proxies(api_secret(), 2)?.proxies; if (values == null) exit(1);
@@ -130,11 +130,26 @@ ucode -e 'import { readfile, popen } from "fs";
 	const pipe = popen("apk --no-network query --from installed --format json --fields name,version opl-netfleet luci-app-netfleet mihomo-meta");
 	const rows = json(pipe.read("all")); if (pipe.close() != 0) exit(1);
 	const installed = {}; for (let row in rows) installed[row.name] = row.version;
-	for (let entry in [["netfleet","opl-netfleet"],["luci","luci-app-netfleet"],["mihomo","mihomo-meta"]]) {
-		const found = filter(data.components, row => row.id == entry[0])[0];
-		if (found?.installed_version != installed[entry[1]] || !found.managed) exit(1);
-	}
-	if (filter(data.components, row => row.id == "mihomo")[0].running_version == null) exit(1);' "$work/get-result.json"
+	const bundle = ARGV[1] == "release-bundle";
+	if (bundle != (data.delivery_mode == "release-bundle")) die("component delivery mode differs from the candidate");
+	if (bundle && (data.shell_version != installed["opl-netfleet"] || !data.bundle_version ||
+		data.capabilities.release_bundle != true || data.capabilities.batch_plugin_update != false))
+		die("bundle and shell identities or capabilities differ");
+	for (let pair in [["netfleet","opl-netfleet"],["luci","luci-app-netfleet"],["mihomo","mihomo-meta"]]) {
+		const id = pair[0], package = pair[1];
+		const found = filter(data.components, row => row.id == id)[0];
+		const expected_version = bundle && id == "netfleet" ? data.bundle_version : installed[package];
+		const managed = !bundle || id == "netfleet";
+		if (found?.installed_version != expected_version || found.managed != managed ||
+			(!managed && found.reason != "shell_package_managed")) die("invalid component row: " + id);
+		if (id == "mihomo" && found.running_version == null) die("Mihomo running version is unavailable");
+	}' "$work/get-result.json" "$delivery_model"
+if [ "$delivery_model" = release-bundle ]; then
+	# Bundle transactions are covered by guest-bundle-qualify.sh. Setup covers
+	# the shell reinstall and reports the components owned by each updater.
+	printf '%s\n' '{"ok":true,"checks":{"bundle_component_inventory":true}}' >"$work/qualification.json"
+	exit 0
+fi
 snapshot "$work/before"
 guest_stage asynchronous_feed_check
 request components_check

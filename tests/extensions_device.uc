@@ -1,10 +1,11 @@
 import * as fs from "fs";
-import { create } from "/usr/libexec/opl-netfleet/kernel/host.uc";
-import { create as create_adapter } from "/usr/libexec/opl-netfleet/adapters/openwrt.uc";
-const baseline = create("/usr/libexec/opl-netfleet", { adapter: create_adapter() });
+import { load_runtime } from "./device-runtime.uc";
+
+const runtime = load_runtime();
+const baseline = runtime.create();
 const system = baseline.system;
 baseline.release();
-const host = create("/usr/libexec/opl-netfleet", { adapter: create_adapter(), system });
+const host = runtime.create({ system });
 const dashboard = host.use("dashboard.control");
 const descriptor_error = host.use("models.extensions").descriptor_error;
 
