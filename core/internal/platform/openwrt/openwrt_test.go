@@ -1,0 +1,302 @@
+package openwrt
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeRunner struct {
+	mu    sync.Mutex
+	calls []string
+	fn    func(name string, args ...string) ([]byte, error)
+}
+
+func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	f.mu.Unlock()
+	if f.fn != nil {
+		return f.fn(name, args...)
+	}
+	return nil, nil
+}
+
+func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
+	sockDir, err := os.MkdirTemp("", "nf-wrt-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "netfleetd.sock")
+
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "etc", "opl-netfleet")
+	nikkiAssets := filepath.Join(root, "usr", "share", "opl-netfleet", "nikki")
+	_ = os.MkdirAll(filepath.Join(stateRoot, "policy-sources"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "profiles"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "subscriptions"), 0o700)
+	runDir := filepath.Join(sockDir, "run")
+	_ = os.MkdirAll(filepath.Join(runDir, "rulesets"), 0o700)
+	_ = os.MkdirAll(filepath.Join(stateRoot, "native", "state"), 0o700)
+	_ = os.MkdirAll(nikkiAssets, 0o755)
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+
+	// Load real base-v2 without external .mrs files for offline compilation check.
+	repoBase, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var baseObj map[string]any
+	_ = json.Unmarshal(repoBase, &baseObj)
+	baseObj["rule-providers"] = map[string]any{}
+	if svcs, ok := baseObj["services"].([]any); ok {
+		kept := []any{}
+		for _, item := range svcs {
+			sm := item.(map[string]any)
+			rules := []any{}
+			for _, r := range sm["rules"].([]any) {
+				if !strings.HasPrefix(r.(string), "RULE-SET,") {
+					rules = append(rules, r)
+				}
+			}
+			if len(rules) > 0 {
+				sm["rules"] = rules
+				kept = append(kept, sm)
+			}
+		}
+		baseObj["services"] = kept
+	}
+	stripped, _ := json.Marshal(baseObj)
+	_ = os.WriteFile(filepath.Join(stateRoot, "policy-sources", "base-v2.json"), stripped, 0o600)
+
+	// Seed a real subscription YAML file under native/subscriptions.
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "subscriptions", "alpha.yaml"), []byte("proxies:\n  - {name: '日本 01', type: http, server: 127.0.0.1, port: 18080}\n"), 0o600)
+
+	// Create hermetic proc/cgroup tree and Unix controller socket in TempDir.
+	cgroupRoot := filepath.Join(root, "sys", "fs", "cgroup")
+	procRoot := filepath.Join(root, "proc")
+	const fakePID = 4242
+	_ = os.MkdirAll(cgroupRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(cgroupRoot, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(procRoot, strconv.Itoa(fakePID)), 0o755)
+
+	fakeMihomoBin := filepath.Join(root, "mihomo")
+	_ = os.WriteFile(fakeMihomoBin, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	configPath := filepath.Join(runDir, "config.yaml")
+	_ = os.WriteFile(filepath.Join(procRoot, strconv.Itoa(fakePID), "cmdline"),
+		[]byte(strings.Join([]string{fakeMihomoBin, "-d", runDir, "-f", configPath}, "\x00")+"\x00"), 0o644)
+	_ = os.WriteFile(filepath.Join(procRoot, strconv.Itoa(fakePID), "cgroup"),
+		[]byte("0::/services/opl-netfleet-core\n"), 0o644)
+
+	_ = os.WriteFile(filepath.Join(stateRoot, "native", "profiles", "Original.json"),
+		[]byte(`{"proxy-groups":[{"name":"Outbound","type":"select","proxies":["DIRECT"]}],"rules":["MATCH,Outbound"],"dns":{"enable":true,"nameserver":["223.5.5.5"]}}`), 0o600)
+
+	coreRunning := false
+	nftActive := false
+	routesActive := false
+	controllerSock := filepath.Join(runDir, "controller.sock")
+
+	mihomoHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/version":
+			_, _ = w.Write([]byte(`{"version":"v1.19.30"}`))
+		case r.URL.Path == "/proxies" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"proxies":{"海外加速":{"type":"Selector","now":"自动选择","all":["自动选择","日本 01","DIRECT"]},"海外加速 · 优选":{"type":"Selector","now":"日本 01","all":["日本 01","DIRECT"]},"日本 01":{"type":"Shadowsocks"}}}`))
+		case strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay"):
+			_, _ = w.Write([]byte(`{"delay":45}`))
+		case r.URL.Path == "/configs" && r.Method == http.MethodPut:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/connections":
+			_, _ = w.Write([]byte(`{"connections":[],"downloadTotal":1024,"uploadTotal":512}`))
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	unixLn, err := net.Listen("unix", controllerSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unixLn.Close()
+	unixSrv := &http.Server{Handler: mihomoHandler}
+	go func() { _ = unixSrv.Serve(unixLn) }()
+	defer unixSrv.Close()
+
+	fakeMihomo := httptest.NewServer(mihomoHandler)
+	defer fakeMihomo.Close()
+
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		cmd := name + " " + strings.Join(args, " ")
+		switch {
+		case strings.Contains(cmd, "uci -q get netfleet.config.enabled"):
+			return []byte("1\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.config.profile"):
+			return []byte("file:OPL-NetFleet.json\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.proxy.tcp_mode"):
+			return []byte("tproxy\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.proxy.udp_mode"):
+			return []byte("tproxy\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.proxy.ipv4_proxy"):
+			return []byte("1\n"), nil
+		case strings.Contains(cmd, "uci -q get netfleet.mixin.api_listen"):
+			return []byte(strings.TrimPrefix(fakeMihomo.URL, "http://")), nil
+		case strings.Contains(cmd, "/etc/init.d/opl-netfleet-core restart"):
+			coreRunning = true
+			return nil, nil
+		case strings.Contains(cmd, "/etc/init.d/opl-netfleet-core stop"):
+			coreRunning = false
+			return nil, nil
+		case strings.Contains(cmd, "ucode -S"):
+			return []byte(`{"allow-lan":true,"tproxy-port":7892,"dns":{"enable":true,"listen":"[::]:1053"}}`), nil
+		case strings.Contains(cmd, "utpl -S"):
+			return []byte("table inet netfleet { }\n"), nil
+		case strings.Contains(cmd, "nft -f"):
+			nftActive = true
+			return nil, nil
+		case strings.Contains(cmd, "nft delete table inet netfleet"):
+			nftActive = false
+			return nil, nil
+		case strings.Contains(cmd, "nft -j list tables"):
+			if nftActive {
+				return []byte(`{"nftables":[{"table":{"family":"inet","name":"netfleet"}}]}`), nil
+			}
+			return []byte(`{"nftables":[]}`), nil
+		case strings.Contains(cmd, "ip -4 route add"):
+			routesActive = true
+			return nil, nil
+		case strings.Contains(cmd, "ip -4 route del"):
+			routesActive = false
+			return nil, nil
+		case strings.Contains(cmd, "ip -4 route show"):
+			if routesActive {
+				return []byte("local default dev lo scope host\n"), nil
+			}
+			return nil, nil
+		case strings.Contains(cmd, "ip -4 rule show"):
+			if routesActive {
+				return []byte("11900:\tfrom all fwmark 0x40000000/0x40000000 lookup 11900\n"), nil
+			}
+			return []byte("0:\tfrom all lookup local\n"), nil
+		case strings.Contains(cmd, "ubus call service list"):
+			if coreRunning {
+				return []byte(`{"opl-netfleet-core":{"instances":{"core":{"running":true,"pid":4242}}}}`), nil
+			}
+			return []byte(`{"opl-netfleet-core":{"instances":{"core":{"running":false}}}}`), nil
+		}
+		return nil, nil
+	}}
+
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.NativeRoot = filepath.Join(stateRoot, "native")
+	gwCfg.RunDir = runDir
+	gwCfg.StateDir = filepath.Join(stateRoot, "native", "state")
+	gwCfg.NikkiAssets = nikkiAssets
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	gwCfg.MihomoBin = fakeMihomoBin
+	gwCfg.CgroupRoot = cgroupRoot
+	gwCfg.ProcRoot = procRoot
+	gwCfg.Runner = runner
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d, err := NewDaemon(DaemonOptions{
+		Version: "0.9.51", StateDir: stateRoot, SocketPath: sockPath, GatewayCfg: &gwCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Serve(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if info, statErr := os.Stat(sockPath); statErr == nil {
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("expected unix socket mode 0600, got %o", info.Mode().Perm())
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	callRPC := func(method, body string) map[string]any {
+		t.Helper()
+		raw, rerr := RunRPCD(ctx, sockPath, stateRoot, method, strings.NewReader(body))
+		if rerr != nil {
+			t.Fatalf("%s failed: %v", method, rerr)
+		}
+		var out map[string]any
+		if uerr := json.Unmarshal(raw, &out); uerr != nil {
+			t.Fatalf("%s invalid json %q: %v", method, string(raw), uerr)
+		}
+		if out["ok"] != true {
+			t.Fatalf("%s not ok: %v", method, string(raw))
+		}
+		return out["result"].(map[string]any)
+	}
+
+	// 1. Onboarding registers native subscription and synthesizes v3 policy.
+	onb := callRPC("onboarding_apply", `{"request":{"target":"openwrt","subscriptions":[{"id":"alpha","section":"alpha","name":"Alpha","enabled":true}]}}`)
+	if onb["configured"] != true || onb["recognized"] != true {
+		t.Fatalf("unexpected onboarding result: %v", onb)
+	}
+
+	// 2. Enable prepares & attaches gateway and starts Mihomo controller tracking.
+	en := callRPC("enable", `{}`)
+	if en["enabled"] != true || !coreRunning || !nftActive || !routesActive {
+		t.Fatalf("enable did not attach dataplane: core=%v nft=%v routes=%v", coreRunning, nftActive, routesActive)
+	}
+	if _, err := os.Stat(filepath.Join(gwCfg.StateDir, "ownership.json")); err != nil {
+		t.Fatalf("ownership.json missing after enable: %v", err)
+	}
+
+	st := callRPC("status", `{}`)
+	if st["active"] != true {
+		t.Fatalf("expected active=true in status, got %v", st)
+	}
+
+	// 3. Hot-reload via config_apply keeps core running without tearing down nftables.
+	cfgRes := callRPC("config_apply", `{"request":{"selection":{"region_switch_margin_ms":200}}}`)
+	if cfgRes["applied"] != true || !nftActive {
+		t.Fatalf("config_apply failed: %v", cfgRes)
+	}
+
+	// 4. Region selection & auto fallback work via RPCD.
+	if res := callRPC("select_region", `{"egress":"overseas","region":"japan","reconnect":true}`); res["region"] != "japan" {
+		t.Fatalf("unexpected select_region result: %v", res)
+	}
+	if res := callRPC("select_auto", `{"egress":"overseas"}`); res["mode"] != "automatic" {
+		t.Fatalf("unexpected select_auto result: %v", res)
+	}
+	if ev := callRPC("events", `{}`); ev["events"] == nil {
+		t.Fatalf("missing events payload: %v", ev)
+	}
+
+	// 5. Disable stops core and cleans up nftables + policy routing (Fail-Open).
+	dis := callRPC("disable", `{}`)
+	if dis["disabled"] != true || dis["clean"] != true || coreRunning || nftActive || routesActive {
+		t.Fatalf("disable left dataplane dirty: %v", dis)
+	}
+
+	cancel()
+	if serr := <-errCh; serr != nil {
+		t.Fatalf("daemon Serve returned error: %v", serr)
+	}
+
+	// 6. Offline status readback continues cleanly after daemon stops.
+	off := callRPC("status", `{}`)
+	if off["active"] != false {
+		t.Fatalf("expected active=false offline, got %v", off)
+	}
+}

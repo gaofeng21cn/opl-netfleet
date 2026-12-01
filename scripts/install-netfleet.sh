@@ -22,14 +22,6 @@ fi
 command -v uci >/dev/null 2>&1 || die 'OpenWrt UCI is required'
 command -v jsonfilter >/dev/null 2>&1 || die 'OpenWrt jsonfilter is required'
 
-shell_manifest=${NETFLEET_SHELL_MANIFEST:-/usr/share/opl-netfleet/shell.json}
-if [ "$pkg_mgr" = apk ]; then
-	# Layout migrations need their own rollback qualification.
-	if apk info -e opl-netfleet >/dev/null 2>&1 && ! apk info -e opl-netfleet-kernel >/dev/null 2>&1 && [ ! -e "$shell_manifest" ]; then
-		die 'legacy monolith migration requires a qualified package transaction; installed packages were not changed'
-	fi
-fi
-
 feed_base=${NETFLEET_FEED_BASE:-https://github.com/gaofeng21cn/opl-netfleet/releases/latest/download}
 feed_base=${feed_base%/}
 case "$feed_base" in
@@ -147,18 +139,8 @@ if [ "$pkg_mgr" = opkg ]; then
 			to_install="$to_install $pkg"
 		fi
 	done
-	if [ -n "$to_install" ]; then
-		opkg install $to_install
-	fi
-	if [ -n "$to_upgrade" ]; then
-		opkg upgrade $to_upgrade
-	fi
-	if [ "${NETFLEET_INSTALL_TESTING:-0}" != 1 ] && ! ucode -e 'require("uloop"); require("socket"); require("digest");' >/dev/null 2>&1; then
-		libucode_pkg=$(opkg list-installed 'libucode*' 2>/dev/null | awk 'NR==1 {print $1}')
-		opkg upgrade ${libucode_pkg:-} ucode ucode-mod-fs ucode-mod-ubus ucode-mod-uci >/dev/null 2>&1 || true
-		ucode -e 'require("uloop"); require("socket"); require("digest");' >/dev/null 2>&1 ||
-			die 'installed ucode runtime cannot load required ucode modules'
-	fi
+	[ -z "$to_install" ] || opkg install $to_install
+	[ -z "$to_upgrade" ] || opkg upgrade $to_upgrade
 	printf 'NetFleet packages installed from %s; open LuCI to review and confirm first takeover.\n' "$feed_base"
 	exit 0
 fi
@@ -221,157 +203,22 @@ for index_attempt in 1 2 3; do
 	[ "$index_attempt" -lt 3 ] || die 'package indexes unavailable; packages were not changed'
 	sleep "$((index_attempt * 2))"
 done
-# Read the candidate product composition so newly added plugins are included too.
-apk --no-network query --from none -X "$feed_base/packages.adb" \
-	--format json --fields depends,provides opl-netfleet >"$work/product.json"
-dependencies=$(jsonfilter -i "$work/product.json" -e '@[*].depends[*]' 2>/dev/null || true)
-provides=$(jsonfilter -i "$work/product.json" -e '@[*].provides[*]' 2>/dev/null || true)
+
 set -- opl-netfleet luci-app-netfleet
-set -f
-has_legacy=0
-for dependency in $dependencies; do
-	name=${dependency%%[\<\>\=\~]*}
-	case "$name" in
-		opl-netfleet-kernel|opl-netfleet-plugin-*)
-			case "$name" in *[!a-z0-9-]*) die 'invalid product package name' ;; esac
-			set -- "$@" "$name"
-			has_legacy=1
-			;;
-	esac
-done
-set +f
-if [ "$has_legacy" = 0 ]; then
-	is_thin_shell=0
-	for cap in $provides; do
-		case "${cap%%=*}" in
-			netfleet-plugin-api-v1) is_thin_shell=1 ;;
-		esac
-	done
-	[ "$is_thin_shell" = 1 ] || die 'product package dependencies are missing'
-	migrating_from_legacy=0
-	if apk info -e opl-netfleet-kernel >/dev/null 2>&1; then
-		migrating_from_legacy=1
-	fi
-	if [ ! -e "$nikki_init" ] \
-		&& { [ "$migrating_from_legacy" = 1 ] || ! apk info -e mihomo-meta >/dev/null 2>&1; } \
-		&& { { ! command -v mihomo >/dev/null 2>&1 && [ ! -e /usr/bin/mihomo ]; } || { [ -L /usr/bin/mihomo ] && [ "$(readlink /usr/bin/mihomo 2>/dev/null || true)" = /usr/libexec/mihomo ]; }; }; then
-		set -- "$@" mihomo-meta
-	fi
+if [ ! -e "$nikki_init" ] \
+	&& { ! apk info -e mihomo-meta >/dev/null 2>&1; } \
+	&& { { ! command -v mihomo >/dev/null 2>&1 && [ ! -e /usr/bin/mihomo ]; } || { [ -L /usr/bin/mihomo ] && [ "$(readlink /usr/bin/mihomo 2>/dev/null || true)" = /usr/libexec/mihomo ]; }; }; then
+	set -- "$@" mihomo-meta
 fi
-if [ "$has_legacy" = 0 ] && apk info -e opl-netfleet-kernel >/dev/null 2>&1; then
-	# Migrate 28-pkg installation (opl-netfleet-kernel + built-in plugin APKs) to Release Bundle thin shell.
-	legacy_del='opl-netfleet-kernel'
-	for inst in $(apk info 2>/dev/null | grep -E '^opl-netfleet-plugin-' || true); do
-		legacy_del="$legacy_del $inst"
-	done
-	negated=
-	for p in $legacy_del; do
-		negated="$negated !$p"
-	done
-	mkdir -p "$work/apks"
-	apk --timeout 300 fetch --output "$work/apks" "$@" >/dev/null ||
-		die 'failed to fetch thin-shell packages; existing installation was not changed'
-	for pkg_file in "$work/apks"/*.apk; do
-		[ -f "$pkg_file" ] || die 'thin-shell package download missing; existing installation was not changed'
-		apk --no-network verify "$pkg_file" >/dev/null ||
-			die 'thin-shell package signature verification failed; existing installation was not changed'
-	done
-	fetch "$feed_base/packages.adb" "$work/apks/packages.adb" ||
-		die 'failed to fetch signed APK index; existing installation was not changed'
-	upgrade_state=/tmp/opl-netfleet-package-upgrade-state
-	[ ! -e "$upgrade_state" ] || die 'previous package upgrade state is incomplete; refusing migration'
-	backend=nikki-mihomo
-	if [ -e /etc/opl-netfleet/backend.json ]; then
-		backend=$(jsonfilter -i /etc/opl-netfleet/backend.json -e '@.kind') || die 'cannot read backend identity'
-	fi
-	case "$backend" in nikki-mihomo|native-mihomo) ;; *) die "invalid backend identity: $backend" ;; esac
-	was_enabled=0; was_running=0; core_enabled=0; core_running=0
-	if [ -x /etc/init.d/opl-netfleet ]; then
-		/etc/init.d/opl-netfleet enabled >/dev/null 2>&1 && was_enabled=1 || true
-		/etc/init.d/opl-netfleet running >/dev/null 2>&1 && was_running=1 || true
-	fi
-	if [ "$backend" = native-mihomo ] && [ -x /etc/init.d/opl-netfleet-core ]; then
-		/etc/init.d/opl-netfleet-core enabled >/dev/null 2>&1 && core_enabled=1 || true
-		/etc/init.d/opl-netfleet-core running >/dev/null 2>&1 && core_running=1 || true
-	fi
-	umask 077
-	printf '%s %s %s %s %s\n' "$backend" "$was_enabled" "$was_running" "$core_enabled" "$core_running" >"$upgrade_state" ||
-		die 'cannot snapshot service state before migration'
-	: >/tmp/opl-netfleet-microkernel-migration || die 'cannot mark migration state'
-	if [ -x /etc/init.d/opl-netfleet ] && /etc/init.d/opl-netfleet running >/dev/null 2>&1; then
-		/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || die 'failed to stop opl-netfleet before migration'
-	fi
-	if [ "$backend" = native-mihomo ] && [ -x /etc/init.d/opl-netfleet-core ] && /etc/init.d/opl-netfleet-core running >/dev/null 2>&1; then
-		/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || die 'failed to stop opl-netfleet-core before migration'
-	fi
-	stopped_clean=0
-	for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-		if [ ! -x /etc/init.d/opl-netfleet ] || ! /etc/init.d/opl-netfleet running >/dev/null 2>&1; then
-			if [ "$backend" != native-mihomo ]; then
-				stopped_clean=1
-				break
-			fi
-			if [ -x /usr/libexec/opl-netfleet/main.uc ] && core_status=$(ucode /usr/libexec/opl-netfleet/main.uc native-gateway-status 2>/dev/null); then
-				core_now=$(printf '%s' "$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
-				clean_now=$(printf '%s' "$core_status" | jsonfilter -e '@.result.clean' 2>/dev/null || true)
-				if [ "$core_now" = false ] && [ "$clean_now" = true ]; then
-					stopped_clean=1
-					break
-				fi
-			elif [ ! -x /etc/init.d/opl-netfleet-core ] || ! /etc/init.d/opl-netfleet-core running >/dev/null 2>&1; then
-				stopped_clean=1
-				break
-			fi
-		fi
-		sleep 1
-	done
-	[ "$stopped_clean" = 1 ] || die 'existing NetFleet processes did not stop cleanly before migration'
-	pkg_hook=/usr/libexec/opl-netfleet-plugin-package
-	if [ -f "$pkg_hook" ]; then
-		cp "$pkg_hook" "$work/plugin-package.orig" || die 'cannot back up legacy plugin package helper'
-		chmod 0755 "$work/plugin-package.orig"
-		cat >"$work/plugin-package.shim" <<'SHIM'
-#!/bin/sh
-set -eu
-[ -z "${IPKG_INSTROOT:-}" ] || exit 0
-phase=${2:-}
-if [ -f /tmp/opl-netfleet-microkernel-migration ] && { [ "$phase" = prerm ] || [ "$phase" = postrm ]; }; then
-	rm -rf /var/run/opl-netfleet-plugin-maintenance /var/run/opl-netfleet-mihomo-handoff 2>/dev/null || true
-	exit 0
-fi
-exit 1
-SHIM
-		chmod 0755 "$work/plugin-package.shim"
-		mv -f "$work/plugin-package.shim" "$pkg_hook" || die 'cannot install migration-guarded plugin helper'
-	fi
-	if ! apk --no-network --repositories-file /dev/null --repository "$work/apks/packages.adb" add --upgrade "$@" $negated; then
-		if ! apk --timeout 300 add --upgrade "$@" $negated; then
-			if ! apk --no-network add --upgrade "$work/apks"/*.apk $negated; then
-				if apk info -e opl-netfleet-kernel >/dev/null 2>&1 && [ -f "$work/plugin-package.orig" ]; then
-					mv -f "$work/plugin-package.orig" "$pkg_hook" >/dev/null 2>&1 || true
-					rm -f /tmp/opl-netfleet-microkernel-migration "$upgrade_state"
-					if [ "$backend" = native-mihomo ] && [ "$core_running" = 1 ] && [ -x /etc/init.d/opl-netfleet-core ]; then
-						NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet-core restart >/dev/null 2>&1 || true
-					fi
-					if [ "$was_running" = 1 ] && [ -x /etc/init.d/opl-netfleet ]; then
-						NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet restart >/dev/null 2>&1 || true
-					fi
-				fi
-				die 'failed to migrate 28-pkg installation to thin shell'
-			fi
-		fi
-	fi
-	rm -f /tmp/opl-netfleet-microkernel-migration
-	[ ! -e "$upgrade_state" ] && [ -e /usr/share/opl-netfleet/shell.json ] && [ -f /usr/share/opl-netfleet/current/runtime/kernel/host.uc ] ||
-		die 'thin-shell migration post-install layout verification failed'
-elif [ "$has_legacy" = 0 ] && apk info -e opl-netfleet >/dev/null 2>&1 && apk info -e luci-app-netfleet >/dev/null 2>&1; then
+
+if apk info -e opl-netfleet >/dev/null 2>&1 && apk info -e luci-app-netfleet >/dev/null 2>&1; then
 	mkdir -p "$work/local-repo"
 	apk --timeout 300 fetch --output "$work/local-repo" "$@" >/dev/null ||
-		die 'failed to fetch thin-shell packages; existing installation was not changed'
+		die 'failed to fetch NetFleet packages; existing installation was not changed'
 	for pkg_file in "$work/local-repo"/*.apk; do
-		[ -f "$pkg_file" ] || die 'thin-shell package download missing; existing installation was not changed'
+		[ -f "$pkg_file" ] || die 'NetFleet package download missing; existing installation was not changed'
 		apk --no-network verify "$pkg_file" >/dev/null ||
-			die 'thin-shell package signature verification failed; existing installation was not changed'
+			die 'NetFleet package signature verification failed; existing installation was not changed'
 	done
 	fetch "$feed_base/packages.adb" "$work/local-repo/packages.adb" ||
 		die 'failed to fetch signed APK index; existing installation was not changed'
@@ -380,10 +227,8 @@ elif [ "$has_legacy" = 0 ] && apk info -e opl-netfleet >/dev/null 2>&1 && apk in
 	else
 		apk --timeout 300 add --upgrade "$@"
 	fi
-elif ! apk info -e opl-netfleet >/dev/null 2>&1 || ! apk info -e luci-app-netfleet >/dev/null 2>&1; then
-	apk --timeout 300 add "$@"
-	apk --timeout 300 upgrade "$@"
 else
+	apk --timeout 300 add "$@"
 	apk --timeout 300 upgrade "$@"
 fi
 

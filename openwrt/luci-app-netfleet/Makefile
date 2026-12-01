@@ -27,15 +27,14 @@ define Build/Compile
 endef
 
 define Package/luci-app-netfleet/install
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/netfleet
+	$(INSTALL_DIR) $(1)/www/luci-static/resources/netfleet/app
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/netfleet
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/netfleet/api.js $(1)/www/luci-static/resources/netfleet/api.js
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/netfleet/plugin-host.js $(1)/www/luci-static/resources/netfleet/plugin-host.js
+	$(CP) ./htdocs/luci-static/resources/netfleet/app/. $(1)/www/luci-static/resources/netfleet/app/
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/netfleet/overview.js $(1)/www/luci-static/resources/view/netfleet/overview.js
 	sh ./stage-assets.sh $(1)/www/luci-static/resources $(NETFLEET_VIEW_VERSION)
-	ln -sf /usr/share/opl-netfleet/current/www $(1)/www/luci-static/resources/netfleet/bundle
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-netfleet.json $(1)/usr/share/luci/menu.d/luci-app-netfleet.json
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-netfleet.json $(1)/usr/share/rpcd/acl.d/luci-app-netfleet.json
 	$(if $(CONFIG_USE_APK),$(INSTALL_DIR) $(1)/usr/libexec)

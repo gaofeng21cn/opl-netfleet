@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage() { printf '%s\n' 'Usage: scripts/netfleet-package-build.sh --sdk <openwrt-sdk> [--ref <git-ref>] [--output <dir>] [--apk-private-key <pem>] [--bundle-sign-key <pem>] [--mihomo-asset <tar.gz>] [--preflight] [--jobs <1..16>] [--core-only --core-arch <architecture>]'; }
+usage() { printf '%s\n' 'Usage: scripts/netfleet-package-build.sh --sdk <openwrt-sdk> [--ref <git-ref>] [--output <dir>] [--apk-private-key <pem>] [--netfleetd-bin <file>] [--mihomo-asset <tar.gz>] [--preflight] [--jobs <1..16>] [--core-only --core-arch <architecture>] [--skip-ipk]'; }
 die() { printf 'netfleet-package-build: %s\n' "$1" >&2; exit 1; }
-sdk=''; ref='HEAD'; output=''; apk_private_key=''; bundle_sign_key=''; mihomo_asset=''; preflight=0; jobs=4; core_only=0; core_package_arch=''; skip_ipk=0
+sdk=''; ref='HEAD'; output=''; apk_private_key=''; netfleetd_bin=''; bundle_sign_key=''; mihomo_asset=''; preflight=0; jobs=4; core_only=0; core_package_arch=''; skip_ipk=0
 SECONDS=0
 while (($#)); do
   case "$1" in
@@ -10,6 +10,7 @@ while (($#)); do
     --ref) (($# >= 2)) || die '--ref requires a ref'; ref=$2; shift 2;;
     --output) (($# >= 2)) || die '--output requires a directory'; output=$2; shift 2;;
     --apk-private-key) (($# >= 2)) || die '--apk-private-key requires a path'; apk_private_key=$2; shift 2;;
+    --netfleetd-bin) (($# >= 2)) || die '--netfleetd-bin requires a file'; netfleetd_bin=$2; shift 2;;
     --bundle-sign-key) (($# >= 2)) || die '--bundle-sign-key requires a path'; bundle_sign_key=$2; shift 2;;
     --mihomo-asset) (($# >= 2)) || die '--mihomo-asset requires a file'; mihomo_asset=$2; shift 2;;
     --skip-ipk) skip_ipk=1; shift;;
@@ -29,17 +30,10 @@ sdk=$(cd "$sdk" 2>/dev/null && pwd) || die 'SDK is unavailable'
 if [[ -n "$apk_private_key" ]]; then
   apk_private_key=$(cd "$(dirname "$apk_private_key")" 2>/dev/null && pwd)/$(basename "$apk_private_key") || die 'APK private key is unavailable'
   [[ -f "$apk_private_key" ]] || die 'APK private key is unavailable'
-  [[ -x "$sdk/staging_dir/host/bin/openssl" ]] || die 'SDK host openssl is unavailable'
 fi
-if [[ -z "$bundle_sign_key" && -n "${NETFLEET_BUNDLE_SIGN_KEY:-}" ]]; then
-  bundle_sign_key=$NETFLEET_BUNDLE_SIGN_KEY
-fi
-if [[ -z "$bundle_sign_key" && -f "$HOME/.config/opl-netfleet/keys/netfleet-ed25519-private.pem" ]]; then
-  bundle_sign_key="$HOME/.config/opl-netfleet/keys/netfleet-ed25519-private.pem"
-fi
-if [[ -n "$bundle_sign_key" ]]; then
-  bundle_sign_key=$(cd "$(dirname "$bundle_sign_key")" 2>/dev/null && pwd)/$(basename "$bundle_sign_key") || die 'bundle signing key is unavailable'
-  [[ -f "$bundle_sign_key" ]] || die 'bundle signing key is unavailable'
+if [[ -n "$netfleetd_bin" ]]; then
+  netfleetd_bin=$(cd "$(dirname "$netfleetd_bin")" 2>/dev/null && pwd)/$(basename "$netfleetd_bin") || die 'netfleetd binary is unavailable'
+  [[ -f "$netfleetd_bin" ]] || die 'netfleetd binary is unavailable'
 fi
 if [[ -n "$mihomo_asset" ]]; then
   mihomo_asset=$(cd "$(dirname "$mihomo_asset")" 2>/dev/null && pwd)/$(basename "$mihomo_asset") || die 'mihomo asset is unavailable'
@@ -50,7 +44,39 @@ repo_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 commit=$(git -C "$repo_dir" rev-parse --verify "${ref}^{commit}") || die "ref does not resolve: $ref"
 tree=$(git -C "$repo_dir" rev-parse "${commit}^{tree}")
 
-# Resolve the immutable source before touching the shared SDK or signing keys.
+detect_sdk_arch() {
+  local cfg="$sdk/.config"
+  if [[ -f "$cfg" ]]; then
+    sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"$/\1/p' "$cfg" | head -1
+  fi
+}
+
+map_goarch() {
+  case "$1" in
+    aarch64_*) echo arm64 ;;
+    x86_64*) echo amd64 ;;
+    arm_*) echo arm ;;
+    mipsel_*) echo mipsle ;;
+    mips64_*) echo mips64 ;;
+    *) echo arm64 ;;
+  esac
+}
+
+compile_netfleetd() {
+  local goarch=$1 pkg_ver=$2 out_bin=$3
+  local src_tmp
+  src_tmp=$(mktemp -d "${TMPDIR:-/tmp}/netfleetd-src.XXXXXX")
+  git -C "$repo_dir" archive "$commit" core openwrt/files/etc/opl-netfleet/probes.v1.json | tar -C "$src_tmp" -xf -
+  (
+    cd "$src_tmp/core"
+    CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" \
+      go build -trimpath -ldflags="-s -w -X main.version=$pkg_ver" -o "$out_bin" ./cmd/netfleetd
+  )
+  rm -rf "$src_tmp"
+  chmod 0755 "$out_bin"
+}
+
+# Cross-compile static netfleetd on the host before entering the Linux SDK container.
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   command -v docker >/dev/null 2>&1 || die 'the Linux x86_64 SDK requires Docker on this host'
   builder_image=${NETFLEET_SDK_IMAGE:-opl-netfleet-openwrt-sdk-builder:latest}
@@ -59,6 +85,19 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   output=$(cd "$output" && pwd)
   [[ -e "$output.build-timings.json" ]] || : >"$output.build-timings.json"
   chmod 0600 "$output.build-timings.json"
+
+  host_cleanup_bin=
+  if [[ "$core_only" == 0 && "$preflight" == 0 && -z "$netfleetd_bin" ]]; then
+    pkg_ver=$(git -C "$repo_dir" show "$commit:openwrt/Makefile" | awk -F':=' '/^PKG_VERSION[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}')
+    arch_hint=$(detect_sdk_arch)
+    [[ -n "$arch_hint" ]] || arch_hint='aarch64_generic'
+    goarch=$(map_goarch "$arch_hint")
+    netfleetd_bin=$(mktemp "${TMPDIR:-/tmp}/netfleetd-linux-$goarch.XXXXXX")
+    host_cleanup_bin=$netfleetd_bin
+    trap '[[ -z "$host_cleanup_bin" ]] || rm -f "$host_cleanup_bin"' EXIT
+    compile_netfleetd "$goarch" "$pkg_ver" "$netfleetd_bin"
+  fi
+
   common=$(git -C "$repo_dir" rev-parse --path-format=absolute --git-common-dir)
   container_args=(run --pull=never --rm --user 0:0 --platform linux/amd64
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=$repo_dir"
@@ -79,9 +118,9 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
     container_args+=(-v "$apk_private_key:$apk_private_key:ro")
     build_args+=(--apk-private-key "$apk_private_key")
   fi
-  if [[ -n "$bundle_sign_key" ]]; then
-    container_args+=(-v "$bundle_sign_key:$bundle_sign_key:ro")
-    build_args+=(--bundle-sign-key "$bundle_sign_key")
+  if [[ -n "$netfleetd_bin" ]]; then
+    container_args+=(-v "$netfleetd_bin:$netfleetd_bin:ro")
+    build_args+=(--netfleetd-bin "$netfleetd_bin")
   fi
   if [[ -n "$mihomo_asset" ]]; then
     container_args+=(-v "$mihomo_asset:$mihomo_asset:ro")
@@ -94,7 +133,7 @@ fi
 make_bin=${MAKE:-make}
 command -v "$make_bin" >/dev/null 2>&1 || die "GNU Make is unavailable: $make_bin"
 make_version=$("$make_bin" --version | sed -n '1p')
-[[ "$make_version" == 'GNU Make '* ]] || die "GNU Make is required: $make_bin"
+[[ "$make_version" == 'GNU Make '* ]] || die "GNU Make is required: $make_version"
 make_major=${make_version#GNU Make }; make_major=${make_major%%.*}
 [[ "$make_major" =~ ^[0-9]+$ && "$make_major" -ge 4 ]] || die "GNU Make 4 or newer is required: $make_version"
 for tool in git python3 tar flock; do command -v "$tool" >/dev/null || die "missing build tool: $tool"; done
@@ -126,11 +165,10 @@ for name in .config private-key.pem public-key.pem; do
   [[ ! -e "$sdk/$name" ]] || cp -p "$sdk/$name" "$backup/$name"
 done
 git -C "$repo_dir" archive "$commit" \
-  LICENSE product-version.json openwrt plugins \
+  LICENSE product-version.json openwrt \
   scripts/install-netfleet.sh scripts/verify-native-runtime.py \
-  scripts/netfleet-bundle-build.py scripts/netfleet-ipk-build.py \
-  scripts/openwrt-feed-metadata.py scripts/netfleet_usign.py | tar -C "$work" -xf -
-chmod -R go-w "$work/openwrt" "$work/plugins"
+  scripts/openwrt-feed-metadata.py | tar -C "$work" -xf -
+chmod -R go-w "$work/openwrt"
 version=$(awk -F':=' '/^PKG_VERSION[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$work/openwrt/Makefile")
 release=$(awk -F':=' '/^PKG_RELEASE[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$work/openwrt/Makefile")
 [[ -n "$version" ]] || die 'package version metadata is missing'
@@ -151,10 +189,7 @@ Path(path).write_text(json.dumps({
 }, sort_keys=True, indent=2) + '\n')
 PY
 
-build_target_arch=''
-if [[ -f "$sdk/.config" ]]; then
-  build_target_arch=$(sed -n 's/^CONFIG_TARGET_ARCH_PACKAGES="\([^"]*\)"$/\1/p' "$sdk/.config" | head -1)
-fi
+build_target_arch=$(detect_sdk_arch || true)
 if [[ -z "$build_target_arch" ]]; then
   build_target_arch=$("$make_bin" -s -C "$sdk" val.ARCH_PACKAGES 2>&1 | tail -1) ||
     die "failed to read SDK package architecture; SDK make rejected '$make_bin'"
@@ -221,35 +256,31 @@ PYCORE
   exit 0
 fi
 
+if [[ -z "$netfleetd_bin" ]]; then
+  command -v go >/dev/null 2>&1 || die '--netfleetd-bin or Go compiler is required'
+  netfleetd_bin=$work/netfleetd-linux
+  compile_netfleetd "$(map_goarch "$build_target_arch")" "$version" "$netfleetd_bin"
+fi
+
 package_format=ipk
-package_arch=all
+package_arch=$build_target_arch
 if grep -Eq '^CONFIG_USE_APK=y$' "$sdk/.config" 2>/dev/null; then
   package_format=apk
-  package_arch=noarch
   [[ -n "$apk_private_key" ]] || die 'APK builds require --apk-private-key; unsigned release packages are not allowed'
   cp "$apk_private_key" "$sdk/private-key.pem"
   chmod 0600 "$sdk/private-key.pem"
   "$sdk/staging_dir/host/bin/openssl" ec -in "$sdk/private-key.pem" -pubout >"$sdk/public-key.pem"
 fi
-[[ -n "$bundle_sign_key" ]] || die 'Release Bundle requires --bundle-sign-key (Ed25519 signing key)'
 
 stage_opl_netfleet() {
   if [[ -e "$sdk/package/opl-netfleet" ]]; then mv "$sdk/package/opl-netfleet" "$backup/opl-netfleet"; fi
   staged_packages+=(opl-netfleet)
   mkdir -p "$sdk/package/opl-netfleet"
-  cp -R "$work/openwrt/Makefile" "$sdk/package/opl-netfleet/"
+  cp "$work/openwrt/Makefile" "$sdk/package/opl-netfleet/"
   cp "$work/LICENSE" "$sdk/package/opl-netfleet/LICENSE"
+  cp "$netfleetd_bin" "$sdk/package/opl-netfleet/netfleetd-bin"
+  chmod 0755 "$sdk/package/opl-netfleet/netfleetd-bin"
   cp -R "$work/openwrt/files" "$sdk/package/opl-netfleet/"
-  python3 "$work/scripts/netfleet-bundle-build.py" \
-    --repo "$work" --output "$output" --expanded-dir "$sdk/package/opl-netfleet/bundle-stage" \
-    --version "$version" --source-commit "$commit" --source-tree "$tree" \
-    --sign-key "$bundle_sign_key" >"$work/bundle-summary.json"
-  cp "$output/opl-netfleet-bundle.pub" "$sdk/package/opl-netfleet/bundle.pub"
-  python3 - "$sdk/package/opl-netfleet/shell.json" "$version" <<'PYSHELL'
-import json, sys
-from pathlib import Path
-Path(sys.argv[1]).write_text(json.dumps({"schema": "opl-netfleet-shell.v1", "shell_version": sys.argv[2]}, indent=2, sort_keys=True) + "\n")
-PYSHELL
 }
 
 stage_luci_app() {
@@ -272,7 +303,7 @@ stage_mihomo_meta
 
 preflight_seconds=$SECONDS
 sdk_prepare_seconds=0
-rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet"
+rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/staging_dir/target-"*"/root-"*"/usr/bin/netfleetd"
 clean_targets=(package/opl-netfleet/clean package/luci-app-netfleet/clean)
 "$make_bin" -C "$sdk" "${clean_targets[@]}" V=s
 clean_seconds=$((SECONDS - preflight_seconds - sdk_prepare_seconds))
@@ -281,7 +312,23 @@ compile_targets=(package/mihomo-meta/compile package/opl-netfleet/compile packag
 
 compile_seconds=$((SECONDS - preflight_seconds))
 product_compile_seconds=$((compile_seconds - sdk_prepare_seconds - clean_seconds))
-payload="$sdk/package/opl-netfleet/bundle-stage"
+
+payload=$work/payload-root
+mkdir -p "$payload/etc/init.d" "$payload/etc/opl-netfleet/policy-sources" \
+  "$payload/usr/bin" "$payload/usr/libexec/rpcd" "$payload/usr/share/opl-netfleet/nikki"
+cp "$sdk/package/opl-netfleet/netfleetd-bin" "$payload/usr/bin/netfleetd"
+cp "$work/openwrt/files/etc/init.d/opl-netfleet" "$payload/etc/init.d/opl-netfleet"
+cp "$work/openwrt/files/etc/init.d/opl-netfleet-core" "$payload/etc/init.d/opl-netfleet-core"
+cp "$work/openwrt/files/usr/libexec/rpcd/opl-netfleet" "$payload/usr/libexec/rpcd/opl-netfleet"
+cp "$work/openwrt/files/etc/opl-netfleet/policy.example.json" "$payload/etc/opl-netfleet/policy.example.json"
+cp "$work/openwrt/files/etc/opl-netfleet/probes.v1.json" "$payload/etc/opl-netfleet/probes.v1.json"
+cp "$work/openwrt/files/etc/opl-netfleet/rulesets.lock.json" "$payload/etc/opl-netfleet/rulesets.lock.json"
+cp "$work/openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json" "$payload/etc/opl-netfleet/policy-sources/base-v2.json"
+cp "$build_identity" "$payload/usr/share/opl-netfleet/build.json"
+cp "$work/openwrt/files/etc/config/netfleet" "$payload/usr/share/opl-netfleet/netfleet.config"
+cp "$work/LICENSE" "$payload/usr/share/opl-netfleet/LICENSE.Apache-2.0"
+cp -R "$work/openwrt/files/usr/share/opl-netfleet/nikki/." "$payload/usr/share/opl-netfleet/nikki/"
+
 files_manifest=$output/FILES.sha256
 python3 - "$payload" "$files_manifest" <<'PYFILES'
 import hashlib, os, sys
@@ -293,8 +340,8 @@ with output.open('w') as stream:
 PYFILES
 chmod 0644 "$files_manifest"
 files_sha256=$(sha256sum "$files_manifest" 2>/dev/null | awk '{print $1}' || shasum -a 256 "$files_manifest" | awk '{print $1}')
-runtime_payload_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime_payload_sha256"])' "$work/bundle-summary.json")
-policy_schema=$(sed -n 's/^[[:space:]]*"schema_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$payload/share/defaults/policy.example.json" | head -1)
+runtime_payload_sha256=$files_sha256
+policy_schema=$(sed -n 's/^[[:space:]]*"schema_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$payload/etc/opl-netfleet/policy.example.json" | head -1)
 [[ "$policy_schema" =~ ^[0-9]+$ ]] || die 'policy schema is unreadable'
 
 artifacts=()
@@ -310,12 +357,14 @@ for package_index in "${!product_packages[@]}"; do
   [[ -z "$artifact_release" ]] || artifact_version+="-r${artifact_release}"
   if [[ "$package_format" == apk ]]; then
     artifact_pattern="${package_name}-${artifact_version}.apk"
-  else
+  elif [[ "$package_name" == luci-app-netfleet ]]; then
     artifact_pattern="${package_name}_${artifact_version}_all.ipk"
+  else
+    artifact_pattern="${package_name}_${artifact_version}_${build_target_arch}.ipk"
   fi
   package_artifacts=()
   while IFS= read -r file; do package_artifacts+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$artifact_pattern" -print | sort)
-  [[ ${#package_artifacts[@]} -eq 1 ]] || die "expected exactly one $package_name artifact, found ${#package_artifacts[@]}"
+  [[ ${#package_artifacts[@]} -eq 1 ]] || die "expected exactly one $package_name artifact ($artifact_pattern), found ${#package_artifacts[@]}"
   artifacts+=("${package_artifacts[0]}")
 done
 if [[ "$package_format" == apk ]]; then
@@ -361,14 +410,13 @@ if [[ "$package_format" == apk ]]; then
     "${rebuilt_product_apks[@]}" >"$output/native-runtime.json"
 fi
 
-python3 - "$output" "$commit" "$tree" "$version" "$release" "$package_format" "$package_arch" "$build_target_arch" "$policy_schema" "$public_key" "$runtime_payload_sha256" "$files_sha256" "$bootstrap_sha256" "$core_lock" "$work/bundle-summary.json" "${artifacts[@]}" <<'PY'
+python3 - "$output" "$commit" "$tree" "$version" "$release" "$package_format" "$package_arch" "$build_target_arch" "$policy_schema" "$public_key" "$runtime_payload_sha256" "$files_sha256" "$bootstrap_sha256" "$core_lock" "${artifacts[@]}" <<'PY'
 import hashlib, json, re, sys
 from pathlib import Path
-output, commit, tree, version, release, package_format, package_arch, build_target_arch, policy_schema, public_key, runtime_payload_sha256, files_sha256, bootstrap_sha256, core_lock, bundle_summary_path, *artifacts = sys.argv[1:]
+output, commit, tree, version, release, package_format, package_arch, build_target_arch, policy_schema, public_key, runtime_payload_sha256, files_sha256, bootstrap_sha256, core_lock, *artifacts = sys.argv[1:]
 items=[]
 dependencies=[]
 core_source=json.loads(Path(core_lock).read_text())
-bundle_summary=json.loads(Path(bundle_summary_path).read_text())
 for source in artifacts:
     data=Path(source).read_bytes(); name=Path(source).name
     target=Path(output)/name; target.write_bytes(data); target.chmod(0o644)
@@ -382,28 +430,18 @@ for source in artifacts:
         item.update({'package_arch':build_target_arch, 'version':core_source['version'], 'upstream':core_source})
         dependencies.append(item)
     else:
-        item.update({'version': artifact_version})
+        item.update({'package_arch': 'noarch' if package_name == 'luci-app-netfleet' else build_target_arch, 'version': artifact_version})
         if artifact_release is not None:
             item['release'] = artifact_release
         items.append(item)
 manifest={
-    'schema':'opl-netfleet-package-manifest.v2',
-    'delivery_model':'release-bundle',
+    'schema':'opl-netfleet-package-manifest.v3',
+    'delivery_model':'direct-binary',
     'source_commit':commit,'source_tree':tree,'package_version':version,
     'package_format':package_format,'package_arch':package_arch,'build_target_arch':build_target_arch,
     'policy_schema':int(policy_schema),'runtime_payload_sha256':runtime_payload_sha256,
     'files_manifest':{'name':'FILES.sha256','sha256':files_sha256},
     'artifacts':items,
-    'release_bundle': {
-        'archive': bundle_summary['archive'],
-        'archive_sha256': bundle_summary['archive_sha256'],
-        'archive_size': bundle_summary['archive_size'],
-        'manifest': 'release-manifest.json',
-        'manifest_sha256': bundle_summary['manifest_sha256'],
-        'manifest_sig': 'release-manifest.json.sig',
-        'manifest_sig_sha256': bundle_summary['manifest_sig_sha256'],
-        'public_key': 'opl-netfleet-bundle.pub',
-    },
 }
 if release:
     manifest['package_release'] = release
@@ -441,12 +479,6 @@ manifest['feed_index'] = {'name': index_path.name, 'sha256': hashlib.sha256(inde
 manifest['feed_metadata'] = {'name': metadata_path.name, 'sha256': hashlib.sha256(metadata_path.read_bytes()).hexdigest()}
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
-fi
-if [[ "$skip_ipk" == 0 ]]; then
-  ipk_args=(--repo "$work" --output "$output" --arch "$build_target_arch" --sign-key "$bundle_sign_key" --source-commit "$commit" --source-tree "$tree" --merge-manifest)
-  [[ -n "$mihomo_asset" ]] && ipk_args+=(--mihomo-asset "$mihomo_asset") || ipk_args+=(--skip-core)
-  python3 "$work/scripts/netfleet-ipk-build.py" "${ipk_args[@]}" >/dev/null
-  chmod 0644 "$output"/manifest.json "$output"/opl-netfleet-usign.pub "$output"/Packages* "$output"/*.ipk || true
 fi
 python3 - "$output.build-timings.json" "$preflight_seconds" "$compile_seconds" "$sdk_prepare_seconds" "$clean_seconds" "$product_compile_seconds" "$SECONDS" <<'PYTIMING'
 import json, sys

@@ -3,7 +3,6 @@
 USE_PROCD=1
 START=95
 STOP=05
-main=/usr/libexec/opl-netfleet/main.uc
 
 extra_command update_subscription 'Refresh one configured native subscription'
 extra_command reconcile 'Reconcile native core lifecycle events'
@@ -14,15 +13,14 @@ service_running() {
 
 gateway_action() {
 	local result
-	result=$(ucode "$main" "native-gateway-$1") && return 0
+	result=$(/usr/bin/netfleetd gateway "$1" 2>&1) && return 0
 	logger -t opl-netfleet-core "$1: $result"
 	return 1
 }
 
 start_service() {
-	[ ! -f /etc/opl-netfleet/package-transactions/pending.json ] || [ "${NETFLEET_PACKAGE_RESTORE:-0}" = 1 ] || return 0
 	[ ! -e /tmp/opl-netfleet-package-upgrade-state ] || [ "${NETFLEET_PACKAGE_RESTORE:-0}" = 1 ] || return 0
-	/usr/libexec/opl-netfleet-plugin-package mihomo ready >/dev/null || return 0
+	[ -x /usr/bin/mihomo ] || return 1
 	gateway_action prepare || return 1
 	config_load netfleet
 	local max_procs mem_limit safe_paths
@@ -57,7 +55,8 @@ start_service() {
 	done
 	procd_close_instance
 	procd_open_instance lifecycle
-	procd_set_param command /usr/bin/ucode "$main" native-gateway-watch
+	procd_set_param command /usr/bin/netfleetd gateway watch
+	procd_set_param env GOMEMLIMIT=32MiB
 	procd_set_param respawn 3600 1 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -85,27 +84,27 @@ reload_service() {
 
 service_started() {
 	if ! gateway_action attach; then
-		ucode "$main" native-gateway-cleanup >/dev/null
+		/usr/bin/netfleetd gateway cleanup >/dev/null 2>&1 || true
 		procd_kill opl-netfleet-core
 		return 1
 	fi
 }
 
 stop_service() {
-	ucode "$main" native-gateway-cleanup >/dev/null
+	/usr/bin/netfleetd gateway cleanup >/dev/null 2>&1 || true
 }
 
 service_stopped() {
-	ucode "$main" native-gateway-cleanup >/dev/null
+	/usr/bin/netfleetd gateway cleanup >/dev/null 2>&1 || true
 }
 
 update_subscription() {
-	ucode "$main" subscriptions-update-result "$1"
+	printf '{"id":"%s"}\n' "${1:-}" | /usr/bin/netfleetd rpcd subscriptions_refresh >/dev/null 2>&1 || true
 }
 
 reconcile() {
 	procd_lock
-	ucode "$main" native-gateway-reconcile
+	/usr/bin/netfleetd gateway reconcile
 }
 
 service_triggers() {

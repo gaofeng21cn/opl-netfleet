@@ -1,128 +1,156 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 'use strict';
 'require view';
-'require poll';
-'require netfleet.api as api';
+
+const PAGES = [
+  { id: 'overview', title: '概览' },
+  { id: 'exits', title: '出口' },
+  { id: 'regions', title: '地区' },
+  { id: 'providers', title: '订阅' },
+  { id: 'config', title: '配置' },
+  { id: 'events', title: '事件' },
+  { id: 'components', title: '组件' }
+];
+
+const NAV_STYLES = `
+.netfleet-static-shell { min-width: 0; }
+.netfleet-static-shell > .netfleet-primary-nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 0 0 20px; list-style: none; border-bottom: 1px solid var(--nf-border, #ddd); background: var(--background-color-high, #fff); }
+[data-netfleet-theme=dark] .netfleet-static-shell > .netfleet-primary-nav { background: var(--background-color-high, #252526); }
+.netfleet-primary-nav > li { display: block; flex: 0 0 auto; float: none; margin: 0; padding: 0; list-style: none; }
+.netfleet-primary-nav > li > a { display: block; padding: 11px 16px; min-height: 44px; box-sizing: border-box; border-bottom: 3px solid transparent; color: var(--nf-text, #333); font-size: 16px; line-height: 1.4; text-decoration: none; }
+.netfleet-primary-nav > li > a:hover { background: var(--primary-color-low, rgba(94,114,228,.08)); }
+.netfleet-primary-nav > .is-current > a { border-bottom-color: var(--primary, #5e72e4); color: var(--primary, #5e72e4); font-weight: 600; }
+.netfleet-primary-nav a:focus-visible { outline: 2px solid var(--primary, #5e72e4); outline-offset: -2px; }
+[data-netfleet-theme=dark] .netfleet-primary-nav > li > a { color: #ddd; }
+[data-netfleet-theme=dark] .netfleet-primary-nav > .is-current > a { color: var(--primary-color-high, #a5b2ff); border-bottom-color: currentColor; }
+@media (max-width: 700px) {
+  .netfleet-static-shell > .netfleet-primary-nav { flex-wrap: nowrap; gap: 0; width: 100%; margin-bottom: 16px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+  .netfleet-primary-nav > li > a { padding: 10px 12px; white-space: nowrap; font-size: 15px; }
+}
+`;
+
+function pageIdFromHash(hash) {
+  const m = /^#([a-z]+)(?:$|[:?])/.exec(String(hash || '').trim());
+  const id = m ? m[1] : '';
+  return PAGES.some(function(p) { return p.id === id; }) ? id : 'overview';
+}
+
+function createScope() {
+  const controller = new AbortController();
+  const effects = [];
+  let disposed = false;
+  return {
+    signal: controller.signal,
+    effect: function(fn) {
+      if (typeof fn !== 'function') return function() {};
+      if (disposed) { Promise.resolve().then(fn); return function() {}; }
+      effects.push(fn);
+      return function() {
+        const idx = effects.indexOf(fn);
+        if (idx >= 0) effects.splice(idx, 1);
+      };
+    },
+    dispose: async function() {
+      if (disposed) return;
+      disposed = true;
+      controller.abort();
+      while (effects.length) {
+        const fn = effects.pop();
+        try { await fn(); } catch (e) {}
+      }
+    }
+  };
+}
 
 return view.extend({
   load: function() {
-    return Promise.all([
-      import(L.resource('netfleet/plugin-host.js')),
-      api.pluginsList().then(function(snapshot) { return { snapshot: snapshot }; }, function(error) { return { error: error }; })
-    ]);
+    return import(L.resource('netfleet/app/entry.js'));
   },
-  render: function(initial) {
+  render: function(entryMod) {
     const self = this;
-    this.module = initial[0];
-    this.snapshot = initial[1].snapshot || { plugins: [] };
-    this.error = initial[1].error || null;
-    this.pages = this.module.pluginPages(this.snapshot);
-    this.current = this.module.pageFromHash(window.location.hash, this.pages);
-    this.root = E('div', { 'class': 'netfleet-plugin-shell' });
-    this.pageContainer = null;
-    this.host = this.module.createPageHost({
-      api: api,
-      readOnly: function() { return !!self.error || L.hasViewPermission?.() !== true; },
-      navigate: function(id, state) { self.navigate(id, state); },
-      onError: function(error) {
-        if (self.pageContainer) self.pageContainer.replaceChildren(E('div', { 'class': 'alert-message warning', 'role': 'alert' }, [
-          E('p', {}, '插件页面加载失败：' + String(error.message || error)),
-          E('button', { 'class': 'btn cbi-button', 'type': 'button', 'click': function() { self.pageContainer = null; self.redraw(); } }, '重试')
-        ]));
-      }
-    });
-    this.locationChanged = function() {
-      const id = self.module.pageFromHash(window.location.hash, self.pages);
-      if (id !== self.current) { self.current = id; self.navigationState = undefined; self.redraw(); }
+    this.entry = entryMod;
+    this.current = pageIdFromHash(window.location.hash);
+    this.root = E('div', { 'class': 'netfleet-static-shell' });
+    this.activeScope = null;
+    this.generation = 0;
+
+    this.onHashChange = function() {
+      const next = pageIdFromHash(window.location.hash);
+      if (next !== self.current) self.navigate(next);
     };
-    window.addEventListener('hashchange', this.locationChanged);
-    this.redraw();
-    this.pluginPoll = function() { return self.refreshPlugins(); };
-    poll.add(this.pluginPoll, 5);
-    const dispose = function() { window.removeEventListener('hashchange', self.locationChanged); poll.remove(self.pluginPoll); void self.host.dispose(); };
-    window.addEventListener('pagehide', dispose, { once: true });
+    window.addEventListener('hashchange', this.onHashChange);
+
+    const cleanupAll = function() {
+      window.removeEventListener('hashchange', self.onHashChange);
+      if (self.activeScope) {
+        void self.activeScope.dispose();
+        self.activeScope = null;
+      }
+    };
+    window.addEventListener('pagehide', cleanupAll, { once: true });
     this.observer = new MutationObserver(function() {
       if (self.root.isConnected) self.wasConnected = true;
       else if (self.wasConnected) {
-        dispose(); self.observer.disconnect(); window.removeEventListener('pagehide', dispose);
+        cleanupAll();
+        self.observer.disconnect();
+        window.removeEventListener('pagehide', cleanupAll);
       }
     });
     this.observer.observe(document.body, { childList: true, subtree: true });
+
+    this.redraw();
     return this.root;
   },
-  navigate: function(id, state) {
-    if (id === 'plugins') id = this.module.pluginNavigation(this.pages).directoryId;
-    if (id !== 'plugins' && !this.pages.some(function(page) { return page.id === id; })) return;
-    if (id === this.current && state === undefined) return;
-    this.current = id;
-    this.navigationState = state;
-    const hash = this.module.pageHash(id);
-    if (window.location.hash !== hash) window.location.hash = hash;
-    this.pageContainer = null;
+  navigate: function(targetId, state) {
+    let clean = String(targetId || 'overview');
+    if (clean.indexOf('plugin:') === 0) clean = clean.split(':').pop();
+    if (!PAGES.some(function(p) { return p.id === clean; })) clean = 'overview';
+    if (clean === this.current && state === undefined && this.activeScope) return;
+    this.current = clean;
+    this.navState = state;
+    const targetHash = '#' + clean;
+    if (window.location.hash !== targetHash) window.location.hash = targetHash;
     this.redraw();
-  },
-  refreshPlugins: function() {
-    const self = this;
-    if (this.reading) return this.reading;
-    this.reading = api.pluginsList().then(function(snapshot) {
-      const changed = JSON.stringify(snapshot) !== JSON.stringify(self.snapshot);
-      const hadError = !!self.error;
-      self.snapshot = snapshot;
-      self.pages = self.module.pluginPages(snapshot);
-      self.error = null;
-      if (self.current !== 'plugins' && !self.pages.some(function(page) { return page.id === self.current; })) {
-        self.current = self.module.pluginNavigation(self.pages).defaultId; self.navigationState = undefined;
-      }
-      if (changed || hadError) self.redraw();
-    }).catch(function(error) { self.error = error; self.redraw(); }).finally(function() { self.reading = null; });
-    return this.reading;
   },
   redraw: function() {
     const self = this;
-    const navigation = this.module.pluginNavigation(this.pages);
-    const selected = this.pages.find(function(page) { return page.id === self.current; });
-    const key = selected ? this.module.resourceUrl(selected) + '|' + (selected.plugin.instance || 'default') : null;
-    if (!selected || this.pageKey !== key || !this.pageContainer) {
-      this.pageKey = key;
-      this.pageContainer = E('section', { 'class': 'netfleet-plugin-page', 'aria-label': selected?.title || 'NetFleet' });
-      if (selected) {
-        this.pageContainer.appendChild(E('p', { 'class': 'spinning', 'role': 'status' }, '正在加载…'));
-        void this.host.show(selected, this.pageContainer, this.navigationState);
-      } else {
-        void this.host.dispose();
-        this.pageContainer.appendChild(E('p', {}, '选择插件打开配置页面。'));
-        this.pageContainer.appendChild(E('div', { 'class': 'netfleet-plugin-directory' }, navigation.groups.map(function(group) {
-          return E('section', { 'class': 'cbi-section' }, [ E('h3', {}, group.title + (group.instance && group.instance !== 'default' ? ' · ' + group.instance : '')),
-            E('div', {}, group.pages.map(function(page) { return E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.navigate(page.id); } }, page.title); })) ]);
-        })));
-        if (!navigation.groups.length) this.pageContainer.appendChild(E('p', { 'role': 'status' }, '暂无已启用的插件配置页'));
-      }
+    const gen = ++this.generation;
+    if (this.activeScope) {
+      void this.activeScope.dispose();
+      this.activeScope = null;
     }
-    const extensionSelected = selected && selected.page.navigation !== 'primary';
-    const tabs = E('ul', { 'class': 'netfleet-primary-nav', 'aria-label': 'NetFleet 导航' }, navigation.primary.map(function(page) {
-      return E('li', { 'class': (page.id === self.current || extensionSelected && page.id === navigation.directoryId) ? 'is-current' : '' }, E('a', {
-        'href': self.module.pageHash(page.id), 'aria-current': page.id === self.current ? 'page' : null, 'click': function(event) { if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); self.navigate(page.id); }
+    const container = E('section', { 'class': 'netfleet-static-page', 'aria-label': 'NetFleet' }, [
+      E('p', { 'class': 'spinning', 'role': 'status' }, '正在加载…')
+    ]);
+    const tabs = E('ul', { 'class': 'netfleet-primary-nav', 'aria-label': 'NetFleet 导航' }, PAGES.map(function(page) {
+      return E('li', { 'class': page.id === self.current ? 'is-current' : '' }, E('a', {
+        'href': '#' + page.id,
+        'aria-current': page.id === self.current ? 'page' : null,
+        'click': function(ev) {
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+          ev.preventDefault();
+          self.navigate(page.id);
+        }
       }, page.title));
     }));
-    if (navigation.directoryId === 'plugins') tabs.appendChild(E('li', { 'class': !selected || selected.page.navigation !== 'primary' ? 'is-current' : '' }, E('a', { 'href': '#', 'click': function(event) { event.preventDefault(); self.navigate('plugins'); } }, '插件')));
-    const group = navigation.groups.find(function(value) { return value.pages.some(function(page) { return page.id === self.current; }); });
-    const subnav = group ? E('nav', { 'class': 'netfleet-plugin-subnav', 'aria-label': '插件页面' }, [
-      E('button', { 'type': 'button', 'class': 'btn cbi-button', 'click': function() { self.navigate(navigation.directoryId); } }, navigation.directoryId === 'plugins' ? '← 插件' : '← 插件与更新'),
-      ...group.pages.map(function(page) { return E('button', { 'type': 'button', 'class': 'btn cbi-button', 'aria-current': page.id === self.current ? 'page' : null, 'click': function() { self.navigate(page.id); } }, page.title); })
-    ]) : E('span');
-    const warning = this.error ? E('div', { 'class': 'alert-message warning', 'role': 'alert' }, [
-      E('p', {}, '插件清单读取失败：' + String(this.error.message || this.error)),
-      E('button', { 'class': 'btn cbi-button', 'type': 'button', 'click': function() { return self.refreshPlugins(); } }, '重新读取')
-    ]) : E('span');
-    this.root.replaceChildren(E('style', {}, this.module.pluginHostStyles), tabs, subnav, warning, this.pageContainer);
-    // Only scroll the navigation strip; scrollIntoView would also move the page.
-    requestAnimationFrame(function() {
-      const active = tabs.querySelector('.is-current');
-      if (active && tabs.scrollWidth > tabs.clientWidth) {
-        const item = active.getBoundingClientRect(), strip = tabs.getBoundingClientRect();
-        if (item.left < strip.left) tabs.scrollLeft -= strip.left - item.left;
-        else if (item.right > strip.right) tabs.scrollLeft += item.right - strip.right;
-      }
+    this.root.replaceChildren(E('style', {}, NAV_STYLES), tabs, container);
+
+    const scope = createScope();
+    this.activeScope = scope;
+    const ctx = {
+      container: container,
+      signal: scope.signal,
+      scope: scope,
+      state: this.navState,
+      readOnly: L.hasViewPermission?.() !== true,
+      navigate: function(id, nextState) { self.navigate(id, nextState); }
+    };
+    this.entry.mountPage(ctx, this.current).catch(function(err) {
+      if (gen !== self.generation || scope.signal.aborted) return;
+      container.replaceChildren(E('div', { 'class': 'alert-message warning', 'role': 'alert' }, [
+        E('p', {}, '页面加载失败：' + String(err?.message || err)),
+        E('button', { 'class': 'btn cbi-button', 'type': 'button', 'click': function() { self.redraw(); } }, '重试')
+      ]));
     });
   },
   handleSaveApply: null,

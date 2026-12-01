@@ -366,12 +366,16 @@ func (r *Reconciler) Submit(ctx context.Context, fn func(context.Context) error)
 	result := make(chan error, 1)
 	select {
 	case r.queue <- transaction{ctx: ctx, fn: fn, result: result}:
+	case <-r.done:
+		return errors.New("reconciler closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 	select {
 	case err := <-result:
 		return err
+	case <-r.done:
+		return errors.New("reconciler closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -380,6 +384,18 @@ func (r *Reconciler) Submit(ctx context.Context, fn func(context.Context) error)
 func (r *Reconciler) Close() { r.once.Do(func() { close(r.done) }) }
 func (r *Reconciler) SetCompiler(fn func(context.Context) (compiler.Compiled, error)) {
 	r.compiler = fn
+}
+
+// SetClient updates the live Mihomo controller client on the reconciler actor goroutine
+// without discarding accumulated runtime health/recovery state.
+func (r *Reconciler) SetClient(c *MihomoClient) {
+	if r == nil {
+		return
+	}
+	_ = r.Submit(context.Background(), func(context.Context) error {
+		r.mihomo = c
+		return nil
+	})
 }
 
 func (r *Reconciler) Snapshot() RuntimeState {

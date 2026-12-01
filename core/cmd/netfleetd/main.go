@@ -15,6 +15,7 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/platform/macos"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/platform/openwrt"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -34,6 +35,27 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "desktop" {
 		if err := runDesktop(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "daemon" {
+		if err := runOpenWrtDaemon(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "rpcd" {
+		if err := runOpenWrtRPCD(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "gateway" {
+		if err := runOpenWrtGateway(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -231,4 +253,85 @@ func runDesktop(args []string) error {
 		BrandLogoPath: brandLogo,
 		ParentPID:     ppid,
 	})
+}
+
+func runOpenWrtDaemon(args []string) error {
+	fs := flag.NewFlagSet("daemon", flag.ContinueOnError)
+	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "Unix socket path")
+	httpAddr := fs.String("http", "", "optional loopback HTTP address")
+	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
+	bundleFile := fs.String("bundle-file", "", "base-v2 bundle path")
+	probesFile := fs.String("probes-file", "", "probes.v1 package path")
+	token := fs.String("token", "", "optional bearer token")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return openwrt.RunDaemon(ctx, openwrt.DaemonOptions{
+		Version:    version,
+		StateDir:   *stateDir,
+		SocketPath: *socket,
+		HTTPAddr:   *httpAddr,
+		BundleFile: *bundleFile,
+		ProbesFile: *probesFile,
+		Token:      *token,
+	})
+}
+
+func runOpenWrtRPCD(args []string) error {
+	fs := flag.NewFlagSet("rpcd", flag.ContinueOnError)
+	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "netfleetd daemon socket")
+	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: netfleetd rpcd <method>")
+	}
+	out, err := openwrt.RunRPCD(context.Background(), *socket, *stateDir, fs.Arg(0), os.Stdin)
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(out)
+	return err
+}
+
+func runOpenWrtGateway(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: netfleetd gateway <prepare|attach|cleanup|reconcile|status|watch>")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	gw := openwrt.NewGateway(openwrt.DefaultGatewayConfig())
+	action := args[0]
+	if action == "watch" {
+		return gw.Watch(ctx)
+	}
+	var (
+		res any
+		err error
+	)
+	switch action {
+	case "prepare":
+		res, err = gw.Prepare(ctx)
+	case "attach":
+		res, err = gw.Attach(ctx)
+	case "cleanup":
+		if err = gw.Cleanup(ctx); err == nil {
+			res = map[string]any{"clean": true}
+		}
+	case "reconcile":
+		res, err = gw.Reconcile(ctx)
+	case "status":
+		res = gw.Status(ctx)
+	default:
+		return fmt.Errorf("unknown gateway action: %s", action)
+	}
+	if err != nil {
+		writeJSON(map[string]any{"ok": false, "error": err.Error()})
+		return err
+	}
+	writeJSON(map[string]any{"ok": true, "result": res})
+	return nil
 }

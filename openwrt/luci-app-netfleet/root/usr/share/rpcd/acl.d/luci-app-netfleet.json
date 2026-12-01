@@ -8,12 +8,10 @@
       "ubus": {
         "opl-netfleet": [
           "components_get",
-          "components_plugin_plan",
           "operation_get",
           "native_setup_get",
           "dashboard_get",
           "subscriptions_get",
-          "migration_get",
           "onboarding_get",
           "status",
           "events",
@@ -25,42 +23,17 @@
           "network_get",
           "network_validate",
           "maintenance_get",
-          "profile_get",
           "diagnostics_get"
-        ],
-        "opl-netfleet.plugins": [
-          "plugins_list",
-          "plugin_read"
         ]
       }
     },
     "write": {
-      "cgi-io": [
-        "upload"
-      ],
-      "file": {
-        "/usr/libexec/opl-netfleet-transfer profile-get *": [
-          "exec"
-        ],
-        "/usr/libexec/opl-netfleet-transfer backup-export": [
-          "exec"
-        ],
-        "/tmp/opl-netfleet-upload.*.json": [
-          "write"
-        ]
-      },
       "ubus": {
         "opl-netfleet": [
-          "components_check",
-          "components_update",
-          "components_plugin",
-          "components_recover",
-          "components_rollback",
-          "components_cancel",
+          "compile",
           "native_setup_apply",
           "subscriptions_set",
           "subscriptions_refresh",
-          "migration_apply",
           "onboarding_apply",
           "config_save",
           "config_apply",
@@ -69,20 +42,7 @@
           "select_region",
           "refresh",
           "disable",
-          "network_apply",
-          "profile_save",
-          "profile_delete",
-          "backup_export",
-          "backup_restore",
-          "core_action",
-          "dashboard_check",
-          "dashboard_update"
-        ],
-        "opl-netfleet.plugins": [
-          "plugin_call",
-          "system_get",
-          "system_validate",
-          "system_apply"
+          "network_apply"
         ]
       }
     }
