@@ -373,9 +373,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func startService() {
         guard let resources = Bundle.main.resourceURL else { showError("应用资源目录缺失。请重新构建应用。"); return }
-        let executable = resources.appendingPathComponent("runtime/bin/node")
-        let script = resources.appendingPathComponent("desktop/runtime/server.mjs")
-        guard FileManager.default.isExecutableFile(atPath: executable.path), FileManager.default.fileExists(atPath: script.path) else {
+        let executable = resources.appendingPathComponent("runtime/bin/netfleetd")
+        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             showError("应用运行组件不完整。请使用仓库的 macOS 构建入口重新生成应用。")
             return
         }
@@ -383,12 +382,17 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OPL NetFleet")
         let process = Process()
         process.executableURL = executable
-        process.arguments = [script.path, "--state", state.path]
+        process.arguments = ["desktop", "--state", state.path]
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = resources.appendingPathComponent("runtime/bin").path + ":/usr/bin:/bin:/usr/sbin:/sbin"
         environment["NETFLEET_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         environment["NETFLEET_RUNTIME_ROOT"] = resources.appendingPathComponent("runtime").path
-        environment["NETFLEET_SOURCE_ROOT"] = resources.appendingPathComponent("shared").path
+        environment["NETFLEET_APP_ROOT"] = resources.path
+        environment["NETFLEET_WEB_ROOT"] = resources.appendingPathComponent("desktop/web").path
+        environment["NETFLEET_BUILTIN_ROOT"] = resources.appendingPathComponent("builtin").path
+        environment["NETFLEET_DASHBOARD_ROOT"] = resources.appendingPathComponent("dashboard").path
+        environment["NETFLEET_HELPER_INSTALL_SCRIPT"] = resources.appendingPathComponent("desktop/helper/install.sh").path
+        environment["NETFLEET_BRAND_LOGO"] = resources.appendingPathComponent("assets/branding/opl-netfleet-logo.png").path
         process.environment = environment
         process.currentDirectoryURL = resources
         let output = Pipe()

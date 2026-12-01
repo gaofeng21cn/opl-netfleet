@@ -30,20 +30,20 @@ export interface RegionDraft {
 
 export interface RegionOption { id: string; code: string; displayName: string; displayOrder: number }
 
-export interface CapabilityDraft {
+export interface EgressDraft {
   id: string;
   displayName: string;
   enabled: boolean;
   mode: 'automatic' | 'manual';
-  entryGroup: string | null;
-  policyGroups: string[];
   regionIds: string[];
-  proxyOnly?: boolean;
-  scope?: DeviceConfigSnapshot["capabilities"][number]["scope"];
-  preferRegionFrom?: string | null;
+  fallbackEgress?: string | null;
+  scope?: DeviceConfigSnapshot["egresses"][number]["scope"];
+  regionSwitchMarginMs?: number;
+  leafSwitchMarginMs?: number;
 }
 
-export interface RoutingRuleDraft { kind: 'domain_suffix' | 'ip_cidr'; value: string; capability?: string; target?: 'direct' }
+export interface RoutingRuleDraft { kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }
+export interface ServiceOverrideDraft { service: string; egress?: string; target?: 'direct' }
 
 export interface ConfigDraft {
   backend: string;
@@ -54,14 +54,16 @@ export interface ConfigDraft {
   };
   policySource: { kind: 'bundle' | 'profile'; ref: string; displayName: string };
   policySourceOptions: Array<{ kind: 'bundle' | 'profile'; ref: string; displayName: string }>;
-  policyGroups: string[];
+  services: DeviceConfigSnapshot['services'];
+  businessGroups: DeviceConfigSnapshot['business_groups'];
   recoveryProfile: { ref: string; displayName: string };
   recoveryProfileOptions: Array<{ ref: string; displayName: string }>;
   providers: ProviderDraft[];
   providerOptions: ProviderOption[];
   regions: RegionDraft[];
   regionOptions: RegionOption[];
-  capabilities: CapabilityDraft[];
+  egresses: EgressDraft[];
+  serviceOverrides: ServiceOverrideDraft[];
   routingRules: RoutingRuleDraft[];
   serviceProbes: ServiceProbeConfig[];
   automation: {
@@ -90,7 +92,7 @@ export function configChanges(before: ConfigDraft, after: ConfigDraft): string[]
   for (const [key, label] of [['policySource', '策略基础'], ['recoveryProfile', '退出与故障恢复'], ['automation', '自动运行周期'], ['safety', '安全与探针']] as const) {
     if (different(before[key], after[key])) result.push(`${label}已修改`);
   }
-  for (const [key, label] of [['providers', '机场'], ['regions', '地区'], ['capabilities', '出口']] as const) {
+  for (const [key, label] of [['providers', '机场'], ['regions', '地区'], ['egresses', '出口']] as const) {
     const previous = new Map(before[key].map(item => [item.id, item]));
     const next = new Map(after[key].map(item => [item.id, item]));
     for (const [id, item] of previous) if (!next.has(id)) result.push(`移除${label}：${item.displayName}`);
@@ -100,6 +102,7 @@ export function configChanges(before: ConfigDraft, after: ConfigDraft): string[]
     }
   }
   if (different(before.routingRules, after.routingRules)) result.push(`业务规则已修改：${before.routingRules.length} 条 → ${after.routingRules.length} 条`);
+  if (different(before.serviceOverrides, after.serviceOverrides)) result.push('服务出口已修改');
   if (different(before.serviceProbes, after.serviceProbes)) result.push(`业务实测探针已修改：${before.serviceProbes.length} 条 → ${after.serviceProbes.length} 条`);
   if (different(before.platformFeatures, after.platformFeatures)) result.push('平台能力已修改');
   return result;
@@ -108,7 +111,7 @@ export function configChanges(before: ConfigDraft, after: ConfigDraft): string[]
 const providerRole = (value: string): ProviderDraft['role'] => value === 'reserve' ? 'reserve' : 'primary';
 const providerBilling = (value: string): ProviderDraft['billing'] => value === 'buyout' ? 'buyout' : 'subscription';
 const regionMode = (value: string): RegionDraft['mode'] => value === 'manual_only' ? 'manual_only' : 'automatic';
-const capabilityMode = (value: string): CapabilityDraft['mode'] => value === 'manual' ? 'manual' : 'automatic';
+const egressMode = (value: string): EgressDraft['mode'] => value === 'manual' ? 'manual' : 'automatic';
 
 export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigSnapshot): ConfigDraft {
   const automation = status.selection?.automation;
@@ -123,7 +126,8 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     platformFeatures,
     policySource: { kind: config.policy_source.kind, ref: config.policy_source.ref, displayName: config.policy_source.display_name },
     policySourceOptions: config.policy_source_options.map((item) => ({ kind: item.kind, ref: item.ref, displayName: item.display_name })),
-    policyGroups: config.policy_groups.slice(),
+    services: config.services.map(item => ({ ...item, rules: item.rules.slice() })),
+    businessGroups: config.business_groups.map(item => ({ ...item, service_ids: item.service_ids.slice() })),
     recoveryProfile: { ref: config.recovery_profile.ref, displayName: config.recovery_profile.display_name },
     recoveryProfileOptions: config.recovery_profile_options.map((item) => ({ ref: item.ref, displayName: item.display_name })),
     providers: config.providers.map((provider) => ({
@@ -142,13 +146,13 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       availablePaths: status.regions.find((item) => item.id === region.id)?.available_count,
     })),
     regionOptions: config.region_options.map((item) => ({ id: item.id, code: item.code, displayName: item.display_name, displayOrder: item.display_order })),
-    capabilities: config.capabilities.map((capability) => ({
-      id: capability.id, displayName: capability.display_name, enabled: capability.enabled, mode: capability.mode,
-      entryGroup: capability.entry_group || null, policyGroups: capability.policy_groups.slice(), regionIds: capability.region_ids.slice(),
-      scope: capability.scope,
-      proxyOnly: capability.proxy_only,
-      preferRegionFrom: capability.prefer_region_from,
+    egresses: config.egresses.map((egress) => ({
+      id: egress.id, displayName: egress.display_name, enabled: egress.enabled, mode: egress.mode,
+      regionIds: egress.scope?.regions?.allow?.slice() || config.regions.map(item => item.id),
+      scope: egress.scope, fallbackEgress: egress.fallback_egress,
+      regionSwitchMarginMs: egress.region_switch_margin_ms, leafSwitchMarginMs: egress.leaf_switch_margin_ms,
     })),
+    serviceOverrides: Object.entries(config.service_overrides).map(([service, value]) => ({ service, ...value })),
     routingRules: config.routing_rules.map((item) => ({ ...item })),
     serviceProbes: (config.service_probes ?? []).map((item) => ({
       ...item,
@@ -180,9 +184,10 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     backend: status.runtime.backend?.id || 'nikki-mihomo',
     backendDisplayName: status.runtime.backend?.display_name || 'Nikki + Mihomo',
     platformFeatures,
-    policySource: { kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v1', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' },
-    policySourceOptions: [{ kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v1', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' }],
-    policyGroups: Array.from(new Set(status.capabilities.flatMap((item) => item.base_groups || (item.base_group ? [item.base_group] : [])))),
+    policySource: { kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v2', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' },
+    policySourceOptions: [{ kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v2', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' }],
+    services: status.services.map(item => ({ id: item.id, display_name: item.display_name || item.id, business_group: item.business_group, default_egress: item.egress_id, rules: [] })),
+    businessGroups: status.business_groups.map(item => ({ ...item, service_ids: item.service_ids.slice() })),
     recoveryProfile: { ref: status.recovery_profile || '', displayName: status.recovery_profile_display_name || '当前原生配置' },
     recoveryProfileOptions: [{ ref: status.recovery_profile || '', displayName: status.recovery_profile_display_name || '当前原生配置' }],
     providers: status.providers.map((provider) => ({
@@ -209,17 +214,18 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
         flag: null,
       })),
     regionOptions: visibleRegions.map((region, index) => ({ id: region.id, code: region.display_name?.slice(0, 2) || '', displayName: region.display_name || region.id, displayOrder: (index + 1) * 10 })),
-    capabilities: status.capabilities.map((capability) => ({
-      id: capability.id,
-      displayName: capability.display_name || capability.id,
-      enabled: capability.enabled,
-      mode: capabilityMode(capability.mode),
-      entryGroup: capability.base_groups?.[0] || capability.base_group || null,
-      policyGroups: capability.base_groups?.slice(1) || [],
-      regionIds: visibleRegions.map((region) => region.id).filter((id) => !(capability.excluded_regions || []).includes(id)),
-      proxyOnly: capability.proxy_only,
-      preferRegionFrom: capability.prefer_region_from,
+    egresses: status.egresses.map((egress) => ({
+      id: egress.id,
+      displayName: egress.display_name || egress.id,
+      enabled: egress.enabled,
+      mode: egressMode(egress.mode),
+      regionIds: visibleRegions.map((region) => region.id).filter((id) => !((egress.scope?.regions as { exclude?: string[] } | undefined)?.exclude || []).includes(id)),
+      scope: egress.scope as EgressDraft['scope'],
+      fallbackEgress: egress.fallback_egress,
+      regionSwitchMarginMs: egress.region_switch_margin_ms,
+      leafSwitchMarginMs: egress.leaf_switch_margin_ms,
     })),
+    serviceOverrides: [],
     routingRules: [],
     serviceProbes: [],
     automation: {
@@ -248,19 +254,16 @@ export function validateConfigDraft(draft: ConfigDraft): string[] {
   if (!draft.recoveryProfile.ref.trim()) errors.push('请选择退出与故障恢复使用的原生配置。');
   if (enabledProviders.length === 0) errors.push('至少选择一个参与 NetFleet 的机场。');
   if (!enabledProviders.some((provider) => provider.role === 'primary')) errors.push('至少需要一个主用机场。');
-  if (!draft.capabilities.some((capability) => capability.enabled)) errors.push('至少启用一个出口能力。');
-  if (draft.capabilities.some((capability) => capability.enabled && !capability.entryGroup)) errors.push('每个已启用出口都要选择默认出口组。');
-  const groups = draft.capabilities.flatMap((item) => [item.entryGroup, ...item.policyGroups].filter(Boolean));
-  if (new Set(groups).size !== groups.length) errors.push('同一个策略组不能绑定到多个出口。');
+  if (!draft.egresses.some((egress) => egress.enabled)) errors.push('至少启用一个出口。');
   if (draft.routingRules.some((rule) => rule.kind === 'domain_suffix' && (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])$/.test(rule.value) || !rule.value.includes('.')))) errors.push('域名规则必须是纯域名后缀。');
   if (draft.routingRules.some((rule) => rule.kind === 'ip_cidr' && !validCidr(rule.value))) errors.push('IP 规则必须是有效的 IPv4 或 IPv6 CIDR。');
-  if (draft.routingRules.some((rule) => rule.target === 'direct' ? Boolean(rule.capability) : !draft.capabilities.some((item) => item.id === rule.capability))) errors.push('每条规则需要选择一个有效出口或直连。');
+  if (draft.routingRules.some((rule) => rule.target === 'direct' ? Boolean(rule.egress) : !draft.egresses.some((item) => item.id === rule.egress))) errors.push('每条规则需要选择一个有效出口或直连。');
   if (draft.serviceProbes.length > 16) errors.push('最多支持 16 条业务实测探针。');
   const probeIds = new Set<string>();
   for (const probe of draft.serviceProbes) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probe.id) || probeIds.has(probe.id)) errors.push(`探针 ID 无效或重复：${probe.id || '空'}`);
     probeIds.add(probe.id);
-    if (!draft.capabilities.some((item) => item.id === probe.capability)) errors.push(`探针 ${probe.id} 必须关联有效出口。`);
+    if (!draft.services.some((item) => item.id === probe.service)) errors.push(`探针 ${probe.id} 必须关联有效服务。`);
     if (probe.kind === 'http') {
       if (!probe.url?.startsWith('https://')) errors.push(`HTTPS 探针 ${probe.id} 必须使用 https:// 地址。`);
       const codes = Array.isArray(probe.expected_status) ? probe.expected_status : [probe.expected_status];
@@ -298,6 +301,6 @@ export function configSummary(draft: ConfigDraft) {
     primaryCount: draft.providers.filter((provider) => provider.enabled && provider.role === 'primary').length,
     reserveCount: draft.providers.filter((provider) => provider.enabled && provider.role === 'reserve').length,
     automaticRegionCount: draft.regions.filter((region) => region.mode === 'automatic').length,
-    capabilityCount: draft.capabilities.filter((capability) => capability.enabled).length,
+    egressCount: draft.egresses.filter((egress) => egress.enabled).length,
   };
 }

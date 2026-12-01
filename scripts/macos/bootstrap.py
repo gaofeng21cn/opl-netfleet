@@ -59,8 +59,7 @@ def prepare(cache):
     arch = platform.machine()
     sources = cache / "sources"
     sources.mkdir(parents=True, exist_ok=True)
-    # The lock identity isolates builds across dependency updates and architectures.
-    identity = sha256(HERE / "dependencies.json")[:16] + "-" + sha256(HERE / "patches/ucode-darwin.patch")[:8] + "-macos13-" + arch
+    identity = sha256(HERE / "dependencies.json")[:16] + "-macos13-" + arch
     root = cache / "builds" / identity
     runtime = root / "runtime"
     with (sources / ".bootstrap.lock").open("w") as gate:
@@ -68,50 +67,20 @@ def prepare(cache):
         if (runtime / "dependency-receipt.json").exists():
             return runtime
         root.mkdir(parents=True, exist_ok=True)
-        for program in ("cmake", "pkg-config", "clang", "curl"):
-            if not shutil.which(program):
-                raise RuntimeError(f"Required build tool missing: {program}")
-        archives = {name: download(LOCK[name], sources) for name in ("ucode", "json-c")}
-        for archive in archives.values():
-            extract(archive, sources)
-        json_source = sources / "json-c-json-c-0.18-20240915"
-        uc_source = sources / ("ucode-" + LOCK["ucode"]["version"])
-        run("patch", "--batch", "-p1", "-d", uc_source, "-i", HERE / "patches/ucode-darwin.patch")
-        run("cmake", "-S", json_source, "-B", root / "json-c", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
-            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0", f"-DCMAKE_INSTALL_PREFIX={runtime}",
-            "-DBUILD_SHARED_LIBS=OFF", "-DBUILD_TESTING=OFF", "-DDISABLE_EXTRA_LIBS=ON")
-        run("cmake", "--build", root / "json-c", "--parallel", "4")
-        run("cmake", "--install", root / "json-c")
-        env = dict(os.environ, PKG_CONFIG_LIBDIR=str(runtime / "lib/pkgconfig"), PKG_CONFIG_PATH="")
-        disabled = ("UBUS", "UCI", "ULOOP", "RTNL", "NL80211", "FFI", "DIGEST", "SERIAL", "ZLIB")
-        run("cmake", "-S", uc_source, "-B", root / "ucode", "-DCMAKE_BUILD_TYPE=Release",
-            f"-DCMAKE_INSTALL_PREFIX={runtime}", "-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0", "-DLIB_SEARCH_PATH=./*.so:./*.uc",
-            *[f"-D{name}_SUPPORT=OFF" for name in disabled], env=env)
-        run("cmake", "--build", root / "ucode", "--parallel", "4")
-        run("cmake", "--install", root / "ucode")
+        if not shutil.which("curl"):
+            raise RuntimeError("Required build tool missing: curl")
         binaries = runtime / "bin"
-        node_archive = download(LOCK["node"][arch], sources)
-        extract(node_archive, sources)
-        node_source = sources / node_archive.name.removesuffix(".tar.gz")
-        shutil.copy2(node_source / "bin/node", binaries / "node")
+        binaries.mkdir(parents=True, exist_ok=True)
         with gzip.open(download(LOCK["mihomo"][arch], sources), "rb") as zipped:
             (binaries / "mihomo").write_bytes(zipped.read())
-        shutil.copy2(download(LOCK["yq"][arch], sources), binaries / "yq")
-        (binaries / "sha256sum").write_text('#!/bin/sh\nexec /usr/bin/shasum -a 256 "$@"\n')
-        for name in ("node", "mihomo", "yq", "sha256sum"):
-            (binaries / name).chmod(0o755)
+        (binaries / "mihomo").chmod(0o755)
         licenses = runtime / "licenses"
         licenses.mkdir(exist_ok=True)
-        for name, source in (("ucode", uc_source / "LICENSE"), ("json-c", json_source / "COPYING"),
-                             ("node", node_source / "LICENSE")):
-            shutil.copy2(source, licenses / (name + "-LICENSE"))
-        for name in ("mihomo", "yq"):
-            shutil.copy2(download(LOCK[name + "-license"], sources), licenses / (name + "-LICENSE"))
+        shutil.copy2(download(LOCK["mihomo-license"], sources), licenses / "mihomo-LICENSE")
         shutil.copy2(HERE / "dependencies.json", runtime / "dependencies.json")
         verify(runtime)
         receipt = {"architecture": arch, "dependency_lock_sha256": sha256(HERE / "dependencies.json"),
-                   "versions": {k: v["version"] for k, v in LOCK.items() if isinstance(v, dict) and "version" in v},
-                   "ucode_darwin_patch_sha256": sha256(HERE / "patches/ucode-darwin.patch"),
+                   "versions": {"mihomo": LOCK["mihomo"]["version"]},
                    "network_settings_changed": False}
         (runtime / "dependency-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return runtime
@@ -129,16 +98,7 @@ def verify(runtime):
             dependency = line.strip().split(" (", 1)[0]
             if not dependency.startswith(("@rpath/", "@loader_path/", "@executable_path/", "/usr/lib/", "/System/Library/")):
                 raise RuntimeError(f"Non-portable dynamic dependency in {file}: {dependency}")
-    run(runtime / "bin/ucode", "-L", str(runtime / "lib/ucode/*.so"), "-e",
-        'import { readfile } from "fs"; import * as socket from "socket"; assert(readfile("/dev/null") == ""); print("ucode fs/socket OK\\n");')
-    run(runtime / "bin/ucode", "-L", str(runtime / "lib/ucode/*.so"), "-e",
-        'import * as fs from "fs"; for (let command in ["printf shell-ok", ["printf", "shell-ok"]]) { let p = fs.popen(command); assert(p != null); assert(p.read("all") == "shell-ok"); assert(p.close() == 0); } print("ucode popen shell/argv OK\\n");')
-    run(runtime / "bin/node", "--version")
     run(runtime / "bin/mihomo", "-v")
-    run(runtime / "bin/yq", "--version")
-    result = subprocess.check_output([str(runtime / "bin/yq"), "-M", "-p", "yaml", "-o", "json"], input="a: 1\n", text=True)
-    if json.loads(result) != {"a": 1}:
-        raise RuntimeError("yq read-only YAML to JSON conversion failed")
 
 
 if __name__ == "__main__":

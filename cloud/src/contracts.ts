@@ -16,7 +16,7 @@ export type RoutingRule = {
   kind: "domain_suffix" | "ip_cidr";
   value: string;
   target?: "direct";
-  capability?: string;
+  egress?: string;
 };
 export type PolicySummaryProvider = {
   id: string;
@@ -26,12 +26,26 @@ export type PolicySummaryProvider = {
   role: "primary" | "reserve";
   billing: "subscription" | "buyout";
 };
-export type PolicySummaryCapability = {
+export type PolicySummaryEgress = {
   id: string;
   display_name: string;
   enabled: boolean;
   mode: "automatic" | "manual";
   region_ids: string[];
+  fallback_egress?: string;
+};
+export type PolicySummaryService = {
+  id: string;
+  display_name?: string;
+  business_group?: string;
+  egress_id?: string;
+  route_unit_id?: RouteUnitId;
+  probe_ids?: string[];
+};
+export type PolicySummaryBusinessGroup = {
+  id: string;
+  display_name: string;
+  service_ids: string[];
 };
 export type PolicySummaryAutomation = {
   enabled: boolean;
@@ -43,7 +57,9 @@ export type PolicySummaryAutomation = {
 export type PolicySummary = {
   revision: string;
   providers: PolicySummaryProvider[];
-  capabilities: PolicySummaryCapability[];
+  egresses: PolicySummaryEgress[];
+  services: PolicySummaryService[];
+  business_groups: PolicySummaryBusinessGroup[];
   routing_rules: RoutingRule[];
   automation: PolicySummaryAutomation;
 };
@@ -84,19 +100,86 @@ export type CommandReceipt = {
   detail?: Record<string, unknown>;
   finished_at: string;
 };
-export type HeartbeatCapability = {
-  id: string;
+export type Qualification = {
+  state: "passed" | "denied" | "unknown" | "not_required";
+  probe_ids?: string[];
+  sampled_at?: string | number;
+};
+export type RouteUnitId = string;
+export type HeartbeatRouteUnit = {
+  id: RouteUnitId;
+  egress_id: string;
   name?: string;
-  region?: string;
-  region_name?: string;
-  node?: string;
+  required_probe_ids?: string[];
+  service_ids?: string[];
+  state?: "normal" | "fallback_degraded" | "direct_degraded" | "pending" | "unavailable" | "disabled" | "inactive" | "unknown_grace";
+  data_path?: "preferred" | "fallback" | "direct" | "pending" | "unknown" | "native";
+  selected_group?: string;
+  selected_leaf?: string;
+  provider_id?: string;
+  region_id?: string;
+  role?: "primary" | "reserve";
+  fallback_route_unit_id?: RouteUnitId;
+  qualification?: Qualification;
+};
+export type HeartbeatService = {
+  id: string;
+  display_name?: string;
+  business_group?: string;
+  egress_id?: string;
+  route_unit_id?: RouteUnitId;
+  probe_ids?: string[];
+  state?: HeartbeatRouteUnit["state"];
+  data_path?: HeartbeatRouteUnit["data_path"];
+  selected_egress_id?: string;
+  selected_route_unit_id?: RouteUnitId;
+  selected_group?: string;
+  selected_leaf?: string;
+  provider_id?: string;
+  region_id?: string;
+  role?: "primary" | "reserve";
+  node_id?: string;
   node_name?: string;
-  rtt_ms?: number;
-  provider?: string;
   provider_name?: string;
-  user_mode?: "automatic" | "manual_region" | "direct";
-  data_path?: string;
+  region_name?: string;
+  rtt_ms?: number;
   alive?: boolean;
+  qualification?: Qualification;
+};
+export type HeartbeatEgress = {
+  id: string;
+  display_name?: string;
+  display_order?: number;
+  mode?: "automatic" | "manual";
+  enabled?: boolean;
+  fallback_egress?: string;
+  route_unit_ids?: RouteUnitId[];
+  default_route_unit_id?: RouteUnitId;
+  state?: HeartbeatRouteUnit["state"];
+  data_path?: HeartbeatRouteUnit["data_path"];
+  selected_egress_id?: string;
+  selected_route_unit_id?: RouteUnitId;
+  selected_group?: string;
+  selected_leaf?: string;
+  provider_id?: string;
+  region_id?: string;
+  role?: "primary" | "reserve";
+  user_mode?: "automatic" | "manual_region" | "direct";
+  manual_region_id?: string;
+  automation_paused?: boolean;
+  selectable_regions?: string[];
+  node_id?: string;
+  node_name?: string;
+  provider_name?: string;
+  region_name?: string;
+  rtt_ms?: number;
+  alive?: boolean;
+};
+export type HeartbeatBusinessGroup = {
+  id: string;
+  display_name?: string;
+  display_order?: number;
+  service_ids?: string[];
 };
 export type HeartbeatQuota = {
   provider: string;
@@ -108,7 +191,11 @@ export type Heartbeat = {
   site_id: string;
   applied_revision: number;
   mode: string;
-  capabilities: HeartbeatCapability[];
+  route_units: HeartbeatRouteUnit[];
+  services: HeartbeatService[];
+  egresses: HeartbeatEgress[];
+  business_groups: HeartbeatBusinessGroup[];
+  selection: { automatic_egress_ids?: string[]; paused_egress_ids?: string[]; automation_paused?: boolean };
   traffic: Traffic;
   quotas?: HeartbeatQuota[];
   recovery?: boolean;

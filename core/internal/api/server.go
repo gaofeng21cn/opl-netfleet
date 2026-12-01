@@ -296,196 +296,14 @@ func (s *Server) mutatePolicy(w http.ResponseWriter, r *http.Request, validateOn
 
 func (s *Server) getStatus(w http.ResponseWriter) {
 	s.mu.RLock()
-	p, rev, mode, manifest, base := s.current, s.revision, s.mode, s.manifest, s.base
+	rev := s.revision
 	s.mu.RUnlock()
-
-	runtime := map[string]any{
-		"runtime_ok":           false,
-		"mihomo_running":       false,
-		"controller_available": s.mihomo != nil,
-		"started_at":           s.started.Unix(),
-	}
-	active := p.Main.Enabled
-	var recovery any
-	routeByID := map[string]reconciler.RouteState{}
-	if s.rec != nil {
-		snap := s.rec.Snapshot()
-		runtime["runtime_ok"] = snap.RuntimeOK
-		runtime["mihomo_running"] = snap.RuntimeOK
-		runtime["recovery"] = snap.Recovery
-		if snap.Active {
-			active = true
-		}
-		if recInfo := s.rec.RecoveryInfo(); recInfo != nil {
-			recovery = recInfo
-		}
-		for _, rs := range snap.Routes {
-			routeByID[rs.ID] = rs
-		}
-	}
-
-	// Build projected route units, egresses, providers, regions, and services.
-	egressUnits := map[string][]string{}
-	routeUnitsOut := []map[string]any{}
-	serviceToUnit := map[string]reconciler.RouteState{}
-	if manifest != nil {
-		for _, ru := range manifest.RouteUnits {
-			egressUnits[ru.EgressID] = append(egressUnits[ru.EgressID], ru.ID)
-			rs := routeByID[ru.ID]
-			if rs.ID == "" {
-				rs = reconciler.RouteState{ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name, DataPath: "unknown", State: "pending"}
-			}
-			displayLeaf := rs.SelectedLeaf
-			if rs.ProviderID != "" {
-				displayLeaf = compiler.StripNodePrefix(rs.ProviderID, displayLeaf)
-			}
-			routeUnitsOut = append(routeUnitsOut, map[string]any{
-				"id":                     ru.ID,
-				"egress_id":              ru.EgressID,
-				"name":                   ru.Group,
-				"required_probe_ids":     ru.RequiredProbeIDs,
-				"service_ids":            ru.ServiceIDs,
-				"state":                  nonEmptyString(rs.State, "pending"),
-				"data_path":              nonEmptyString(rs.DataPath, "unknown"),
-				"selected_group":         rs.SelectedGroup,
-				"selected_leaf":          displayLeaf,
-				"provider_id":            rs.ProviderID,
-				"region_id":              rs.RegionID,
-				"role":                   rs.Role,
-				"fallback_route_unit_id": ru.FallbackRouteUnitID,
-				"delay_ms":               rs.DelayMS,
-				"qualification": map[string]any{
-					"state":     qualState(ru.RequiredProbeIDs, rs.Qualification),
-					"probe_ids": ru.RequiredProbeIDs,
-					"results":   []any{},
-				},
-			})
-			for _, sid := range ru.ServiceIDs {
-				serviceToUnit[sid] = rs
-			}
-		}
-	}
-
-	egressesOut := make([]map[string]any, 0, len(p.Egresses))
-	for _, eid := range policy.SortedIDs(p.Egresses) {
-		eg := p.Egresses[eid]
-		userMode := "automatic"
-		if eg.ManualRegion != "" || eg.Mode == "manual" {
-			userMode = "manual_region"
-		}
-		selectable := []string{}
-		for _, rid := range policy.SortedIDs(p.Regions) {
-			if eg.Scope == nil || eg.Scope.Regions == nil || eg.Scope.Regions.Allows(rid, true) {
-				selectable = append(selectable, rid)
-			}
-		}
-		egressesOut = append(egressesOut, map[string]any{
-			"id":                      eid,
-			"display_name":            eg.DisplayName,
-			"display_order":           eg.DisplayOrder,
-			"enabled":                 eg.Enabled,
-			"mode":                    eg.Mode,
-			"user_mode":               userMode,
-			"manual_region_id":        nullableString(eg.ManualRegion),
-			"fallback_egress":         eg.FallbackEgress,
-			"route_unit_ids":          nonNilStrings(egressUnits[eid]),
-			"selectable_regions":      selectable,
-			"region_switch_margin_ms": eg.RegionSwitchMarginMS,
-			"leaf_switch_margin_ms":   eg.LeafSwitchMarginMS,
-		})
-	}
-
-	providersOut := make([]map[string]any, 0, len(p.Providers))
-	for _, pid := range policy.SortedIDs(p.Providers) {
-		pr := p.Providers[pid]
-		providersOut = append(providersOut, map[string]any{
-			"id":                   pid,
-			"subscription_section": pr.Section,
-			"role":                 pr.Role,
-			"billing":              pr.Billing,
-			"enabled":              pr.Enabled,
-			"quota":                pr.Quota,
-		})
-	}
-
-	regionsOut := make([]map[string]any, 0, len(p.Regions))
-	for _, rid := range policy.SortedIDs(p.Regions) {
-		reg := p.Regions[rid]
-		regionsOut = append(regionsOut, map[string]any{
-			"id":           rid,
-			"display_name": reg.DisplayName,
-			"flag":         reg.Flag,
-			"mode":         reg.Mode,
-		})
-	}
-
-	servicesOut := []map[string]any{}
-	businessGroupsOut := []map[string]any{}
-	if base != nil {
-		groupServices := map[string][]string{}
-		for _, svc := range base.Services {
-			rs := serviceToUnit[svc.ID]
-			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			displayLeaf := rs.SelectedLeaf
-			if rs.ProviderID != "" {
-				displayLeaf = compiler.StripNodePrefix(rs.ProviderID, displayLeaf)
-			}
-			servicesOut = append(servicesOut, map[string]any{
-				"id":             svc.ID,
-				"display_name":   svc.DisplayName,
-				"business_group": svc.BusinessGroup,
-				"egress_id":      svc.DefaultEgress,
-				"route_unit_id":  nullableString(rs.ID),
-				"state":          nonEmptyString(rs.State, "pending"),
-				"data_path":      nonEmptyString(rs.DataPath, "unknown"),
-				"selected_leaf":  nullableString(displayLeaf),
-				"provider_id":    nullableString(rs.ProviderID),
-				"region_id":      nullableString(rs.RegionID),
-			})
-		}
-		for _, bg := range base.BusinessGroups {
-			businessGroupsOut = append(businessGroupsOut, map[string]any{
-				"id":            bg.ID,
-				"display_name":  bg.DisplayName,
-				"display_order": bg.DisplayOrder,
-				"service_ids":   nonNilStrings(groupServices[bg.ID]),
-			})
-		}
-	}
-
-	subsOut := []subscriptions.Source{}
-	if s.subs != nil {
-		subsOut = s.subs.List()
-	}
-
-	result := map[string]any{
-		"operating_mode":       mode,
-		"build":                map[string]any{"version": s.version},
-		"active":               active,
-		"recovery":             recovery,
-		"policy_enabled":       p.Main.Enabled,
-		"profile":              p.PolicySource.Ref,
-		"policy_source":        p.PolicySource,
-		"recovery_profile":     p.RecoveryProfile.Ref,
-		"runtime":              runtime,
-		"selection":            p.EffectiveSelection(),
-		"subscription_refresh": nil,
-		"subscriptions":        subsOut,
-		"egresses":             egressesOut,
-		"route_units":          routeUnitsOut,
-		"services":             servicesOut,
-		"business_groups":      businessGroupsOut,
-		"providers":            providersOut,
-		"regions":              regionsOut,
-	}
+	result := s.BuildStatusSnapshot(ProjectionOptions{})
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: result})
 }
 
 func (s *Server) getEvents(w http.ResponseWriter) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := append([]Event(nil), s.events...)
-	write(w, http.StatusOK, Envelope{OK: true, Result: EventsSnapshot{Events: out, NextID: s.nextEvent}})
+	write(w, http.StatusOK, Envelope{OK: true, Result: s.EventsSnapshotData()})
 }
 
 func (s *Server) getConnections(w http.ResponseWriter, r *http.Request) {
@@ -495,29 +313,12 @@ func (s *Server) getConnections(w http.ResponseWriter, r *http.Request) {
 			filter[k] = v
 		}
 	}
-	conns := []reconciler.ConnectionInfo{}
-	if s.mihomo != nil {
-		live, err := s.mihomo.GetConnections(r.Context())
-		if err != nil {
-			write(w, http.StatusBadGateway, Envelope{OK: false, Error: err.Error()})
-			return
-		}
-		for _, c := range live {
-			if matchConnectionFilter(c, filter) {
-				conns = append(conns, c)
-				if len(conns) >= 50 {
-					break
-				}
-			}
-		}
+	snap, err := s.ConnectionsSnapshotData(r.Context(), filter)
+	if err != nil {
+		write(w, http.StatusBadGateway, Envelope{OK: false, Error: err.Error()})
+		return
 	}
-	write(w, http.StatusOK, Envelope{OK: true, Result: ConnectionsSnapshot{
-		Connections: conns,
-		Count:       len(conns),
-		Truncated:   len(conns) >= 50,
-		ReadAt:      time.Now().Unix(),
-		Filter:      filter,
-	}})
+	write(w, http.StatusOK, Envelope{OK: true, Result: snap})
 }
 
 func matchConnectionFilter(c reconciler.ConnectionInfo, f map[string]string) bool {
@@ -712,71 +513,7 @@ func (s *Server) probesRun(w http.ResponseWriter, r *http.Request) {
 		ProbeIDs []string `json:"probe_ids"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	s.mu.RLock()
-	pkg := s.probes
-	p := s.current
-	s.mu.RUnlock()
-	if pkg == nil {
-		write(w, http.StatusOK, Envelope{OK: true, Result: map[string]any{"sampled_at": time.Now().Unix(), "required_ok": true, "degraded": false, "count": 0, "required_count": 0, "passed_count": 0, "failed_required_ids": []string{}, "results": []any{}}})
-		return
-	}
-	merged := prober.MergePackage(*pkg, p.ServiceProbes)
-	selected := make([]prober.ProbeSpec, 0, len(merged.Probes))
-	wantID := map[string]bool{}
-	for _, id := range req.ProbeIDs {
-		wantID[id] = true
-	}
-	for _, sp := range merged.Probes {
-		if sp.Enabled != nil && !*sp.Enabled {
-			continue
-		}
-		if len(wantID) > 0 && !wantID[sp.ID] {
-			continue
-		}
-		if req.Service != "" && sp.Service != req.Service {
-			continue
-		}
-		selected = append(selected, sp)
-	}
-	exec := prober.ProbeExecutor{}
-	results := make([]map[string]any, 0, len(selected))
-	reqCount, passedCount := 0, 0
-	failedRequired := []string{}
-	for _, sp := range selected {
-		res, _ := exec.Run(r.Context(), sp)
-		ok := res.State == prober.Passed
-		if sp.Mode == "required" {
-			reqCount++
-			if ok {
-				passedCount++
-			} else {
-				failedRequired = append(failedRequired, sp.ID)
-			}
-		}
-		results = append(results, map[string]any{
-			"id":          sp.ID,
-			"label":       sp.Label,
-			"service":     sp.Service,
-			"mode":        sp.Mode,
-			"kind":        sp.Kind,
-			"ok":          ok,
-			"delay_ms":    res.DelayMS,
-			"status_code": res.StatusCode,
-			"eligibility": res.Eligibility,
-			"country":     res.Country,
-			"reason":      res.Reason,
-		})
-	}
-	write(w, http.StatusOK, Envelope{OK: true, Result: map[string]any{
-		"sampled_at":          time.Now().Unix(),
-		"required_ok":         len(failedRequired) == 0,
-		"degraded":            len(failedRequired) > 0,
-		"count":               len(results),
-		"required_count":      reqCount,
-		"passed_count":        passedCount,
-		"failed_required_ids": failedRequired,
-		"results":             results,
-	}})
+	write(w, http.StatusOK, Envelope{OK: true, Result: s.ExecuteProbes(r.Context(), req.Service, req.ProbeIDs)})
 }
 
 func (s *Server) getExtensions(w http.ResponseWriter) {

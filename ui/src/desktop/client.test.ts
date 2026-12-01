@@ -28,7 +28,7 @@ describe('desktop client trust and action boundaries', () => {
     const client = new DesktopNetFleetClient('test-session', async () => Response.json({ ok: true, result: {
       runtime: { platform: 'macos', configured: true, running: true }, subscriptions: {}, network: {}, core: { rows: [], components: [] },
       dashboard: { available: true, version: null, reason: null },
-      status: { capabilities: {}, providers: [], regions: [] }, events: { events: [] },
+      status: { route_units: [], services: [], business_groups: [], providers: [], regions: [] }, events: { events: [] },
     } }));
     await expect(client.readSnapshot()).rejects.toThrow('本机状态格式无效');
   });

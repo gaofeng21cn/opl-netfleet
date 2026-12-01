@@ -4,6 +4,7 @@ import argparse
 import base64
 import json
 import importlib.util
+import os
 import platform
 import plistlib
 from pathlib import Path
@@ -130,12 +131,28 @@ def verify_source_unchanged(repo, identity):
         raise RuntimeError("Source identity changed during build; previous app preserved")
 
 
+def build_netfleetd(dest_bin, version):
+    """Build the single static Go control-plane daemon for macOS."""
+    go = shutil.which("go")
+    if not go:
+        raise RuntimeError("Required build tool missing: go")
+    go_arch = "arm64" if platform.machine() == "arm64" else "amd64"
+    env = dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH=go_arch)
+    subprocess.run(
+        [go, "build", "-C", str(REPO / "core"), "-trimpath",
+         f"-ldflags=-s -w -X main.version={version}", "-o", str(dest_bin), "./cmd/netfleetd"],
+        check=True, env=env, stdout=sys.stderr,
+    )
+    dest_bin.chmod(0o755)
+    run(dest_bin, "--version")
+
+
 def build(output, cache, require_clean=False, signing_identity=None):
     if output.suffix != ".app":
         raise RuntimeError("Output must have an .app extension")
     for relative in ("desktop/app/Package.swift", "desktop/app/AppUpdater.swift", "desktop/app/main.swift",
                      "desktop/app/Info.plist", "desktop/helper/NetworkHelper.swift",
-                     "desktop/runtime/server.mjs", "ui/desktop.html", "ui/vite.desktop.config.ts",
+                     "core/cmd/netfleetd/main.go", "ui/desktop.html", "ui/vite.desktop.config.ts",
                      "assets/branding/opl-netfleet-logo.png"):
         if not (REPO / relative).is_file():
             raise RuntimeError(f"Required desktop source missing: {relative}")
@@ -157,31 +174,14 @@ def build(output, cache, require_clean=False, signing_identity=None):
     resources.mkdir()
     try:
         build_icon(staging, resources)
-        for name in ("runtime", "ucode", "helper"):
-            source = REPO / "desktop" / name
-            if not source.is_dir():
-                raise RuntimeError(f"Required desktop source missing: {source}")
-            shutil.copytree(source, resources / "desktop" / name,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "node_modules"))
+        shutil.copytree(REPO / "desktop/helper", resources / "desktop/helper",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         shutil.copytree(web, resources / "desktop/web")
         builtin_assets.prepare_builtin(resources / "builtin", cache / "rulesets")
-        shutil.copytree(REPO / "openwrt/files/usr/libexec/opl-netfleet", resources / "shared")
-        (resources / "shared/plugins").mkdir(parents=True, exist_ok=True)
-        for manifest_path in sorted((REPO / "plugins").glob("*/manifest.json")):
-            if json.loads(manifest_path.read_text()).get("schema") == "opl-netfleet-service-plugin.v1":
-                shutil.copytree(manifest_path.parent, resources / "shared/plugins" / manifest_path.parent.name)
         (resources / "runtime/bin").mkdir(parents=True)
-        for name in ("ucode", "node", "mihomo", "yq", "sha256sum"):
-            shutil.copy2(runtime / "bin" / name, resources / "runtime/bin" / name)
-        shutil.copytree(runtime / "lib", resources / "runtime/lib", symlinks=True)
-        # Build-only headers, archives and pkg-config metadata are not runtime dependencies.
-        for pattern in ("*.a", "pkgconfig", "cmake"):
-            for path in (resources / "runtime/lib").glob(pattern):
-                shutil.rmtree(path) if path.is_dir() else path.unlink()
+        shutil.copy2(runtime / "bin/mihomo", resources / "runtime/bin/mihomo")
+        build_netfleetd(resources / "runtime/bin/netfleetd", info["CFBundleShortVersionString"])
         shutil.copytree(runtime / "licenses", resources / "licenses")
-        # The panel is pinned and bundled: the desktop must not need the network
-        # or a package manager to open its own runtime surface. It adds its
-        # upstream license next to the runtime ones.
         dashboard_assets.prepare_dashboard(resources / "dashboard", cache / "dashboard", resources / "licenses")
         shutil.copy2(REPO / "LICENSE", resources / "licenses/OPL-NetFleet-LICENSE")
         upstream = json.loads((resources / "builtin/rulesets.lock.json").read_text())["upstream"]
@@ -189,7 +189,6 @@ def build(output, cache, require_clean=False, signing_identity=None):
             f"MetaCubeX/meta-rules-dat rulesets ({upstream['license']})\n"
             f"Source: https://github.com/{upstream['repository']}/tree/{upstream['commit']}\n"
             "GPL-3.0 license text is included in mihomo-LICENSE.\n")
-        shutil.copy2(HERE / "patches/ucode-darwin.patch", resources / "licenses/ucode-darwin.patch")
         for name in ("dependencies.json", "dependency-receipt.json"):
             shutil.copy2(runtime / name, resources / name)
         shutil.copy2(REPO / "desktop/app/Info.plist", contents / "Info.plist")
@@ -201,10 +200,6 @@ def build(output, cache, require_clean=False, signing_identity=None):
             REPO / "desktop/helper/NetworkHelper.swift", "-o",
             resources / "runtime/bin/netfleet-network-helper")
         verify(resources / "runtime")
-        # Node's V8 JIT needs MAP_JIT under the hardened runtime. Other binaries
-        # and the app retain the default entitlement set.
-        node_entitlements = staging / "node-entitlements.plist"
-        node_entitlements.write_bytes(plistlib.dumps({"com.apple.security.cs.allow-jit": True}))
         signing = ["--force", "--sign", signing_identity or "-"]
         if signing_identity:
             signing += ["--options", "runtime", "--timestamp"]
@@ -215,8 +210,7 @@ def build(output, cache, require_clean=False, signing_identity=None):
             if path.is_file() and not path.is_symlink():
                 kind = subprocess.check_output(["file", "-b", str(path)], text=True)
                 if "Mach-O" in kind:
-                    extra = ["--entitlements", node_entitlements] if signing_identity and path == resources / "runtime/bin/node" else []
-                    run("codesign", *signing, *extra, path)
+                    run("codesign", *signing, path)
         run("codesign", *signing, app)
         if signing_identity:
             details = subprocess.run(["codesign", "-dv", "--verbose=4", str(app)], capture_output=True, text=True, check=True).stderr
@@ -229,8 +223,8 @@ def build(output, cache, require_clean=False, signing_identity=None):
                    "brand_logo_sha256": sha256(REPO / "assets/branding/opl-netfleet-logo.png"),
                    "signing": "developer-id" if signing_identity else "ad-hoc", "notarized": False,
                    "network_settings_changed": False,
-                   "checks": ["react_typecheck", "desktop_production_build", "native_ucode_fs_socket", "ucode_popen_shell_argv", "mihomo_version", "node_version", "dashboard_assets_pinned",
-                              "yq_readonly_conversion", "portable_dynamic_libraries", "sparkle_embedded_and_signed", "codesign_strict"]}
+                   "checks": ["react_typecheck", "desktop_production_build", "netfleetd_version", "mihomo_version",
+                              "dashboard_assets_pinned", "portable_dynamic_libraries", "sparkle_embedded_and_signed", "codesign_strict"]}
         previous = output.with_name(output.name + ".previous")
         if previous.exists():
             shutil.rmtree(previous)

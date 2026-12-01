@@ -13,10 +13,10 @@ const native = new Function('baseclass', 'E', nativeSource)(
   (tag: string, attrs: object, children: unknown) => ({ tag, attrs, children }),
 );
 const status = fixtureScenarios.healthy.status;
-const route: DecisionEvent = { at: 100, action: 'select', trigger: 'refresh', capability: 'standard', region_id: 'japan', provider_id: 'alpha', delay_ms: 10, reason: 'current_region_fastest' };
+const route: DecisionEvent = { at: 100, action: 'select', trigger: 'refresh', egress_id: 'overseas', region_id: 'japan', provider_id: 'alpha', delay_ms: 10, reason: 'current_region_fastest' };
 const refresh: DecisionEvent = { at: 101, action: 'refresh', reason: 'updated', changed_count: 3, failed_count: 0 };
 const failedEnable: DecisionEvent = {
-  at: 102, action: 'enable', capability: 'standard', reason: 'preferred_path_unavailable', ok: false,
+  at: 102, action: 'enable', egress_id: 'overseas', reason: 'preferred_path_unavailable', ok: false,
   error: 'preferred_path_unavailable',
   failure_detail: {
     stage: 'preferred_path_unavailable', selected_group: 'JP', leaf: 'JP-Tokyo-02', data_path: 'unknown',
@@ -33,7 +33,7 @@ describe.each([
 ] as const)('%s 事件语义', (_name, surface) => {
   it('订阅摘要不覆盖最近选路，同秒按最后写入取值', () => {
     expect(surface.latestDecision(snapshot.events)).toEqual(route);
-    const second = { ...route, capability: 'ai-compatible' };
+    const second = { ...route, egress_id: 'ai' };
     expect(surface.latestDecision([route, second, refresh])).toEqual(second);
     expect(surface.latestDecision([refresh])).toBeNull();
     expect(surface.latestDecision([])).toBeNull();

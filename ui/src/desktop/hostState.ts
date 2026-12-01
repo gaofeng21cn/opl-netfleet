@@ -1,5 +1,5 @@
-import { exitMeasurementState } from '../components/CapabilityPanel';
-import { capabilityName, delay, regionName } from '../lib/format';
+import { exitMeasurementState } from '../components/EgressPanel';
+import { delay, regionName } from '../lib/format';
 import type { StatusSnapshot } from '../types';
 import type { DesktopSnapshot, NetworkMode } from './types';
 
@@ -37,19 +37,19 @@ export interface HostState {
   automationPaused: boolean;
 }
 
-const currentPath = (status: StatusSnapshot, capability: StatusSnapshot['capabilities'][number], attached: boolean, measured: boolean) => {
+const currentPath = (status: StatusSnapshot, egress: StatusSnapshot['egresses'][number], attached: boolean, measured: boolean) => {
   if (!attached) return '未接管';
   if (!measured) return '状态待确认';
-  if (capability.data_path === 'direct_manual' || capability.data_path === 'direct_fallback') return '直连';
-  if (capability.data_path === 'provider_fallback') return '机场退路';
-  return regionName(status, capability.region_id);
+  if (egress.data_path === 'direct') return '直连';
+  if (egress.state === 'fallback_degraded') return '已回退';
+  if (egress.state === 'direct_degraded') return '直连降级';
+  return regionName(status, egress.region_id);
 };
 
-const currentDetail = (capability: StatusSnapshot['capabilities'][number], measured: boolean) => {
+const currentDetail = (egress: StatusSnapshot['egresses'][number], measured: boolean) => {
   if (!measured) return '未测量';
-  if (capability.data_path === 'direct_manual') return '手动直连';
-  if (capability.data_path === 'direct_fallback') return '直连退路';
-  return `${delay(capability.reason?.delay_ms)} · ${capability.alive ? '健康' : '不可用'}`;
+  if (egress.state === 'direct_degraded') return '回退链已耗尽';
+  return `${delay(egress.delay_ms)} · ${egress.state === 'normal' ? '健康' : '待确认'}`;
 };
 
 export function hostState(snapshot: DesktopSnapshot | null, busy: boolean): HostState {
@@ -62,21 +62,19 @@ export function hostState(snapshot: DesktopSnapshot | null, busy: boolean): Host
   if (status) {
     const measurement = exitMeasurementState(status, attached);
     const selected = new Set(status.regions.filter(region => region.selected).map(region => region.id));
-    for (const capability of status.capabilities.filter(item => item.enabled)) {
-      // A capability switch follows the page: the menu only offers regions the
+    for (const egress of status.egresses.filter(item => item.enabled)) {
+      // The menu only offers regions authorized for this egress by its owner.
       // backend already marked selectable for that exit.
-      const ids = capability.selectable_regions?.length
-        ? capability.selectable_regions
-        : capability.can_select_region ? status.regions.map(region => region.id) : [];
-      const held = capability.user_mode === 'manual_region' ? capability.manual_region_id || capability.region_id : null;
+      const ids = egress.selectable_regions || [];
+      const held = egress.user_mode === 'manual_region' ? egress.manual_region_id || egress.region_id : null;
       exits.push({
-        id: capability.id,
-        name: capabilityName(capability),
-        current: currentPath(status, capability, measurement.attached, measurement.measured),
-        detail: currentDetail(capability, measurement.measured),
-        automatic: capability.user_mode === 'automatic',
+        id: egress.id,
+        name: egress.display_name || egress.id,
+        current: currentPath(status, egress, measurement.attached, measurement.measured),
+        detail: currentDetail(egress, measurement.measured),
+        automatic: egress.user_mode === 'automatic',
         paused: Boolean(status.selection?.automation_paused),
-        selectable: Boolean(capability.can_select_region),
+        selectable: Boolean(ids.length),
         regions: ids.map(id => ({ id, name: regionName(status, id), selected: held === id || (!held && selected.has(id)) })),
       });
     }

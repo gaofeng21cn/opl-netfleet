@@ -1,5 +1,8 @@
 import type {
+  AvailableRegion,
   CommandReceipt,
+  Heartbeat,
+  HeartbeatEgress,
   RemoteCommand,
   RemoteCommandKind,
   RoutingRule,
@@ -48,9 +51,9 @@ export type SiteConfigPatch = {
     subscription_refresh_enabled?: boolean;
     subscription_refresh_interval_seconds?: number;
   };
-  exit_selections?: Record<
+  egress_selections?: Record<
     string,
-    { mode: "automatic" | "region" | "direct"; region_id?: string }
+    { mode: "automatic" | "region"; region_id?: string }
   >;
   operating_mode?: {
     mode: "netfleet" | "mihomo" | "openwrt";
@@ -82,7 +85,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_site_config: "站点配置参数格式无效，请检查字段范围后重试。",
   invalid_routing_rules: "分流规则格式无效，请检查域名后缀或 CIDR 格式。",
   invalid_automation: "自动化周期须在合法区间（选优 300–86400 秒，订阅刷新 3600–604800 秒）。",
-  invalid_exit_selection: "出口切换参数无效，请选择自动选优、可用地区或直连。",
+  invalid_exit_selection: "出口切换参数无效，请选择自动选优或可用地区。",
   invalid_operating_mode: "运行模式参数无效。",
   invalid_action: "未知远程操作指令或参数不合法。",
   mode_switch_cloud_unreachable_rolled_back: "切换模式后 15 秒内无法连接云端控制面，已自动回滚至原运行模式以防失联。",
@@ -206,12 +209,51 @@ export function formatEvent(event: string | undefined): string {
 }
 
 export function siteMedianRtt(site: Site): number | null {
-  const samples = (site.snapshot?.latest.capabilities ?? [])
-    .map((cap) => cap.rtt_ms)
+  const samples = heartbeatEgresses(site.snapshot?.latest)
+    .map((egress) => egress.rtt_ms)
     .filter((rtt): rtt is number => typeof rtt === "number");
   if (!samples.length) return null;
   const sorted = [...samples].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
+}
+
+export type DisplayEgress = HeartbeatEgress & {
+  name?: string;
+  node?: string;
+  region?: string;
+  region_name?: string;
+  provider?: string;
+};
+
+export function heartbeatEgresses(heartbeat: Heartbeat | undefined): DisplayEgress[] {
+  if (!heartbeat) return [];
+  return heartbeat.egresses.map((egress) => ({
+    ...egress,
+    name: egress.display_name,
+    region: egress.region_id ?? egress.manual_region_id,
+    provider: egress.provider_id,
+  }));
+}
+
+export function policyEgresses(heartbeat: Heartbeat | undefined) {
+  return heartbeat?.policy_summary?.egresses ?? [];
+}
+
+export function egressAvailableRegions(
+  egress: DisplayEgress | undefined,
+  heartbeat: Heartbeat | undefined,
+): AvailableRegion[] {
+  const regions = heartbeat?.available_regions ?? [];
+  if (!egress) return [];
+  if (egress.selectable_regions !== undefined) {
+    return regions.filter((region) => egress.selectable_regions?.includes(region.id));
+  }
+  const configured = policyEgresses(heartbeat).find((item) => item.id === egress.id)?.region_ids;
+  return configured?.length ? regions.filter((region) => configured.includes(region.id)) : regions;
+}
+
+export function routingRuleEgress(rule: RoutingRule): string | undefined {
+  return rule.egress;
 }
 
 export function isRevisionSynced(site: Site): boolean {
@@ -285,7 +327,7 @@ export function formatUserMode(mode?: string): string {
   }
 }
 
-export function formatDataPath(path?: string): string {
+export function formatDataPath(path?: string, fallbackEgressName?: string): string {
   switch (path) {
     case "automatic":
     case "preferred":
@@ -298,12 +340,73 @@ export function formatDataPath(path?: string): string {
       return "直连兜底";
     case "provider_fallback":
       return "备用机场接管";
+    case "fallback":
+      return fallbackEgressName ? `已回退至${fallbackEgressName}` : "已回退至备用出口";
+    case "direct":
+      return "直连降级";
+    case "pending":
+      return "等待选路核实";
+    case "unknown":
+      return "状态待确认";
     case "not_compiled":
       return "等待编译";
     case "disabled":
       return "已停用";
+    case "inactive":
+      return "尚未启用";
+    case "unknown_grace":
+      return "等待探针确认";
     default:
       return path || "—";
+  }
+}
+
+export function formatEgressDataPath(
+  egress: DisplayEgress | undefined,
+  heartbeat: Heartbeat | undefined,
+): string {
+  const fallback = egress?.fallback_egress;
+  const fallbackName = fallback
+    ? heartbeatEgresses(heartbeat).find((item) => item.id === fallback)?.display_name || fallback
+    : undefined;
+  return formatDataPath(egress?.data_path, fallbackName);
+}
+
+export function formatRouteState(state?: string): string {
+  switch (state) {
+    case "normal":
+      return "正常出口";
+    case "fallback_degraded":
+      return "回退运行";
+    case "direct_degraded":
+      return "直连降级";
+    case "pending":
+      return "等待核实";
+    case "unavailable":
+      return "当前不可用";
+    case "disabled":
+      return "已停用";
+    case "inactive":
+      return "尚未启用";
+    case "unknown_grace":
+      return "探针暂未确认";
+    default:
+      return "状态待同步";
+  }
+}
+
+export function formatQualification(state?: string): string {
+  switch (state) {
+    case "passed":
+      return "资格已通过";
+    case "denied":
+      return "资格不符";
+    case "unknown":
+      return "资格待核实";
+    case "not_required":
+      return "无需核实";
+    default:
+      return "资格待同步";
   }
 }
 

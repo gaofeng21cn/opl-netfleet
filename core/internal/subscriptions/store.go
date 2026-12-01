@@ -21,12 +21,16 @@ import (
 type Source struct {
 	ID                  string                     `json:"id"`
 	Section             string                     `json:"section"`
+	Name                string                     `json:"name,omitempty"`
+	Alias               string                     `json:"alias,omitempty"`
 	URL                 string                     `json:"url"`
 	UserAgent           string                     `json:"user_agent,omitempty"`
 	InfoURL             string                     `json:"info_url,omitempty"`
 	Enabled             bool                       `json:"enabled"`
+	Imported            bool                       `json:"imported,omitempty"`
 	Digest              string                     `json:"digest,omitempty"`
 	CachePath           string                     `json:"cache_path,omitempty"`
+	NodeCount           int                        `json:"node_count,omitempty"`
 	Quota               Quota                      `json:"quota"`
 	LastAttempt         int64                      `json:"last_attempt,omitempty"`
 	LastSuccess         int64                      `json:"last_success,omitempty"`

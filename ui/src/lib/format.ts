@@ -1,4 +1,4 @@
-import type { Capability, DataSourceInfo, DecisionEvent, EventsSnapshot, FailOpenStage, NullableNumber, Provider, Region, StatusSnapshot } from '../types';
+import type { DataSourceInfo, DecisionEvent, EgressStatus, EventsSnapshot, NullableNumber, Provider, Region, StatusSnapshot } from '../types';
 
 const REGIONAL_INDICATOR_PAIR = /^([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])\s*/u;
 
@@ -20,7 +20,7 @@ export function regionalDisplayName(value?: string | null): string {
 export const regionName = (snapshot: StatusSnapshot, id?: string | null) =>
   regionalDisplayName(snapshot.regions.find((item) => item.id === id)?.display_name || id || '未提供');
 
-export const capabilityName = (capability: Capability) => capability.display_name || capability.id;
+export const egressName = (egress: EgressStatus) => egress.display_name || egress.id;
 
 const finite = (value: NullableNumber, fallback: number) =>
   value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -93,82 +93,30 @@ export function quotaResetLabel(day?: number | null): string {
   return day != null && Number.isInteger(day) && day >= 1 && day <= 31 ? `每月 ${day} 日重置` : '';
 }
 
-const stageName = (snapshot: StatusSnapshot, stage: FailOpenStage) => {
-  if (stage.kind === 'preferred') return '当前优选';
-  if (stage.kind === 'reject') return '阻断此出口';
-  if (stage.kind === 'direct') return '直连';
-  const configured = (stage.provider_ids || []).length > 0;
-  return `${stage.role === 'reserve' ? '备用机场' : '主用机场'}${configured ? '' : '（未配置）'}`;
-};
-
-export function failOpenOrder(snapshot: StatusSnapshot, capability: Capability) {
-  const stages = (capability.fail_open_stages || []).map((stage) => stageName(snapshot, stage));
-  const directIndex = stages.findIndex(stage => stage === '直连' || stage === '阻断此出口');
-  if (!stages.some((stage) => stage.startsWith('备用机场'))) {
-    stages.splice(directIndex >= 0 ? directIndex : stages.length, 0, '备用机场（未配置）');
-  }
-  return stages;
+export function egressRoute(snapshot: StatusSnapshot, egress: EgressStatus): string[] {
+  if (egress.data_path === 'direct') return [egress.display_name || egress.id, '直连'];
+  const selected = egress.selected_egress_id && egress.selected_egress_id !== egress.id
+    ? snapshot.egresses.find(item => item.id === egress.selected_egress_id)
+    : egress;
+  return [selected?.display_name || selected?.id || egress.display_name || egress.id,
+    egress.region_id ? regionName(snapshot, egress.region_id) : null,
+    egress.provider_id ? providerName(snapshot, egress.provider_id) : null,
+    egress.selected_leaf || null].filter((item): item is string => Boolean(item));
 }
 
-export function capabilityRoute(snapshot: StatusSnapshot, capability: Capability): string[] {
-  if (capability.data_path === 'native_profile') return capability.runtime_path || [capability.base_group || '原生配置'];
-  if (capability.data_path === 'disabled') return [capability.base_group || '原始策略组', '保持原始行为'];
-  if (capability.data_path === 'not_compiled') return [capability.base_group || '原始策略组', '尚未编译'];
-  if (capability.data_path === 'direct_fallback' || capability.data_path === 'direct_manual') {
-    return [capability.base_group || '出口', '直连'];
-  }
-  if (capability.data_path === 'provider_fallback') {
-    return [capability.base_group || '出口', '机场回退', providerName(snapshot, capability.provider_id), capability.leaf || '未提供'];
-  }
-  if (capability.data_path === 'passthrough') return ['网络直通'];
-  return [
-    capability.base_group || '出口',
-    regionName(snapshot, capability.region_id),
-    providerName(snapshot, capability.provider_id),
-    capability.leaf || '未提供',
-  ];
+export function egressModeName(egress: EgressStatus): string {
+  if (egress.user_mode === 'manual_region') return '手动保持地区';
+  return egress.mode === 'automatic' ? '自动选优' : '手动选择';
 }
 
-export function modeName(capability: Capability): string {
-  if (capability.data_path === 'native_profile') return '原生配置';
-  const mode = capability.user_mode || capability.mode;
-  return {
-    automatic: '自动选优',
-    native_profile: '原生配置',
-    manual_region: '手动保持地区',
-    direct: '手动直连',
-    manual: '手动选择',
-    manual_only: '仅手动',
-  }[mode] || mode || '未知';
-}
-
-export function reasonText(snapshot: StatusSnapshot, capability: Capability): string {
-  const reason = capability.reason;
-  if (!reason) return '设备未提供选择原因。';
-  if (reason.kind === 'automatic_decision') {
-    const parent = snapshot.capabilities.find((item) => item.id === capability.prefer_region_from);
-    const choice = reason.decision_reason === 'followed_capability_region'
-      ? `跟随${parent ? capabilityName(parent) : '依赖能力'}的合规地区`
-      : reason.decision_reason === 'kept_current_region'
-        ? '切换收益不足，保持当前地区'
-        : '选择同轮最快合格地区';
-    return `${choice}；${reason.changed_region ? '已切换地区' : '保持当前地区'}；保护探针${reason.protected_probes_ok ? '通过' : '未记录'}。`;
-  }
-  if (reason.kind === 'provider_fallback') return '当前优选不可用，Mihomo 已进入机场回退层。';
-  if (reason.kind === 'blocked') return '当前代理不可用，此出口已阻断。';
-  if (reason.kind === 'direct_fallback') return '代理路径不可用，Mihomo 已切换到直连退路。';
-  if (reason.kind === 'direct_manual') return '用户已选择直连，周期选优暂停。';
-  if (reason.kind === 'manual_region') return `手动保持 ${regionName(snapshot, reason.region_id)}，地区内健康切换仍由 Mihomo 负责。`;
-  if (reason.kind === 'passthrough') return '代理后端已停止，网络已恢复直通。';
-  if (reason.kind === 'disabled') return '该能力已关闭，基础组保持原始行为。';
-  if (reason.kind === 'not_compiled') return '该能力尚未进入当前 artifact。';
-  if (snapshot.active) return '当前链来自启用初始值或手动选择，页面不会触发测速。';
-  return 'NetFleet 未启用，当前使用 原生配置。';
+export function egressStateName(egress: EgressStatus): string {
+  return ({ normal: '正常', fallback_degraded: '已回退至海外加速', direct_degraded: '直连降级',
+    pending: '等待线路确认', unavailable: '当前不可用', disabled: '已关闭' }[egress.state] || '状态待确认');
 }
 
 export const displayEventName = (
   events: EventsSnapshot,
-  kind: 'capabilities' | 'providers' | 'regions',
+  kind: 'egresses' | 'services' | 'business_groups' | 'providers' | 'regions',
   id?: string | null,
 ) => {
   const value = id ? events.display_names?.[kind]?.[id] || id : '全局';
@@ -245,11 +193,6 @@ export function eventReason(status: StatusSnapshot, event: DecisionEvent): strin
       parts.push(`恢复未完成${failure.recovery.reason ? `（${failure.recovery.reason}）` : ''}`);
     }
     return parts.join('；');
-  }
-  if (event.reason === 'followed_capability_region') {
-    const capability = status.capabilities.find((item) => item.id === event.capability);
-    const parent = status.capabilities.find((item) => item.id === capability?.prefer_region_from);
-    return `跟随${parent ? capabilityName(parent) : '依赖能力'}地区`;
   }
   return ({
     fastest_eligible: '同轮最快合格候选',

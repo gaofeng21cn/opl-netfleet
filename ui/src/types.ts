@@ -18,10 +18,10 @@ export interface FailOpenStage {
 export interface ServiceProbeConfig {
   id: string;
   label?: string;
-  capability: string;
+  service: string;
   enabled?: boolean;
   mode: 'required' | 'advisory';
-  kind: 'http' | 'tls' | 'disney_region';
+  kind: 'http' | 'tls' | 'disney_region' | 'netflix_region';
   timeout_ms?: number;
   url?: string;
   method?: 'GET' | 'HEAD';
@@ -37,9 +37,9 @@ export interface ServiceProbeConfig {
 export interface ServiceProbeResult {
   id: string;
   label?: string;
-  capability: string;
+  service: string;
   mode: 'required' | 'advisory' | string;
-  kind: 'http' | 'tls' | string;
+  kind: 'http' | 'tls' | 'disney_region' | 'netflix_region' | string;
   ok: boolean;
   delay_ms: number | null;
   status_code?: number | null;
@@ -60,49 +60,83 @@ export interface ServiceHealthSummary {
   results: ServiceProbeResult[];
 }
 
-export interface CapabilityReason {
-  kind: string;
-  sampled_at?: number;
-  delay_ms?: number | null;
-  changed_region?: boolean;
-  decision_reason?: string;
-  protected_probes_ok?: boolean;
-  preferred_region_id?: string | null;
-  preferred_provider_id?: string | null;
-  region_id?: string | null;
-  provider_id?: string | null;
+export interface Qualification {
+  state: 'passed' | 'denied' | 'unknown' | 'not_required' | string;
+  probe_ids: string[];
+  results: ServiceProbeResult[];
+  sampled_at?: number | null;
 }
 
-export interface Capability {
+export interface RouteUnitStatus {
   id: string;
-  display_name?: string;
-  enabled: boolean;
-  compiled: boolean;
-  mode: string;
-  user_mode?: string | null;
-  manual_region_id?: string | null;
-  selectable_regions?: string[];
-  can_select_region?: boolean;
-  base_group?: string | null;
-  base_groups?: string[];
-  business_routes?: Array<{ name: string; default_route: string }>;
-  display_order?: number;
-  data_path: string;
-  runtime_path?: string[];
+  egress_id: string;
+  name: string;
+  required_probe_ids: string[];
+  service_ids: string[];
+  state: 'normal' | 'fallback_degraded' | 'direct_degraded' | 'pending' | 'unavailable' | 'disabled' | string;
+  data_path: 'preferred' | 'fallback' | 'direct' | 'pending' | 'unknown' | string;
+  selected_group?: string | null;
+  selected_leaf?: string | null;
   provider_id?: string | null;
   region_id?: string | null;
-  role?: string | null;
-  leaf?: string | null;
-  alive: boolean;
-  proxy_only?: boolean; prefer_region_from?: string | null;
-  allowed_regions?: string[];
-  excluded_regions?: string[];
-  fail_open_stages?: FailOpenStage[];
+  role?: 'primary' | 'reserve' | null;
+  fallback_route_unit_id?: string | null;
+  delay_ms?: number | null;
+  qualification: Qualification;
+}
+
+export interface ServiceStatus {
+  id: string;
+  display_name?: string;
+  business_group: string;
+  egress_id: string;
+  route_unit_id?: string | null;
+  probe_ids: string[];
+  state: string;
+  data_path: string;
+  selected_egress_id?: string | null;
+  selected_route_unit_id?: string | null;
+  selected_group?: string | null;
+  selected_leaf?: string | null;
+  provider_id?: string | null;
+  region_id?: string | null;
+  role?: 'primary' | 'reserve' | null;
+  qualification: Qualification;
+}
+
+export interface EgressStatus {
+  id: string;
+  display_name?: string;
+  display_order?: number;
+  enabled: boolean;
+  mode: 'automatic' | 'manual' | string;
+  scope?: Record<string, unknown>;
+  fallback_egress?: string | null;
+  route_unit_ids: string[];
+  default_route_unit_id?: string | null;
+  state: string;
+  data_path: string;
+  selected_egress_id?: string | null;
+  selected_route_unit_id?: string | null;
+  selected_group?: string | null;
+  selected_leaf?: string | null;
+  provider_id?: string | null;
+  region_id?: string | null;
+  role?: 'primary' | 'reserve' | null;
+  user_mode?: 'automatic' | 'manual_region' | string;
+  manual_region_id?: string | null;
+  automation_paused?: boolean;
+  selectable_regions?: string[];
   region_switch_margin_ms?: number;
   leaf_switch_margin_ms?: number;
-  automation_paused?: boolean;
-  service_health?: ServiceHealthSummary | null;
-  reason?: CapabilityReason;
+  delay_ms?: number | null;
+}
+
+export interface BusinessGroupStatus {
+  id: string;
+  display_name: string;
+  display_order?: number;
+  service_ids: string[];
 }
 
 export interface MeasurementEntry {
@@ -219,15 +253,17 @@ export interface DeviceConfigSnapshot {
   };
   policy_source: { kind: 'bundle' | 'profile'; ref: string; display_name: string };
   policy_source_options: Array<{ kind: 'bundle' | 'profile'; ref: string; display_name: string }>;
-  policy_groups: string[];
   recovery_profile: { ref: string; display_name: string };
   recovery_profile_options: Array<{ ref: string; display_name: string }>;
   providers: Array<{ id: string; section: string; display_name: string; enabled: boolean; role: 'primary' | 'reserve'; billing: 'subscription' | 'buyout'; region_ids: string[] }>;
   provider_options: Array<{ id: string; section: string; display_name: string; region_ids: string[] }>;
   regions: Array<{ id: string; flag?: string | null; display_name: string; display_order?: number | null; mode: 'automatic' | 'manual_only' }>;
   region_options: Array<{ id: string; code: string; display_name: string; display_order: number }>;
-  capabilities: Array<{ id: string; display_name: string; enabled: boolean; mode: 'automatic' | 'manual'; region_ids: string[]; proxy_only?: boolean; scope?: Record<string, unknown>; prefer_region_from?: string | null; entry_group?: string | null; policy_groups: string[]; base_groups?: string[] }>;
-  routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; capability?: string; target?: 'direct' }>;
+  services: Array<{ id: string; display_name: string; business_group: string; default_egress: string; rules: string[] }>;
+  business_groups: BusinessGroupStatus[];
+  egresses: Array<{ id: string; display_name: string; display_order?: number; enabled: boolean; mode: 'automatic' | 'manual'; scope?: { regions?: { allow?: string[]; exclude?: string[]; manual_only?: string[] }; [key: string]: unknown }; fallback_egress?: string | null; region_switch_margin_ms?: number; leaf_switch_margin_ms?: number }>;
+  service_overrides: Record<string, { egress?: string; target?: 'direct' }>;
+  routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }>;
   service_probes?: ServiceProbeConfig[];
   automation: { enabled: boolean; selection_interval_seconds: number; subscription_refresh_enabled: boolean; subscription_refresh_interval_seconds: number; rule_refresh_enabled?: boolean; rule_refresh_interval_seconds?: number; plugin_auto_update_enabled?: boolean; plugin_auto_update_interval_seconds?: number };
   health_probes_shared?: boolean;
@@ -288,10 +324,8 @@ export interface StatusSnapshot {
     };
   };
   selection?: {
-    automatic_capability_id?: string | null;
-    automatic_capability_ids?: string[];
-    automatic_root_ids?: string[];
-    paused_capability_ids?: string[];
+    automatic_egress_ids?: string[];
+    paused_egress_ids?: string[];
     automation_paused?: boolean;
     region_switch_margin_ms?: number;
     leaf_switch_margin_ms?: number;
@@ -324,7 +358,10 @@ export interface StatusSnapshot {
     last_initiator?: string | null;
   } | null;
   subscriptions?: SubscriptionStatus[];
-  capabilities: Capability[];
+  egresses: EgressStatus[];
+  route_units: RouteUnitStatus[];
+  services: ServiceStatus[];
+  business_groups: BusinessGroupStatus[];
   providers: Provider[];
   regions: Region[];
   actions?: {
@@ -340,7 +377,9 @@ export interface DecisionEvent {
   action: string;
   trigger?: string;
   initiator?: string;
-  capability?: string | null;
+  egress_id?: string | null;
+  selected_egress_id?: string | null;
+  service_id?: string | null;
   region_id?: string | null;
   provider_id?: string | null;
   leaf?: string | null;
@@ -382,7 +421,9 @@ export interface EventsSnapshot {
   store_error?: string | null;
   core_lines_persistent?: boolean;
   display_names?: {
-    capabilities?: Record<string, string>;
+    egresses?: Record<string, string>;
+    services?: Record<string, string>;
+    business_groups?: Record<string, string>;
     providers?: Record<string, string>;
     regions?: Record<string, string>;
   };
@@ -418,8 +459,8 @@ export interface NetFleetClient {
   maintenance(): Promise<MaintenanceSnapshot>;
   diagnostics(): Promise<DiagnosticsSnapshot>;
   enable(): Promise<unknown>;
-  selectAuto(capability: string): Promise<unknown>;
-  serviceProbe?(capability?: string): Promise<ServiceHealthSummary>;
+  selectAuto(egress: string): Promise<unknown>;
+  serviceProbe?(service?: string): Promise<ServiceHealthSummary>;
   refresh(): Promise<unknown>;
   disable(): Promise<unknown>;
 }

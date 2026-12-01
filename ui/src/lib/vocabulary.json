@@ -13,7 +13,7 @@
     { "key": "foundation", "label": "基础接入", "group": "strategy", "desktopId": "profile" },
     { "key": "providers", "label": "订阅与机场", "group": "strategy" },
     { "key": "regions", "label": "地区映射", "group": "strategy" },
-    { "key": "exits", "label": "出口策略", "group": "strategy", "openwrtId": "capabilities" },
+    { "key": "exits", "label": "出口策略", "group": "strategy", "openwrtId": "egresses" },
     { "key": "routing", "label": "业务规则", "group": "strategy" },
     { "key": "automation", "label": "自动运行", "group": "strategy" },
     { "key": "safety", "label": "安全与恢复", "group": "strategy" },

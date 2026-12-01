@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   formatCommandKind,
-  formatDataPath,
+  formatEgressDataPath,
   formatReceiptTime,
   formatRegionName,
   formatSiteOptionLabel,
   formatSourceDisplay,
   formatUserAgent,
   formatUserMode,
+  egressAvailableRegions,
+  heartbeatEgresses,
   rttTier,
   type Site,
   type Source,
@@ -15,7 +17,7 @@ import {
 import { IconCheck, IconClose, IconEdit, IconRefresh, IconTrash } from "./charts.js";
 
 export type InspectorTarget =
-  | { kind: "exit"; siteId: string; capId: string }
+  | { kind: "exit"; siteId: string; egressId: string }
   | { kind: "subscription"; sourceId: string }
   | null;
 
@@ -53,7 +55,7 @@ export function InspectorDrawer({
       : null;
   const cap =
     target?.kind === "exit"
-      ? site?.snapshot?.latest.capabilities.find((item) => item.id === target.capId) ??
+      ? heartbeatEgresses(site?.snapshot?.latest).find((item) => item.id === target.egressId) ??
         null
       : null;
   const source =
@@ -94,13 +96,7 @@ export function InspectorDrawer({
     if (!inside) onClose();
   }
 
-  const regions = site?.snapshot?.latest.available_regions ?? [];
-  const capPolicy = site?.snapshot?.latest.policy_summary?.capabilities.find(
-    (item) => item.id === cap?.id,
-  );
-  const selectableRegions = capPolicy?.region_ids.length
-    ? regions.filter((r) => capPolicy.region_ids.includes(r.id))
-    : regions;
+  const selectableRegions = egressAvailableRegions(cap ?? undefined, site?.snapshot?.latest);
   const usableRegions = selectableRegions.filter(
     (r) => r.available_count == null || r.available_count > 0,
   );
@@ -161,7 +157,7 @@ export function InspectorDrawer({
             </div>
             <div>
               <dt>实际路径</dt>
-              <dd>{formatDataPath(cap.data_path)}</dd>
+              <dd>{formatEgressDataPath(cap, site?.snapshot?.latest)}</dd>
             </div>
             <div>
               <dt>当前地区</dt>
@@ -186,8 +182,6 @@ export function InspectorDrawer({
                   <span className={`rtt-pill is-${rttTier(cap.rtt_ms)} tabular`}>
                     {cap.rtt_ms} ms
                   </span>
-                ) : cap.user_mode === "manual_region" ? (
-                  <span className="muted">—（手动地区不测速）</span>
                 ) : (
                   <span className="muted">—</span>
                 )}
@@ -207,26 +201,13 @@ export function InspectorDrawer({
                 disabled={busy}
                 onClick={() =>
                   void onDispatchAction(site.id, "select_exit", {
-                    capability: cap.id,
+                    egress_id: cap.id,
                     mode: "automatic",
                   })
                 }
               >
                 <IconCheck />
                 <span>恢复自动选优</span>
-              </button>
-              <button
-                type="button"
-                className="btn secondary"
-                disabled={busy}
-                onClick={() =>
-                  void onDispatchAction(site.id, "select_exit", {
-                    capability: cap.id,
-                    mode: "direct",
-                  })
-                }
-              >
-                切换直连
               </button>
               <button
                 type="button"
@@ -278,7 +259,7 @@ export function InspectorDrawer({
                     disabled={busy || !selectedRegion}
                     onClick={() =>
                       void onDispatchAction(site.id, "select_exit", {
-                        capability: cap.id,
+                        egress_id: cap.id,
                         mode: "region",
                         region_id: selectedRegion,
                       })

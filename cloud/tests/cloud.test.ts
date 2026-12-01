@@ -21,6 +21,8 @@ import {
 } from "../src/identity.js";
 import { FirestoreStore, SqliteStore } from "../src/store.js";
 import {
+  formatQualification,
+  formatRouteState,
   formatDataPath,
   formatDurationSeconds,
   formatMode,
@@ -28,6 +30,9 @@ import {
   formatRuleKind,
   formatSiteOptionLabel,
   formatUserAgent,
+  egressAvailableRegions,
+  heartbeatEgresses,
+  policyEgresses,
   shouldShowSiteId,
 } from "../src/web/api.js";
 
@@ -200,14 +205,11 @@ const heartbeat = {
   site_id: "site-a",
   applied_revision: 0,
   mode: "mihomo",
-  capabilities: [
-    {
-      id: "proxy-main",
-      provider: "provider-a",
-      node: "node-0123456789ab",
-      rtt_ms: 28,
-    },
-  ],
+  route_units: [],
+  services: [],
+  egresses: [],
+  business_groups: [],
+  selection: {},
   traffic: { upload_bps: 100, download_bytes: 250 },
 };
 
@@ -896,7 +898,11 @@ test("self-hosted auto-enrollment creates, idempotently re-pairs by device_id, r
           site_id: createdBody.site_id,
           applied_revision: 1,
           mode: "netfleet",
-          capabilities: [],
+          route_units: [],
+          services: [],
+          egresses: [],
+          business_groups: [],
+          selection: {},
           traffic: { upload_bytes: 100, download_bytes: 200 },
         })
       ).status,
@@ -1175,8 +1181,10 @@ test("site tokens, grants, and watchdog isolate subscription distribution and mu
   }
 });
 
-test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receipts, and Firestore writeSite", async () => {
+test("Phase 3: heartbeat v3, subscription adoption, UniFi config/actions, receipts, and Firestore writeSite", async () => {
   const { validHeartbeat } = await import("../src/heartbeat.js");
+  const longEgressId = "e".repeat(48);
+  const longRouteUnitId = `${longEgressId}-${"a".repeat(12)}`;
   const directory = mkdtempSync(path.join(os.tmpdir(), "netfleet-phase3-"));
   const masterPath = path.join(directory, "master");
   const sessionPath = path.join(directory, "session");
@@ -1214,28 +1222,41 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
       return { result: true, write: true };
     });
 
-    // v2 heartbeat with human-readable Chinese labels and local_subscriptions metadata
-    const hbV2 = {
+    // v3 heartbeat with egress, service, route-unit, and privacy-safe summary data
+    const hbV3 = {
       site_id: "home",
       applied_revision: 0,
       mode: "netfleet",
       managed_subscriptions_mode: "local",
-      capabilities: [
-        {
-          id: "standard",
-          name: "海外加速",
-          region: "hong_kong",
-          region_name: "🇭🇰 香港",
-          provider: "doggo_gmail",
-          provider_name: "狗狗加速.com · Gmail账户",
-          node: "node-abcdef012345",
-          node_name: "香港 IEPL 01",
-          user_mode: "automatic",
-          data_path: "preferred",
-          alive: true,
-          rtt_ms: 35,
-        },
+      egresses: [{
+        id: "overseas",
+        display_name: "海外加速",
+        display_order: 10,
+        enabled: true,
+        mode: "automatic",
+        state: "normal",
+        data_path: "preferred",
+        user_mode: "automatic",
+        region_id: "hong_kong",
+        region_name: "🇭🇰 香港",
+        provider_id: "doggo_gmail",
+        provider_name: "狗狗加速.com · Gmail账户",
+        node_id: "node-abcdef012345",
+        node_name: "香港 IEPL 01",
+        alive: true,
+        rtt_ms: 35,
+        route_unit_ids: ["overseas-default"],
+        selectable_regions: [],
+      }],
+      route_units: [
+        { id: "overseas-default", egress_id: "overseas", state: "normal", data_path: "preferred" },
+        { id: longRouteUnitId, egress_id: longEgressId, state: "unknown_grace", data_path: "native",
+          qualification: { state: "unknown", probe_ids: ["probe-a"], sampled_at: 1796112000 } },
       ],
+      services: [{ id: "gemini", display_name: "Gemini", business_group: "ai", egress_id: "ai", state: "fallback_degraded", data_path: "fallback",
+        selected_egress_id: "overseas", selected_route_unit_id: "overseas-default", qualification: { state: "denied", probe_ids: ["ai-gemini"], sampled_at: "2026-11-29T00:00:00Z" } }],
+      business_groups: [{ id: "ai", display_name: "AI", service_ids: ["gemini"] }],
+      selection: { automatic_egress_ids: ["overseas"], paused_egress_ids: [], automation_paused: false },
       traffic: { upload_bps: 1200, download_bps: 9800, download_bytes: 50000 },
       quotas: [
         {
@@ -1273,17 +1294,14 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
             billing: "subscription",
           },
         ],
-        capabilities: [
-          {
-            id: "standard",
-            display_name: "海外加速",
-            enabled: true,
-            mode: "automatic",
-            region_ids: ["hong_kong", "singapore"],
-          },
+        egresses: [
+          { id: "overseas", display_name: "海外加速", enabled: true, mode: "automatic", region_ids: ["hong_kong", "singapore"], fallback_egress: undefined },
+          { id: "ai", display_name: "AI 出口", enabled: true, mode: "automatic", region_ids: ["singapore"] },
         ],
+        services: [{ id: "gemini", display_name: "Gemini", business_group: "ai", egress_id: "ai", probe_ids: ["ai-gemini"] }],
+        business_groups: [{ id: "ai", display_name: "AI", service_ids: ["gemini"] }],
         routing_rules: [
-          { kind: "domain_suffix", value: "openai.com", capability: "standard" },
+          { kind: "domain_suffix", value: "openai.com", egress: "overseas" },
         ],
         automation: {
           enabled: true,
@@ -1293,18 +1311,45 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
         },
       },
     };
-    assert.equal(validHeartbeat(hbV2), true);
+    assert.equal(validHeartbeat(hbV3), true);
+    assert.equal(heartbeatEgresses(hbV3)[0].selectable_regions?.length, 0);
+    assert.equal(validHeartbeat({
+      ...hbV3,
+      egresses: [...hbV3.egresses, { id: longEgressId, enabled: false, selectable_regions: [] }],
+    }), true);
+    assert.deepEqual(egressAvailableRegions(heartbeatEgresses(hbV3)[0], hbV3), []);
+    assert.equal(JSON.stringify(hbV3).includes("route_units"), true);
+    assert.equal(validHeartbeat({
+      site_id: "legacy-home",
+      applied_revision: 0,
+      mode: "netfleet",
+      capabilities: [],
+      traffic: {},
+    }), false);
+    assert.equal(validHeartbeat({
+      ...hbV3,
+      services: [{ ...hbV3.services[0], qualification: { state: "denied", probe_ids: ["ai-gemini"], results: { body: "private response" } } }],
+    }), false);
+    assert.equal(validHeartbeat({
+      ...hbV3,
+      policy_summary: {
+        ...hbV3.policy_summary,
+        routing_rules: [{ kind: "domain_suffix", value: "example.com", capability: "overseas" }],
+      },
+    }), false);
+    assert.deepEqual(policyEgresses(hbV3).map((egress) => egress.id), ["overseas", "ai"]);
+    assert.equal(heartbeatEgresses(hbV3)[0].region_id, "hong_kong");
     assert.equal(
       validHeartbeat({
-        ...hbV2,
+        ...hbV3,
         local_subscriptions: [
-          { ...hbV2.local_subscriptions[0], url: "https://leak.invalid" },
+          { ...hbV3.local_subscriptions[0], url: "https://leak.invalid" },
         ],
       }),
       false,
     );
 
-    const hbRes1 = await app.heartbeat(deviceHeaders, hbV2);
+    const hbRes1 = await app.heartbeat(deviceHeaders, hbV3);
     assert.equal(hbRes1.status, 200);
     assert.equal((hbRes1.body as { poll_interval_seconds: number }).poll_interval_seconds, 60);
 
@@ -1355,7 +1400,7 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
         { kind: "domain_suffix", value: "example.com", target: "direct" },
       ],
       automation: { enabled: true, selection_interval_seconds: 600 },
-      exit_selections: { standard: { mode: "region", region_id: "singapore" } },
+      egress_selections: { overseas: { mode: "region", region_id: "singapore" } },
       operating_mode: { mode: "mihomo" },
     });
     assert.equal(cfgRes.status, 200);
@@ -1382,7 +1427,7 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
 
     // Heartbeat picks up 5s burst poll interval and pending_commands
     const hbRes2 = await app.heartbeat(deviceHeaders, {
-      ...hbV2,
+      ...hbV3,
       applied_revision: agentSubs.revision,
     });
     assert.equal(hbRes2.status, 200);
@@ -1400,7 +1445,7 @@ test("Phase 3: heartbeat v2, subscription adoption, UniFi config/actions, receip
     assert.equal((ackRes.body as { pending_commands: unknown[] }).pending_commands.length, 2);
 
     const hbRes3 = await app.heartbeat(deviceHeaders, {
-      ...hbV2,
+      ...hbV3,
       applied_revision: agentSubs.revision,
       command_receipts: [
         {
@@ -1458,6 +1503,9 @@ test("web UX formatters hide duplicate-free site slugs, translate paths/rules, a
   assert.equal(formatSiteOptionLabel(dupSites[0], dupSites), "Home · home");
 
   assert.equal(formatDataPath("preferred"), "主用自动路径");
+  assert.equal(formatRouteState("fallback_degraded"), "回退运行");
+  assert.equal(formatQualification("denied"), "资格不符");
+  assert.equal(formatDataPath("fallback", "流媒体出口"), "已回退至流媒体出口");
   assert.equal(formatDataPath("manual_region"), "手动指定地区");
   assert.equal(formatMode("netfleet"), "NetFleet 智能托管");
   assert.equal(formatMode("mihomo"), "原生 Mihomo");

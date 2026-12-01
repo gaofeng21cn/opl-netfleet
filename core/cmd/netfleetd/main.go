@@ -9,10 +9,12 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/platform/macos"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -28,6 +30,13 @@ func main() {
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Println(version)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "desktop" {
+		if err := runDesktop(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "check" {
@@ -173,3 +182,53 @@ func runCheck(args []string) error {
 }
 
 func writeJSON(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
+
+func runDesktop(args []string) error {
+	fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
+	stateDir := fs.String("state", "", "macOS desktop state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *stateDir == "" {
+		home, _ := os.UserHomeDir()
+		*stateDir = filepath.Join(home, "Library", "Application Support", "OPL NetFleet")
+	}
+	ppid := 0
+	if raw := os.Getenv("NETFLEET_PARENT_PID"); raw != "" {
+		ppid, _ = strconv.Atoi(raw)
+	}
+	runtimeRoot := os.Getenv("NETFLEET_RUNTIME_ROOT")
+	appRoot := os.Getenv("NETFLEET_APP_ROOT")
+	webRoot := os.Getenv("NETFLEET_WEB_ROOT")
+	if webRoot == "" && appRoot != "" {
+		webRoot = filepath.Join(appRoot, "desktop", "web")
+	}
+	builtinRoot := os.Getenv("NETFLEET_BUILTIN_ROOT")
+	if builtinRoot == "" && appRoot != "" {
+		builtinRoot = filepath.Join(appRoot, "builtin")
+	}
+	dashRoot := os.Getenv("NETFLEET_DASHBOARD_ROOT")
+	if dashRoot == "" && appRoot != "" {
+		dashRoot = filepath.Join(appRoot, "dashboard")
+	}
+	installScript := os.Getenv("NETFLEET_HELPER_INSTALL_SCRIPT")
+	if installScript == "" && appRoot != "" {
+		installScript = filepath.Join(appRoot, "desktop", "helper", "install.sh")
+	}
+	brandLogo := os.Getenv("NETFLEET_BRAND_LOGO")
+	if brandLogo == "" && appRoot != "" {
+		brandLogo = filepath.Join(appRoot, "assets", "branding", "opl-netfleet-logo.png")
+	}
+	return macos.RunDesktop(context.Background(), macos.DesktopOptions{
+		Version:       version,
+		StateDir:      *stateDir,
+		RuntimeRoot:   runtimeRoot,
+		AppRoot:       appRoot,
+		WebRoot:       webRoot,
+		BuiltinRoot:   builtinRoot,
+		DashboardRoot: dashRoot,
+		InstallScript: installScript,
+		BrandLogoPath: brandLogo,
+		ParentPID:     ppid,
+	})
+}

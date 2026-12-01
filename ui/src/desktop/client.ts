@@ -72,8 +72,8 @@ export class DesktopNetFleetClient implements BusinessClient {
       || typeof value.runtime.configured !== 'boolean' || !value.subscriptions || !value.network
       || !value.core || !Array.isArray(value.core.rows) || !Array.isArray(value.core.components)
       || !value.dashboard || typeof value.dashboard.available !== 'boolean'
-      || (value.status !== null && (!Array.isArray(value.status?.capabilities) || !Array.isArray(value.status?.providers) || !Array.isArray(value.status?.regions)))
-      || (value.config != null && (typeof value.config.revision !== 'string' || !Array.isArray(value.config.providers) || !Array.isArray(value.config.regions) || !Array.isArray(value.config.capabilities)))
+      || (value.status !== null && (!Array.isArray(value.status?.egresses) || !Array.isArray(value.status?.route_units) || !Array.isArray(value.status?.services) || !Array.isArray(value.status?.business_groups) || !Array.isArray(value.status?.providers) || !Array.isArray(value.status?.regions)))
+      || (value.config != null && (typeof value.config.revision !== 'string' || !Array.isArray(value.config.providers) || !Array.isArray(value.config.regions) || !Array.isArray(value.config.egresses) || !Array.isArray(value.config.services)))
       || (value.events !== null && !Array.isArray(value.events?.events))) {
       throw new Error('本机状态格式无效，已停止更新界面。');
     }
@@ -94,9 +94,9 @@ export class DesktopNetFleetClient implements BusinessClient {
   }
   enable() { return this.action('enable', { authorize: true }); }
   disable() { return this.action('disable'); }
-  selectAuto(capability: string) { return this.action('select-auto', { capability }); }
-  selectRegion(capability: string, region: string, reconnect = false) { return this.action('select-region', { capability, region, reconnect }); }
-  serviceProbe(capability?: string) { return this.action<ServiceHealthSummary>('service-probe', capability ? { capability } : {}); }
+  selectAuto(egress: string) { return this.action('select-auto', { egress }); }
+  selectRegion(egress: string, region: string, reconnect = false) { return this.action('select-region', { egress, region, reconnect }); }
+  serviceProbe(service?: string) { return this.action<ServiceHealthSummary>('service-probe', service ? { service } : {}); }
   refresh() { return this.action('refresh'); }
   logs() { return this.action<{ text: string }>('logs'); }
   exportBackup() { return this.action('backup-export'); }

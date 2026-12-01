@@ -56,7 +56,7 @@ export function EventsView({ snapshot, status, connections, connectionsLoading, 
           <tbody>{visibleRows.map((event, index) => (
             <tr key={`${event.at}-${index}`}>
               <td>{new Date(event.at * 1000).toLocaleString()}</td><td>{actionName(event)}</td>
-              <td>{initiatorName(event.initiator)}</td><td>{displayEventName(snapshot, 'capabilities', event.capability)}</td>
+              <td>{initiatorName(event.initiator)}</td><td>{displayEventName(snapshot, 'egresses', event.egress_id || event.selected_egress_id)}</td>
               <td className="nf-col-wide">{eventResult(snapshot, event)}</td>
               <td>{eventDelay(event)}</td><td className="nf-col-wide">{eventReason(status, event)}</td>
             </tr>

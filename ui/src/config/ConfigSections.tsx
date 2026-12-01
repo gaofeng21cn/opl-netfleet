@@ -119,7 +119,7 @@ export function RegionsSection({ draft, onChange }: SectionProps) {
             ...draft,
             regions: draft.regions.filter((item) => item.id !== region.id),
             providers: draft.providers.map((item) => ({ ...item, regionIds: item.regionIds.filter((id) => id !== region.id) })),
-            capabilities: draft.capabilities.map((item) => ({ ...item, regionIds: item.regionIds.filter((id) => id !== region.id) })),
+            egresses: draft.egresses.map((item) => ({ ...item, regionIds: item.regionIds.filter((id) => id !== region.id) })),
           })}><Trash2 aria-hidden="true" /></button></td>
         </tr>)}</tbody>
       </table>
@@ -140,47 +140,39 @@ export function RegionsSection({ draft, onChange }: SectionProps) {
 }
 
 export function ExitsSection({ draft, onChange }: SectionProps) {
-  const capabilityName = (id?: string | null) => draft.capabilities.find((item) => item.id === id)?.displayName || '其他出口';
   const [newId, setNewId] = useState('');
   const [newName, setNewName] = useState('');
-  const usedGroups = (exceptId?: string) => new Set(draft.capabilities.filter((item) => item.id !== exceptId).flatMap((item) => [item.entryGroup, ...item.policyGroups].filter(Boolean)) as string[]);
-  const availableEntryGroups = draft.policyGroups.filter((group) => !usedGroups().has(group));
-  const [newEntry, setNewEntry] = useState('');
-  const selectedEntry = availableEntryGroups.includes(newEntry) ? newEntry : availableEntryGroups[0] || '';
+  const updateEgress = (id: string, patch: Partial<ConfigDraft['egresses'][number]>) =>
+    onChange({ ...draft, egresses: replaceAt(draft.egresses, id, patch) });
   return <section className="nf-config-section">
-    <SectionHeading title="出口策略" description="决定哪些业务出口由 NetFleet 增强，以及自动选择可以使用哪些地区。" />
+    <SectionHeading title="出口策略" description="出口统一管理地区范围、自动或手动模式及回退出口。服务按规则归入出口，资格探针由服务单独声明。" />
     <div className="nf-config-exits">
-      {draft.capabilities.map((capability) => <article className="nf-config-exit" key={capability.id}>
+      {draft.egresses.map((egress) => <article className="nf-config-exit" key={egress.id}>
         <div className="nf-config-exit-head">
-          <div><input aria-label={`${capability.id} 出口名称`} value={capability.displayName} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { displayName: event.target.value }) })} /><small>{capability.id}</small></div>
-          <div className="nf-inline-actions"><label className="nf-switch"><input type="checkbox" checked={capability.enabled} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { enabled: event.target.checked }) })} /><span aria-hidden="true" /><b>{capability.enabled ? '已启用' : '已关闭'}</b></label><button className="nf-icon-button" type="button" title="移除出口" aria-label={`移除 ${capability.displayName}`} onClick={() => onChange({ ...draft, capabilities: draft.capabilities.filter((item) => item.id !== capability.id).map((item) => item.preferRegionFrom === capability.id ? { ...item, preferRegionFrom: null } : item), routingRules: draft.routingRules.filter((rule) => rule.capability !== capability.id) })}><Trash2 aria-hidden="true" /></button></div>
+          <div><input aria-label={`${egress.id} 出口名称`} value={egress.displayName} onChange={(event) => updateEgress(egress.id, { displayName: event.target.value })} /><small>{egress.id}</small></div>
+          <div className="nf-inline-actions"><label className="nf-switch"><input type="checkbox" checked={egress.enabled} onChange={(event) => updateEgress(egress.id, { enabled: event.target.checked })} /><span aria-hidden="true" /><b>{egress.enabled ? '已启用' : '已关闭'}</b></label><button className="nf-icon-button" type="button" title="移除出口" aria-label={`移除 ${egress.displayName}`} onClick={() => onChange({ ...draft, egresses: draft.egresses.filter((item) => item.id !== egress.id), routingRules: draft.routingRules.filter((rule) => rule.egress !== egress.id), serviceOverrides: draft.serviceOverrides.map(item => item.egress === egress.id ? { service: item.service } : item) })}><Trash2 aria-hidden="true" /></button></div>
         </div>
         <div className="nf-config-exit-body">
-          <div><span className="nf-form-label">运行方式</span><div className="nf-segmented" role="group" aria-label={`${capability.displayName} 运行方式`}>
-            <button type="button" className={capability.mode === 'automatic' ? 'is-active' : ''} disabled={!capability.enabled} onClick={() => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { mode: 'automatic' }) })}>自动选优</button>
-            <button type="button" className={capability.mode === 'manual' ? 'is-active' : ''} disabled={!capability.enabled} onClick={() => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { mode: 'manual' }) })}>手动选择</button>
+          <div><span className="nf-form-label">运行方式</span><div className="nf-segmented" role="group" aria-label={`${egress.displayName} 运行方式`}>
+            <button type="button" className={egress.mode === 'automatic' ? 'is-active' : ''} disabled={!egress.enabled} onClick={() => updateEgress(egress.id, { mode: 'automatic' })}>自动选优</button>
+            <button type="button" className={egress.mode === 'manual' ? 'is-active' : ''} disabled={!egress.enabled} onClick={() => updateEgress(egress.id, { mode: 'manual' })}>手动选择</button>
           </div></div>
-          <div><span className="nf-form-label">默认出口组</span><select value={capability.entryGroup || ''} disabled={!capability.enabled} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { entryGroup: event.target.value || null }) })}><option value="">请选择</option>{draft.policyGroups.map((group) => <option key={group} value={group} disabled={usedGroups(capability.id).has(group)}>{group}</option>)}</select></div>
-          <div><span className="nf-form-label">额外绑定的业务组</span><div className="nf-region-checks">{draft.policyGroups.filter((group) => group !== capability.entryGroup).map((group) => <label key={group}><input type="checkbox" checked={capability.policyGroups.includes(group)} disabled={!capability.enabled || usedGroups(capability.id).has(group)} onChange={(event) => {
-            const policyGroups = event.target.checked ? [...capability.policyGroups, group] : capability.policyGroups.filter((item) => item !== group);
-            onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { policyGroups }) });
-          }} />{group}</label>)}</div></div>
-          <div><span className="nf-form-label">地区限制</span><div className="nf-region-checks">
-            {draft.regions.map((region) => <label key={region.id}><input type="checkbox" checked={capability.regionIds.includes(region.id)} disabled={!capability.enabled} onChange={(event) => {
+          <div><span className="nf-form-label">允许地区</span><div className="nf-region-checks">
+            {draft.regions.map((region) => <label key={region.id}><input type="checkbox" checked={egress.regionIds.includes(region.id)} disabled={!egress.enabled} onChange={(event) => {
               const regionIds = event.target.checked
-                ? [...capability.regionIds, region.id]
-                : capability.regionIds.filter((id) => id !== region.id);
-              onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { regionIds }) });
+                ? [...egress.regionIds, region.id]
+                : egress.regionIds.filter((id) => id !== region.id);
+              const scope = { ...(egress.scope || {}), regions: { ...(egress.scope?.regions || {}), allow: regionIds } };
+              updateEgress(egress.id, { regionIds, scope });
             }} />{regionalDisplayName(region.displayName)}</label>)}
           </div></div>
-          <label><span className="nf-form-label">代理全部失效时</span><select value={capability.proxyOnly ? 'block' : 'direct'} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { proxyOnly: event.target.value === 'block' }) })}><option value="block">阻断此出口，等待代理恢复</option><option value="direct">允许直连</option></select></label>
-          <div><span className="nf-form-label">地区协同</span><select value={capability.preferRegionFrom || ''} disabled={!capability.enabled || capability.mode !== 'automatic'} onChange={(event) => onChange({ ...draft, capabilities: replaceAt(draft.capabilities, capability.id, { preferRegionFrom: event.target.value || null }) })}><option value="">独立选择</option>{draft.capabilities.filter((item) => item.id !== capability.id && item.enabled && item.mode === 'automatic').map((item) => <option value={item.id} key={item.id}>跟随 {item.displayName}</option>)}</select>{capability.preferRegionFrom && <p className="nf-config-follow">优先跟随“{capabilityName(capability.preferRegionFrom)}”的合规地区；该地区不合规时独立选择。</p>}</div>
+          <div><span className="nf-form-label">无合格候选时</span><select value={egress.fallbackEgress || ''} disabled={!egress.enabled} onChange={(event) => updateEgress(egress.id, { fallbackEgress: event.target.value || null })}><option value="">最终直连</option>{draft.egresses.filter(item => item.id !== egress.id && item.enabled).map(item => <option value={item.id} key={item.id}>{item.displayName}</option>)}</select></div>
         </div>
       </article>)}
     </div>
-    {availableEntryGroups.length > 0 && <div className="nf-inline-add"><input value={newId} placeholder="稳定 ID，如 streaming" onChange={(event) => setNewId(event.target.value)} /><input value={newName} placeholder="显示名称" onChange={(event) => setNewName(event.target.value)} /><select value={selectedEntry} onChange={(event) => setNewEntry(event.target.value)}>{availableEntryGroups.map((group) => <option key={group} value={group}>{group}</option>)}</select><button type="button" disabled={!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(newId) || !newName.trim() || draft.capabilities.some((item) => item.id === newId)} onClick={() => {
-      onChange({ ...draft, capabilities: [...draft.capabilities, { id: newId, displayName: newName.trim(), enabled: true, mode: 'manual', entryGroup: selectedEntry, policyGroups: [], regionIds: draft.regions.map((region) => region.id), preferRegionFrom: null }] });
-      setNewId(''); setNewName(''); setNewEntry('');
+    {<div className="nf-inline-add"><input value={newId} placeholder="稳定 ID，如 streaming" onChange={(event) => setNewId(event.target.value)} /><input value={newName} placeholder="显示名称" onChange={(event) => setNewName(event.target.value)} /><button type="button" disabled={!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(newId) || !newName.trim() || draft.egresses.some((item) => item.id === newId)} onClick={() => {
+      onChange({ ...draft, egresses: [...draft.egresses, { id: newId, displayName: newName.trim(), enabled: true, mode: 'automatic', regionIds: draft.regions.map((region) => region.id), scope: { regions: { allow: draft.regions.map(region => region.id) } } }] });
+      setNewId(''); setNewName('');
     }}><Plus aria-hidden="true" />添加出口</button></div>}
   </section>;
 }
@@ -188,21 +180,33 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
 export function RoutingSection({ draft, onChange }: SectionProps) {
   const [value, setValue] = useState('');
   const [kind, setKind] = useState<RoutingRuleDraft['kind']>('domain_suffix');
-  const [capability, setCapability] = useState('');
-  const selectedCapability = capability === '__direct' || draft.capabilities.some((item) => item.id === capability) ? capability : draft.capabilities[0]?.id || '__direct';
+  const [egress, setEgress] = useState('');
+  const selectedEgress = egress === '__direct' || draft.egresses.some((item) => item.id === egress) ? egress : draft.egresses[0]?.id || '__direct';
   const route = (rule: RoutingRuleDraft, target: string): RoutingRuleDraft => target === '__direct'
     ? { kind: rule.kind, value: rule.value, target: 'direct' }
-    : { kind: rule.kind, value: rule.value, capability: target };
-  const options = <><option value="__direct">直连</option>{draft.capabilities.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</>;
+    : { kind: rule.kind, value: rule.value, egress: target };
+  const options = <><option value="__direct">直连</option>{draft.egresses.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</>;
   const kinds = <><option value="domain_suffix">域名后缀</option><option value="ip_cidr">IP 网段</option></>;
   return <section className="nf-config-section">
-    <SectionHeading title="业务规则" description="为域名后缀或 IPv4 / IPv6 网段指定出口或直连，按列表顺序匹配。" />
+    <SectionHeading title="服务与业务规则" description="服务目录决定业务分组和默认出口，服务覆写与下方规则可调整目标。出口及回退策略统一管理。" />
+    <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>分组</th><th>服务</th><th>目标出口</th></tr></thead><tbody>{draft.services.map(service => {
+      const override = draft.serviceOverrides.find(item => item.service === service.id);
+      const target = override?.target === 'direct' ? '__direct' : override?.egress || service.default_egress;
+      return <tr key={service.id}><td>{draft.businessGroups.find(item => item.id === service.business_group)?.display_name || service.business_group}</td><td>{service.display_name}</td><td><select aria-label={`${service.display_name} 目标出口`} value={target} onChange={event => {
+        const choice = event.target.value;
+        const serviceOverrides = draft.serviceOverrides.filter(item => item.service !== service.id);
+        if (choice === '__direct') serviceOverrides.push({ service: service.id, target: 'direct' });
+        else if (choice !== service.default_egress) serviceOverrides.push({ service: service.id, egress: choice });
+        onChange({ ...draft, serviceOverrides });
+      }}><option value="__direct">直连</option>{draft.egresses.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select></td></tr>;
+    })}</tbody></table></div>
+    <SectionHeading title="自定义匹配规则" description="为域名后缀或 IPv4 / IPv6 网段指定出口或直连，按列表顺序匹配。" />
     <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>类型</th><th>匹配内容</th><th>使用出口</th><th>操作</th></tr></thead><tbody>{draft.routingRules.map((rule, index) => <tr key={index}>
       <td><select aria-label={`规则 ${index + 1} 类型`} value={rule.kind} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? { ...item, kind: event.target.value as RoutingRuleDraft['kind'] } : item) })}>{kinds}</select></td>
       <td><input aria-label={`规则 ${index + 1} 匹配内容`} value={rule.value} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? { ...item, value: event.target.value.trim() } : item) })} /></td>
-      <td><select aria-label={`规则 ${index + 1} 出口`} value={rule.target === 'direct' ? '__direct' : rule.capability || ''} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? route(item, event.target.value) : item) })}>{options}</select></td>
+      <td><select aria-label={`规则 ${index + 1} 出口`} value={rule.target === 'direct' ? '__direct' : rule.egress || ''} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? route(item, event.target.value) : item) })}>{options}</select></td>
       <td><button className="nf-icon-button" type="button" title="移除规则" aria-label={`移除 ${rule.value}`} onClick={() => onChange({ ...draft, routingRules: draft.routingRules.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td></tr>)}</tbody></table></div>
-    <div className="nf-inline-add nf-rule-add"><select aria-label="新规则类型" value={kind} onChange={event => setKind(event.target.value as RoutingRuleDraft['kind'])}>{kinds}</select><input aria-label="新规则匹配内容" value={value} placeholder={kind === 'domain_suffix' ? 'example.com' : '203.0.113.0/24 或 2001:db8::/32'} onChange={event => setValue(event.target.value)} /><select aria-label="新规则出口" value={selectedCapability} onChange={event => setCapability(event.target.value)}>{options}</select><button type="button" disabled={!value.trim()} onClick={() => { onChange({ ...draft, routingRules: [...draft.routingRules, route({ kind, value: value.trim() }, selectedCapability)] }); setValue(''); }}><Plus aria-hidden="true" />添加规则</button></div>
+    <div className="nf-inline-add nf-rule-add"><select aria-label="新规则类型" value={kind} onChange={event => setKind(event.target.value as RoutingRuleDraft['kind'])}>{kinds}</select><input aria-label="新规则匹配内容" value={value} placeholder={kind === 'domain_suffix' ? 'example.com' : '203.0.113.0/24 或 2001:db8::/32'} onChange={event => setValue(event.target.value)} /><select aria-label="新规则出口" value={selectedEgress} onChange={event => setEgress(event.target.value)}>{options}</select><button type="button" disabled={!value.trim()} onClick={() => { onChange({ ...draft, routingRules: [...draft.routingRules, route({ kind, value: value.trim() }, selectedEgress)] }); setValue(''); }}><Plus aria-hidden="true" />添加规则</button></div>
   </section>;
 }
 
@@ -226,15 +230,15 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
   const [probeKind, setProbeKind] = useState<ServiceProbeConfig['kind']>('http');
   const [probeId, setProbeId] = useState('');
   const [probeLabel, setProbeLabel] = useState('');
-  const [probeCapability, setProbeCapability] = useState('');
+  const [probeService, setProbeService] = useState('');
   const [probeMode, setProbeMode] = useState<'required' | 'advisory'>('required');
   const [probeUrl, setProbeUrl] = useState('');
   const [probeStatus, setProbeStatus] = useState('200');
   const [probeBody, setProbeBody] = useState('');
   const [probeHost, setProbeHost] = useState('');
   const [probePort, setProbePort] = useState('465');
-  const targetCap = draft.capabilities.some((item) => item.id === probeCapability) ? probeCapability : draft.capabilities[0]?.id || 'standard';
-  const capabilityName = (id: string) => draft.capabilities.find((item) => item.id === id)?.displayName || id;
+  const targetService = draft.services.some((item) => item.id === probeService) ? probeService : draft.services[0]?.id || '';
+  const serviceName = (id: string) => draft.services.find((item) => item.id === id)?.display_name || id;
   const parseCodes = (raw: string) => {
     const parts = raw.split(',').map((item) => Number(item.trim())).filter((code) => Number.isInteger(code) && code >= 100 && code <= 599);
     if (!parts.length) return null;
@@ -243,17 +247,17 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
   const canAddProbe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probeId) &&
     !draft.serviceProbes.some((item) => item.id === probeId) &&
     draft.serviceProbes.length < 16 &&
-    (probeKind === 'disney_region' || (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
+    ((probeKind === 'disney_region' || probeKind === 'netflix_region') || (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
 
   return <>
-    <div className="nf-config-section-heading"><h3>业务实测探针</h3><p>自动选优切换出口时实测关键业务；仅“门禁”探针全部通过才优先采用候选节点，全部不通过时按 L1 降级而不回退。</p></div>
+    <div className="nf-config-section-heading"><h3>业务资格探针</h3><p>资格结果属于具体服务，例如 Disney+ 与 Netflix 各自独立判断。资格不通过的节点会被跳过，候选耗尽后按出口配置继续回退。</p></div>
     <div className="nf-table-wrap nf-config-table">
-      <table><thead><tr><th>名称 / ID</th><th>所属出口</th><th>协议</th><th>目标</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
+      <table><thead><tr><th>名称 / ID</th><th>所属服务</th><th>协议</th><th>目标</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
         <tbody>{draft.serviceProbes.length > 0 ? draft.serviceProbes.map((probe, index) => <tr key={probe.id}>
           <td><strong>{probe.label || probe.id}</strong><small>{probe.id}</small></td>
-          <td>{capabilityName(probe.capability)}</td>
-          <td>{probe.kind === 'tls' ? 'TLS' : 'HTTPS'}</td>
-          <td>{probe.kind === 'disney_region' ? 'Disney+ 匿名地区资格' : probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
+          <td>{serviceName(probe.service)}</td>
+          <td>{probe.kind === 'tls' ? 'TLS' : probe.kind.endsWith('_region') ? '地区资格' : 'HTTPS'}</td>
+          <td>{probe.kind === 'disney_region' ? 'Disney+ 地区资格' : probe.kind === 'netflix_region' ? 'Netflix 地区资格' : probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
           <td><select aria-label={`${probe.id} 策略`} value={probe.mode} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { mode: event.target.value as 'required' | 'advisory' }) })}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
           <td><input type="checkbox" aria-label={`启用 ${probe.id}`} checked={probe.enabled !== false} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { enabled: event.target.checked }) })} /></td>
           <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td>
@@ -263,10 +267,10 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
     <div className="nf-inline-add nf-rule-add">
       <input aria-label="探针 ID" value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
       <input aria-label="探针名称" value={probeLabel} placeholder="显示名称（可选）" onChange={(event) => setProbeLabel(event.target.value)} />
-      <select aria-label="探针所属出口" value={targetCap} onChange={(event) => setProbeCapability(event.target.value)}>{draft.capabilities.map((item) => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select>
-      <select aria-label="探针协议" value={probeKind} onChange={(event) => { setProbeKind(event.target.value as ServiceProbeConfig['kind']); if (event.target.value === 'disney_region') setProbeMode('advisory'); }}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="disney_region">Disney+ 地区资格</option></select>
+      <select aria-label="探针所属服务" value={targetService} onChange={(event) => setProbeService(event.target.value)}>{draft.services.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>
+      <select aria-label="探针协议" value={probeKind} onChange={(event) => setProbeKind(event.target.value as ServiceProbeConfig['kind'])}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="disney_region">Disney+ 地区资格</option><option value="netflix_region">Netflix 地区资格</option></select>
       <select aria-label="探针策略" value={probeMode} onChange={(event) => setProbeMode(event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select>
-      {probeKind === 'disney_region' ? null : probeKind === 'tls' ? <>
+      {probeKind === 'disney_region' || probeKind === 'netflix_region' ? null : probeKind === 'tls' ? <>
         <input aria-label="TLS 主机" value={probeHost} placeholder="smtp.gmail.com" onChange={(event) => setProbeHost(event.target.value.trim())} />
         <input aria-label="TLS 端口" type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
       </> : <>
@@ -275,11 +279,11 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
         <input aria-label="预期正文" value={probeBody} placeholder="正文包含（可选）" onChange={(event) => setProbeBody(event.target.value)} />
       </>}
       <button type="button" disabled={!canAddProbe} onClick={() => {
-        const entry: ServiceProbeConfig = probeKind === 'disney_region'
-          ? { id: probeId, label: probeLabel.trim() || 'Disney+ 地区资格', capability: targetCap, enabled: true, mode: probeMode, kind: probeKind, timeout_ms: 6500 }
+        const entry: ServiceProbeConfig = probeKind === 'disney_region' || probeKind === 'netflix_region'
+          ? { id: probeId, label: probeLabel.trim() || (probeKind === 'disney_region' ? 'Disney+ 地区资格' : 'Netflix 地区资格'), service: targetService, enabled: true, mode: probeMode, kind: probeKind, timeout_ms: 6500 }
           : probeKind === 'tls'
-          ? { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'tls', timeout_ms: 5000, host: probeHost, port: Number(probePort), verify_cert: true }
-          : { id: probeId, label: probeLabel.trim() || probeId, capability: targetCap, enabled: true, mode: probeMode, kind: 'http', timeout_ms: 5000, url: probeUrl, method: 'GET', expected_status: parseCodes(probeStatus)!, ...(probeBody.trim() ? { expected_body_contains: probeBody.trim() } : {}) };
+          ? { id: probeId, label: probeLabel.trim() || probeId, service: targetService, enabled: true, mode: probeMode, kind: 'tls', timeout_ms: 5000, host: probeHost, port: Number(probePort), verify_cert: true }
+          : { id: probeId, label: probeLabel.trim() || probeId, service: targetService, enabled: true, mode: probeMode, kind: 'http', timeout_ms: 5000, url: probeUrl, method: 'GET', expected_status: parseCodes(probeStatus)!, ...(probeBody.trim() ? { expected_body_contains: probeBody.trim() } : {}) };
         onChange({ ...draft, serviceProbes: [...draft.serviceProbes, entry] });
         setProbeId(''); setProbeLabel(''); setProbeUrl(''); setProbeBody(''); setProbeHost('');
       }}><Plus aria-hidden="true" />添加探针</button>

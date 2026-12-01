@@ -66,7 +66,7 @@ try {
     const reply = await request("/api/v1/agent/subscriptions", 200, { credential: tokens[id] });
     assert.deepEqual((await reply.json()).subscriptions.map(item => item.id), grants);
   }
-  const heartbeat = { site_id: "site-a", applied_revision: 1, mode: "netfleet", capabilities: [], traffic: { upload_bytes: 12 } };
+  const heartbeat = { site_id: "site-a", applied_revision: 1, mode: "netfleet", route_units: [], services: [], egresses: [], business_groups: [], selection: {}, traffic: { upload_bytes: 12 } };
   await request("/api/v1/agent/heartbeat", 400, { method: "POST", credential: tokens["site-a"], data: { ...heartbeat, client_ip: "192.0.2.1" } });
   const receipt = await request("/api/v1/agent/heartbeat", 200, { method: "POST", credential: tokens["site-a"], data: heartbeat });
   assert.equal((await receipt.json()).desired_revision, 1);

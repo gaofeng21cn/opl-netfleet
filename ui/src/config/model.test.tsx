@@ -84,19 +84,19 @@ describe('本地配置参考模型', () => {
     expect(draft.regions.map((item) => item.id)).toContain('paths-only');
     expect(draft.regions.find((item) => item.id === 'paths-only')).toMatchObject({ availablePaths: 2, availableNodes: null });
     expect(draft.regions).toHaveLength(status.regions.length - 2);
-    expect(draft.capabilities.map((item) => item.displayName)).toEqual(['海外加速', 'AI 出口']);
-    expect(draft.capabilities[1].regionIds).not.toContain('hong_kong');
-    expect(configSummary(draft)).toMatchObject({ providerCount: 3, primaryCount: 2, reserveCount: 1, capabilityCount: 2 });
+    expect(draft.egresses.map((item) => item.displayName)).toEqual(['海外加速', 'AI 出口', '流媒体出口']);
+    expect(draft.egresses[1].regionIds).not.toContain('hong_kong');
+    expect(configSummary(draft)).toMatchObject({ providerCount: 3, primaryCount: 2, reserveCount: 1, egressCount: 3 });
   });
 
   it('拦截没有主用机场和没有启用出口的草稿', () => {
     const draft = createConfigDraft(fixtureScenarios.healthy.status);
     draft.providers = draft.providers.map((provider) => ({ ...provider, role: 'reserve' }));
-    draft.capabilities = draft.capabilities.map((capability) => ({ ...capability, enabled: false }));
+    draft.egresses = draft.egresses.map((egress) => ({ ...egress, enabled: false }));
 
     expect(validateConfigDraft(draft)).toEqual(expect.arrayContaining([
       '至少需要一个主用机场。',
-      '至少启用一个出口能力。',
+      '至少启用一个出口。',
     ]));
   });
 
@@ -105,9 +105,8 @@ describe('本地配置参考模型', () => {
     const config: DeviceConfigSnapshot = {
       revision: 'a'.repeat(64), active: true, pending_apply: false,
       backend: { id: 'nikki-mihomo', display_name: 'Nikki + Mihomo', features: { config_apply: true, rule_refresh: false } },
-      policy_source: { kind: 'bundle', ref: 'bundle:base-v1', display_name: 'NetFleet 内置基础策略' },
-      policy_source_options: [{ kind: 'bundle', ref: 'bundle:base-v1', display_name: 'NetFleet 内置基础策略' }],
-      policy_groups: ['OUTBOUND', 'AI'],
+      policy_source: { kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' },
+      policy_source_options: [{ kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' }],
       recovery_profile: { ref: 'subscription:recovery', display_name: '示例恢复配置' },
       recovery_profile_options: [{ ref: 'subscription:recovery', display_name: '示例恢复配置' }],
       providers: [{ id: 'alpha', section: 'alpha-source', display_name: 'Alpha 正式机场', enabled: true, role: 'primary', billing: 'subscription', region_ids: ['japan'] }],
@@ -117,8 +116,12 @@ describe('本地配置参考模型', () => {
         { id: 'japan', code: 'JP', display_name: '日本', display_order: 10 },
         { id: 'singapore', code: 'SG', display_name: '新加坡', display_order: 20 },
       ],
-      capabilities: [{ id: 'standard', display_name: '海外加速', enabled: true, mode: 'automatic', region_ids: ['japan'], prefer_region_from: null, entry_group: 'OUTBOUND', policy_groups: [], base_groups: ['OUTBOUND'] }],
-      routing_rules: [{ kind: 'domain_suffix', value: 'example.com', capability: 'standard' }],
+      services: [{ id: 'openai', display_name: 'OpenAI', business_group: 'ai-services', default_egress: 'ai', rules: [] }],
+      business_groups: [{ id: 'ai-services', display_name: 'AI 服务', service_ids: ['openai'] }],
+      egresses: [{ id: 'overseas', display_name: '海外加速', enabled: true, mode: 'automatic', scope: { regions: { allow: ['japan'] } }, fallback_egress: null }],
+      service_overrides: {},
+      routing_rules: [{ kind: 'domain_suffix', value: 'example.com', egress: 'overseas' }],
+      service_probes: [],
       automation: { enabled: true, selection_interval_seconds: 1800, subscription_refresh_enabled: true, subscription_refresh_interval_seconds: 43200 },
       safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 45, latency_url: 'https://latency.invalid', path_probe_url: 'https://path.invalid', guard_probe_url: 'https://guard.invalid' },
     };
@@ -128,8 +131,9 @@ describe('本地配置参考模型', () => {
     expect(draft.providers[0].section).toBe('alpha-source');
     expect(draft.providers[0].regionIds).toEqual(['japan']);
     expect(draft.regions.map((item) => item.id)).toEqual(['japan']);
-    expect(draft.capabilities[0]).toMatchObject({ entryGroup: 'OUTBOUND', policyGroups: [] });
-    expect(draft.routingRules).toEqual([{ kind: 'domain_suffix', value: 'example.com', capability: 'standard' }]);
+    expect(draft.egresses[0]).toMatchObject({ displayName: '海外加速', fallbackEgress: null });
+    expect(draft.services).toEqual([{ id: 'openai', display_name: 'OpenAI', business_group: 'ai-services', default_egress: 'ai', rules: [] }]);
+    expect(draft.routingRules).toEqual([{ kind: 'domain_suffix', value: 'example.com', egress: 'overseas' }]);
     expect(desktopConfigRequest(config, draft).safety).toMatchObject({ path_probe_url: 'https://path.invalid', guard_probe_url: 'https://guard.invalid', runtime_grace_seconds: 45 });
     const untouched = structuredClone(draft);
     const distinctForm = SafetySection({ status, draft, onChange: next => Object.assign(draft, next) });
@@ -170,10 +174,11 @@ describe('本地配置参考模型', () => {
     const draft = createConfigDraft(status, {
       revision: 'a'.repeat(64), active: true, pending_apply: false,
       backend: { id: 'native-mihomo', display_name: 'NetFleet + Mihomo', features: { config_apply: true, rule_refresh: false } },
-      policy_source: { kind: 'bundle', ref: 'bundle:base-v1', display_name: 'NetFleet 内置基础策略' },
-      policy_source_options: [{ kind: 'bundle', ref: 'bundle:base-v1', display_name: 'NetFleet 内置基础策略' }],
-      policy_groups: [], recovery_profile: { ref: 'subscription:recovery', display_name: '恢复配置' },
-      recovery_profile_options: [], providers: [], provider_options: [], regions: [], region_options: [], capabilities: [],
+      policy_source: { kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' },
+      policy_source_options: [{ kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' }],
+      recovery_profile: { ref: 'subscription:recovery', display_name: '恢复配置' },
+      recovery_profile_options: [], providers: [], provider_options: [], regions: [], region_options: [],
+      services: [], business_groups: [], egresses: [], service_overrides: {}, service_probes: [],
       routing_rules: [],
       automation: { enabled: true, selection_interval_seconds: 1800, subscription_refresh_enabled: true, subscription_refresh_interval_seconds: 43200 },
       safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 120, latency_url: 'https://latency.example.invalid', path_probe_url: 'https://path.example.invalid', guard_probe_url: 'https://guard.example.invalid' },
@@ -189,7 +194,7 @@ describe('本地配置参考模型', () => {
     const draft = createConfigDraft(fixtureScenarios.healthy.status);
     draft.routingRules = [{ kind: 'ip_cidr', value: '2001:db8::/32', target: 'direct' }];
     expect(validateConfigDraft(draft).some(error => error.includes('规则'))).toBe(false);
-    draft.routingRules[0].capability = draft.capabilities[0].id;
+    draft.routingRules[0].egress = draft.egresses[0].id;
     expect(validateConfigDraft(draft)).toContain('每条规则需要选择一个有效出口或直连。');
   });
 
@@ -200,7 +205,7 @@ describe('本地配置参考模型', () => {
     nextDraft.serviceProbes = [{
       id: 'gmail-smtp',
       label: 'Gmail SMTP',
-      capability: 'standard',
+      service: 'gmail',
       enabled: true,
       mode: 'required',
       kind: 'tls',
@@ -212,7 +217,7 @@ describe('本地配置参考模型', () => {
     expect(validateConfigDraft(nextDraft)).toEqual([]);
     expect(configChanges(baseDraft, nextDraft)).toContain('业务实测探针已修改：0 条 → 1 条');
     const html = renderToStaticMarkup(<SafetySection status={status} draft={nextDraft} onChange={() => undefined} />);
-    expect(html).toContain('业务实测探针');
+    expect(html).toContain('业务资格探针');
     expect(html).toContain('smtp.gmail.com:465');
     nextDraft.serviceProbes[0].port = 99999;
     expect(validateConfigDraft(nextDraft)).toContain('TLS 探针 gmail-smtp 需要有效主机名和端口。');

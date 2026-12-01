@@ -41,12 +41,12 @@ describe('宿主菜单状态投影', () => {
 
   it('只提供后端标记为可选的地区，且标出当前保持的地区', () => {
     const base = snapshot('healthy');
-    const target = base.status!.capabilities[0];
+    const target = base.status!.egresses[0];
     const restricted = {
       ...base,
       status: {
         ...base.status!,
-        capabilities: [{ ...target, user_mode: 'manual_region', manual_region_id: 'japan', selectable_regions: ['japan', 'singapore'] }],
+        egresses: [{ ...target, user_mode: 'manual_region', manual_region_id: 'japan', selectable_regions: ['japan', 'singapore'] }],
       },
     };
     const exit = hostState(restricted, false).exits[0];

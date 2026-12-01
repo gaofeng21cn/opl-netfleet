@@ -12,7 +12,7 @@ import {
   formatBps,
   formatBytes,
   formatCommandKind,
-  formatDataPath,
+  formatEgressDataPath,
   formatDurationSeconds,
   formatEvent,
   formatMode,
@@ -20,11 +20,17 @@ import {
   formatRegionName,
   formatRelativeTime,
   formatRuleKind,
+  formatQualification,
+  formatRouteState,
   formatSiteOptionLabel,
   formatSourceDisplay,
   formatUserAgent,
   formatUserMode,
   hasUnadoptedLocalSubscriptions,
+  heartbeatEgresses,
+  egressAvailableRegions,
+  policyEgresses,
+  routingRuleEgress,
   isRevisionSynced,
   rttTier,
   shouldShowSiteId,
@@ -225,8 +231,8 @@ export function OverviewView({
         totalUpBps += latest.traffic.upload_bps ?? 0;
       }
       if (latest) {
-        activeExits += latest.capabilities.length;
-        for (const cap of latest.capabilities) {
+        activeExits += heartbeatEgresses(latest).length;
+        for (const cap of heartbeatEgresses(latest)) {
           if (typeof cap.rtt_ms === "number") {
             rttList.push(cap.rtt_ms);
             measuredExits += 1;
@@ -260,7 +266,7 @@ export function OverviewView({
       const { health } = classifySite(site);
       if (filter !== "all" && health !== filter) return false;
       if (!needle) return true;
-      const caps = (site.snapshot?.latest.capabilities ?? [])
+      const caps = heartbeatEgresses(site.snapshot?.latest)
         .flatMap((c) => [
           c.id,
           c.name,
@@ -557,16 +563,16 @@ export function OverviewView({
                         </div>
                       </td>
                       <td data-label="出口与节点">
-                        {latest?.capabilities.length ? (
+                        {heartbeatEgresses(latest).length ? (
                           <div className="exit-chip-list">
-                            {latest.capabilities.slice(0, 3).map((cap) => (
+                            {heartbeatEgresses(latest).slice(0, 3).map((cap) => (
                               <button
                                 key={cap.id}
                                 type="button"
                                 className="exit-chip-btn"
                                 title={cap.node_name || cap.provider_name || cap.id}
                                 onClick={() =>
-                                  onInspect({ kind: "exit", siteId: site.id, capId: cap.id })
+                                  onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
                                 }
                               >
                                 <strong>{cap.name || cap.id}</strong>
@@ -578,9 +584,9 @@ export function OverviewView({
                                 )}
                               </button>
                             ))}
-                            {latest.capabilities.length > 3 && (
+                            {heartbeatEgresses(latest).length > 3 && (
                               <span className="mono-xs muted">
-                                +{latest.capabilities.length - 3}
+                                +{heartbeatEgresses(latest).length - 3}
                               </span>
                             )}
                           </div>
@@ -681,15 +687,15 @@ export function OverviewView({
                     </span>
                   </div>
 
-                  {latest?.capabilities.length ? (
+                  {heartbeatEgresses(latest).length ? (
                     <div className="exit-chip-list">
-                      {latest.capabilities.slice(0, 2).map((cap) => (
+                      {heartbeatEgresses(latest).slice(0, 2).map((cap) => (
                         <button
                           key={cap.id}
                           type="button"
                           className="exit-chip-btn"
                           onClick={() =>
-                            onInspect({ kind: "exit", siteId: site.id, capId: cap.id })
+                            onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
                           }
                         >
                           <strong>{cap.name || cap.id}</strong>
@@ -749,9 +755,9 @@ export function OverviewView({
 }
 
 type SiteTab = "exits" | "subscriptions" | "routing" | "settings" | "pairing";
-type ExitSelectionDraft = Record<
+type EgressSelectionDraft = Record<
   string,
-  { mode: "automatic" | "region" | "direct"; region_id?: string }
+  { mode: "automatic" | "region"; region_id?: string }
 >;
 type AutomationDraft = {
   enabled: boolean;
@@ -811,18 +817,16 @@ export function SiteDetailView({
   }, [site.provider_roles, policySummary]);
 
   const initialExitSelections = useMemo(() => {
-    const out: ExitSelectionDraft = {};
-    for (const cap of latest?.capabilities ?? []) {
-      if (cap.user_mode === "direct") {
-        out[cap.id] = { mode: "direct" };
-      } else if (cap.user_mode === "manual_region" && cap.region) {
-        out[cap.id] = { mode: "region", region_id: cap.region };
+    const out: EgressSelectionDraft = {};
+    for (const egress of heartbeatEgresses(latest)) {
+      if (egress.user_mode === "manual_region" && egress.region) {
+        out[egress.id] = { mode: "region", region_id: egress.region };
       } else {
-        out[cap.id] = { mode: "automatic" };
+        out[egress.id] = { mode: "automatic" };
       }
     }
     return out;
-  }, [latest?.capabilities]);
+  }, [latest?.egresses]);
 
   const initialAutomation = useMemo<AutomationDraft>(
     () => ({
@@ -841,7 +845,7 @@ export function SiteDetailView({
   const [draftRoles, setDraftRoles] = useState<Record<string, "primary" | "reserve">>(
     initialRoles,
   );
-  const [draftExits, setDraftExits] = useState<ExitSelectionDraft>(
+  const [draftExits, setDraftExits] = useState<EgressSelectionDraft>(
     initialExitSelections,
   );
   const [draftRules, setDraftRules] = useState<RoutingRule[]>(
@@ -905,8 +909,8 @@ export function SiteDetailView({
     setRuleSearch("");
     setRuleTargetFilter("all");
     setConfigError("");
-    const firstCap = (policySummary?.capabilities ?? latest?.capabilities ?? [])[0]?.id;
-    setNewRuleTarget(firstCap || "direct");
+    const firstEgress = policyEgresses(latest)[0]?.id;
+    setNewRuleTarget(firstEgress || "direct");
   }, [site.id]);
 
   useEffect(() => {
@@ -1053,7 +1057,7 @@ export function SiteDetailView({
       if (Object.keys(nextRoles).length > 0) patch.provider_roles = nextRoles;
     }
     if (exitsDirty) {
-      const nextExits: NonNullable<SiteConfigPatch["exit_selections"]> = {};
+      const nextExits: NonNullable<SiteConfigPatch["egress_selections"]> = {};
       for (const [capId, sel] of Object.entries(draftExits)) {
         const init = initialExitSelections[capId];
         if (
@@ -1067,7 +1071,7 @@ export function SiteDetailView({
               : { mode: sel.mode };
         }
       }
-      if (Object.keys(nextExits).length > 0) patch.exit_selections = nextExits;
+      if (Object.keys(nextExits).length > 0) patch.egress_selections = nextExits;
     }
     if (rulesDirty) patch.routing_rules = draftRules;
     if (automationDirty) patch.automation = draftAutomation;
@@ -1094,14 +1098,14 @@ export function SiteDetailView({
     const nextRule: RoutingRule =
       newRuleTarget === "direct"
         ? { kind: newRuleKind, value: cleaned, target: "direct" }
-        : { kind: newRuleKind, value: cleaned, capability: newRuleTarget };
+        : { kind: newRuleKind, value: cleaned, egress: newRuleTarget };
     setDirtySections((prev) => ({ ...prev, rules: true }));
     setDraftRules((prev) => [...prev, nextRule]);
     setNewRuleValue("");
   }
 
   const tabs: { id: SiteTab; label: string; count?: number }[] = [
-    { id: "exits", label: "概览与出口", count: latest?.capabilities.length },
+    { id: "exits", label: "概览与出口", count: heartbeatEgresses(latest).length },
     { id: "subscriptions", label: "订阅与主备", count: site.grants.length },
     {
       id: "routing",
@@ -1169,16 +1173,16 @@ export function SiteDetailView({
     });
   }, [latest?.quotas, policySummary?.providers, site.grants, sources]);
 
-  const capabilityChoices = useMemo(() => {
+  const egressChoices = useMemo(() => {
     const map = new Map<string, string>();
-    for (const c of policySummary?.capabilities ?? []) {
-      map.set(c.id, c.display_name || c.id);
+    for (const egress of policyEgresses(latest)) {
+      map.set(egress.id, egress.display_name || egress.id);
     }
-    for (const c of latest?.capabilities ?? []) {
-      if (!map.has(c.id)) map.set(c.id, c.name || c.id);
+    for (const egress of heartbeatEgresses(latest)) {
+      if (!map.has(egress.id)) map.set(egress.id, egress.display_name || egress.name || egress.id);
     }
     return [...map.entries()].map(([id, label]) => ({ id, label }));
-  }, [policySummary?.capabilities, latest?.capabilities]);
+  }, [policySummary?.egresses, latest?.egresses]);
 
   const filteredRules = useMemo(() => {
     const needle = ruleSearch.trim().toLowerCase();
@@ -1189,7 +1193,7 @@ export function SiteDetailView({
         if (
           ruleTargetFilter !== "all" &&
           ruleTargetFilter !== "direct" &&
-          rule.capability !== ruleTargetFilter
+          routingRuleEgress(rule) !== ruleTargetFilter
         ) {
           return false;
         }
@@ -1197,8 +1201,8 @@ export function SiteDetailView({
         const targetLabel =
           rule.target === "direct"
             ? "直连"
-            : capabilityChoices.find((c) => c.id === rule.capability)?.label ??
-              rule.capability ??
+            : egressChoices.find((c) => c.id === routingRuleEgress(rule))?.label ??
+              routingRuleEgress(rule) ??
               "";
         return (
           rule.value.toLowerCase().includes(needle) ||
@@ -1206,7 +1210,7 @@ export function SiteDetailView({
           targetLabel.toLowerCase().includes(needle)
         );
       });
-  }, [draftRules, ruleSearch, ruleTargetFilter, capabilityChoices]);
+  }, [draftRules, ruleSearch, ruleTargetFilter, egressChoices]);
 
   const configExample = JSON.stringify(
     {
@@ -1422,7 +1426,7 @@ export function SiteDetailView({
                     <div className="subpanel-title-row">
                       <h3 id="exits-table-heading">出口路由与真实节点</h3>
                       <span className="count-badge tabular">
-                        {latest?.capabilities.length ?? 0}
+                        {heartbeatEgresses(latest).length ?? 0}
                       </span>
                     </div>
                     <p className="muted">
@@ -1430,7 +1434,7 @@ export function SiteDetailView({
                     </p>
                   </div>
                 </div>
-                {latest?.capabilities.length ? (
+                {heartbeatEgresses(latest).length ? (
                   <div
                     tabIndex={0}
                     role="region"
@@ -1452,28 +1456,20 @@ export function SiteDetailView({
                         </tr>
                       </thead>
                       <tbody>
-                        {latest.capabilities.map((cap) => {
+                        {heartbeatEgresses(latest).map((cap) => {
                           const tier = rttTier(cap.rtt_ms);
                           const currentSel = draftExits[cap.id] ?? { mode: "automatic" };
                           const selectVal =
                             currentSel.mode === "region"
                               ? `region:${currentSel.region_id ?? ""}`
                               : currentSel.mode;
-                          const capPolicy = policySummary?.capabilities.find(
-                            (p) => p.id === cap.id,
-                          );
-                          const regionOpts = capPolicy?.region_ids.length
-                            ? availableRegions.filter((r) =>
-                                capPolicy.region_ids.includes(r.id),
-                              )
-                            : availableRegions;
+                          const regionOpts = egressAvailableRegions(cap, latest);
                           const usableRegions = regionOpts.filter(
                             (r) => r.available_count == null || r.available_count > 0,
                           );
                           const emptyRegions = regionOpts.filter(
                             (r) => r.available_count === 0,
                           );
-
                           return (
                             <tr key={cap.id}>
                               <th scope="row" className="sticky-col">
@@ -1484,7 +1480,7 @@ export function SiteDetailView({
                                     onInspect({
                                       kind: "exit",
                                       siteId: site.id,
-                                      capId: cap.id,
+                                      egressId: cap.id,
                                     })
                                   }
                                 >
@@ -1492,7 +1488,7 @@ export function SiteDetailView({
                                     {cap.name || cap.id}
                                   </span>
                                   <span className="mono-xs muted">
-                                    {formatDataPath(cap.data_path)}
+                                    {formatEgressDataPath(cap, latest)}
                                   </span>
                                 </button>
                               </th>
@@ -1526,11 +1522,7 @@ export function SiteDetailView({
                                 ) : (
                                   <span
                                     className="muted rtt-na"
-                                    title={
-                                      cap.user_mode === "manual_region"
-                                        ? "手动指定地区不参与自动选优测速"
-                                        : "当前暂无延迟采样"
-                                    }
+                                    title="当前暂无延迟采样"
                                   >
                                     —
                                   </span>
@@ -1548,7 +1540,7 @@ export function SiteDetailView({
                                       ...prev,
                                       exits: true,
                                     }));
-                                    if (raw === "automatic" || raw === "direct") {
+                                    if (raw === "automatic") {
                                       setDraftExits((prev) => ({
                                         ...prev,
                                         [cap.id]: { mode: raw },
@@ -1565,7 +1557,6 @@ export function SiteDetailView({
                                   }}
                                 >
                                   <option value="automatic">自动选优</option>
-                                  <option value="direct">直连 (DIRECT)</option>
                                   {usableRegions.length > 0 && (
                                     <optgroup label="可用地区">
                                       {usableRegions.map((r) => (
@@ -1598,6 +1589,63 @@ export function SiteDetailView({
                   </div>
                 ) : (
                   <p className="muted-copy">最近一次心跳暂未上报启用的出口能力。</p>
+                )}
+                {(latest?.services?.length ?? 0) > 0 && (
+                  <section className="inspector-section">
+                    <h3>服务出口与资格</h3>
+                    <div className="table-wrapper">
+                      <table className="data-table is-compact">
+                        <thead>
+                          <tr>
+                            <th scope="col">服务</th>
+                            <th scope="col">业务分组</th>
+                            <th scope="col">策略出口</th>
+                            <th scope="col">当前实际出口</th>
+                            <th scope="col">资格状态</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(latest?.services ?? []).map((service) => {
+                            const egresses = heartbeatEgresses(latest);
+                            const businessGroup = latest?.business_groups?.find(
+                              (group) => group.id === service.business_group,
+                            );
+                            const configuredEgress = service.egress_id
+                              ? egresses.find((egress) => egress.id === service.egress_id)
+                              : undefined;
+                            const selectedId = service.selected_egress_id ?? service.egress_id;
+                            const selectedEgress = selectedId
+                              ? egresses.find((egress) => egress.id === selectedId)
+                              : undefined;
+                            const actualPath = selectedId === "direct"
+                              ? "直连"
+                              : selectedEgress?.display_name || selectedId || "待确认";
+                            const routeState = service.state === "fallback_degraded"
+                              ? "已回退"
+                              : service.state === "direct_degraded"
+                                ? "直连降级"
+                                : service.state === "unknown_grace"
+                                  ? "等待探针确认"
+                                  : service.state === "inactive"
+                                    ? "尚未启用"
+                                    : null;
+                            return (
+                              <tr key={service.id}>
+                                <th scope="row">{service.display_name || service.id}</th>
+                                <td>{businessGroup?.display_name || service.business_group || "—"}</td>
+                                <td>{configuredEgress?.display_name || configuredEgress?.id || (service.egress_id ? "未识别出口" : "直连")}</td>
+                                <td>
+                                  {actualPath}
+                                  {routeState && <span className="cell-sub muted">{routeState}</span>}
+                                </td>
+                                <td>{formatQualification(service.qualification?.state)}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
                 )}
               </div>
 
@@ -1879,7 +1927,7 @@ export function SiteDetailView({
                   value={newRuleTarget}
                   onChange={(event) => setNewRuleTarget(event.target.value)}
                 >
-                  {capabilityChoices.map((cap) => (
+                  {egressChoices.map((cap) => (
                     <option key={cap.id} value={cap.id}>
                       {cap.label}
                     </option>
@@ -1907,8 +1955,8 @@ export function SiteDetailView({
                     >
                       全部 ({draftRules.length})
                     </button>
-                    {capabilityChoices.map((cap) => {
-                      const count = draftRules.filter((r) => r.capability === cap.id).length;
+                    {egressChoices.map((cap) => {
+                      const count = draftRules.filter((r) => routingRuleEgress(r) === cap.id).length;
                       return (
                         <button
                           key={cap.id}
@@ -1990,9 +2038,9 @@ export function SiteDetailView({
                         const targetLabel =
                           rule.target === "direct"
                             ? "直连"
-                            : capabilityChoices.find(
-                                (c) => c.id === rule.capability,
-                              )?.label ?? rule.capability ?? "—";
+                            : egressChoices.find(
+                                (c) => c.id === routingRuleEgress(rule),
+                              )?.label ?? routingRuleEgress(rule) ?? "—";
                         return (
                           <tr key={`${rule.kind}-${rule.value}-${origIdx}`}>
                             <td data-label="类型" className="nowrap-cell">

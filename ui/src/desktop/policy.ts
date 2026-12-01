@@ -5,8 +5,8 @@ import type { DesktopSnapshot } from './types';
 export function toDesktopDraft(snapshot: DesktopSnapshot): ConfigDraft {
   if (!snapshot.status || !snapshot.config) throw new Error(snapshot.configError || '业务配置尚不可读取。');
   const draft = createConfigDraft(snapshot.status, snapshot.config);
-  const order = new Map(snapshot.status.capabilities.map((item, index) => [item.id, index]));
-  draft.capabilities.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  const order = new Map(snapshot.status.egresses.map((item, index) => [item.id, index]));
+  draft.egresses.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
   return draft;
 }
 
@@ -21,12 +21,15 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       section: item.section, enabled: item.enabled, role: item.role, billing: item.billing, region_ids: item.regionIds,
     }])),
     regions: Object.fromEntries(draft.regions.map(item => [item.id, { display_name: item.displayName, mode: item.mode }])),
-    capabilities: Object.fromEntries(draft.capabilities.map(item => [item.id, {
-      display_name: item.displayName, enabled: item.enabled, mode: item.mode, region_ids: item.regionIds,
+    egresses: Object.fromEntries(draft.egresses.map(item => [item.id, {
+      display_name: item.displayName, enabled: item.enabled, mode: item.mode,
       ...(item.scope !== undefined ? { scope: item.scope } : {}),
-      ...(item.proxyOnly !== undefined ? { proxy_only: item.proxyOnly } : {}),
-      prefer_region_from: item.preferRegionFrom ?? null, entry_group: item.entryGroup, policy_groups: item.policyGroups,
+      fallback_egress: item.fallbackEgress ?? null,
+      ...(item.regionSwitchMarginMs !== undefined ? { region_switch_margin_ms: item.regionSwitchMarginMs } : {}),
+      ...(item.leafSwitchMarginMs !== undefined ? { leaf_switch_margin_ms: item.leafSwitchMarginMs } : {}),
     }])),
+    service_overrides: Object.fromEntries(draft.serviceOverrides.map(item => [item.service,
+      item.target === 'direct' ? { target: 'direct' } : { egress: item.egress } ])),
     routing_rules: draft.routingRules,
     service_probes: draft.serviceProbes,
     automation: {

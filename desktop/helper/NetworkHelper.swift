@@ -203,16 +203,28 @@ func prepareTun(configPath: String, base: String, uid: uid_t, port: Int) throws 
     var config: [String: Any] = [:]
     for key in allowed { config[key] = input[key] }
     guard let controller = input["external-controller"] as? String, controller.hasPrefix("127.0.0.1:"), let controllerPort = Int(controller.split(separator: ":").last ?? ""), controllerPort >= 1024, controllerPort <= 65535 else { throw Failure("Controller must use a high loopback port") }
-    let probeName = "NetFleet · 候选验证"
-    if let listeners = input["listeners"] as? [[String: Any]], let probe = listeners.first(where: { $0["name"] as? String == probeName }) {
-        guard probe["type"] as? String == "http", probe["listen"] as? String == "127.0.0.1", probe["proxy"] as? String == probeName,
-              let probePort = probe["port"] as? Int, (30000..<50000).contains(probePort), probePort != controllerPort, probePort != port,
-              let user = (probe["users"] as? [[String: String]])?.first, user["username"] == "probe",
-              let password = user["password"], password.count == 48, password.allSatisfy({ "0123456789abcdef".contains($0) }) else {
-            throw Failure("Invalid qualification listener")
+    if let listeners = input["listeners"] as? [[String: Any]], !listeners.isEmpty {
+        try require(listeners.count <= 8, "Too many probe listeners")
+        var acceptedListeners: [[String: Any]] = []
+        var usedPorts: Set<Int> = []
+        for probe in listeners {
+            guard let name = probe["name"] as? String,
+                  name == "NetFleet · 候选验证" || name.hasPrefix("NetFleet · 探针槽 ") || name.hasPrefix("NETFLEET-PROBE-SLOT-") else { continue }
+            guard probe["type"] as? String == "http", probe["listen"] as? String == "127.0.0.1", probe["proxy"] as? String == name,
+                  let probePort = probe["port"] as? Int, (30000..<50000).contains(probePort), probePort != controllerPort, probePort != port,
+                  !usedPorts.contains(probePort),
+                  let user = (probe["users"] as? [[String: String]])?.first,
+                  user["username"] == "probe" || user["username"] == "netfleet",
+                  let password = user["password"], password.count == 48, password.allSatisfy({ "0123456789abcdef".contains($0) }) else {
+                throw Failure("Invalid qualification listener")
+            }
+            usedPorts.insert(probePort)
+            acceptedListeners.append(["name": name, "type": "http", "listen": "127.0.0.1", "port": probePort, "proxy": name,
+                                      "users": [["username": user["username"]!, "password": password]]])
         }
-        config["listeners"] = [["name": probeName, "type": "http", "listen": "127.0.0.1", "port": probePort, "proxy": probeName,
-                                "users": [["username": "probe", "password": password]]]]
+        if !acceptedListeners.isEmpty {
+            config["listeners"] = acceptedListeners
+        }
     }
     config["external-controller"] = controller
     config["mixed-port"] = port; config["bind-address"] = "127.0.0.1"; config["allow-lan"] = false

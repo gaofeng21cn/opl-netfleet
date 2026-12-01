@@ -117,7 +117,7 @@ export function OverviewDigest({
       ] : [{ value: '未测量', strong: true }, { value: 'NetFleet 未接管', muted: true }]} />
       <DigestRow icon={BellRing} label="最近决策" title="查看全部事件" onOpen={() => onOpen('events')} facts={latest ? [
         { value: new Date(latest.at * 1000).toLocaleString(), muted: true },
-        { value: displayEventName(events, 'capabilities', latest.capability), strong: true },
+        { value: displayEventName(events, 'egresses', latest.egress_id || latest.selected_egress_id), strong: true },
         { value: eventResult(events, latest) },
         { key: '延迟', value: eventDelay(latest) },
         { key: '原因', value: eventReason(status, latest) },
@@ -159,7 +159,7 @@ export function OverviewDigest({
           <div className="nf-overview-insight-heading"><span><BellRing aria-hidden="true" />最近决策</span><button type="button" onClick={() => onOpen('events')} title="查看全部事件"><ChevronRight aria-hidden="true" /></button></div>
           {latest ? <>
             <time dateTime={new Date(latest.at * 1000).toISOString()}>{new Date(latest.at * 1000).toLocaleString()}</time>
-            <strong>{displayEventName(events, 'capabilities', latest.capability)}</strong>
+            <strong>{displayEventName(events, 'egresses', latest.egress_id || latest.selected_egress_id)}</strong>
             <p>{eventResult(events, latest)}</p>
             <dl className="nf-overview-decision-meta">
               <div><dt>延迟</dt><dd>{eventDelay(latest)}</dd></div>

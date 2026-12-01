@@ -3,7 +3,7 @@ import { automaticSelectionCopy } from '../lib/selection';
 import { AlertCircle } from 'lucide-react';
 import { Shell } from '../components/Shell';
 import { DesktopOverview } from './DesktopOverview';
-import { CapabilityPanel } from '../components/CapabilityPanel';
+import { EgressPanel } from '../components/EgressPanel';
 import { PolicySummary } from '../components/PolicySummary';
 import { ActionFeedback } from './ActionFeedback';
 import { SourceDialog } from './SourceDialog';
@@ -30,9 +30,9 @@ const dashboardReasons: Record<string, string> = {
   controller_unavailable: '代理控制接口当前不可读取',
 };
 
-type Selection = { capability?: string; region?: string };
+type Selection = { egress?: string; region?: string };
 // The host sends either a bare command name or a command with its arguments.
-type HostCommand = string | { command?: string; capability?: string; region?: string; mode?: string };
+type HostCommand = string | { command?: string; egress?: string; region?: string; mode?: string };
 export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const [view, setView] = useState<ViewId>(currentPage);
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
@@ -100,7 +100,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const status = snapshot?.status;
   const blocked = busy || !connected || !snapshot;
   const businessBlocked = blocked || !status || Boolean(snapshot?.error);
-  const automaticId = status?.selection?.automatic_capability_id || status?.capabilities.find(capability => capability.enabled && capability.mode === 'automatic')?.id;
+  const automaticId = status?.selection?.automatic_egress_ids?.[0] || status?.egresses.find(egress => egress.enabled && egress.mode === 'automatic')?.id;
   const readyToSelect = !businessBlocked && snapshot?.runtime.mode === 'netfleet' && snapshot.runtime.running;
   // Host menus and shortcuts reuse this page's serialized action path, so the
   // menu can never start, take over the network or switch an exit on its own.
@@ -119,13 +119,13 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       if (next === 'start' && connected && startable && !busy) void run('启动 NetFleet', () => client.enable());
       if (next === 'stop' && connected && snapshot?.runtime.running && !busy) void run('停止代理', () => client.action('mode', { mode: 'direct' }));
       if (next === 'reselect' && readyToSelect && automaticId) { navigate('overview'); setConfirmAutomatic(true); return; }
-      if (next === 'select-auto' && argument.capability && connected && readyToSelect && !busy && argument.capability === automaticId) {
-        void run('恢复自动选优', () => client.selectAuto(argument.capability!));
+      if (next === 'select-auto' && argument.egress && connected && readyToSelect && !busy && argument.egress === automaticId) {
+        void run('恢复自动选优', () => client.selectAuto(argument.egress!));
         return;
       }
-      if (next === 'select-region' && argument.capability && argument.region && connected && readyToSelect && !busy) {
-        const { capability, region } = argument as { capability: string; region: string };
-        void run('切换并保持地区', () => client.selectRegion(capability, region));
+      if (next === 'select-region' && argument.egress && argument.region && connected && readyToSelect && !busy) {
+        const { egress, region } = argument as { egress: string; region: string };
+        void run('切换并保持地区', () => client.selectRegion(egress, region));
         return;
       }
       // Network takeover and the run mode keep the page's own confirmation step.
@@ -170,9 +170,9 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
     {snapshot && <>
       {view === 'overview' && <>
         <RuntimeControls snapshot={snapshot} client={client} run={run} disabled={blocked} networkRequest={networkRequest} nativeRequest={nativeRequest} />
-        <DesktopOverview snapshot={snapshot} disabled={blocked} canSelect={Boolean(readyToSelect)} onSelect={capability => setSelection({ capability })} onNavigate={next => { navigate(next); if (next === 'providers' && !snapshot.runtime.configured) setShowSubscriptions(true); }} />
+        <DesktopOverview snapshot={snapshot} disabled={blocked} canSelect={Boolean(readyToSelect)} onSelect={egress => setSelection({ egress })} onNavigate={next => { navigate(next); if (next === 'providers' && !snapshot.runtime.configured) setShowSubscriptions(true); }} />
       </>}
-      {view === 'exits' && (status ? <><div className="nf-desktop-page-actions"><span>{status.capabilities.filter(item => item.enabled).length} 个已启用出口</span><button type="button" className="nf-button-secondary" disabled={blocked || !readyToSelect} onClick={() => void run('业务实测', () => client.serviceProbe())}>业务实测</button></div><div className="nf-capability-list is-detailed">{status.capabilities.map(capability => <CapabilityPanel key={capability.id} snapshot={status} capability={capability} active={snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active} disabled={!readyToSelect} onChooseRegion={() => setSelection({ capability: capability.id })} onSelectAuto={automaticId ? () => setConfirmAutomatic(true) : undefined} />)}</div><PolicySummary snapshot={status} collapsible /></> : <p className="nf-empty">添加订阅并完成准备后，这里显示业务出口。</p>)}
+      {view === 'exits' && (status ? <><div className="nf-desktop-page-actions"><span>{status.egresses.filter(item => item.enabled).length} 个已启用出口 · {status.services.length} 项服务</span><button type="button" className="nf-button-secondary" disabled={blocked || !readyToSelect} onClick={() => void run('业务实测', () => client.serviceProbe())}>业务实测</button></div><div className="nf-egress-list is-detailed">{status.egresses.map(egress => <EgressPanel key={egress.id} snapshot={status} egress={egress} active={snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active} disabled={!readyToSelect} onChooseRegion={() => setSelection({ egress: egress.id })} onSelectAuto={automaticId ? () => setConfirmAutomatic(true) : undefined} />)}</div><PolicySummary snapshot={status} collapsible /></> : <p className="nf-empty">添加订阅并完成准备后，这里显示出口策略。</p>)}
       <div hidden={view !== 'providers'}>
         <div className="nf-desktop-page-actions"><span>{status?.providers.length ?? 0} 个机场 · {Object.keys(snapshot.subscriptions).length} 个来源</span><button type="button" className="nf-button-secondary" disabled={blocked || !Object.values(snapshot.subscriptions).some(item => item.enabled && item.hasUrl)} onClick={() => void run('更新订阅', () => client.refresh())}>更新订阅</button><button type="button" className="nf-button-primary" onClick={openSubscriptions}>管理订阅来源</button></div>
         {status && <ProviderTable snapshot={status} full subscriptionsManaged />}
@@ -190,7 +190,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       </div>
     </>}
     {view === 'events' && <p className="nf-desktop-read-status" role="status">{connected ? '服务连接正常' : '服务连接失败'} · 最近读取 {fetchedAt ? new Date(fetchedAt * 1000).toLocaleTimeString('zh-CN') : '尚未读取'}</p>}
-    {selection && status && <RegionSelectionDialog snapshot={status} initialCapability={selection.capability} initialRegion={selection.region} blockedReason={selectionBlocked} onCancel={() => setSelection(null)} onConfirm={(capability, region, reconnect) => { setSelection(null); void run('切换并保持地区', () => client.selectRegion(capability, region, reconnect)); }} />}
+    {selection && status && <RegionSelectionDialog snapshot={status} initialEgress={selection.egress} initialRegion={selection.region} blockedReason={selectionBlocked} onCancel={() => setSelection(null)} onConfirm={(egress, region, reconnect) => { setSelection(null); void run('切换并保持地区', () => client.selectRegion(egress, region, reconnect)); }} />}
     {confirmAutomatic && <ConfirmDialog {...automatic} busy={!readyToSelect || !automaticId} onCancel={() => setConfirmAutomatic(false)} onConfirm={() => { if (!automaticId || !readyToSelect) return; setConfirmAutomatic(false); void run(automatic.title, () => client.selectAuto(automaticId)); }} />}
   </Shell>;
 }

@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react';
-import { CapabilityPanel, exitMeasurementState } from '../components/CapabilityPanel';
+import { EgressPanel, exitMeasurementState } from '../components/EgressPanel';
 import { OverviewDigest } from '../components/OverviewDigest';
 import type { EventsSnapshot } from '../types';
 import type { ViewId } from '../types';
@@ -20,12 +20,12 @@ export function overviewAttention(snapshot: DesktopSnapshot): string[] {
 
 export function DesktopOverview({ snapshot, disabled, canSelect, onNavigate, onSelect }: {
   snapshot: DesktopSnapshot; disabled: boolean; canSelect: boolean;
-  onNavigate(view: ViewId): void; onSelect(capability: string): void;
+  onNavigate(view: ViewId): void; onSelect(egress: string): void;
 }) {
   const status = snapshot.status;
   const attention = overviewAttention(snapshot);
   const events: EventsSnapshot = snapshot.events ?? { events: [] };
-  const capabilities = status?.capabilities.filter(item => item.enabled) ?? [];
+  const egresses = status?.egresses.filter(item => item.enabled) ?? [];
   const attached = Boolean(status && snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active);
   const exits = status ? exitMeasurementState(status, attached) : null;
   return <div className="nf-desktop-overview">
@@ -38,9 +38,9 @@ export function DesktopOverview({ snapshot, disabled, canSelect, onNavigate, onS
         </div>
         <div className="nf-exit-list">
           <div className="nf-exit-list-head" aria-hidden="true"><span>出口</span><span>当前路径</span><span>选择方式</span>{exits?.measured ? <><span>延迟</span><span>健康状态</span></> : <span className="nf-exit-list-measure-head">本轮测量</span>}<span /></div>
-          {status && capabilities.map(item => <CapabilityPanel key={item.id} snapshot={status} capability={item} compact active={attached} disabled={disabled || !canSelect} onChooseRegion={() => onSelect(item.id)} onOpen={() => onNavigate('exits')} />)}
+          {status && egresses.map(item => <EgressPanel key={item.id} snapshot={status} egress={item} compact active={attached} disabled={disabled || !canSelect} onChooseRegion={() => onSelect(item.id)} onOpen={() => onNavigate('exits')} />)}
         </div>
-        {status && !capabilities.length && <p className="nf-empty">暂无启用的业务出口。添加订阅并完成准备后显示。</p>}
+        {status && !egresses.length && <p className="nf-empty">暂无启用的出口。添加订阅并完成准备后显示。</p>}
       </section>
       {status && <OverviewDigest platform="desktop" status={status} events={events} showAttention={false} showMeasurementNote={false} measured={exits?.measured} onOpen={target => onNavigate(target)} />}
     </>}

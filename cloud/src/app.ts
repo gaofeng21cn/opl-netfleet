@@ -24,10 +24,10 @@ import {
   snapshot,
   validAutomationFields,
   validCommandReceipt,
+  validEgressRoutingRule,
   validDisplayText,
   validHeartbeat,
   validOptionalText,
-  validRoutingRule,
 } from "./heartbeat.js";
 
 const bearerToken = (value: string | null) =>
@@ -1368,7 +1368,7 @@ export class CloudApp {
     const pending = [...(site.pending_commands ?? [])].filter((existing) => {
       if (existing.kind !== kind) return true;
       if (kind === "select_exit") {
-        return existing.payload?.capability !== payload?.capability;
+        return existing.payload?.egress_id !== payload?.egress_id;
       }
       return false;
     });
@@ -1388,7 +1388,7 @@ export class CloudApp {
         "provider_roles",
         "routing_rules",
         "automation",
-        "exit_selections",
+        "egress_selections",
         "operating_mode",
       ]) ||
       Object.keys(input).length === 0
@@ -1420,7 +1420,7 @@ export class CloudApp {
       input.routing_rules !== undefined &&
       (!Array.isArray(input.routing_rules) ||
         input.routing_rules.length > 256 ||
-        !input.routing_rules.every(validRoutingRule))
+        !input.routing_rules.every(validEgressRoutingRule))
     ) {
       return { status: 400, body: { error: "invalid_routing_rules" } };
     }
@@ -1432,18 +1432,16 @@ export class CloudApp {
       return { status: 400, body: { error: "invalid_automation" } };
     }
 
-    if (input.exit_selections !== undefined) {
-      if (!record(input.exit_selections)) {
+    if (input.egress_selections !== undefined) {
+      if (!record(input.egress_selections)) {
         return { status: 400, body: { error: "invalid_exit_selection" } };
       }
-      for (const [capId, sel] of Object.entries(input.exit_selections)) {
+      for (const [egressId, sel] of Object.entries(input.egress_selections)) {
         if (
-          !identifier(capId) ||
+          !identifier(egressId) ||
           !record(sel) ||
           !only(sel, ["mode", "region_id"]) ||
-          (sel.mode !== "automatic" &&
-            sel.mode !== "region" &&
-            sel.mode !== "direct") ||
+          (sel.mode !== "automatic" && sel.mode !== "region") ||
           (sel.mode === "region" && !identifier(sel.region_id)) ||
           (sel.mode !== "region" && sel.region_id !== undefined)
         ) {
@@ -1521,11 +1519,11 @@ export class CloudApp {
           );
         }
 
-        if (input.exit_selections !== undefined) {
-          for (const [capability, sel] of Object.entries(
-            input.exit_selections as Record<
+        if (input.egress_selections !== undefined) {
+          for (const [egressId, sel] of Object.entries(
+            input.egress_selections as Record<
               string,
-              { mode: "automatic" | "region" | "direct"; region_id?: string }
+              { mode: "automatic" | "region"; region_id?: string }
             >,
           )) {
             queued.push(
@@ -1533,7 +1531,7 @@ export class CloudApp {
                 site,
                 "select_exit",
                 {
-                  capability,
+                  egress_id: egressId,
                   mode: sel.mode,
                   ...(sel.region_id ? { region_id: sel.region_id } : {}),
                 },
@@ -1611,11 +1609,9 @@ export class CloudApp {
     if (kind === "select_exit") {
       if (
         !payload ||
-        !only(payload, ["capability", "mode", "region_id"]) ||
-        !identifier(payload.capability) ||
-        (payload.mode !== "automatic" &&
-          payload.mode !== "region" &&
-          payload.mode !== "direct") ||
+        !only(payload, ["egress_id", "mode", "region_id"]) ||
+        !identifier(payload.egress_id) ||
+        (payload.mode !== "automatic" && payload.mode !== "region") ||
         (payload.mode === "region" && !identifier(payload.region_id)) ||
         (payload.mode !== "region" && payload.region_id !== undefined)
       ) {

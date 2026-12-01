@@ -14,7 +14,7 @@ const snapshot = (patch: Partial<DesktopSnapshot['core']> = {}): DesktopSnapshot
       { id: 'tun.device', group: 'TUN 会话', label: '虚拟网卡', source: 'platform', configured: 'utun198', declared: null, running: 'utun198' },
     ],
     components: [{ id: 'mihomo', label: 'Mihomo 核心', version: '1.19.30', source: 'runtime' },
-      { id: 'ucode', label: 'UCode', version: '64cf18aa55c67e73b9acd0262a44d50b41774ed8', source: 'package' }],
+      { id: 'netfleetd', label: 'NetFleet 控制面', version: '0.9.51', source: 'package' }],
     identity: { version: '0.2.0', release: '8', channel: 'local', source_commit: '3b093178b38d92b0ec12c89b37c66c721e97f753', source_tree: null, working_tree_dirty: false },
     ...patch,
   },
@@ -62,7 +62,8 @@ describe('本机核心与网络只读投影', () => {
     expect(html).toContain('0.2.0 · 修订 8');
     expect(html).toContain('local');
     expect(html).toContain('3b093178');
-    expect(html).toContain('64cf18aa');
+    expect(html).toContain('0.9.51');
+    expect(html).toContain('NetFleet 控制面');
     expect(html).toContain('随包版本');
     expect(render(snapshot({ identity: null }))).toContain('源码运行没有构建记录');
   });
