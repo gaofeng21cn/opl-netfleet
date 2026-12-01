@@ -8,6 +8,6 @@
 
 ## 提案列表
 
-- [统一出口的验证边界](egress-policy.md) 讨论核心交接窗口、消费端资格、动态出口身份和同负载资源对照。
+- [出口、业务分组与探针的统一设计](egress-policy.md) 定义业务路由、统一选优、服务资格和候选耗尽后的直连降级。
 
 - [`opl-netfleet-cloud.md`](opl-netfleet-cloud.md)：跨多站点集中性能监视与加密机场订阅子集下发的云端控制面（`opl-netfleet-cloud`）及设备同步插件方案。
