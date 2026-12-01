@@ -180,7 +180,7 @@ fixture_pids="$fixture_pids $!"
 socat TCP6-LISTEN:"$probe_port",bind=::1,ipv6only=1,reuseaddr,fork TCP4:192.168.1.2:"$probe_port" >"$work/tcp6.log" 2>&1 &
 fixture_pids="$fixture_pids $!"
 cat >"$work/helper.json" <<'EOF'
-{"mixed-port":1081,"external-controller":"127.0.0.1:19091","mode":"direct","log-level":"warning","ipv6":true,"routing-mark":536870912}
+{"mixed-port":1081,"external-controller":"127.0.0.1:19091","mode":"direct","log-level":"warning","ipv6":true,"routing-mark":536870912,"dns":{"enable":true,"nameserver":["127.0.0.1:1054"]},"hosts":{"www.gstatic.com":"192.168.1.2","netfleet-probe.test":"192.168.1.2"}}
 EOF
 "$work/bin/nf-proxy-fixture" -d "$work" -f "$work/helper.json" >"$work/helper.log" 2>&1 &
 fixture_pids="$fixture_pids $!"
@@ -297,6 +297,8 @@ ubus -t 60 call opl-netfleet onboarding_apply '{"request":{"target":"openwrt","s
 assert_json "$work/onboarding.json" '@.ok' true
 assert_json "$work/onboarding.json" '@.result.configured' true
 assert_json "$work/onboarding.json" '@.result.recognized' true
+ubus -t 60 call opl-netfleet config_apply '{"request":{"routing_rules":[{"kind":"ip_cidr","value":"198.19.0.1/32","egress":"overseas"},{"kind":"ip_cidr","value":"2001:db8:2::1/128","egress":"overseas"}]}}' >"$work/config-rules.json"
+assert_json "$work/config-rules.json" '@.ok' true
 
 stage=enable
 ubus -t 120 call opl-netfleet enable '{}' >"$work/enable.json"

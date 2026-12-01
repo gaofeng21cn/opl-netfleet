@@ -672,6 +672,7 @@ func (d *Daemon) subscriptionsSet(ctx context.Context, raw json.RawMessage) (map
 			return nil, errors.New("invalid_subscription_id")
 		}
 		s.CachePath = filepath.Join(d.plat.SubscriptionsDir(), nonEmptyStr(s.Section, s.ID)+".yaml")
+		populateSubscriptionStats(&s, s.CachePath)
 		if err := d.subs.Upsert(s); err != nil {
 			return nil, err
 		}
@@ -699,6 +700,7 @@ func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[
 	for _, s := range req.Subscriptions {
 		s.Enabled = true
 		s.CachePath = filepath.Join(d.plat.SubscriptionsDir(), nonEmptyStr(s.Section, s.ID)+".yaml")
+		populateSubscriptionStats(&s, s.CachePath)
 		if err := d.subs.Upsert(s); err != nil {
 			return nil, err
 		}
@@ -731,6 +733,19 @@ func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[
 		_ = d.compileAndReloadLocked(ctx, doc, false)
 	}
 	return map[string]any{"configured": true, "recognized": recognized, "revision": rev}, nil
+}
+
+func populateSubscriptionStats(s *subscriptions.Source, subPath string) {
+	sec := nonEmptyStr(s.Section, s.ID)
+	if sub, err := compiler.ParseSubscriptionFile(subPath, s.ID, sec); err == nil {
+		s.NodeCount = len(sub.Nodes)
+	}
+	if s.Digest == "" {
+		if raw, err := os.ReadFile(subPath); err == nil {
+			sum := sha256.Sum256(raw)
+			s.Digest = hex.EncodeToString(sum[:])
+		}
+	}
 }
 
 func (d *Daemon) statusPayload(ctx context.Context) map[string]any {

@@ -703,7 +703,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			l1Ctx, cancelL1 = context.WithTimeout(ctx, opts.MaxDelayWait)
 			defer cancelL1()
 		}
-		_ = prober.RunLayer1(l1Ctx, opts.Layer1Client, r.mihomo.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
+		l1Client := opts.Layer1Client
+		if l1Client == nil {
+			l1Client = r.mihomo.Client
+		}
+		_ = prober.RunLayer1(l1Ctx, l1Client, r.mihomo.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
 			if sample.State != prober.Available {
 				return
 			}
@@ -716,6 +720,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				}
 				prefGroup := ru.Name + " · 优选"
 				if err := r.mihomo.Select(ctx, prefGroup, full); err == nil {
+					_ = r.mihomo.Select(ctx, ru.Group, prefGroup)
 					committedFallback[ru.ID] = true
 					_ = r.applyRouteResult(ctx, RouteState{
 						ID:            ru.ID,
@@ -796,10 +801,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			prefGroup := ru.Name + " · 优选"
 			if dec.Candidate.NodeName != "" {
 				full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
-				if r.mihomo != nil && dec.Changed {
+				if r.mihomo != nil && (dec.Changed || prev.State != "normal") {
 					if err := r.mihomo.Select(ctx, prefGroup, full); err != nil {
 						return err
 					}
+					_ = r.mihomo.Select(ctx, ru.Group, prefGroup)
 				}
 				_ = r.applyRouteResult(ctx, RouteState{
 					ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
@@ -808,6 +814,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
 				})
 			} else {
+				if r.mihomo != nil {
+					_ = r.mihomo.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
+				}
 				_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
 			}
 			continue

@@ -129,6 +129,9 @@ func (m *Manager) Upsert(src Source) error {
 			if src.Quota.State == "" {
 				src.Quota = x.Quota
 			}
+			if src.NodeCount == 0 {
+				src.NodeCount = x.NodeCount
+			}
 			m.Snapshot.Sources[i] = src
 			return m.saveLocked()
 		}

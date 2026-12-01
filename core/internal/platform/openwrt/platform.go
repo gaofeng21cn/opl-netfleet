@@ -88,7 +88,7 @@ func (p *Platform) ControllerClient(ctx context.Context) (*reconciler.MihomoClie
 	secret := p.Gateway.uciGet(ctx, "mixin", "api_secret", "")
 	if p.BackendKind() == "native-mihomo" {
 		if _, err := os.Stat(p.Gateway.sockPath()); err == nil {
-			cli := UnixHTTPClient(p.Gateway.sockPath(), 5*time.Second)
+			cli := UnixHTTPClient(p.Gateway.sockPath(), 15*time.Second)
 			return &reconciler.MihomoClient{BaseURL: "http://localhost", Secret: secret, Client: cli}, nil
 		}
 	}

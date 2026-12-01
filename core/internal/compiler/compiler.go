@@ -520,21 +520,16 @@ func Compile(opts CompileOptions) (Compiled, error) {
 
 		mainMembers := []string{preferred}
 		if len(primary) > 0 {
-			cfg := groupConfig(primaryPool, "fallback", nodeNames(primary), fileProviders, false)
-			addHealth(cfg, p)
-			groups = append(groups, cfg)
+			groups = append(groups, groupConfig(primaryPool, "select", nodeNames(primary), fileProviders, false))
 			mainMembers = append(mainMembers, primaryPool)
 		}
 		if len(reserve) > 0 {
-			cfg := groupConfig(reservePool, "fallback", nodeNames(reserve), fileProviders, false)
-			addHealth(cfg, p)
-			groups = append(groups, cfg)
+			groups = append(groups, groupConfig(reservePool, "select", nodeNames(reserve), fileProviders, false))
 			mainMembers = append(mainMembers, reservePool)
 		}
 		mainMembers = append(mainMembers, guardName)
 
-		mainCfg := map[string]any{"name": mainGroup, "type": "fallback", "proxies": mainMembers}
-		addHealth(mainCfg, p)
+		mainCfg := map[string]any{"name": mainGroup, "type": "select", "proxies": mainMembers}
 		groups = append(groups, mainCfg)
 
 		rid := stableRouteID(eid, nil)
@@ -897,38 +892,6 @@ func groupConfig(name, kind string, members []string, files map[string]bool, hid
 		g["filter"] = "^(?:" + strings.Join(exact, "|") + ")$"
 	}
 	return g
-}
-
-func addHealth(group map[string]any, p policy.PolicyDocumentV3) {
-	url := "https://www.cloudflare.com/robots.txt"
-	latency, _ := p.Checks["latency"].(map[string]any)
-	if v, ok := latency["url"].(string); ok && v != "" {
-		url = v
-	}
-	health, _ := p.FailOpen["healthcheck"].(map[string]any)
-	target, _ := health["guard_probe_id"].(string)
-	if probes, ok := p.FailOpen["probes"].([]any); ok {
-		for _, raw := range probes {
-			if probe, ok := raw.(map[string]any); ok && probe["id"] == target {
-				if v, ok := probe["url"].(string); ok && v != "" {
-					url = v
-				}
-				if v := probe["expected_status"]; v != nil {
-					group["expected-status"] = fmt.Sprint(v)
-				}
-			}
-		}
-	}
-	group["url"] = url
-	group["interval"] = 300
-	group["timeout"] = 5000
-	group["max-failed-times"] = 2
-	group["lazy"] = true
-	for field, key := range map[string]string{"interval": "interval_seconds", "timeout": "timeout_ms", "max-failed-times": "max_failed_times"} {
-		if v := toInt(health[key]); v > 0 {
-			group[field] = v
-		}
-	}
 }
 
 func appendRuleTarget(rule, target string) string {
