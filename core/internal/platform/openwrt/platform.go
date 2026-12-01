@@ -227,7 +227,22 @@ func (p *Platform) Stop(ctx context.Context) error {
 		_, err := p.Runner.Run(ctx, "/etc/init.d/nikki", "stop")
 		return err
 	}
+	_, _ = p.Runner.Run(ctx, p.Gateway.cfg.UCIBin, "set", "netfleet.config.enabled=0")
+	_, _ = p.Runner.Run(ctx, p.Gateway.cfg.UCIBin, "commit", "netfleet")
 	_, err := p.Runner.Run(ctx, "/etc/init.d/"+p.Gateway.cfg.ServiceName, "stop")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		_, run, _ := p.Gateway.processState(ctx)
+		pidOut, pidErr := p.Runner.Run(ctx, "pidof", "mihomo")
+		if !run && (pidErr != nil || strings.TrimSpace(string(pidOut)) == "") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 	_ = p.Gateway.Cleanup(ctx)
 	return err
 }

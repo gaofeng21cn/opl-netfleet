@@ -367,6 +367,7 @@ for crash in 1 2 3 4 5 6; do
 done
 sleep 6
 /etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
+for attempt in $(seq 1 50); do [ -z "$(pidof mihomo 2>/dev/null || true)" ] && break; sleep 0.2; done
 netfleetd gateway cleanup >/dev/null 2>&1 || true
 assert_clean
 direct_probe >"$work/direct-after-crash.log" 2>&1
