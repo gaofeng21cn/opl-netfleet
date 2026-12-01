@@ -46,9 +46,9 @@ compiler 是无后台状态的一次性转换：
 1. 读取 `schema_version: 3` policy、Policy Source（`bundle:base-v2` 或外部 Profile）、Recovery Profile 身份和所选后端已落盘缓存；
 2. 保留 Policy Source 的服务规则顺序（外部 Profile 模式下保留未绑定组）；设备 DNS 继续由所选后端的 Profile/mixin owner 提供，订阅明确指定的节点解析按下述规则投影。内置 bundle 不声明普通 DNS。target-local `routing_rules` 在开头连续的管理链路直连规则之后、其他业务服务规则之前投影为 Mihomo 规则：域名后缀生成 `DOMAIN-SUFFIX`，IPv4/IPv6 CIDR 分别生成 `IP-CIDR`/`IP-CIDR6` 并带 `no-resolve`；目标由 `egress` ID 解析为对应出口主路由单元，或明确指定 `DIRECT`。它们只存在于生成 Profile，不进入后端全局 mixin 或 Recovery Profile。
 3. **Route Unit 去重编译**：编译器按 `(egress_id, sorted(required_probe_ids))` 对所有启用服务去重生成扁平路由单元，彻底消除按 `(capability, provider, region)` 展开的 `已验证` 选择器矩阵和 `(provider, region)` `url-test` 测速矩阵：
-   - 无 `required` 探针的服务共享所属 `egress` 的 1 个主路由单元，保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → 策略终端）；
-   - 带 `required` 探针的服务编译为独立扁平 `select` 路由单元，成员仅为启用的订阅槽位 `[provider_pin_slots..., terminal]`；验证通过后由选路事务直接锁定具体节点；
-   - 全部出口的末端动作由 `egress.exhaustion_action`（`direct` 或 `reject`）统一投影，普通海外代理服务不再生成手工 `DIRECT` 选项；用户手动选区按 `egress` 维度下发并约束所属全部路由单元，见[选路合同](selection.md#手动保持地区)。
+   - 无 `required` 探针的服务共享所属 `egress` 的 1 个主路由单元（以 `overseas` 为核心干线），保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → `DIRECT` 护栏）；
+   - 带 `required` 探针的服务编译为独立扁平 `select` 路由单元，成员为启用的订阅槽位、所属 `fallback_egress` 入口（默认指向 `overseas` 主路由单元）与最终 `DIRECT` 护栏；验证通过后由选路事务直接锁定具体节点，确认耗尽时先回退至 `fallback_egress`；
+   - 全部回退链末端统一为 `DIRECT`，不接受 `REJECT` 终点，普通海外代理服务不再生成手工 `DIRECT` 选项；用户手动选区按 `egress` 维度下发并约束所属全部路由单元，见[选路合同](selection.md#手动保持地区)。
 4. Mihomo provider `exclude-filter` 只做通用输入卫生，正则是 compiler 常量 `PSEUDO_PROXY_FILTER`，不是 policy 字段，也不决定 automatic 资格；无探针共享出口的 Provider 级原生 fallback 使用该 Provider 全部已授权 `provider_regions` filter 的并集，未映射节点、未知地区和订阅元数据不得进入自动回退；
 5. 校验引用完整性、重复稳定身份和 `mihomo -t`；
 6. 原子写入 staged JSON 与同批 `schema_version: 3` manifest（记录 `egresses`、`route_units`、`services` 与精确规则归属），建立并回读所选后端根目录稳定入口；入口、内部 artifact 摘要和 `mihomo -t` 必须同时一致。
@@ -79,9 +79,9 @@ refresh 复用现有编译、应用、探针及失败回滚；内容及节点 DN
 
 选路测速直接消费 `/providers/proxies` 的节点级 `extra[checks.latency.url]` 结果，编译器不再生成 `(provider, region)` `url-test` 候选矩阵或 `已验证 · provider · region` 选择器。典型 4 机场 10 地区场景下编译出的 Mihomo `proxy-groups` 收敛至约 50–70 组，且新增服务不再乘数级放大组数。
 
-对于无 `required` 探针的共享出口主路由单元，保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → 策略终端）：手动地区聚合使用 `path_probe_id`，自动 Provider 池、梯队与外层 fallback 使用 `guard_probe_id`，确保控制面周期间隙内的数据面秒级容灾。对于带 `required` 探针的路由单元，编译器只生成 1 个全局隔离探测组 `NetFleet · 候选验证`、每个启用订阅 1 个共享槽位以及扁平路由单元 `select`，由控制面批探针验证通过后写入具体节点并回读确认；全部主备候选确认耗尽后统一切至 `egress.exhaustion_action` 指定的 `DIRECT` 或 `REJECT`。
+对于无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速），保留 Mihomo 原生 `fallback`（当前优选 → 主用机场池 → 备用机场池 → `DIRECT` 护栏）：手动地区聚合使用 `path_probe_id`，自动 Provider 池、梯队与外层 fallback 使用 `guard_probe_id`，确保控制面周期间隙内的数据面秒级容灾。对于带 `required` 探针的路由单元，编译器只生成 1 个全局隔离探测组 `NetFleet · 候选验证`、每个启用订阅 1 个共享槽位以及扁平路由单元 `select`，由控制面批探针验证通过后写入具体节点并回读确认；自身全部主备候选确认耗尽后先回退至 `fallback_egress`（默认 `overseas`），整条回退链确认耗尽后再切至 `DIRECT`。
 
-Profile 顺序固定为出口与独立路由单元、其他保留组和 NetFleet 内部组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部组仍设置 hidden 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。`fail_open.probes` 是 enable/select 的通道成功条件；`DIRECT`、`REJECT`、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。`schema_version: 3` manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存 `egresses`、`route_units`、`services`、规则归属、Fail-Open stages、provider section、runtime source path 和 policy digest。
+Profile 顺序固定为出口与独立路由单元、其他保留组和 NetFleet 内部组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部组仍设置 hidden 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。`fail_open.probes` 是 enable/select 的通道成功条件；`DIRECT`、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。`schema_version: 3` manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存 `egresses`（含 `fallback_egress` 链）、`route_units`、`services`、规则归属、Fail-Open stages、provider section、runtime source path 和 policy digest。
 
 内置 `base-v2` 的服务目录引用同一上游 commit 的锁定 MRS 与极少量官方精确域名。Mihomo 按规则数组首条命中，因此顺序固定为：Tailscale/管理链路直连、target-local `routing_rules`、私网 domain/IP、`gemini`/`openai`/`claude`/`ai-other`、`disney-plus`/`netflix`、`youtube`/`gmail`/`google-drive`、`telegram`/`social`/游戏平台/大厂、`google-general`、国内媒体/CN、`overseas-default`（`geolocation-!cn` + `MATCH`）。更具体业务必须在更宽泛的厂商、CN 或非 CN 分类之前；IP 规则使用 `no-resolve`，避免为了匹配规则额外解析。没有当前真实分类规则的“下载”等分组不得存在。
 
@@ -166,18 +166,18 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
   生成物所有权不匹配时拒绝卸载，不删除运行文件或第三方 Profile。原生核心包卸载另须
   停止平台所管理核心并回读接管清理，不能把仍依赖待卸载核心的恢复 Profile 当作终点。
   单个功能插件的替换与卸载还须通过服务依赖检查和资源交接；具体准入由[微内核合同](microkernel.md#热替换与资源)负责。
-- `scheduler.control` 每轮读取平台就绪结果；自动出口按 `selection_interval_seconds` 选优，手动保持地区的出口仅暂停跨地区切换（不影响其他自动出口，且其带必填探针的路由单元仍可在锁定地区内复验健康节点）。当任一路由单元处于 `direct_degraded` 或 `blocked` 时，按低频退避周期触发恢复探测。订阅刷新默认每 43200 秒执行，锁忙不算已执行。连续失联超过 `runtime_grace_seconds` 后调用同一恢复 owner；锁忙和恢复失败不重置失联起点。进程/controller 失联先恢复 Recovery Profile；平台接入故障若影响所有 Profile，直接由后端清理接管。恢复后重新回读，不在同轮反复重启。
+- `scheduler.control` 每轮读取平台就绪结果；自动出口按 `selection_interval_seconds` 选优，手动保持地区的出口仅暂停跨地区切换（不影响其他自动出口，且其带必填探针的路由单元仍可在锁定地区内复验健康节点）。当任一路由单元处于 `fallback_degraded`（已回退至上级出口）或 `direct_degraded`（直连降级）时，按低频退避周期触发恢复探测。订阅刷新默认每 43200 秒执行，锁忙不算已执行。连续失联超过 `runtime_grace_seconds` 后调用同一恢复 owner；锁忙和恢复失败不重置失联起点。进程/controller 失联先恢复 Recovery Profile；平台接入故障若影响所有 Profile，直接由后端清理接管。恢复后重新回读，不在同轮反复重启。
 
 
 网络 mutation 必须使用 fresh precondition digest。是否需要分离的 `plan -> apply` 公开接口由第一条真实远程 caller 决定；不得为了没有 caller 的协议预先维护 worker、Host、schema 或 operation history。
 
 部署器的输入、资格与目标端事务见[Fleet 部署事务](../operations/deployment.md)。
 
-## Fail-Open 与业务降级分离
+## Fail-Open 与三层业务降级分离
 
 业务级候选用尽与平台级核心恢复严格分离：
 
-- **业务级耗尽终点（运行在健康的 Mihomo 核心内）**：所有路由单元共用同一候选耗尽判定、UI 状态展示与 `scheduler.control` 低频恢复探测，仅在全部主备候选确认耗尽后按所属 `egress.exhaustion_action` 切至 `DIRECT`（`direct_degraded`，常规外网默认）或 `REJECT`（`blocked`，AI/流媒体默认，并关闭明确归属的违规连接）。无 `required` 探针的共享出口主路由单元保留 Mihomo 原生 `fallback`（当前优选 → 主用梯队 → 备用梯队 → 策略终端），故障瞬间的请求可能失败，后续新连接使用健康成员。
+- **业务级三层回退与直连降级（运行在健康的 Mihomo 核心内）**：采用「特殊出口（带必填探针）→ `fallback_egress`（默认 `overseas` 海外加速，承担多区选优、多机场整合与 Mihomo 原生多层 `fallback`）→ `DIRECT`（直连降级）」三层架构。只有在候选均确认不可用（非 `unknown` 未采样）时才逐级回退，并由 `scheduler.control` 按低频退避周期自动尝试恢复原出口。
 - **平台级恢复（核心崩溃、控制面失联或网关接管损坏）**：仍由 `recovery.control` 执行 Recovery Profile 恢复或后端 passthrough 清理，两者状态在 UI 中严格分开展示，业务降级不能伪装或替代核心恢复。
 
 整机恢复由后端接管。`runtime_ok` 表示原生运行身份通过回读。`safe` 表示已清理后端接管和自有资源，`persistent` 表示下次启动能避开失败的产物。`business_ok` 单独报告业务探针结果，无法判定时为 `null`。Recovery Profile 不在 active Profile 内复制；它只在事务失败、disable、supervisor recovery 或用户显式切回原始 Profile 时恢复整个 owner。Mihomo 或运行后端本身异常，或事务回退无法证明 Recovery Profile 可用时，NetFleet 只调用所选后端 `stop`/cleanup 进入 passthrough；增强策略层不自行删除平台网络资源或进程；清理由所选后端的唯一生命周期 owner 执行。业务探针结果不是 cleanup 或持久化的门槛，也不允许伪造成功。

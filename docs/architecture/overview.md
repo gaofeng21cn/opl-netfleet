@@ -65,8 +65,8 @@ RecoveryProfileRef
 | 微内核与功能插件 | [microkernel.md](microkernel.md) | 服务与页面贡献、实例组合、作用域、代码热替换和资源交接 |
 | 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、服务目录、出口策略、路由单元和依赖方向 |
 | 测量和选择 | [selection.md](selection.md) | 单次节点测速、共享节点池、同地区多节点排序、批探针与防抖、切换门槛和统一选路 |
-| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 路由单元去重编译、staged/active 事务、统一耗尽终点（`direct`/`reject`）、supervisor 和恢复顺序 |
-| 状态呈现 | [ui-state.md](ui-state.md) | 业务分组与服务归属、主线/分叉线路、库存计数、降级/阻断态和展示顺序 |
+| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 路由单元去重编译、staged/active 事务、出口回退链与直连降级、supervisor 和恢复顺序 |
+| 状态呈现 | [ui-state.md](ui-state.md) | 业务分组与服务归属、主线/分叉线路、库存计数、回退至海外加速/直连降级态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
 | RPC 与 UI | [interfaces.md](interfaces.md) | 公开动作、状态投影、插件页面宿主和浏览器边界 |
 | 模块与扩展 | [extensions.md](extensions.md) | 服务与进程插件接入、进程协议、API 准入和组件投影 |
