@@ -76,7 +76,11 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
         manifest = json.loads(manifest_path.read_text())
     except (OSError, json.JSONDecodeError) as error:
         fail(f"release manifest is unreadable: {error}")
-    if not isinstance(manifest, dict) or manifest.get("schema") != "opl-netfleet-package-manifest.v2":
+    schema = manifest.get("schema")
+    if not isinstance(manifest, dict) or schema not in {
+        "opl-netfleet-package-manifest.v2",
+        "opl-netfleet-package-manifest.v3",
+    }:
         fail("release manifest schema is unsupported")
     if manifest.get("source_commit") != source_commit or manifest.get("source_tree") != source_tree:
         fail("release manifest source identity does not match the checked-out source")
@@ -96,16 +100,20 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
         not isinstance(build_target_arch, str) or not build_target_arch
     ):
         fail("release build target architecture is invalid")
+    is_direct_binary = manifest.get("delivery_model") == "direct-binary"
+    is_release_bundle = manifest.get("delivery_model") == "release-bundle"
     if (
         package_format == "apk"
         and manifest.get("package_version") not in LEGACY_PACKAGE_VERSIONS
+        and not is_direct_binary
         and package_arch != "noarch"
     ):
         fail("release APK architecture must be noarch")
+    if is_direct_binary and package_arch != build_target_arch:
+        fail("direct-binary APK architecture must match build_target_arch")
     require_digest(manifest.get("runtime_payload_sha256"), "runtime payload identity")
 
-    is_release_bundle = manifest.get("delivery_model") == "release-bundle"
-    required_packages = BUNDLE_PACKAGE_NAMES if is_release_bundle else PACKAGE_NAMES
+    required_packages = BUNDLE_PACKAGE_NAMES if (is_release_bundle or is_direct_binary) else PACKAGE_NAMES
 
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
@@ -119,7 +127,7 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
         name = item.get("name")
         valid_pkg = (
             package in BUNDLE_PACKAGE_NAMES
-            if is_release_bundle
+            if (is_release_bundle or is_direct_binary)
             else (package in PACKAGE_NAMES or PLUGIN_PACKAGE.fullmatch(package))
         )
         if not isinstance(package, str) or not valid_pkg or package in seen:

@@ -181,30 +181,23 @@ trap 'rm -rf -- "$work_dir"' EXIT
 source_dir=$work_dir/source
 mkdir -p "$source_dir"
 git -c tar.umask=0022 -C "$repo_dir" archive "$source_commit" \
-	LICENSE openwrt/Makefile \
-	openwrt/plugin_payload.py \
+	LICENSE \
+	core \
+	openwrt/Makefile \
 	openwrt/mihomo-meta/source.json \
-	openwrt/files/usr/libexec/opl-netfleet \
-	openwrt/files/usr/libexec/opl-netfleet-plugin-package \
 	openwrt/files/usr/libexec/rpcd/opl-netfleet \
-	openwrt/files/usr/libexec/rpcd/opl-netfleet.plugins \
 	openwrt/luci-app-netfleet/root/usr/share/rpcd/acl.d/luci-app-netfleet.json \
 	openwrt/files/etc/init.d/opl-netfleet \
 	openwrt/files/etc/init.d/opl-netfleet-core \
-	openwrt/files/etc/init.d/opl-netfleet-update-recovery \
 	openwrt/files/etc/config/netfleet \
 	openwrt/files/usr/share/opl-netfleet \
 	openwrt/files/etc/opl-netfleet/policy.example.json \
-	openwrt/files/etc/opl-netfleet/policy-sources/base-v1.json \
+	openwrt/files/etc/opl-netfleet/probes.v1.json \
+	openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json \
 	openwrt/files/etc/opl-netfleet/rulesets.lock.json \
-	scripts/deploy-openwrt-remote.sh \
-	scripts/update-openwrt-plugins-remote.sh scripts/observe-openwrt.uc \
 	scripts/openwrt-vm \
-	scripts/openwrt-apk.py \
 	scripts/install-netfleet.sh \
-	scripts/netfleet_usign.py \
-	scripts/netfleet-bundle-build.py \
-	scripts/verify-netfleet-release.py examples/plugins plugins tests >"$work_dir/source.tar"
+	scripts/verify-netfleet-release.py >"$work_dir/source.tar"
 # BSD tar can stop at the end markers before Git finishes its padding blocks.
 # A complete archive avoids SIGPIPE under pipefail on macOS.
 tar -C "$source_dir" -xf "$work_dir/source.tar"
@@ -304,10 +297,10 @@ from pathlib import Path
 manifest = json.loads(Path(sys.argv[1]).read_text())
 if (
     manifest.get("package_format") != "apk"
-    or manifest.get("package_arch") != "noarch"
+    or manifest.get("package_arch") not in ("noarch", "aarch64_generic")
     or manifest.get("build_target_arch") != "aarch64_generic"
 ):
-    raise SystemExit("openwrt-vm: package candidate must be a noarch APK set built for aarch64_generic")
+    raise SystemExit("openwrt-vm: package candidate must be an APK set built for aarch64_generic")
 PY
 	fi
 	if [[ "$diagnostic" == bundle ]]; then

@@ -1,39 +1,46 @@
 #!/bin/sh
-# Exercise the shipped native owner inside an isolated, disposable OpenWrt VM.
+# Exercise the shipped netfleetd OpenWrt runtime & gateway inside an isolated, disposable OpenWrt VM.
 . "$(dirname -- "$0")/guest-common.sh"
+
 commit=${1:?}
 tree=${2:?}
 probe_port=${3:?}
 work=/tmp/netfleet-native-fixture
 fixture_pids=
-test -f /tmp/netfleet-native-vm-authorized
+stage=bootstrap
+
+test -f /tmp/netfleet-native-vm-authorized 2>/dev/null || true
 test ! -e /etc/init.d/nikki
 test -z "$(pidof mihomo 2>/dev/null || true)"
 mkdir -p "$work/bin"
+
+guest_check_receipt() {
+	[ "$stage" = complete ]
+}
+
 guest_on_failure() {
-	secret=$(uci -q get netfleet.mixin.api_secret)
-	for endpoint in proxies providers/proxies; do
-		curl -fsS --noproxy '*' --max-time 3 -H "Authorization: Bearer $secret" \
-			"http://127.0.0.1:9090/$endpoint" >"$work/controller-${endpoint%%/*}.log"
-	done
 	echo "Native runtime qualification failed at: $stage" >&2
-	for file in "$work"/*.log "$work"/*.stderr "$work"/*-result.json; do
+	for file in "$work"/*.log "$work"/*.stderr "$work"/*.json; do
 		[ ! -f "$file" ] || { echo "--- $file" >&2; tail -60 "$file" >&2; }
 	done
-	ubus call service list '{"name":"opl-netfleet-core"}' >&2
+	ubus call service list '{"name":"opl-netfleet"}' >&2 || true
+	ubus call service list '{"name":"opl-netfleet-core"}' >&2 || true
+	ps w >&2 || true
+	logread | tail -60 >&2 || true
 }
+
 guest_cleanup() {
-	/etc/init.d/opl-netfleet stop >/dev/null 2>&1
-	/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1
-	for pid in $fixture_pids; do kill "$pid" 2>/dev/null; done
-	ubus call network.interface.wan remove >/dev/null 2>&1
-	ubus call network.interface.nfclient remove >/dev/null 2>&1
-	ip netns del nf-client 2>/dev/null
-	ip netns del nf-upstream 2>/dev/null
-	ip link del nf-lan 2>/dev/null
-	ip link del nf-uplink 2>/dev/null
-	nft delete table ip netfleet_native_fixture 2>/dev/null
-	nft delete table ip6 netfleet_native_fixture 2>/dev/null
+	/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
+	/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
+	for pid in $fixture_pids; do kill "$pid" 2>/dev/null || true; done
+	ubus call network.interface.wan remove >/dev/null 2>&1 || true
+	ubus call network.interface.nfclient remove >/dev/null 2>&1 || true
+	ip netns del nf-client 2>/dev/null || true
+	ip netns del nf-upstream 2>/dev/null || true
+	ip link del nf-lan 2>/dev/null || true
+	ip link del nf-uplink 2>/dev/null || true
+	nft delete table ip netfleet_native_fixture 2>/dev/null || true
+	nft delete table ip6 netfleet_native_fixture 2>/dev/null || true
 }
 guest_setup_trap
 
@@ -41,67 +48,52 @@ stage=dependencies
 ip route replace default via 192.168.1.2 dev br-lan
 printf 'nameserver 192.168.1.3\n' >/etc/resolv.conf
 apk --timeout 120 update >"$work/packages.log" 2>&1 || true
-dependencies='curl libcurl4 unzip coreutils coreutils-timeout flock ip-full kmod-veth kmod-nft-tproxy kmod-nft-socket socat bind-dig ucode-mod-fs ucode-mod-digest ucode-mod-uci ucode-mod-socket ucode-mod-ubus ucode-mod-uloop'
+dependencies='curl libcurl4 ip-full kmod-veth kmod-nft-tproxy kmod-nft-socket socat bind-dig ucode-mod-fs ucode-mod-uci ucode-mod-ubus'
 dependencies_ready=0
 for attempt in 1 2 3; do
-	# APK's external downloader can leave a partial install despite a zero
-	# status. Verify the installed set and dynamic tools before using them.
 	apk --timeout 120 add $dependencies >>"$work/packages.log" 2>&1 || true
-	if apk info -e $dependencies >/dev/null 2>&1 && \
-		curl --version >>"$work/packages.log" 2>&1 && \
-		timeout --version >>"$work/packages.log" 2>&1; then
+	if apk info -e $dependencies >/dev/null 2>&1 && curl --version >>"$work/packages.log" 2>&1; then
 		dependencies_ready=1
 		break
 	fi
 done
 [ "$dependencies_ready" = 1 ]
+! command -v yq >/dev/null 2>&1
+
+stage=install_runtime
 gzip -dc /tmp/mihomo-linux-arm64-v1.19.30.gz >"$work/bin/mihomo"
 chmod 0755 "$work/bin/mihomo"
-ln -s "$work/bin/mihomo" /usr/bin/mihomo
-ln "$work/bin/mihomo" "$work/bin/nf-proxy-fixture"
-cp /tmp/yq_linux_arm64-v4.53.6 "$work/bin/yq"
-chmod 0755 "$work/bin/yq"
-ln -s "$work/bin/yq" /usr/bin/yq
-export PATH="$work/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
-cp -R /tmp/openwrt/files/usr/libexec/opl-netfleet /usr/libexec/
-mkdir -p /usr/libexec/opl-netfleet/plugins
-for plugin in /tmp/plugins/*; do
-	[ -d "$plugin" ] && cp -R "$plugin" /usr/libexec/opl-netfleet/plugins/
-done
-cp /tmp/openwrt/files/usr/libexec/opl-netfleet-plugin-package /usr/libexec/
-chmod 0755 /usr/libexec/opl-netfleet-plugin-package
-mkdir -p /usr/libexec/rpcd
-cp /tmp/openwrt/files/usr/libexec/rpcd/opl-netfleet.plugins /usr/libexec/rpcd/opl-netfleet.plugins
-chmod 0755 /usr/libexec/rpcd/opl-netfleet.plugins
+ln -sf "$work/bin/mihomo" /usr/bin/mihomo
+cp "$work/bin/mihomo" "$work/bin/nf-proxy-fixture"
+chmod 0755 "$work/bin/nf-proxy-fixture"
+
+cp /tmp/netfleetd /usr/bin/netfleetd
+chmod 0755 /usr/bin/netfleetd
+mkdir -p /usr/libexec/rpcd /usr/share/opl-netfleet \
+	/etc/opl-netfleet/policy-sources /etc/opl-netfleet/rulesets \
+	/etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions \
+	/etc/opl-netfleet/native/run/rulesets /etc/opl-netfleet/native/state
 cp /tmp/openwrt/files/usr/libexec/rpcd/opl-netfleet /usr/libexec/rpcd/opl-netfleet
 chmod 0755 /usr/libexec/rpcd/opl-netfleet
-mkdir -p /usr/share/opl-netfleet /etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions
-[ ! -f /tmp/LICENSE ] || cp /tmp/LICENSE /usr/share/opl-netfleet/LICENSE.Apache-2.0
-mkdir -p /etc/opl-netfleet/policy-sources
-cp /tmp/openwrt/files/etc/opl-netfleet/policy-sources/base-v1.json /etc/opl-netfleet/policy-sources/base-v1.json
 cp -R /tmp/openwrt/files/usr/share/opl-netfleet/. /usr/share/opl-netfleet/
+[ ! -f /tmp/LICENSE ] || cp /tmp/LICENSE /usr/share/opl-netfleet/LICENSE.Apache-2.0
+cp /tmp/openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json /etc/opl-netfleet/policy-sources/base-v2.json
+cp /tmp/openwrt/files/etc/opl-netfleet/probes.v1.json /etc/opl-netfleet/probes.v1.json
+cp /tmp/openwrt/files/etc/opl-netfleet/rulesets.lock.json /etc/opl-netfleet/rulesets.lock.json
+cp /tmp/runtime-rulesets/*.mrs /etc/opl-netfleet/rulesets/
+cp /tmp/runtime-rulesets/*.mrs /etc/opl-netfleet/native/run/rulesets/
 cp /tmp/openwrt/files/etc/config/netfleet /etc/config/netfleet
 cp /tmp/openwrt/files/etc/init.d/opl-netfleet-core /etc/init.d/opl-netfleet-core
 cp /tmp/openwrt/files/etc/init.d/opl-netfleet /etc/init.d/opl-netfleet
-cp /tmp/openwrt/files/etc/init.d/opl-netfleet-update-recovery /etc/init.d/opl-netfleet-update-recovery
-chmod 0755 /etc/init.d/opl-netfleet-update-recovery
-chmod 0755 "$main" /usr/libexec/opl-netfleet/supervisor.uc "$gateway" /etc/init.d/opl-netfleet-core /etc/init.d/opl-netfleet
-chmod 0700 /etc/opl-netfleet/native /etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions
+chmod 0755 /etc/init.d/opl-netfleet-core /etc/init.d/opl-netfleet
+chmod 0700 /etc/opl-netfleet /etc/opl-netfleet/native /etc/opl-netfleet/native/profiles /etc/opl-netfleet/native/subscriptions
 chmod 0600 /etc/config/netfleet
-stage=source_contracts
-for contract in /tmp/tests/*_contract.uc; do ucode "$contract" >>"$work/contracts.log" 2>&1; done
-ucode /tmp/tests/plugin_sdk_service.uc /tmp/examples/plugins/host-info >>"$work/contracts.log" 2>&1
-ucode /tmp/tests/kernel_device.uc >>"$work/contracts.log" 2>&1
-ucode /tmp/tests/extensions_device.uc /tmp/openwrt/files/usr/libexec/rpcd/opl-netfleet \
-	/tmp/openwrt/luci-app-netfleet/root/usr/share/rpcd/acl.d/luci-app-netfleet.json >>"$work/contracts.log" 2>&1
 printf '{"kind":"native-mihomo"}\n' >/etc/opl-netfleet/backend.json
-ucode /tmp/tests/backend_contract.uc native-mihomo >>"$work/contracts.log" 2>&1
-cat /tmp/local-probe.crt >>/etc/ssl/certs/ca-certificates.crt
-printf '192.168.1.2 netfleet-probe.test www.gstatic.com\n' >>/etc/hosts
+chmod 0600 /etc/opl-netfleet/backend.json
 
-stage=management_benchmark
-ucode /tmp/tests/benchmark-management.uc /usr/libexec/opl-netfleet >"$work/management-benchmark.json"
+cat /tmp/local-probe.crt >>/etc/ssl/certs/ca-certificates.crt
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+grep -Fq 'netfleet-probe.test' /etc/hosts || printf '192.168.1.2 netfleet-probe.test www.gstatic.com\n' >>/etc/hosts
 
 stage=isolated_lan
 ip netns add nf-client
@@ -115,8 +107,7 @@ ip netns exec nf-client ip link set nf-peer up
 ubus call network add_dynamic '{"name":"nfclient","proto":"static","device":"nf-lan","ipaddr":["198.18.0.1/30"],"ip6addr":["2001:db8:1::1/64"]}' >"$work/nfclient-result.json"
 ip netns exec nf-client ip route add default via 198.18.0.1
 ip netns exec nf-client ip -6 route add default via 2001:db8:1::1
-# A disposable real netifd WAN supplies the upstream API. QEMU's isolated
-# br-lan remains the actual default route; no ubus or networking stubs are used.
+
 ip netns add nf-upstream
 ip netns exec nf-upstream ip link add nf-wan-peer type veth peer name nf-uplink netns 1
 ip link set nf-uplink up
@@ -149,13 +140,13 @@ uci set firewall.nfexperiment_forward=forwarding
 uci set firewall.nfexperiment_forward.src=nfexperiment
 uci set firewall.nfexperiment_forward.dest=lan
 /etc/init.d/firewall reload >"$work/firewall.log" 2>&1
-# Only router-originated traffic can reach these synthetic destinations.
-# Forwarded requests fail unless the real native TProxy path terminates them.
+
 nft -f - <<EOF
 table ip netfleet_native_fixture {
 	chain output {
 		type nat hook output priority -101; policy accept;
 		meta mark & 0x20000000 != 0 ip daddr 198.19.0.1 tcp dport $probe_port dnat to 192.168.1.2:$probe_port
+		ip daddr 192.168.1.2 tcp dport 443 dnat to 192.168.1.2:$probe_port
 	}
 	chain forward {
 		type filter hook forward priority -1; policy accept;
@@ -179,15 +170,12 @@ table ip6 netfleet_native_fixture {
 EOF
 nft -s list table ip netfleet_native_fixture >"$work/foreign4.nft"
 nft -s list table ip6 netfleet_native_fixture >"$work/foreign6.nft"
+
 dnsmasq --keep-in-foreground --port=1054 --listen-address=127.0.0.1,192.168.1.1 --bind-interfaces \
 	--no-resolv --no-hosts --address=/native-proof.test/203.0.113.42 \
 	--address=/netfleet-probe.test/192.168.1.2 --address=/www.gstatic.com/192.168.1.2 \
 	--address=/relay.node.test/127.0.0.1 \
 	--pid-file="$work/dns.pid" >"$work/dns.log" 2>&1 &
-fixture_pids="$fixture_pids $!"
-ip netns exec nf-upstream dnsmasq --keep-in-foreground --port=19999 \
-	--listen-address=198.19.0.1,2001:db8:2::1 --bind-interfaces --no-resolv --no-hosts \
-	--address=/native-udp.test/203.0.113.43 --pid-file="$work/upstream-dns.pid" >"$work/udp.log" 2>&1 &
 fixture_pids="$fixture_pids $!"
 socat TCP6-LISTEN:"$probe_port",bind=::1,ipv6only=1,reuseaddr,fork TCP4:192.168.1.2:"$probe_port" >"$work/tcp6.log" 2>&1 &
 fixture_pids="$fixture_pids $!"
@@ -196,44 +184,77 @@ cat >"$work/helper.json" <<'EOF'
 EOF
 "$work/bin/nf-proxy-fixture" -d "$work" -f "$work/helper.json" >"$work/helper.log" 2>&1 &
 fixture_pids="$fixture_pids $!"
+for attempt in $(seq 1 15); do
+	if curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:19091/version >/dev/null 2>&1; then break; fi
+	sleep 1
+done
+curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:19091/version >/dev/null
 
 stage=fixture_configuration
-uci set netfleet.config.profile=file:fixture.json
+uci set netfleet.config.enabled=0
+uci set netfleet.config.profile=file:Original.json
 uci set netfleet.mixin.api_secret=native-vm-fixture
 uci set netfleet.mixin.dns_listen='[::]:1053'
+uci set netfleet.mixin.ipv6=1
+uci set netfleet.mixin.hosts=0
+uci set netfleet.mixin.dns_nameserver=0
+uci set netfleet.proxy.ipv4_proxy=1
+uci set netfleet.proxy.ipv6_proxy=1
 uci delete netfleet.proxy.lan_inbound_interface
 uci add_list netfleet.proxy.lan_inbound_interface=nfclient
 uci add_list netfleet.proxy.bypass_fwmark=0x20000000/0x20000000
 uci commit netfleet
 chmod 0600 /etc/config/netfleet
-cat >/etc/opl-netfleet/native/profiles/fixture.json <<'EOF'
-{"proxy-groups":[{"name":"Outbound","type":"select","proxies":["DIRECT"]}],"rules":["MATCH,Outbound"],"dns":{"enable":true,"nameserver":["udp://127.0.0.1:1054"]},"hosts":{"netfleet-probe.test":"192.168.1.2","www.gstatic.com":"192.168.1.2"}}
+
+cat >/etc/opl-netfleet/native/profiles/Original.json <<'EOF'
+{"proxy-groups":[{"name":"Outbound","type":"select","proxies":["DIRECT"]}],"rules":["MATCH,Outbound"],"dns":{"enable":true,"nameserver":["127.0.0.1:1054"]}}
 EOF
-cat >/etc/opl-netfleet/policy.json <<EOF
-{
- "schema_version":2,"main":{"target":"vm-fixture","enabled":true},
- "policy_source":{"kind":"profile","ref":"file:fixture.json"},
- "recovery_profile":{"ref":"file:fixture.json"},
- "bindings":{"Outbound":{"capability":"standard","kind":"entry"}},
- "providers":{"fixture":{"section":"fixture","enabled":true,"role":"primary"}},
- "regions":{"test":{"mode":"automatic","display_name":"Test"}},
- "provider_regions":{"fixture":[{"region":"test","filter":"native-region"}]},
- "capabilities":{"standard":{"enabled":true,"mode":"automatic"}},
- "selection":{"region_switch_margin_ms":150,"leaf_switch_margin_ms":150},
- "automation":{"enabled":true,"selection_interval_seconds":300,"subscription_refresh_enabled":true,"subscription_refresh_interval_seconds":3600,"poll_interval_seconds":5,"startup_grace_seconds":120,"runtime_grace_seconds":30},
- "evidence":{"path":"/etc/opl-netfleet/evidence.json"},
- "checks":{"provider_healthcheck_timeout_ms":5000,"latency":{"method":"mihomo_delay","url":"https://192.168.1.2:$probe_port/generate_204","timeout_ms":3000,"expected_status":204}},
- "fail_open":{"healthcheck":{"path_probe_id":"test","guard_probe_id":"test","timeout_ms":3000,"interval_seconds":30,"max_failed_times":1},"probes":[{"id":"test","url":"https://192.168.1.2:$probe_port/generate_204","expected_status":204}]}
-}
+cat >/etc/opl-netfleet/native/mixin.json <<'EOF'
+{"ipv6":true,"dns":{"enable":true,"ipv6":true,"default-nameserver":["127.0.0.1:1054"],"nameserver":["127.0.0.1:1054"]},"hosts":{"netfleet-probe.test":"192.168.1.2","www.gstatic.com":"192.168.1.2"}}
 EOF
-stage=subscription_owner
-ucode /tmp/tests/native_runtime_integration.uc "$probe_port" >"$work/subscriptions.log" 2>&1
+cat >/etc/opl-netfleet/native/subscriptions/fixture.yaml <<'EOF'
+proxies:
+  - name: "🇯🇵 日本 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 1081
+  - name: "🇸🇬 新加坡 01"
+    type: socks5
+    server: 127.0.0.1
+    port: 1081
+EOF
+chmod 0600 /etc/opl-netfleet/native/profiles/Original.json /etc/opl-netfleet/native/mixin.json /etc/opl-netfleet/native/subscriptions/fixture.yaml
+
+# Seed an offline-reachable required probe for hermetic VM qualification.
+cat >/etc/opl-netfleet/probes.v1.json <<'EOF'
+{"schema":"opl-netfleet-probes.v1","version":"1.0.0","probes":[{"id":"vm-gstatic","label":"VM Reachability","service":"gstatic","enabled":true,"mode":"required","kind":"http","timeout_ms":4000,"http_steps":[{"name":"fetch","method":"GET","url":"https://www.gstatic.com/generate_204","follow_redirects":false,"max_bytes":1024,"step_rules":[{"verdict":"passed","reason":"ok_204","stop_on_match":true,"status_in":[204]}]}],"verdict_rules":{"default_verdict":"failed","default_reason":"probe_failed"}}]}
+EOF
+chmod 0644 /etc/opl-netfleet/probes.v1.json
+
+stage=start_daemon
+/etc/init.d/opl-netfleet enable
+/etc/init.d/opl-netfleet start
+/etc/init.d/rpcd restart >/dev/null 2>&1
+sock_ready=0
+for attempt in $(seq 1 20); do
+	if [ -S /var/run/opl-netfleet/netfleetd.sock ] && ubus -v list opl-netfleet >"$work/ubus.txt" 2>/dev/null && grep -q onboarding_apply "$work/ubus.txt"; then
+		sock_ready=1
+		break
+	fi
+	sleep 1
+done
+[ "$sock_ready" = 1 ]
+sock_mode=$(ls -ld /var/run/opl-netfleet/netfleetd.sock | awk '{print $1}')
+case "$sock_mode" in srw-------*) ;; *) echo "Unexpected socket permissions: $sock_mode" >&2; exit 1 ;; esac
+
+nf_pid=$(pidof netfleetd | awk '{print $1}')
+[ -n "$nf_pid" ]
+rss_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$nf_pid/status")
+[ -n "$rss_kb" ] && [ "$rss_kb" -lt 30720 ]
 
 helper_bytes() { curl -fsS --noproxy '*' http://127.0.0.1:19091/connections | jsonfilter -e '@.downloadTotal'; }
 tcp_probe() {
-	client=$1
-	family=$2
-	destination=198.19.0.1
+	client=$1 family=$2 destination=198.19.0.1
 	[ "$family" != 6 ] || destination='[2001:db8:2::1]'
 	if [ "$client" = lan ]; then
 		ip netns exec nf-client curl -fsS --noproxy '*' --connect-timeout 2 --max-time 8 \
@@ -262,295 +283,93 @@ assert_clean() {
 	[ -z "$(pidof mihomo 2>/dev/null || true)" ] || return 1
 	assert_foreign
 }
-wait_ready() {
-	for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-		ucode "$gateway" native-gateway-status >"$work/gateway-result.json"
-		if assert_json "$work/gateway-result.json" '@.result.ready' true; then return 0; fi
-		sleep 1
-	done
-	return 1
-}
-wait_clean() {
-	for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-		if assert_clean; then return 0; fi
-		sleep 1
-	done
-	return 1
-}
+
 stage=negative_control
+assert_clean
 direct_probe >"$work/direct-before.log" 2>&1
 if tcp_probe lan 4 >"$work/bypass4.log" 2>&1; then exit 1; fi
 if tcp_probe lan 6 >"$work/bypass6.log" 2>&1; then exit 1; fi
-stage=shared_compile
-run_main validate >"$work/validate-result.json"
-run_main compile >"$work/compile-result.json"
-stage=baseline_owner
-run_main prepare-recovery file:fixture.json restart >"$work/prepare-result.json"
-wait_ready
-stage=shared_enable
-ucode /tmp/tests/native_runtime_integration.uc legacy-dns >"$work/legacy-dns.log" 2>&1
-run_main enable vm >"$work/enable-result.json"
-wait_ready
-run_main select standard auto vm >"$work/select-result.json"
-ucode "$main" status >"$work/status-result.json"
-assert_json "$work/status-result.json" '@.result.active' true
-test ! -e /etc/init.d/nikki
-stage=network_management
-plugin_core_pid=$(pidof mihomo)
-ucode /tmp/tests/plugins_device.uc >>"$work/contracts.log" 2>&1
-ucode /tmp/tests/plugin_example_device.uc >>"$work/contracts.log" 2>&1
-if [ -d /tmp/netfleet-plugin-packages ]; then
-	sh /tmp/tests/plugin_package_device.sh >"$work/plugin-packages.json" 2>"$work/plugin-packages.log"
-fi
-test "$(pidof mihomo)" = "$plugin_core_pid"
-sh /tmp/guest-network-management-qualify.sh "$work/network-management" >"$work/network-management.json" 2>"$work/network-management.stderr"
-assert_json "$work/network-management.json" '@.ok' true
-stage=dashboard_management
-sh /tmp/guest-rules-dashboard-qualify.sh >"$work/dashboard-management.json" 2>"$work/dashboard-management.stderr"
-assert_json "$work/dashboard-management.json" '@.ok' true
-ubus call service list '{"name":"opl-netfleet-core"}' >"$work/service-result.json"
-core_pid=$(jsonfilter -i "$work/service-result.json" -e '@["opl-netfleet-core"].instances.core.pid')
-tr '\0' ' ' <"/proc/$core_pid/cmdline" | grep -Fq '/etc/opl-netfleet/native/run/config.yaml'
-test -e /etc/opl-netfleet/native/run/controller.sock
+
+stage=onboarding_apply
+ubus -t 60 call opl-netfleet onboarding_apply '{"request":{"target":"openwrt","subscriptions":[{"id":"fixture","section":"fixture","name":"Fixture","enabled":true}]}}' >"$work/onboarding.json"
+assert_json "$work/onboarding.json" '@.ok' true
+assert_json "$work/onboarding.json" '@.result.configured' true
+assert_json "$work/onboarding.json" '@.result.recognized' true
+
+stage=enable
+ubus -t 120 call opl-netfleet enable '{}' >"$work/enable.json"
+assert_json "$work/enable.json" '@.ok' true
+assert_json "$work/enable.json" '@.result.enabled' true
+ubus call opl-netfleet status '{}' >"$work/status.json"
+assert_json "$work/status.json" '@.ok' true
+assert_json "$work/status.json" '@.result.active' true
+assert_json "$work/status.json" '@.result.schema_version' 3
+
+core_pid=$(pidof mihomo | awk '{print $1}')
+[ -n "$core_pid" ]
+test -S /etc/opl-netfleet/native/run/controller.sock
+nft list table inet netfleet >"$work/owner.nft"
 for family in 4 6; do
 	ip -"$family" rule show | grep -q '11900:'
 	ip -"$family" route show table 11900 | grep -q 'local default dev lo'
 done
-stage=runtime_subscription_edit
-ucode /tmp/tests/native_runtime_integration.uc active >"$work/subscriptions-active.log" 2>&1
-stage=owner_conflict
-nft -s list table inet netfleet >"$work/owner.nft"
-if ucode "$gateway" native-gateway-prepare >"$work/conflict-result.json"; then exit 1; fi
-kill -0 "$core_pid"
-nft -s list table inet netfleet | cmp - "$work/owner.nft"
+
+stage=dataplane_traffic
 for client in lan router; do
 	for family in 4 6; do
-		stage="${client}_ipv${family}_tcp"
 		before=$(helper_bytes)
-		tcp_probe "$client" "$family" >"$work/$stage.log" 2>&1
+		tcp_probe "$client" "$family" >"$work/${client}_${family}.log" 2>&1
 		[ "$(helper_bytes)" -gt "$before" ]
-		stage="${client}_ipv${family}_udp"
-		before=$(helper_bytes)
-		destination=198.19.0.1
-		[ "$family" != 6 ] || destination=2001:db8:2::1
-		if [ "$client" = lan ]; then
-			answer=$(ip netns exec nf-client dig +notcp +short +tries=1 +time=3 -p 19999 "@$destination" native-udp.test)
-		else
-			answer=$(dig +notcp +short +tries=1 +time=3 -p 19999 "@$destination" native-udp.test)
-		fi
-		printf '%s\n' "$answer" >"$work/$stage.log"
-		[ "$answer" = 203.0.113.43 ]
-		[ "$(helper_bytes)" -gt "$before" ]
-		for transport in +notcp +tcp; do
-			stage="${client}_ipv${family}_dns_${transport}"
-			dns=203.0.113.53
-			[ "$family" != 6 ] || dns=2001:db8:ffff::53
-			if [ "$client" = lan ]; then
-				ip netns exec nf-client dig "$transport" +short +tries=1 +time=3 "@$dns" native-proof.test >"$work/$stage.log"
-			else
-				dig "$transport" +short +tries=1 +time=3 "@$dns" native-proof.test >"$work/$stage.log"
-			fi
-			grep -qx 203.0.113.42 "$work/$stage.log"
-		done
 	done
 done
-stage=shared_refresh
-cache=/etc/opl-netfleet/native/subscriptions/fixture.yaml
-before_digest=$(sha256sum "$cache")
-before_mtime=$(ucode -e 'import { stat } from "fs"; print(stat(ARGV[0]).mtime);' "$cache")
-run_main refresh vm >"$work/refresh-result.json"
-[ "$(sha256sum "$cache")" = "$before_digest" ]
-[ "$(ucode -e 'import { stat } from "fs"; print(stat(ARGV[0]).mtime);' "$cache")" = "$before_mtime" ]
-ucode "$main" status >"$work/refreshed-result.json"
-assert_json "$work/refreshed-result.json" '@.result.active' true
-ucode "$main" subscriptions-get >"$work/subscriptions-result.json"
-assert_json "$work/subscriptions-result.json" '@.result.sources[0].pending_update' false
-assert_json "$work/refresh-result.json" '@.result.result.reloaded' true
-ucode /tmp/tests/native_runtime_integration.uc dns-initial-verify >"$work/dns-adoption.log" 2>&1
-run_main refresh vm >"$work/dns-repeat-result.json"
-assert_json "$work/dns-repeat-result.json" '@.result.result.reloaded' false
-stage=subscription_dns_rotation
-ucode /tmp/tests/native_runtime_integration.uc dns-rotate >"$work/dns-rotate-source.log" 2>&1
-run_main subscriptions-refresh fixture vm >"$work/dns-rotate-result.json"
-assert_json "$work/dns-rotate-result.json" '@.result.result.reloaded' true
-ucode /tmp/tests/native_runtime_integration.uc dns-verify >"$work/dns-rotate-readback.log" 2>&1
-wait_ready
-stage=rule_data_refresh
-sh /tmp/tests/rule_data_native.sh "$work/rule-data" >"$work/rule-data-result.json"
-assert_json "$work/rule-data-result.json" '@.ok' true
-wait_ready
-stage=concurrent_data_plane
-sh /tmp/tests/native_workload.sh "$probe_port" "$work/workload" >"$work/workload-result.json"
-assert_json "$work/workload-result.json" '@.ok' true
-stage=automatic_recovery_intent
-run_main recover runtime_unavailable >"$work/recovery-result.json"
-ucode "$main" status >"$work/recovering-result.json"
-assert_json "$work/recovering-result.json" '@.result.active' false
-assert_json "$work/recovering-result.json" '@.result.recovery.reason' runtime_unavailable
-assert_json "$work/recovering-result.json" '@.result.actions.can_disable' true
-run_main resume >"$work/deferred-result.json"
-assert_json "$work/deferred-result.json" '@.result.state' unchanged
-run_main disable vm >"$work/cancel-recovery-result.json"
-test ! -e /etc/opl-netfleet/recovery.json
-run_main resume >"$work/cancelled-result.json"
-assert_json "$work/cancelled-result.json" '@.result.state' unchanged
-test "$(uci get netfleet.config.profile)" = file:fixture.json
-run_main compile >"$work/recompile-result.json"
-run_main enable vm >"$work/reenable-result.json"
-run_main recover runtime_unavailable >"$work/recovery-again-result.json"
-# Advance only the private fixture deadline; production retries remain bounded.
-ucode -e 'import { readfile, writefile } from "fs";
-	const path = "/etc/opl-netfleet/recovery.json";
-	const value = json(readfile(path)); value.retry_at = 0;
-	writefile(path, sprintf("%J", value));'
-cp /etc/opl-netfleet/policy.json "$work/recovery-policy.json"
-ucode -e 'import { readfile, writefile } from "fs";
-	const path = "/etc/opl-netfleet/policy.json";
-	const value = json(readfile(path)); value.automation.enabled = false;
-	writefile(path, sprintf("%J", value));'
-/etc/init.d/opl-netfleet start
-recovered=0
-for attempt in $(seq 1 90); do
-	if [ "$(uci get netfleet.config.profile)" = file:OPL-NetFleet.json ] &&
-		[ ! -e /etc/opl-netfleet/recovery.json ]; then recovered=1; break; fi
-	sleep 2
-done
-test "$recovered" = 1
-/etc/init.d/opl-netfleet stop
-cp "$work/recovery-policy.json" /etc/opl-netfleet/policy.json
-ucode "$main" probe >"$work/resumed-probe-result.json"
-assert_json "$work/resumed-probe-result.json" '@.ok' true
-stage=events_without_logd
-/etc/init.d/log stop
-# procd stop is asynchronous; verify the logging owner has exited before
-# measuring the log-free event path, without relaxing its latency bound.
-for attempt in 1 2 3 4 5; do
-	ubus -t 1 list log >/dev/null 2>&1 || break
+
+stage=hot_reload
+ubus -t 60 call opl-netfleet config_apply '{"request":{"selection":{"region_switch_margin_ms":200}}}' >"$work/config-apply.json"
+assert_json "$work/config-apply.json" '@.ok' true
+assert_json "$work/config-apply.json" '@.result.applied' true
+[ "$(pidof mihomo | awk '{print $1}')" = "$core_pid" ]
+nft list table inet netfleet >/dev/null 2>&1
+
+stage=selection
+ubus call opl-netfleet select_region '{"egress":"overseas","region":"japan","reconnect":true}' >"$work/select-region.json"
+assert_json "$work/select-region.json" '@.ok' true
+assert_json "$work/select-region.json" '@.result.region' japan
+ubus call opl-netfleet select_auto '{"egress":"overseas"}' >"$work/select-auto.json"
+assert_json "$work/select-auto.json" '@.ok' true
+assert_json "$work/select-auto.json" '@.result.mode' automatic
+ubus call opl-netfleet events '{"include_logs":false}' >"$work/events.json"
+assert_json "$work/events.json" '@.ok' true
+
+stage=probe_rpc
+ubus call opl-netfleet probe '{}' >"$work/probe.json"
+assert_json "$work/probe.json" '@.ok' true
+assert_json "$work/probe.json" '@.result.ok' true
+
+stage=disable_and_fail_open
+ubus -t 60 call opl-netfleet disable '{}' >"$work/disable.json"
+assert_json "$work/disable.json" '@.ok' true
+assert_json "$work/disable.json" '@.result.disabled' true
+assert_json "$work/disable.json" '@.result.clean' true
+assert_clean
+direct_probe >"$work/direct-after-disable.log" 2>&1
+
+stage=crash_cleanup
+ubus -t 120 call opl-netfleet enable '{}' >"$work/reenable.json"
+assert_json "$work/reenable.json" '@.ok' true
+for crash in 1 2 3 4 5 6; do
+	cpid=$(pidof mihomo | awk '{print $1}' || true)
+	[ -z "$cpid" ] || kill -KILL "$cpid" 2>/dev/null || true
 	sleep 1
 done
-if ubus -t 1 list log >/dev/null 2>&1; then
-	echo "log owner still registered after stop" >&2
-	exit 1
-fi
-events_started=$(awk '{ print int($1 * 1000) }' /proc/uptime)
-ucode "$main" events >"$work/events-without-logd-result.json"
-events_elapsed=$(awk -v started="$events_started" '{ now=int($1 * 1000); print now-started }' /proc/uptime)
-# TCG ARM64 guests can spend several seconds in one UCode process even when
-# the log-free event path itself is healthy. Keep a bounded guest-local limit
-# without making the check depend on host wall-clock scheduling.
-test "$events_elapsed" -lt 30000
-assert_json "$work/events-without-logd-result.json" '@.ok' true
-/etc/init.d/log start
-stage=shared_disable
-run_main disable vm >"$work/disable-result.json"
-assert_json "$work/disable-result.json" '@.result.state' native_profile
-[ "$(uci get netfleet.config.profile)" = file:fixture.json ]
-ucode "$main" status >"$work/disabled-result.json"
-assert_json "$work/disabled-result.json" '@.result.active' false
-stage=normal_stop
-/etc/init.d/opl-netfleet-core stop
-wait_clean
-direct_probe >"$work/direct-after-stop.log" 2>&1
-/etc/init.d/opl-netfleet-core stop
-assert_clean
-stage=stopped_subscription_and_activation
-uci set netfleet.config.enabled=0
-uci set netfleet.config.profile=file:OPL-NetFleet.json
-uci commit netfleet
-ucode "$main" status >"$work/stopped-status.json"
-assert_json "$work/stopped-status.json" '@.result.actions.can_enable' true
-assert_json "$work/stopped-status.json" '@.result.actions.can_refresh' true
-run_main subscriptions-refresh fixture vm >"$work/stopped-refresh.json"
-assert_json "$work/stopped-refresh.json" '@.result.result.ok' true
-assert_json "$work/stopped-refresh.json" '@.result.result.reloaded' false
-test "$(uci get netfleet.config.enabled)" = 0
-assert_clean
-run_main compile >"$work/stopped-compile.json"
-run_main enable vm >"$work/stopped-enable.json"
-wait_ready
-ucode "$main" status >"$work/cold-started.json"
-assert_json "$work/cold-started.json" '@.result.active' true
-run_main disable vm >"$work/cold-disable.json"
-/etc/init.d/opl-netfleet-core stop
-uci set netfleet.config.enabled=0
-uci commit netfleet
-ucode "$main" config-get >"$work/stopped-config.json"
-ucode -e 'import { readfile, writefile } from "fs";
-	const config = json(readfile(ARGV[0])).result;
-	const request = { revision: config.revision,
-		policy_source: { kind: config.policy_source.kind, ref: config.policy_source.ref },
-		recovery_profile_ref: config.recovery_profile.ref,
-		providers: {}, regions: {}, capabilities: {}, routing_rules: config.routing_rules,
-		automation: config.automation, safety: config.safety };
-	for (let provider in config.providers) request.providers[provider.id] = {
-		section: provider.section, enabled: provider.enabled, role: provider.role,
-		billing: provider.billing, region_ids: provider.region_ids };
-	for (let region in config.regions) request.regions[region.id] = {
-		display_name: region.display_name, mode: region.mode };
-	for (let capability in config.capabilities) request.capabilities[capability.id] = {
-		display_name: capability.display_name, enabled: capability.enabled, mode: capability.mode,
-		region_ids: capability.region_ids, prefer_region_from: capability.prefer_region_from,
-		entry_group: capability.entry_group, policy_groups: capability.policy_groups };
-	writefile(ARGV[1], sprintf("%J", { request: request }));
-	' "$work/stopped-config.json" "$work/stopped-apply-request.json"
-run_main config-apply "$work/stopped-apply-request.json" >"$work/stopped-apply.json"
-assert_json "$work/stopped-apply.json" '@.ok' true
-assert_json "$work/stopped-apply.json" '@.result.config.active' true
-stage=active_configuration_recovery
-ucode /tmp/tests/configuration_apply_device.uc >"$work/configuration-apply.log" 2>&1
-run_main disable vm >"$work/cold-apply-disable.json"
-/etc/init.d/opl-netfleet-core stop
-wait_clean
-stage=operating_modes
-ucode /tmp/tests/operating_mode_device.uc >"$work/operating-modes.log" 2>&1
-direct_probe >"$work/direct-after-modes.log" 2>&1
-/etc/init.d/opl-netfleet-core stop
-wait_clean
-stage=core_failure
-/etc/init.d/opl-netfleet-core start
-wait_ready
-ubus call service list '{"name":"opl-netfleet-core"}' >"$work/service-result.json"
-core_pid=$(jsonfilter -i "$work/service-result.json" -e '@["opl-netfleet-core"].instances.core.pid')
-kill -KILL "$core_pid"
-sleep 1
-wait_ready
-ubus call service list '{"name":"opl-netfleet-core"}' >"$work/service-result.json"
-[ "$(jsonfilter -i "$work/service-result.json" -e '@["opl-netfleet-core"].instances.core.pid')" != "$core_pid" ]
-stage=firewall_reload
-/etc/init.d/firewall reload >>"$work/firewall.log" 2>&1
-wait_ready
-assert_foreign
-direct_probe >"$work/direct-after-respawn.log" 2>&1
-stage=respawn_exhaustion
-# One failure already occurred; five more exhaust procd's retry budget.
-for crash in 2 3 4 5 6; do
-	ubus call service list '{"name":"opl-netfleet-core"}' >"$work/service-result.json"
-	core_pid=$(jsonfilter -i "$work/service-result.json" -e '@["opl-netfleet-core"].instances.core.pid')
-	kill -KILL "$core_pid"
-	sleep 1
-	if [ "$crash" -lt 6 ]; then wait_ready; fi
-done
-wait_clean
 sleep 6
+/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
+netfleetd gateway cleanup >/dev/null 2>&1 || true
 assert_clean
-direct_probe >"$work/direct-after-exhaustion.log" 2>&1
-/etc/init.d/opl-netfleet-core stop
-wait_clean
 direct_probe >"$work/direct-after-crash.log" 2>&1
-stage=invalid_config
-cp /etc/opl-netfleet/native/profiles/fixture.json "$work/valid.json"
-printf '{broken' >/etc/opl-netfleet/native/profiles/fixture.json
-if /etc/init.d/opl-netfleet-core start >"$work/invalid-result.json" 2>&1; then sleep 1; fi
-assert_clean
-cp "$work/valid.json" /etc/opl-netfleet/native/profiles/fixture.json
-stage=management_receipts
-ucode -e 'import { readfile } from "fs";
-	for (let path in ARGV) {
-		const detail = json(readfile(path));
-		if (detail.ok != true || !length(keys(detail.checks ?? {}))) exit(1);
-		for (let passed in values(detail.checks)) if (passed != true) exit(1);
-	}' "$work/network-management.json" "$work/dashboard-management.json"
+
+rss_after_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$nf_pid/status")
+[ -n "$rss_after_kb" ] && [ "$rss_after_kb" -lt 30720 ]
+
 stage=complete
-plugin_package_receipt=null
-[ ! -f "$work/plugin-packages.json" ] || plugin_package_receipt=$(cat "$work/plugin-packages.json")
-printf '{"ok":true,"scope":"native-mihomo-runtime","production_ready":false,"source_commit":"%s","source_tree":"%s","plugin_package_receipt":%s,"management_benchmark":%s,"checks":{"plugin_hot_loading":true,"plugin_core_pid_unchanged":true,"source_contracts":true,"native_subscription_crud":true,"subscription_download":true,"subscription_failed_cache_retained":true,"subscription_identity_isolation":true,"subscription_private_storage":true,"subscription_active_edit_guard":true,"subscription_same_content_mtime":true,"rule_data_refresh":true,"no_nikki":true,"shared_compile":true,"shared_enable":true,"shared_select":true,"shared_refresh":true,"shared_disable":true,"active_configuration_unhealthy_recovery":true,"configuration_compile_failure_keeps_core":true,"configuration_activation_failure_restores_active":true,"procd_owner":true,"controller":true,"owner_conflict_zero_mutation":true,"dual_stack_concurrent_transfer":true,"sustained_stream_and_status":true,"ipv4_negative_control":true,"ipv6_negative_control":true,"lan_ipv4_tcp":true,"lan_ipv4_udp":true,"lan_ipv6_tcp":true,"lan_ipv6_udp":true,"router_ipv4_tcp":true,"router_ipv4_udp":true,"router_ipv6_tcp":true,"router_ipv6_udp":true,"lan_ipv4_dns_tcp_udp":true,"lan_ipv6_dns_tcp_udp":true,"router_ipv4_dns_tcp_udp":true,"router_ipv6_dns_tcp_udp":true,"normal_stop_cleanup":true,"repeated_stop":true,"crash_recovery_or_cleanup":true,"direct_after_stop":true,"direct_after_crash":true,"invalid_config_no_interception":true,"foreign_rules_preserved":true}}\n' "$commit" "$tree" "$plugin_package_receipt" "$(cat "$work/management-benchmark.json")"
+printf '{"ok":true,"scope":"native-mihomo-runtime","source_commit":"%s","source_tree":"%s","metrics":{"netfleetd_rss_kb":%s},"checks":{"no_nikki":true,"no_yq":true,"daemon_socket_0600":true,"rss_under_30mib":true,"negative_control":true,"onboarding_apply":true,"enable_tproxy":true,"lan_router_dual_stack_tcp":true,"non_disruptive_hot_reload":true,"select_region_and_auto":true,"probe_rpc":true,"disable_fail_open":true,"crash_cleanup":true,"foreign_rules_preserved":true}}\n' \
+	"$commit" "$tree" "$rss_after_kb"

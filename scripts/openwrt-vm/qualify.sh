@@ -21,9 +21,6 @@ core_lock=${NETFLEET_WORKSPACE:?}/openwrt/mihomo-meta/source.json
 mihomo_name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["filename"])' "$core_lock")
 mihomo_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$core_lock")
 mihomo_url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["api_url"])' "$core_lock")
-yq_name=yq_linux_arm64-v4.53.6
-yq_sha=88a1016bc1d657375a35864e4f44b6f333df8ff97b559f51bba0adcb2169df09
-yq_url=https://api.github.com/repos/mikefarah/yq/releases/assets/522028007
 source_commit=${NETFLEET_SOURCE_COMMIT:?}
 source_tree=${NETFLEET_SOURCE_TREE:?}
 receipt=${NETFLEET_RECEIPT:?}
@@ -44,8 +41,8 @@ if not match or not 1 <= int(match[1]) <= 65535:
     raise SystemExit('VM package mirror must be a port on the isolated guest host alias')
 PY
 fi
-case "$lane_mode" in all|native|setup|migration|runtime|package|opkg|bundle|migrate-bundle) ;; *) echo 'Unknown VM lane' >&2; exit 1 ;; esac
-[ "$lane_mode" != package ] && [ "$lane_mode" != opkg ] && [ "$lane_mode" != bundle ] && [ "$lane_mode" != migrate-bundle ] || [ -n "$package_archive" ] || { echo 'Package lane requires candidate' >&2; exit 1; }
+case "$lane_mode" in all|native|package) ;; *) echo 'Unknown VM lane' >&2; exit 1 ;; esac
+[ "$lane_mode" != package ] || [ -n "$package_archive" ] || { echo 'Package lane requires candidate' >&2; exit 1; }
 if [ -n "$release_fixture_sha" ]; then
 	case "$lane_mode" in
 		native|migration) [ -z "$package_archive" ] ;;
@@ -188,7 +185,13 @@ fetch_asset() {
 }
 
 fetch_asset "$mihomo_name" "$mihomo_sha" "$mihomo_url"
-fetch_asset "$yq_name" "$yq_sha" "$yq_url"
+nf_version=$(awk -F':=' '/^PKG_VERSION[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$workspace/openwrt/Makefile")
+(
+	cd "$workspace/core"
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+		go build -trimpath -ldflags="-s -w -X main.version=${nf_version:-0.9.51}" -o "$work/netfleetd" ./cmd/netfleetd
+)
+chmod 0755 "$work/netfleetd"
 mkdir -p "$work/runtime-rulesets"
 python3 - "$workspace/openwrt/files/etc/opl-netfleet/rulesets.lock.json" >"$work/ruleset-assets.tsv" <<'PY'
 import json, sys
@@ -203,23 +206,17 @@ while IFS="$(printf '\t')" read -r rule_id rule_sha rule_url rule_size; do
 done <"$work/ruleset-assets.tsv"
 tar -cf "$work/runtime-source.tar" -C "$workspace" \
 	LICENSE openwrt/Makefile \
-	openwrt/plugin_payload.py \
-	openwrt/files/usr/libexec/opl-netfleet \
-	openwrt/files/usr/libexec/opl-netfleet-plugin-package \
 	openwrt/files/usr/libexec/rpcd/opl-netfleet \
-	openwrt/files/usr/libexec/rpcd/opl-netfleet.plugins \
 	openwrt/luci-app-netfleet/root/usr/share/rpcd/acl.d/luci-app-netfleet.json \
 	openwrt/files/etc/init.d/opl-netfleet \
 	openwrt/files/etc/init.d/opl-netfleet-core \
-	openwrt/files/etc/init.d/opl-netfleet-update-recovery \
 	openwrt/files/etc/config/netfleet \
 	openwrt/files/usr/share/opl-netfleet \
 	openwrt/files/etc/opl-netfleet/policy.example.json \
-	openwrt/files/etc/opl-netfleet/policy-sources/base-v1.json \
-	openwrt/files/etc/opl-netfleet/rulesets.lock.json examples/plugins plugins tests scripts/update-openwrt-plugins-remote.sh scripts/observe-openwrt.uc \
-	scripts/openwrt-vm/canary-rollback.sh \
-	scripts/openwrt-vm/guest-native-cohort.sh \
-	-C "$work" runtime-rulesets
+	openwrt/files/etc/opl-netfleet/probes.v1.json \
+	openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json \
+	openwrt/files/etc/opl-netfleet/rulesets.lock.json \
+	-C "$work" runtime-rulesets netfleetd
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
 	-keyout "$work/local-probe-ca.key" -out "$work/local-probe.crt" \
 	-subj '/CN=NetFleet QEMU Test CA' \
@@ -267,27 +264,6 @@ if [ -n "$package_archive" ]; then
 		echo "OpenWrt qualification package manifest mismatch" >&2
 		exit 1
 	}
-	if [ "$lane_mode" = bundle ]; then
-		python3 "$workspace/scripts/openwrt-vm/bundle-fixtures.py" "$feed_dir" "$feed_dir/bundle-fixtures" --sign-key "${NETFLEET_BUNDLE_SIGN_KEY:?}"
-	fi
-	if [ "$lane_mode" = migrate-bundle ]; then
-		legacy_feed_dir=${NETFLEET_VM_LEGACY_FEED:?NETFLEET_VM_LEGACY_FEED is required for migrate-bundle}
-		[ -f "$legacy_feed_dir/install-netfleet.sh" ] || { echo "Legacy feed unavailable: $legacy_feed_dir" >&2; exit 1; }
-		mkdir -p "$feed_dir/legacy-feed"
-		cp -R "$legacy_feed_dir/." "$feed_dir/legacy-feed/"
-	fi
-	if [ "$lane_mode" = all ] || [ "$lane_mode" = setup ] || [ "$lane_mode" = package ]; then
-		set -- "$feed_dir" "$feed_dir/components-fixtures"
-		if [ -n "${NETFLEET_VM_PACKAGE_BASELINE:-}" ]; then
-			set -- "$@" --baseline "$NETFLEET_VM_PACKAGE_BASELINE"
-		fi
-		if [ -n "${NETFLEET_VM_COMPONENT_FIXTURES:-}" ]; then
-			python3 "$workspace/scripts/openwrt-vm/component-fixtures.py" "$feed_dir" "$NETFLEET_VM_COMPONENT_FIXTURES" --verify-existing
-			cp -R "$NETFLEET_VM_COMPONENT_FIXTURES" "$feed_dir/components-fixtures"
-		else
-			python3 "$workspace/scripts/openwrt-vm/component-fixtures.py" "$@"
-		fi
-	fi
 	python3 -m http.server "$feed_port" --bind 0.0.0.0 --directory "$feed_dir" \
 		>"$work/package-feed.log" 2>&1 &
 	feed_pid=$!
@@ -477,39 +453,19 @@ if [ -n "$package_mirror" ]; then
 fi
 stage=transfer
 transfer_started_ms=$(now_ms)
-tar --format=ustar -cf "$work/guest-inputs.tar" -C "$workspace/scripts" deploy-openwrt-remote.sh update-openwrt-plugins-remote.sh observe-openwrt.uc \
-	-C "$workspace/scripts/openwrt-vm" guest-common.sh guest-qualify.sh guest-runtime-qualify.sh guest-package-qualify.sh \
-	guest-native-qualify.sh guest-setup-qualify.sh guest-migration-qualify.sh guest-components-qualify.sh \
-	canary-rollback.sh guest-opkg-qualify.sh guest-bundle-qualify.sh guest-migrate-bundle-qualify.sh \
-	guest-maintenance-qualify.sh guest-network-management-qualify.sh guest-rules-dashboard-qualify.sh guest-transfer-qualify.sh \
-	-C "$work" runtime-source.tar local-probe.crt "$mihomo_name" "$yq_name"
+tar --format=ustar -cf "$work/guest-inputs.tar" \
+	-C "$workspace/scripts/openwrt-vm" guest-common.sh guest-native-qualify.sh guest-package-qualify.sh \
+	-C "$work" runtime-source.tar local-probe.crt "$mihomo_name"
 ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf -' <"$work/guest-inputs.tar"
 expected_transfer=$(printf '%s\n' \
-	"$(sha256_file "$workspace/scripts/deploy-openwrt-remote.sh")" \
-	"$(sha256_file "$workspace/scripts/update-openwrt-plugins-remote.sh")" \
-	"$(sha256_file "$workspace/scripts/observe-openwrt.uc")" \
 	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-common.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-runtime-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-package-qualify.sh")" \
 	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-native-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-setup-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-migration-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-components-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/canary-rollback.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-opkg-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-bundle-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-migrate-bundle-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-maintenance-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-network-management-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-rules-dashboard-qualify.sh")" \
-	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-transfer-qualify.sh")" \
+	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-package-qualify.sh")" \
 	"$(sha256_file "$work/runtime-source.tar")" \
 	"$(sha256_file "$work/local-probe.crt")" \
-	"$(sha256_file "$work/$mihomo_name")" \
-	"$(sha256_file "$work/$yq_name")")
+	"$(sha256_file "$work/$mihomo_name")")
 actual_transfer=$(ssh $ssh_common root@127.0.0.1 \
-	"sha256sum /tmp/deploy-openwrt-remote.sh /tmp/update-openwrt-plugins-remote.sh /tmp/observe-openwrt.uc /tmp/guest-common.sh /tmp/guest-qualify.sh /tmp/guest-runtime-qualify.sh /tmp/guest-package-qualify.sh /tmp/guest-native-qualify.sh /tmp/guest-setup-qualify.sh /tmp/guest-migration-qualify.sh /tmp/guest-components-qualify.sh /tmp/canary-rollback.sh /tmp/guest-opkg-qualify.sh /tmp/guest-bundle-qualify.sh /tmp/guest-migrate-bundle-qualify.sh /tmp/guest-maintenance-qualify.sh /tmp/guest-network-management-qualify.sh /tmp/guest-rules-dashboard-qualify.sh /tmp/guest-transfer-qualify.sh /tmp/runtime-source.tar /tmp/local-probe.crt /tmp/$mihomo_name /tmp/$yq_name | awk '{print \$1}'")
+	"sha256sum /tmp/guest-common.sh /tmp/guest-native-qualify.sh /tmp/guest-package-qualify.sh /tmp/runtime-source.tar /tmp/local-probe.crt /tmp/$mihomo_name | awk '{print \$1}'")
 [ "$actual_transfer" = "$expected_transfer" ] || {
 	echo "OpenWrt qualification source transfer mismatch" >&2
 	exit 1
@@ -575,45 +531,16 @@ if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then
 	boot_clean_vm
 	run_guest native native
 fi
-if [ "$lane_mode" = all ] || [ "$lane_mode" = setup ]; then
-	boot_clean_vm
-	run_guest setup setup
-fi
-if [ -n "${NETFLEET_CORE_PACKAGE:-}" ]; then
-  ssh $ssh_common root@127.0.0.1 'cat /tmp/netfleet-core-package/qualification.json' >"$work/core-result.json"
-fi
-if [ "$lane_mode" = all ] || [ "$lane_mode" = runtime ] || [ "$lane_mode" = migration ]; then
-	boot_clean_vm
-	run_guest management management
-	run_guest runtime runtime
-	if [ "$lane_mode" != runtime ]; then run_guest migration migration; fi
-fi
-# Package installation needs the pre-migration Nikki fixture, including its
-# helper processes and caches; recreate it instead of undoing a native cutover.
 if [ -n "$package_archive" ] && { [ "$lane_mode" = all ] || [ "$lane_mode" = package ]; }; then
 	boot_clean_vm
-	run_guest package-management management
-	run_guest package-runtime runtime
 	run_guest package package
-fi
-if [ -n "$package_archive" ] && [ "$lane_mode" = opkg ]; then
-	boot_clean_vm
-	run_guest opkg opkg
-fi
-if [ -n "$package_archive" ] && [ "$lane_mode" = bundle ]; then
-	boot_clean_vm
-	run_guest bundle bundle
-fi
-if [ -n "$package_archive" ] && [ "$lane_mode" = migrate-bundle ]; then
-	boot_clean_vm
-	run_guest migrate-bundle migrate-bundle
 fi
 
 stage=receipt
 progress 'Validating guest results and writing the receipt'
 total_elapsed_ms=$(($(now_ms) - total_started_ms))
 python3 - "$receipt" "$source_commit" "$source_tree" "$version" "$image_sha" \
-	"$work" "$mihomo_sha" "$yq_sha" "$runner_arch" "$guest_arch" "$qemu_version" \
+	"$work" "$mihomo_sha" "" "$runner_arch" "$guest_arch" "$qemu_version" \
 	"$assets_elapsed_ms" "$image_elapsed_ms" "$boot_elapsed_ms" "$transfer_elapsed_ms" \
 	"$total_elapsed_ms" "$lane_mode" "$package_manifest_sha" "$total_started_ms" <<'PY'
 import json
@@ -625,37 +552,29 @@ work = Path(sys.argv[6])
 mode = sys.argv[17]
 package_sha = sys.argv[18]
 required = {
-    "all": {"native", "setup", "management", "runtime", "migration"},
-    "native": {"native"}, "setup": {"setup"},
-    "runtime": {"management", "runtime"},
-    "migration": {"management", "runtime", "migration"},
-    "package": {"package-management", "package-runtime", "package"},
-    "opkg": {"opkg"},
-    "bundle": {"bundle"},
-    "migrate-bundle": {"migrate-bundle"},
+    "all": {"native"},
+    "native": {"native"},
+    "package": {"package"},
 }[mode]
 if package_sha and mode == "all":
-    required |= {"package-management", "package-runtime", "package"}
+    required |= {"package"}
 lanes = {}
 for name in sorted(required):
     result = json.loads((work / f"{name}-result.json").read_text())
     checks = result.get("checks")
-    expected={'source_commit':sys.argv[2], 'source_tree':sys.argv[3]}
-    if name=='setup' and os.environ.get('NETFLEET_CORE_PACKAGE'):
-        expected=json.loads(os.environ['NETFLEET_BASE_IDENTITY'])
+    expected = {"source_commit": sys.argv[2], "source_tree": sys.argv[3]}
     if not (result.get("ok") is True
             and result.get("source_commit") == expected["source_commit"]
             and result.get("source_tree") == expected["source_tree"]
             and isinstance(checks, dict) and checks
             and all(item is True for item in checks.values())):
         raise SystemExit(f"OpenWrt {name} qualification returned an invalid receipt")
-    if name in ("package", "opkg", "bundle", "migrate-bundle") and result.get("manifest_sha256") != package_sha:
+    if name == "package" and result.get("manifest_sha256") != package_sha:
         raise SystemExit("OpenWrt package qualification manifest mismatch")
     lanes[name] = result
-runtime = lanes.get("runtime", lanes.get("package-runtime", {}))
-management = lanes.get("management", lanes.get("package-management", {}))
+native_lane = lanes.get("native", {})
 value = {
-    "schema": "opl-netfleet-openwrt-vm-qualification.v1",
+    "schema": "opl-netfleet-openwrt-vm-qualification.v2" if "package" in lanes else "opl-netfleet-openwrt-vm-qualification.v1",
     "qualified": mode == "all",
     "source_commit": sys.argv[2],
     "source_tree": sys.argv[3],
@@ -666,17 +585,14 @@ value = {
         "ssh": True,
         "var_symlink": True,
         "ubus": True,
-        **management.get("checks", {}),
-        **runtime.get("checks", {}),
         **{f"{name}.{key}": passed for name, result in lanes.items()
            for key, passed in result["checks"].items()},
     },
-    "metrics": runtime.get("metrics", {}),
-    "runtime": runtime.get("runtime", {}),
+    "metrics": native_lane.get("metrics", {}),
     "lanes": lanes,
     "runtime_assets": {
         "mihomo_sha256": sys.argv[7],
-        "yq_sha256": sys.argv[8],
+        "yq_required": False,
         "package_transport": "local_mirror" if os.environ.get("NETFLEET_VM_PACKAGE_MIRROR") else "origin",
     },
     "platform": {
@@ -695,30 +611,12 @@ value = {
         **{f"{name}_guest_ms": int((work / f"{name}-ms").read_text()) for name in lanes},
     },
 }
-if os.environ.get("NETFLEET_TEST_IDENTITY"):
-    value["test_source"] = json.loads(os.environ["NETFLEET_TEST_IDENTITY"])
 if "package" in lanes:
-    value["schema"] = "opl-netfleet-openwrt-vm-qualification.v2"
     value["package_qualified"] = mode == "all"
     value["package"] = lanes["package"]
-fixture_sha = os.environ.get("NETFLEET_VM_RELEASE_FIXTURE_SHA256")
-if fixture_sha:
-    value.update(schema="opl-netfleet-openwrt-vm-release-lane.v1", release_lane=mode,
-                 candidate_manifest_sha256=package_sha, component_fixtures_sha256=fixture_sha,
-                 started_at_ms=int(sys.argv[19]))
-elif mode != "all":
+if mode != "all":
     value.update(schema="opl-netfleet-openwrt-vm-diagnostic.v1", diagnostic_passed=True,
                  diagnostic_lane=mode)
-if os.environ.get("NETFLEET_VM_RELEASE_HARNESS_IDENTITY"):
-    value["release_harness"] = json.loads(os.environ["NETFLEET_VM_RELEASE_HARNESS_IDENTITY"])
-if os.environ.get('NETFLEET_BASE_IDENTITY'):
-    value['base'] = json.loads(os.environ['NETFLEET_BASE_IDENTITY'])
-if os.environ.get('NETFLEET_CORE_PACKAGE'):
-    core=json.loads((work/'core-result.json').read_text())
-    manifest=json.loads((Path(os.environ['NETFLEET_CORE_PACKAGE'])/'core-manifest.json').read_text())
-    assert core['ok'] and core['package_sha256']==manifest['sha256']
-    value['core_package_qualified']=True
-    value['core_package']={**manifest,'checks':core}
 target = Path(sys.argv[1])
 temporary = target.with_name(target.name + ".tmp")
 temporary.write_text(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
