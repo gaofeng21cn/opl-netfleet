@@ -143,14 +143,16 @@ upload_resp="$upload_work/response.json"
   [[ -n "$token" ]] || exit 1
   printf 'header = "Authorization: Bearer %s"\n' "$token" > "$curl_auth"
 ) || die 'cannot resolve GitHub auth token'
-readback_patterns=()
-for asset in "$publication"/*; do
-  [[ -f "$asset" ]] || continue
+upload_jobs=${NETFLEET_UPLOAD_JOBS:-4}
+[[ "$upload_jobs" =~ ^[1-6]$ ]] || die 'NETFLEET_UPLOAD_JOBS must be an integer from 1 to 6'
+
+upload_release_asset() {
+  local asset=$1 asset_idx=$2
+  local asset_name asset_size encoded_name uploaded=0
+  local upload_resp="$upload_work/response-${asset_idx}.json"
   asset_name=$(basename "$asset")
-  readback_patterns+=(--pattern "$asset_name")
   asset_size=$(wc -c < "$asset" | tr -d '[:space:]')
   encoded_name=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$asset_name")
-  uploaded=0
   for attempt in 1 2 3 4; do
     if (( attempt > 1 )); then
       while read -r stale_id; do
@@ -165,7 +167,7 @@ for item in json.load(sys.stdin):
 ' "$asset_name")
     fi
     rm -f -- "$upload_resp"
-    curl_rc=0
+    local curl_rc=0 upload_stats
     upload_stats=$(curl -sS --http1.1 \
       --config "$curl_auth" \
       --connect-timeout 20 \
@@ -204,7 +206,37 @@ PY
       "$attempt" "$asset_name" "$curl_rc" "${http_code:-none}" "${sent_bytes:-0}" "${speed_bps:-0}" "${elapsed_s:-0}" >&2
     sleep 3
   done
-  [[ "$uploaded" == 1 ]] || die "failed to upload release asset: $asset_name"
+  [[ "$uploaded" == 1 ]] || return 1
+}
+
+readback_patterns=()
+upload_assets=()
+while IFS= read -r asset; do
+  [[ -n "$asset" ]] || continue
+  upload_assets+=("$asset")
+  readback_patterns+=(--pattern "$(basename "$asset")")
+done < <(python3 - "$publication" <<'PYASSETS'
+import sys
+from pathlib import Path
+files = [p for p in Path(sys.argv[1]).iterdir() if p.is_file()]
+files.sort(key=lambda p: (-p.stat().st_size, p.name))
+for p in files:
+    print(str(p))
+PYASSETS
+)
+
+pids=()
+failed=0
+for idx in "${!upload_assets[@]}"; do
+  upload_release_asset "${upload_assets[$idx]}" "$idx" &
+  pids+=("$!")
+  if (( ${#pids[@]} >= upload_jobs || idx + 1 == ${#upload_assets[@]} )); then
+    for pid in "${pids[@]}"; do
+      wait "$pid" || failed=1
+    done
+    pids=()
+    [[ "$failed" == 0 ]] || die 'failed to upload one or more release assets'
+  fi
 done
 gh release edit "$tag" --repo "$repo" --draft=false
 draft_created=0
