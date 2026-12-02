@@ -53,15 +53,17 @@
 
 内置基线 `rulesets.lock.json` 与 `base-v2.json` 锁定 27 个 `MetaCubeX/meta-rules-dat` 二进制 `.mrs` 规则集，启动与热重载由 `EnsureRulesets` 按 `rulesets.lock.json` 执行大小与 SHA-256 校验及缺失补齐；编译产物完全禁用 Mihomo 内置 `url-test`/`provider health-check`，只生成扁平 `select` 出口组、带探针服务独立路由单元及两条确定性安全规则：拆分 `steam`/`apple`/`microsoft` 的 `@cn` 直连域并将 `tailscale-direct` 严格限定为 `AND,((NETWORK,udp),(DST-PORT,3478)),DIRECT`；支持 `policy.main.block_proxy_quic`（默认 `true`），对走代理的站点的 `UDP/443` QUIC 流量注入 `REJECT` 回落 TCP/HTTP2。
 
-1. **限流并发单节点延迟采样与 `Early Commit`**：排除明确 `exhausted` 订阅，在全局与单机场令牌桶限流保护下并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，排除控制面类型（`compatible/direct/reject/global/pass/block`）并按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 写入共享内存候选池；首批合格节点到达后立即触发选路就绪。
+1. **限流并发单节点延迟采样与 `Early Commit`**：排除明确 `exhausted` 订阅，在全局与单机场令牌桶限流保护下并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，排除控制面类型（`compatible/direct/reject/global/pass/block`）并按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 写入共享内存候选池。`Early Commit` 仅适用于冷启动或当前不健康的无探针基准单元（且须符合 `manual_region` 与存在主用线路时优先 `primary` 层），不覆盖已有健康线路；Layer 1 结束后仍须按 `SelectBest` 最终决策对弈并纠偏 Mihomo 实际选路。
 2. **按出口策略裁剪候选池**：对路由单元所属 `egress` 的 `scope`（`regions`、`providers`、`nodes` 的 `allow`/`exclude`/`manual_only` 取交集，显式排除优先；默认 `ai` 出口自动发现默认排除 `hong_kong`/`macau`/`russia`）以及该出口的 `manual_region` 进行过滤。严格分层：先构造 `primary` 层候选，仅当 `primary` 层在所有获准地区均确认无合格节点时，再进入 `reserve` 层。
-3. **地区代表与切换门槛**：在当前层中，每个地区以本轮最快节点作为地区代表（完全同速时按已知剩余额度降序、稳定 `provider_id`、`node_name` 升序；跨地区同速再按稳定 `region_id` 升序）。若处于自动模式且当前地区仍有合格代表，新地区必须满足 `current_delay_ms - alternative_delay_ms >= region_switch_margin_ms`（默认 150ms）才切换地区；当前地区无合格代表或处于 `manual_region` 模式时直接比较获准地区。
-4. **多样性优先队列与同地区逐节点展开**：
-   - 无 `required` 探针的路由单元直接选用获胜地区及对应主代理组；
-   - 带 `required` 探针的路由单元采用多样性优先采样构造有序节点验证队列：**当前在用健康节点 → 按 `(region, provider)` 轮询配额交错挑选不同地区/机场的代表候选与获胜地区同地区其余节点 → 次优地区与备用层节点**，单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点，避免同一机场/地区坏节点集群一次性耗尽探测预算。
+3. **地区代表与切换门槛**：在当前层中，每个地区以本轮最快节点作为地区代表（完全同速时按已知剩余额度降序、稳定 `provider_id`、`node_name` 升序；跨地区同速再按稳定 `region_id` 升序）。若 `manual_region` 发生变更且当前地区不在目标地区内，或更高优先级的 `primary` 层恢复可用，直接切换；否则在自动模式下且当前地区仍有合格代表时，新地区必须满足 `current_delay_ms - alternative_delay_ms >= region_switch_margin_ms`（默认 150ms）才切换地区，同地区内满足 `leaf_switch_margin_ms` 才切换节点；当前地区无合格代表或处于 `manual_region` 模式时直接比较获准地区。
+4. **两阶段出口基准选优与按需最小分叉**：
+   - **第一阶段（出口基准）**：先为每个 `egress` 的无 `required` 探针主路由单元通过 `SelectBest` 确定出口基准最优节点并直接写入生效（若某出口全部服务均带必填探针而无无探针单元，则按出口授权候选计算虚拟出口基准）；
+   - **第二阶段（带必填探针单元锚定基准选优）**：带 `required` 探针的路由单元以同一出口的基准节点为默认锚点构造有序验证队列：
+     - 当前在用节点为空时，优先验证出口基准节点，再按 `(region, provider)` 轮询配额交错挑选不同地区/机场的代表候选与其余节点；
+     - 当前已有在用节点时，若出口基准节点在更优故障层级或同层延迟不劣于在用节点、或跨越切换门槛，则优先验证出口基准节点；其他满足 `region_switch_margin_ms` / `leaf_switch_margin_ms` 切换门槛的多样性候选也在在用节点之前尝试；否则优先复测当前在用节点并在其仍有效时保留在用路径（避免同出口服务无故震荡），仅当基准与在用节点均被探针拒绝或不可用时再按多样性队列向下分叉；单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点。
 5. **跨槽位隔离批探针与防抖**：
-   - 所有服务探针经独立回环监听槽位（`K` 槽位池，默认 `K=2`）发出，探测期间不改动任何线上选择器。
-   - 同一 `(provider, node)` 的多个待测服务合并为一个批次单次切换并并发实测，多个候选节点可跨不同空闲槽位安全并发验证；结果保存在内存缓存并投影至脱敏诊断状态。
+   - 所有服务探针经独立回环监听槽位（`K` 槽位池，默认 `K=2`）发出，探测期间不改动任何线上选择器；当槽位池或有效探针定义缺失时，带 `required` 探针的路由单元保持最佳可用节点但必须标为 `unknown`（“资格待确认”），严禁跳过实测直接标为 `passed`（“资格通过”）。
+   - 同一 `(provider, node)` 的多个待测服务合并为一个批次单次切换并并发实测（缓存键按 `(policy_sha, provider_digest, service_id + ":" + probe_id, node_uid, probe_version)` 隔离同服务多探针），多个候选节点可跨不同空闲槽位安全并发验证；结果保存在内存缓存并投影至脱敏诊断状态。
    - 三态证据与防抖规则：
      - `passed`：在 `selection_interval_seconds` 内有效；当前在用节点到期复测时优先复测自身。
      - `denied`（明确地区受限页、403/1060、`reject_body_contains`）：立即淘汰该节点并进入 300s 冷却。

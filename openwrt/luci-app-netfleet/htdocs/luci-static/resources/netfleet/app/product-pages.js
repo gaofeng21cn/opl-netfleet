@@ -694,7 +694,7 @@ const productController = {
 				E('label', { 'class': 'netfleet-choice-field' }, [ E('span', {}, '出口'), E('select', { 'change': function(event) {
 					egress = egresses.find(function(item) { return item.id === event.target.value; }); render();
 				}}, egresses.map(function(item) { return E('option', { 'value': item.id, 'selected': item.id === egress.id ? true : null }, egressName(item)); })) ]),
-				E('p', { 'class': 'netfleet-selection-note' }, '当前路径：' + route(self.status, egress).join(' → ')),
+				E('p', { 'class': 'netfleet-selection-note' }, '当前基准路径：' + route(self.status, egress).join(' · ')),
 				E('label', { 'class': 'netfleet-choice-field' }, [ E('span', {}, '保持地区'), E('select', { 'change': function(event) { region = event.target.value; render(); } }, options.map(function(id) {
 					return E('option', { 'value': id, 'selected': id === region ? true : null }, regionName(self.status, id));
 				})) ]),
@@ -744,12 +744,12 @@ const productController = {
 					E('td', {}, item.label || item.id),
 					E('td', {}, (self.status.services || []).find(function(service) { return service.id === item.service; })?.display_name || item.service),
 					E('td', {}, spec),
-					E('td', { 'class': item.ok ? 'is-ok' : 'is-warning' }, item.eligibility === 'unknown' ? '资格未知' : item.eligibility === 'restricted' ? '地区受限' : item.eligibility === 'supported' ? ('地区资格通过 ' + (item.country || '')) : item.ok ? '通过' : ('失败' + (item.reason ? ' (' + item.reason + ')' : ''))),
+					E('td', { 'class': item.ok ? 'is-ok' : 'is-warning' }, item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted' ? '地区受限' : item.eligibility === 'supported' ? (item.country ? '支持 · ' + item.country : '支持') : item.ok ? '通过' : ('未通过' + (item.reason ? '（' + item.reason + '）' : ''))),
 					E('td', {}, finite(item.delay_ms) ? String(item.delay_ms) + ' ms' : '未记录')
 				]);
 			});
 			const summary = result.count === 0 ? '当前未配置启用的业务资格探针。' :
-				(result.required_ok && !result.degraded ? '必选门禁全部通过（' : '存在未通过探针（') +
+				(result.required_ok && !result.degraded ? '必填探针全部通过（' : '存在未通过探针（') +
 				String(result.passed_count ?? 0) + '/' + String(result.count ?? 0) + ' 通过）。';
 			ui.showModal('业务实测结果', [
 				E('p', {}, summary),

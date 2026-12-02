@@ -787,4 +787,11 @@
 .nf-exit-detail-fields dd { margin: 0; }
 .nf-exit-row { min-width: 0; border-bottom: 1px solid var(--nf-border); }
 .nf-exit-row:last-child { border-bottom: 0; }
+.nf-qual-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: var(--nf-radius-control); font-size: 11px; font-weight: 600; line-height: 1.5; background: rgba(0, 0, 0, 0.04); color: var(--nf-muted); white-space: nowrap; }
+.nf-qual-pill.is-accent { color: var(--nf-accent); background: var(--nf-accent-soft); }
+.nf-qual-pill.is-muted { color: var(--nf-muted); }
+.nf-probe-list { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 3px; font-size: 11px; }
+.nf-probe-empty { display: block; margin-top: 3px; color: var(--nf-muted); font-size: 11px; }
+.nf-route-col { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.nf-route-col small { color: var(--nf-muted); font-size: 11px; }
 @media (max-width: 760px) { .nf-exit-current { grid-template-columns: repeat(2,minmax(0,1fr)); } }

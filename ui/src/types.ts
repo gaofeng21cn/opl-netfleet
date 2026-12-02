@@ -101,6 +101,7 @@ export interface ServiceStatus {
   provider_id?: string | null;
   region_id?: string | null;
   role?: 'primary' | 'reserve' | null;
+  delay_ms?: number | null;
   qualification: Qualification;
 }
 
@@ -201,6 +202,7 @@ export interface SubscriptionStatus {
 export interface Region {
   measurement?: Measurement | null;
   id: string;
+  flag?: string | null;
   display_name?: string;
   mode: string;
   selected?: boolean;

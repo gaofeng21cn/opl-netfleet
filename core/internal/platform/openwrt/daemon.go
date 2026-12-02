@@ -797,6 +797,9 @@ func (d *Daemon) runSelectionLocked(ctx context.Context) error {
 	if err != nil || d.manifest == nil {
 		return err
 	}
+	if d.slotPool == nil && len(d.manifest.Slots) > 0 {
+		d.ensureRuntimeClientsLocked(ctx)
+	}
 	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.0.0"}
 	if d.probes != nil {
 		probes = *d.probes

@@ -911,6 +911,19 @@ func (a *DesktopApp) runSelectionLocked(ctx context.Context) error {
 	if err != nil || a.manifest == nil {
 		return err
 	}
+	if a.slotPool == nil && len(a.manifest.Slots) > 0 {
+		st := a.snapshotState()
+		if st.Ports.Controller > 0 {
+			mclient := &reconciler.MihomoClient{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Controller), Secret: st.ControllerSecret}
+			a.rec.SetClient(mclient)
+			a.apiSrv.SetMihomoClient(mclient)
+			slotURLs := make([]string, len(a.manifest.Slots))
+			for i, sl := range a.manifest.Slots {
+				slotURLs[i] = fmt.Sprintf("http://netfleet:%s@127.0.0.1:%d", sl.Password, sl.Port)
+			}
+			a.slotPool = prober.NewSlotPool(len(slotURLs), mclient, slotURLs...)
+		}
+	}
 	latURL := extractString(p.Checks, "latency", "url", "https://www.gstatic.com/generate_204")
 	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.0.0"}
 	if a.probes != nil {

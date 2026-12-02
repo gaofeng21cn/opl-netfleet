@@ -102,17 +102,37 @@ function providerName(status, id) {
 
 function regionName(status, id) {
 	const region = byId(status.regions, id);
-	return regionalDisplayName(text(region && region.display_name, text(id, '未提供')));
+	const display = text(region && region.display_name, text(id, '未提供'));
+	const flag = text(region && region.flag, '');
+	if (flag && display !== '未提供') {
+		const chars = Array.from(display);
+		const hasPair = chars.length >= 2 &&
+			chars[0].codePointAt(0) >= 0x1F1E6 && chars[0].codePointAt(0) <= 0x1F1FF &&
+			chars[1].codePointAt(0) >= 0x1F1E6 && chars[1].codePointAt(0) <= 0x1F1FF;
+		if (!hasPair)
+			return regionalDisplayName(flag + ' ' + display);
+	}
+	return regionalDisplayName(display);
+}
+
+function businessGroupName(status, id) {
+	const group = byId(status && status.business_groups, id);
+	return text(group && group.display_name, text(id, ''));
 }
 
 function egressName(egress) {
 	return text(egress && egress.display_name, text(egress && egress.id, '未提供'));
 }
 function route(status, egress) {
-	if (egress.data_path === 'direct') return [ egressName(egress), '直连' ];
-	const selected = egress.selected_egress_id && egress.selected_egress_id !== egress.id ? byId(status.egresses, egress.selected_egress_id) : egress;
-	return [ selected ? egressName(selected) : egressName(egress), egress.region_id && regionName(status, egress.region_id),
-		egress.provider_id && providerName(status, egress.provider_id), egress.selected_leaf ].filter(Boolean);
+	if (egress.data_path === 'direct') return [ egress.id === 'direct' ? '直连' : '直连降级' ];
+	const fallback = egress.selected_egress_id && egress.selected_egress_id !== egress.id ? byId(status.egresses, egress.selected_egress_id) : null;
+	const parts = [
+		fallback ? '回退至 ' + egressName(fallback) : null,
+		egress.region_id && regionName(status, egress.region_id),
+		egress.provider_id && providerName(status, egress.provider_id),
+		egress.selected_leaf
+	].filter(Boolean);
+	return parts.length ? parts : [ '线路待确认' ];
 }
 function runtimeFallback(status, egress) {
 	const stages = [ egressName(egress) ];
@@ -132,18 +152,71 @@ function modeName(egress) {
 	return egress.mode === 'automatic' ? '自动选优' : '手动选择';
 }
 function qualificationName(state) {
-	return ({ passed: '资格通过', denied: '资格不符', unknown: '资格待确认', not_required: '无需资格探针' })[state] || '资格待确认';
+	return ({ passed: '资格通过', denied: '资格不符', unknown: '资格待确认', not_required: '无需探针' })[state] || '资格待确认';
 }
-function pathHealthLabel(egress) {
-	return ({ normal: '正常', fallback_degraded: '已回退至海外加速', direct_degraded: '直连降级', pending: '等待线路确认',
-		unknown_grace: '线路待确认', unavailable: '当前不可用', disabled: '已关闭' })[egress.state] || '状态待确认';
+function pathHealthLabel(egress, status) {
+	if (egress.state === 'fallback_degraded') {
+		const fallbackId = (egress.selected_egress_id && egress.selected_egress_id !== egress.id)
+			? egress.selected_egress_id
+			: egress.fallback_egress;
+		const fallback = fallbackId ? byId(status && status.egresses, fallbackId) : null;
+		return '已回退至' + (fallback ? egressName(fallback) : '海外加速');
+	}
+	return ({ normal: '正常', direct_degraded: '直连降级', pending: '等待线路确认',
+		unknown_grace: '资格待复测', unavailable: '当前不可用', disabled: '已关闭' })[egress.state] || '状态待确认';
 }
-function reasonText(status, egress) {
-	if (egress.state === 'fallback_degraded') return '特殊出口当前不可用，业务已转入海外加速。';
-	if (egress.state === 'direct_degraded') return '特殊出口和海外加速均不可用，业务已转为直连。';
-	if (egress.state === 'pending' || egress.state === 'unknown_grace') return '设备正在确认线路或服务资格，当前状态尚未定论。';
-	if (!status.active) return 'NetFleet 未启用，当前使用原生配置。';
-	return '设备依据服务资格、节点质量和切换门槛维护当前出口。';
+function serviceRouteRelation(service, egress) {
+	if (service.egress_id === 'direct') return { label: '固定直连', cls: 'is-muted', forked: false, degraded: false };
+	if (service.data_path === 'direct' || service.state === 'direct_degraded') return { label: '直连降级', cls: 'is-warning', forked: false, degraded: true };
+	if (service.data_path === 'fallback' || service.state === 'fallback_degraded' ||
+		(service.selected_egress_id && service.selected_egress_id !== service.egress_id)) {
+		return { label: '已回退', cls: 'is-warning', forked: false, degraded: true };
+	}
+	const hasBaseLeaf = Boolean(egress && egress.selected_leaf);
+	const hasSvcLeaf = Boolean(service.selected_leaf);
+	if (hasBaseLeaf && hasSvcLeaf && (
+		service.region_id !== egress.region_id ||
+		service.provider_id !== egress.provider_id ||
+		service.selected_leaf !== egress.selected_leaf
+	)) {
+		return { label: '独立分叉', cls: 'is-accent', forked: true, degraded: false };
+	}
+	return { label: '跟随基准', cls: 'is-muted', forked: false, degraded: false };
+}
+function egressServiceSummary(status, egress) {
+	const services = (status.services || []).filter(function(service) { return service.egress_id === egress.id; });
+	let forkedCount = 0;
+	let degradedCount = 0;
+	services.forEach(function(service) {
+		const rel = serviceRouteRelation(service, egress);
+		if (rel.forked) forkedCount++;
+		if (rel.degraded) degradedCount++;
+	});
+	return { services: services, forkedCount: forkedCount, degradedCount: degradedCount };
+}
+function reasonText(status, egress, summary) {
+	const info = summary || egressServiceSummary(status, egress);
+	if (egress.state === 'fallback_degraded') {
+		const fallbackId = (egress.selected_egress_id && egress.selected_egress_id !== egress.id)
+			? egress.selected_egress_id
+			: egress.fallback_egress;
+		const fallback = fallbackId ? byId(status && status.egresses, fallbackId) : null;
+		return '当前出口可用候选不足，流量已自动回退至' + (fallback ? egressName(fallback) : '海外加速') + '。';
+	}
+	if (egress.state === 'direct_degraded') return '出口及回退链路均确认不可用，已自动进入直连降级并周期复测。';
+	if (egress.state === 'pending' || egress.state === 'unknown_grace') return '设备正在确认节点延迟与服务资格，请稍后刷新查看。';
+	if (!status.active) return 'NetFleet 尚未启用，当前由原生配置接管转发。';
+	if (egress.user_mode === 'manual_region') {
+		const locked = regionName(status, egress.manual_region_id || egress.region_id);
+		return info.forkedCount > 0
+			? '已锁定地区为 ' + locked + '；其中 ' + info.forkedCount + ' 项服务按探针结果在该地区内独立选优。'
+			: '已锁定地区为 ' + locked + '，该出口下全部服务均在此地区内自动选优。';
+	}
+	if (info.forkedCount > 0)
+		return '无探针服务跟随出口基准线路；' + info.forkedCount + ' 项服务因必填探针资格不符或尚未收敛而独立分叉。';
+	if (info.degradedCount > 0)
+		return '出口基准线路正常；其中 ' + info.degradedCount + ' 项服务因探针不通过已触发独立回退。';
+	return '各服务均沿用当前出口基准路径，并在满足切换门槛时同步收敛。';
 }
 
 function quota(provider) {
@@ -414,14 +487,18 @@ function overviewLink(label, target, navigate) {
 function overviewExitSummary(status, navigate) {
 	const egresses = (status.egresses || []).filter(function(item) { return item.enabled; });
 	const rows = egresses.map(function(egress) {
+		const info = egressServiceSummary(status, egress);
+		const regionCell = info.forkedCount > 0
+			? [ E('span', {}, currentRegion(status, egress)), E('small', {}, '含 ' + info.forkedCount + ' 项分叉') ]
+			: currentRegion(status, egress);
 		return E('tr', {}, [
 			E('td', {}, E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(egress))),
-			E('td', {}, currentRegion(status, egress)), E('td', {}, currentProvider(status, egress)), E('td', {}, delay(egress.delay_ms)),
-			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress)), E('td', {}, modeName(egress))
+			E('td', {}, regionCell), E('td', {}, currentProvider(status, egress)), E('td', {}, delay(egress.delay_ms)),
+			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status)), E('td', {}, modeName(egress))
 		]);
 	});
 	return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, [
-		E('div', { 'class': 'netfleet-section-heading' }, [ E('div', {}, [ E('h3', {}, '出口态势'), E('div', { 'class': 'cbi-section-descr' }, '当前路径、地区、机场和状态') ]), overviewLink('查看详情', 'exits', navigate) ]),
+		E('div', { 'class': 'netfleet-section-heading' }, [ E('div', {}, [ E('h3', {}, '出口态势'), E('div', { 'class': 'cbi-section-descr' }, '各出口基准路径、分叉与运行状态') ]), overviewLink('查看详情', 'exits', navigate) ]),
 		simpleTable([ '出口', '当前地区', '当前机场', '当前延迟', '出口状态', '模式' ], rows, '当前没有已启用出口', 'netfleet-overview-exit-table')
 	]);
 }
@@ -579,34 +656,66 @@ function selectionToolbar(status, controller) {
 }
 
 function egressPanel(status, egress, controller) {
-	const services = (status.services || []).filter(function(service) { return service.egress_id === egress.id; });
+	const summaryInfo = egressServiceSummary(status, egress);
+	const services = summaryInfo.services;
 	const rows = services.map(function(service) {
 		const qualification = service.qualification || {};
-		const target = service.selected_egress_id && service.selected_egress_id !== service.egress_id
-			? egressName(byId(status.egresses, service.selected_egress_id) || { id: service.selected_egress_id }) : egressName(egress);
-		const path = [ target, service.region_id && regionName(status, service.region_id), service.provider_id && providerName(status, service.provider_id), service.selected_leaf ].filter(Boolean).join(' · ');
+		const rel = serviceRouteRelation(service, egress);
+		const fallbackTarget = service.selected_egress_id && service.selected_egress_id !== service.egress_id
+			? egressName(byId(status.egresses, service.selected_egress_id) || { id: service.selected_egress_id }) : null;
+		const pathParts = service.data_path === 'direct'
+			? [ service.egress_id === 'direct' ? '直连' : '直连降级' ]
+			: [
+				fallbackTarget ? '回退至 ' + fallbackTarget : null,
+				service.region_id && regionName(status, service.region_id),
+				service.provider_id && providerName(status, service.provider_id),
+				service.selected_leaf
+			].filter(Boolean);
+		const pathLabel = pathParts.length ? pathParts.join(' · ') : (service.state === 'disabled' ? '未启用' : '线路待确认');
 		const probes = (qualification.results || []).map(function(item) {
-			const result = item.eligibility === 'unknown' ? '资格未知' : item.eligibility === 'restricted' ? '地区受限'
-				: item.eligibility === 'supported' ? '资格通过 ' + text(item.country, '') : item.ok ? '通过' : '失败';
+			const result = item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted' ? '地区受限'
+				: item.eligibility === 'supported' ? (text(item.country, '') ? '支持 · ' + item.country : '支持') : item.ok ? '通过' : '未通过';
 			const cls = item.eligibility === 'supported' || (item.eligibility !== 'restricted' && item.eligibility !== 'unknown' && item.ok)
 				? 'is-ok' : (item.eligibility === 'unknown' ? 'is-muted' : 'is-warning');
 			return E('div', {}, [ E('span', {}, (item.label || item.id) + '：'), E('span', { 'class': cls }, result + (finite(item.delay_ms) ? ' · ' + item.delay_ms + ' ms' : '')) ]);
 		});
+		const probeCell = probes.length ? probes : [
+			E('span', { 'class': 'netfleet-muted' }, qualification.state === 'not_required' ? '随出口基准' : '尚无实测记录')
+		];
 		const qClass = qualification.state === 'passed' ? 'is-ok' : qualification.state === 'denied' ? 'is-warning' : 'is-muted';
-		return E('tr', {}, [ E('td', {}, [ E('strong', {}, service.display_name || service.id), E('small', {}, service.business_group || '') ]),
-			E('td', {}, E('span', { 'class': 'netfleet-pill ' + qClass }, qualificationName(qualification.state))), E('td', {}, path || (service.data_path === 'direct' ? '直连' : '线路待确认')), E('td', {}, probes) ]);
+		const routeCell = [ E('span', {}, pathLabel), ' ', E('span', { 'class': 'netfleet-pill ' + rel.cls }, rel.label) ];
+		if (rel.forked && finite(service.delay_ms))
+			routeCell.push(E('small', {}, delay(service.delay_ms)));
+		return E('tr', {}, [
+			E('td', {}, [ E('strong', {}, service.display_name || service.id), E('small', {}, businessGroupName(status, service.business_group)) ]),
+			E('td', {}, E('span', { 'class': 'netfleet-pill ' + qClass }, qualificationName(qualification.state))),
+			E('td', { 'class': 'netfleet-route-cell' }, routeCell),
+			E('td', {}, probeCell)
+		]);
 	});
+	const pathNote = summaryInfo.forkedCount > 0 && summaryInfo.degradedCount > 0
+		? '含 ' + summaryInfo.forkedCount + ' 项独立分叉 · ' + summaryInfo.degradedCount + ' 项已回退'
+		: summaryInfo.forkedCount > 0 ? '基准线路 · 含 ' + summaryInfo.forkedCount + ' 项分叉服务'
+		: summaryInfo.degradedCount > 0 ? '含 ' + summaryInfo.degradedCount + ' 项回退服务' : null;
+	const marginVal = egress.region_switch_margin_ms ?? (status.selection && status.selection.region_switch_margin_ms);
+	const modeNote = egress.user_mode === 'manual_region'
+		? '手动保持 ' + regionName(status, egress.manual_region_id || egress.region_id) + ' · 暂停跨区切换'
+		: egress.mode === 'automatic' && finite(marginVal) ? '跨区门槛 ' + String(Number(marginVal)) + ' ms' : null;
+	const detailSummary = services.length
+		? '服务路由与资格明细（' + services.length + ' 项服务 · ' + (summaryInfo.forkedCount > 0 ? '含 ' + summaryInfo.forkedCount + ' 项分叉' : summaryInfo.degradedCount > 0 ? '含 ' + summaryInfo.degradedCount + ' 项回退' : '均跟随基准') + '）'
+		: '服务路由与资格明细';
+	const healthClass = egress.state === 'normal' ? 'is-ok' : (egress.state === 'pending' || egress.state === 'unknown_grace' ? '' : 'is-warning');
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
-		E('div', { 'class': 'netfleet-exit-heading' }, [ E('div', {}, [ E('h3', {}, egressName(egress)), E('p', {}, reasonText(status, egress)) ]), regionChoiceButton(controller, egress) ]),
+		E('div', { 'class': 'netfleet-exit-heading' }, [ E('div', {}, [ E('h3', {}, egressName(egress)), E('p', {}, reasonText(status, egress, summaryInfo)) ]), regionChoiceButton(controller, egress) ]),
 		E('div', { 'class': 'netfleet-exit-current' }, [
-			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前路径'), E('dd', {}, route(status, egress).join(' · ')) ]),
+			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前基准路径'), E('dd', {}, [ E('span', {}, route(status, egress).join(' · ')), pathNote ? E('small', {}, pathNote) : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '当前延迟'), E('dd', {}, delay(egress.delay_ms)) ]),
-			E('dl', {}, [ E('dt', {}, '出口状态'), E('dd', {}, pathHealthLabel(egress)) ]),
-			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, modeName(egress)) ])
+			E('dl', {}, [ E('dt', {}, '出口状态'), E('dd', { 'class': healthClass }, [ E('span', {}, pathHealthLabel(egress, status)), summaryInfo.degradedCount > 0 && egress.state === 'normal' ? E('small', {}, summaryInfo.degradedCount + ' 项服务已回退') : '' ]) ]),
+			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, [ E('span', {}, modeName(egress)), modeNote ? E('small', {}, modeNote) : '' ]) ])
 		]),
-		E('details', { 'class': 'netfleet-exit-details' }, [ E('summary', {}, '业务服务、资格与回退路径'),
-			E('p', {}, '回退顺序：' + runtimeFallback(status, egress).join(' → ')),
-			E('div', { 'class': 'netfleet-config-table' }, [ simpleTable([ '业务服务', '资格', '实际路径', '探针结果' ], rows, '当前出口没有业务服务', 'netfleet-business-table') ])
+		E('details', { 'class': 'netfleet-exit-details' }, [ E('summary', {}, detailSummary),
+			E('p', {}, '回退链路：' + runtimeFallback(status, egress).join(' → ')),
+			E('div', { 'class': 'netfleet-config-table' }, [ simpleTable([ '业务服务', '资格状态', '实际路径', '探针详情' ], rows, '当前出口没有业务服务', 'netfleet-business-table') ])
 		])
 	]);
 }
@@ -1127,4 +1236,4 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 	];
 }
 
-return baseclass.extend({ ageLabel, finite, text, pageHeading, delay, averageDelay, countPair, dashboardReady, dashboardUnavailableReason, regionalDisplayName, byId, providerName, regionName, egressName, route, runtimeFallback, modeName, pathHealthLabel, reasonText, quota, providerExpiry, sampledAt, executionAt, refreshResult, simpleTable, section, metricGrid, onboardingMessage, nativeProfileLabel, backendName, onboardingPage, detailGrid, statusSummary, operatingModeLabel, operatingModeControls, fastest, joined, currentRegionPlan, currentRegion, currentProvider, overviewLink, overviewExitSummary, overviewFact, overviewDigest, regionChoiceBlocked, regionChoiceButton, selectionExplanation, selectionToolbar, egressPanel, overviewDecision, overviewPage, seconds, exitsPage, cacheDigest, subscriptionForProvider, subscriptionFailed, subscriptionState, subscriptionSummary, providerNodes, quotaMeter, tableTools, tableItems, measurementCell, providersPage, regionsPage, displayEventName, latestDecision, eventResult, eventDelay, eventReason, eventsPage });
+return baseclass.extend({ ageLabel, finite, text, pageHeading, delay, averageDelay, countPair, dashboardReady, dashboardUnavailableReason, regionalDisplayName, byId, providerName, regionName, businessGroupName, egressName, route, runtimeFallback, modeName, qualificationName, pathHealthLabel, serviceRouteRelation, egressServiceSummary, reasonText, quota, providerExpiry, sampledAt, executionAt, refreshResult, simpleTable, section, metricGrid, onboardingMessage, nativeProfileLabel, backendName, onboardingPage, detailGrid, statusSummary, operatingModeLabel, operatingModeControls, fastest, joined, currentRegionPlan, currentRegion, currentProvider, overviewLink, overviewExitSummary, overviewFact, overviewDigest, regionChoiceBlocked, regionChoiceButton, selectionExplanation, selectionToolbar, egressPanel, overviewDecision, overviewPage, seconds, exitsPage, cacheDigest, subscriptionForProvider, subscriptionFailed, subscriptionState, subscriptionSummary, providerNodes, quotaMeter, tableTools, tableItems, measurementCell, providersPage, regionsPage, displayEventName, latestDecision, eventResult, eventDelay, eventReason, eventsPage });

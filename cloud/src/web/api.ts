@@ -319,7 +319,7 @@ export function formatUserMode(mode?: string): string {
     case "automatic":
       return "自动选优";
     case "manual_region":
-      return "手动指定地区";
+      return "手动保持地区";
     case "direct":
       return "直连";
     default:
@@ -375,13 +375,13 @@ export function formatEgressDataPath(
 export function formatRouteState(state?: string): string {
   switch (state) {
     case "normal":
-      return "正常出口";
+      return "正常";
     case "fallback_degraded":
-      return "回退运行";
+      return "已回退";
     case "direct_degraded":
       return "直连降级";
     case "pending":
-      return "等待核实";
+      return "等待线路确认";
     case "unavailable":
       return "当前不可用";
     case "disabled":
@@ -389,7 +389,7 @@ export function formatRouteState(state?: string): string {
     case "inactive":
       return "尚未启用";
     case "unknown_grace":
-      return "探针暂未确认";
+      return "资格待复测";
     default:
       return "状态待同步";
   }
@@ -398,13 +398,13 @@ export function formatRouteState(state?: string): string {
 export function formatQualification(state?: string): string {
   switch (state) {
     case "passed":
-      return "资格已通过";
+      return "资格通过";
     case "denied":
       return "资格不符";
     case "unknown":
-      return "资格待核实";
+      return "资格待确认";
     case "not_required":
-      return "无需核实";
+      return "无需探针";
     default:
       return "资格待同步";
   }

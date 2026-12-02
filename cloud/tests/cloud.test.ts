@@ -30,6 +30,7 @@ import {
   formatRuleKind,
   formatSiteOptionLabel,
   formatUserAgent,
+  formatUserMode,
   egressAvailableRegions,
   heartbeatEgresses,
   policyEgresses,
@@ -1503,8 +1504,16 @@ test("web UX formatters hide duplicate-free site slugs, translate paths/rules, a
   assert.equal(formatSiteOptionLabel(dupSites[0], dupSites), "Home · home");
 
   assert.equal(formatDataPath("preferred"), "主用自动路径");
-  assert.equal(formatRouteState("fallback_degraded"), "回退运行");
+  assert.equal(formatRouteState("normal"), "正常");
+  assert.equal(formatRouteState("fallback_degraded"), "已回退");
+  assert.equal(formatRouteState("pending"), "等待线路确认");
+  assert.equal(formatRouteState("unknown_grace"), "资格待复测");
+  assert.equal(formatQualification("passed"), "资格通过");
   assert.equal(formatQualification("denied"), "资格不符");
+  assert.equal(formatQualification("unknown"), "资格待确认");
+  assert.equal(formatQualification("not_required"), "无需探针");
+  assert.equal(formatUserMode("automatic"), "自动选优");
+  assert.equal(formatUserMode("manual_region"), "手动保持地区");
   assert.equal(formatDataPath("fallback", "流媒体出口"), "已回退至流媒体出口");
   assert.equal(formatDataPath("manual_region"), "手动指定地区");
   assert.equal(formatMode("netfleet"), "NetFleet 智能托管");

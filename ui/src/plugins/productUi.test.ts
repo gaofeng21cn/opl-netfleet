@@ -75,3 +75,64 @@ it('mounts the packaged product page through its actual ESM and LuCI module adap
     assert.equal(nodes.has('netfleet-native-style'), false);
   `], { stdio: 'pipe' });
 });
+
+it('renders LuCI egress panel with clean baseline path, localized group, relation pill, and probe verdicts', () => {
+  const viewsUrl = new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/product-views.js', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readFile } from 'node:fs/promises';
+    import vm from 'node:vm';
+
+    const source = await readFile(new URL(${JSON.stringify(viewsUrl)}), 'utf8');
+    const fnText = source
+      .replace(/^\\/\\*.*?\\*\\/\\s*/s, '')
+      .replace(/'use strict';\\s*'require baseclass';\\s*'require ui';\\s*'require netfleet\\.managed as managed';/, '');
+    const E = (tag, attrs = {}, children = []) => ({
+      tag, attrs, children: Array.isArray(children) ? children : [children],
+    });
+    const textOf = node => {
+      if (node == null || node === false) return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join('');
+      return textOf(node.children);
+    };
+    const sandbox = {
+      E,
+      baseclass: { extend: obj => obj },
+      ui: {},
+      managed: { displayVersion: v => v || '' },
+      Set, Map, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON,
+    };
+    const views = vm.runInNewContext('(function(){' + fnText + '})()', sandbox);
+    const status = {
+      active: true,
+      selection: { region_switch_margin_ms: 150 },
+      egresses: [
+        { id: 'overseas', display_name: '海外加速', enabled: true, mode: 'automatic' },
+        { id: 'ai', display_name: 'AI 出口', enabled: true, mode: 'automatic', fallback_egress: 'overseas', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', user_mode: 'automatic', selectable_regions: ['tw', 'jp'] },
+      ],
+      providers: [{ id: 'p1', display_name: 'Kuromis' }],
+      regions: [
+        { id: 'tw', flag: '🇹🇼', display_name: '台湾' },
+        { id: 'jp', flag: '🇯🇵', display_name: '日本' },
+      ],
+      business_groups: [{ id: 'ai', display_name: 'AI 服务' }],
+      services: [
+        { id: 'openai', display_name: 'OpenAI', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-openai', label: 'OpenAI API', eligibility: 'supported', country: 'TW', ok: true, delay_ms: 68 }] } },
+        { id: 'gemini', display_name: 'Gemini', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'jp', provider_id: 'p1', selected_leaf: 'Japan 01', delay_ms: 85, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-gemini', label: 'Gemini API', eligibility: 'supported', country: 'JP', ok: true, delay_ms: 112 }] } },
+        { id: 'claude', display_name: 'Claude', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', state: 'normal', data_path: 'preferred', qualification: { state: 'not_required', results: [] } },
+      ],
+    };
+    const panel = views.egressPanel(status, status.egresses[1], null);
+    const rendered = textOf(panel);
+    assert.match(rendered, /TW 台湾 · Kuromis · Taiwan 01/);
+    assert.doesNotMatch(rendered, /AI 出口 · TW 台湾/);
+    assert.match(rendered, /AI 服务/);
+    assert.match(rendered, /独立分叉/);
+    assert.match(rendered, /跟随基准/);
+    assert.match(rendered, /无需探针/);
+    assert.match(rendered, /随出口基准/);
+    assert.match(rendered, /OpenAI API：支持 · TW · 68 ms/);
+    assert.match(rendered, /含 1 项分叉服务/);
+  `], { stdio: 'pipe' });
+});
