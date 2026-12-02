@@ -83,6 +83,8 @@ probe_pid=
 feed_pid=
 mirror_pid=
 qemu_pid=
+runner_arch=$(uname -m)
+guest_arch=
 now_ms() {
 	python3 -c 'import time; print(time.time_ns() // 1000000)'
 }
@@ -460,6 +462,7 @@ boot_elapsed_ms=$((boot_elapsed_ms + boot_delta_ms))
 printf '%s\n' "$boot_delta_ms" >"$vm_dir/boot-ms"
 runner_arch=$(uname -m)
 guest_arch=$(ssh $ssh_common root@127.0.0.1 uname -m)
+printf '%s\n' "$guest_arch" >"$vm_dir/guest-arch"
 if [ -n "$package_mirror" ]; then
 	# Only the disposable guest's upstream package transport changes; APK/OPKG still verify signatures.
 	ssh $ssh_common root@127.0.0.1 "
@@ -538,6 +541,7 @@ if [ "$lane_mode" = all ] && [ -n "$package_archive" ] && [ "${NETFLEET_VM_PARAL
 	for ms_file in "${work:-.}"/lane-*/image-ms; do [ ! -f "$ms_file" ] || image_elapsed_ms=$((${image_elapsed_ms:-0} + $(cat "$ms_file"))); done
 	for ms_file in "${work:-.}"/lane-*/boot-ms; do [ ! -f "$ms_file" ] || boot_elapsed_ms=$((${boot_elapsed_ms:-0} + $(cat "$ms_file"))); done
 	for ms_file in "${work:-.}"/lane-*/transfer-ms; do [ ! -f "$ms_file" ] || transfer_elapsed_ms=$((${transfer_elapsed_ms:-0} + $(cat "$ms_file"))); done
+	for arch_file in "${work:-.}"/lane-*/guest-arch; do [ ! -f "$arch_file" ] || guest_arch=$(cat "$arch_file"); done
 	[ "$lane_rc" -eq 0 ] || exit 1
 else
 	if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then
