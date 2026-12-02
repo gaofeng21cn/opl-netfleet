@@ -117,6 +117,319 @@ def platform_uci_fixture(profile: str) -> dict[str, str]:
 
 
 class DeployOpenWrtTests(unittest.TestCase):
+    _fast_tools_dir: tempfile.TemporaryDirectory | None = None
+    _fast_tools_bin: Path | None = None
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        go_bin = shutil.which("go")
+        if not go_bin:
+            return
+        tmp_dir = tempfile.TemporaryDirectory(prefix="netfleet-deploy-tools-")
+        src_path = Path(tmp_dir.name) / "main.go"
+        bin_path = Path(tmp_dir.name) / "fast-tools"
+        src_path.write_text(
+            textwrap.dedent(
+                r"""
+                package main
+
+                import (
+                    "bytes"
+                    "encoding/json"
+                    "fmt"
+                    "io"
+                    "os"
+                    "path/filepath"
+                    "regexp"
+                    "sort"
+                    "strconv"
+                    "strings"
+                )
+
+                var (
+                    reIndexed  = regexp.MustCompile(`^([^\[]+)\[(\d+)\]$`)
+                    reQuoted   = regexp.MustCompile(`^([^\[]+)\["([^"]+)"\]$`)
+                    reWildcard = regexp.MustCompile(`^([^\[]+)\[\*\]$`)
+                )
+
+                func runJSONFilter(args []string) int {
+                    var inputFile, inputString, expr string
+                    hasString := false
+                    for i := 0; i < len(args); i++ {
+                        switch args[i] {
+                        case "-i":
+                            if i+1 >= len(args) {
+                                return 1
+                            }
+                            inputFile = args[i+1]
+                            i++
+                        case "-s":
+                            if i+1 >= len(args) {
+                                return 1
+                            }
+                            inputString = args[i+1]
+                            hasString = true
+                            i++
+                        case "-e":
+                            if i+1 >= len(args) {
+                                return 1
+                            }
+                            expr = args[i+1]
+                            i++
+                        }
+                    }
+                    if expr == "" {
+                        return 1
+                    }
+                    var raw []byte
+                    var err error
+                    switch {
+                    case inputFile != "":
+                        raw, err = os.ReadFile(inputFile)
+                    case hasString:
+                        raw = []byte(inputString)
+                    default:
+                        raw, err = io.ReadAll(os.Stdin)
+                    }
+                    if err != nil {
+                        return 1
+                    }
+                    dec := json.NewDecoder(bytes.NewReader(raw))
+                    dec.UseNumber()
+                    var source any
+                    if err := dec.Decode(&source); err != nil {
+                        return 1
+                    }
+                    values := []any{source}
+                    trimmed := strings.TrimPrefix(expr, "@.")
+                    for _, part := range strings.Split(trimmed, ".") {
+                        if part == "" {
+                            continue
+                        }
+                        var selected []any
+                        mIdx := reIndexed.FindStringSubmatch(part)
+                        mQuoted := reQuoted.FindStringSubmatch(part)
+                        mWild := reWildcard.FindStringSubmatch(part)
+                        for _, val := range values {
+                            switch {
+                            case mIdx != nil:
+                                idx, convErr := strconv.Atoi(mIdx[2])
+                                if convErr != nil {
+                                    continue
+                                }
+                                if obj, ok := val.(map[string]any); ok {
+                                    if arr, ok := obj[mIdx[1]].([]any); ok && idx >= 0 && idx < len(arr) {
+                                        selected = append(selected, arr[idx])
+                                    }
+                                }
+                            case mQuoted != nil:
+                                if obj, ok := val.(map[string]any); ok {
+                                    if sub, ok := obj[mQuoted[1]].(map[string]any); ok {
+                                        if found, exists := sub[mQuoted[2]]; exists {
+                                            selected = append(selected, found)
+                                        }
+                                    }
+                                }
+                            case mWild != nil:
+                                if obj, ok := val.(map[string]any); ok {
+                                    if arr, ok := obj[mWild[1]].([]any); ok {
+                                        selected = append(selected, arr...)
+                                    }
+                                }
+                            case part == "*":
+                                if obj, ok := val.(map[string]any); ok {
+                                    keys := make([]string, 0, len(obj))
+                                    for k := range obj {
+                                        keys = append(keys, k)
+                                    }
+                                    sort.Strings(keys)
+                                    for _, k := range keys {
+                                        selected = append(selected, obj[k])
+                                    }
+                                }
+                            default:
+                                if obj, ok := val.(map[string]any); ok {
+                                    if found, exists := obj[part]; exists {
+                                        selected = append(selected, found)
+                                    }
+                                }
+                            }
+                        }
+                        values = selected
+                    }
+                    if len(values) == 0 {
+                        return 1
+                    }
+                    for _, val := range values {
+                        switch typed := val.(type) {
+                        case nil:
+                            continue
+                        case bool:
+                            if typed {
+                                fmt.Println("true")
+                            } else {
+                                fmt.Println("false")
+                            }
+                        case json.Number:
+                            fmt.Println(typed.String())
+                        default:
+                            fmt.Println(typed)
+                        }
+                    }
+                    return 0
+                }
+
+                func uciLocation(root, value string) (string, string, bool) {
+                    parts := strings.SplitN(value, ".", 2)
+                    if len(parts) != 2 {
+                        return "", "", false
+                    }
+                    return filepath.Join(root, "etc", "config", parts[0]), parts[1], true
+                }
+
+                func uciLoad(path string) (map[string]any, error) {
+                    raw, err := os.ReadFile(path)
+                    if err != nil {
+                        if os.IsNotExist(err) {
+                            return map[string]any{}, nil
+                        }
+                        return nil, err
+                    }
+                    dec := json.NewDecoder(bytes.NewReader(raw))
+                    dec.UseNumber()
+                    data := map[string]any{}
+                    if err := dec.Decode(&data); err != nil {
+                        return nil, err
+                    }
+                    return data, nil
+                }
+
+                func uciSave(path string, data map[string]any) error {
+                    if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+                        return err
+                    }
+                    var buf bytes.Buffer
+                    enc := json.NewEncoder(&buf)
+                    enc.SetEscapeHTML(false)
+                    if err := enc.Encode(data); err != nil {
+                        return err
+                    }
+                    return os.WriteFile(path, buf.Bytes(), 0o644)
+                }
+
+                func runUCI(args []string) int {
+                    root := os.Getenv("OPL_NETFLEET_DEPLOY_ROOT")
+                    filtered := make([]string, 0, len(args))
+                    for _, item := range args {
+                        if item != "-q" {
+                            filtered = append(filtered, item)
+                        }
+                    }
+                    if len(filtered) == 0 {
+                        return 1
+                    }
+                    switch filtered[0] {
+                    case "get":
+                        if len(filtered) < 2 {
+                            return 1
+                        }
+                        path, key, ok := uciLocation(root, filtered[1])
+                        if !ok {
+                            return 1
+                        }
+                        data, err := uciLoad(path)
+                        if err != nil {
+                            return 1
+                        }
+                        val, exists := data[key]
+                        if !exists {
+                            return 1
+                        }
+                        fmt.Println(val)
+                        return 0
+                    case "set":
+                        if len(filtered) < 2 {
+                            return 1
+                        }
+                        parts := strings.SplitN(filtered[1], "=", 2)
+                        if len(parts) != 2 {
+                            return 1
+                        }
+                        path, key, ok := uciLocation(root, parts[0])
+                        if !ok {
+                            return 1
+                        }
+                        data, err := uciLoad(path)
+                        if err != nil {
+                            return 1
+                        }
+                        data[key] = parts[1]
+                        if err := uciSave(path, data); err != nil {
+                            return 1
+                        }
+                        return 0
+                    case "delete":
+                        if len(filtered) < 2 {
+                            return 1
+                        }
+                        path, prefix, ok := uciLocation(root, filtered[1])
+                        if !ok {
+                            return 1
+                        }
+                        data, err := uciLoad(path)
+                        if err != nil {
+                            return 1
+                        }
+                        for k := range data {
+                            if k == prefix || strings.HasPrefix(k, prefix+".") {
+                                delete(data, k)
+                            }
+                        }
+                        if err := uciSave(path, data); err != nil {
+                            return 1
+                        }
+                        return 0
+                    case "commit":
+                        return 0
+                    default:
+                        return 1
+                    }
+                }
+
+                func main() {
+                    switch filepath.Base(os.Args[0]) {
+                    case "jsonfilter":
+                        os.Exit(runJSONFilter(os.Args[1:]))
+                    case "uci":
+                        os.Exit(runUCI(os.Args[1:]))
+                    default:
+                        os.Exit(2)
+                    }
+                }
+                """
+            ).lstrip()
+        )
+        res = subprocess.run(
+            [go_bin, "build", "-o", str(bin_path), str(src_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and bin_path.is_file():
+            cls._fast_tools_dir = tmp_dir
+            cls._fast_tools_bin = bin_path
+        else:
+            tmp_dir.cleanup()
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._fast_tools_dir is not None:
+            cls._fast_tools_dir.cleanup()
+            cls._fast_tools_dir = None
+            cls._fast_tools_bin = None
+        super().tearDownClass()
+
     def _make_host_package_release(
         self,
         directory: Path,
@@ -584,8 +897,19 @@ class DeployOpenWrtTests(unittest.TestCase):
 
     def _write_executable(self, name: str, source: str):
         path = self.bin / name
+        if path.is_symlink() or path.exists():
+            path.unlink()
         path.write_text(textwrap.dedent(source).lstrip())
         path.chmod(0o755)
+
+    def _link_fast_tool(self, name: str) -> bool:
+        if self._fast_tools_bin is None:
+            return False
+        path = self.bin / name
+        if path.is_symlink() or path.exists():
+            path.unlink()
+        path.symlink_to(self._fast_tools_bin)
+        return True
 
     def _fake_netfleetd_script(self, tag: str) -> str:
         return textwrap.dedent(
@@ -766,110 +1090,112 @@ class DeployOpenWrtTests(unittest.TestCase):
             [ "${FAKE_PROXY_RUNTIME:-}" = "1" ] && [ "$1" = "mihomo" ]
             """,
         )
-        self._write_executable(
-            "jsonfilter",
-            r"""
-            #!/usr/bin/env python3
-            import json
-            import re
-            import sys
+        if not self._link_fast_tool("jsonfilter"):
+            self._write_executable(
+                "jsonfilter",
+                r"""
+                #!/usr/bin/env python3
+                import json
+                import re
+                import sys
 
-            args = sys.argv[1:]
-            if "-i" in args:
-                source = json.load(open(args[args.index("-i") + 1]))
-            elif "-s" in args:
-                source = json.loads(args[args.index("-s") + 1])
-            else:
-                source = json.load(sys.stdin)
-            expression = args[args.index("-e") + 1]
-            values = [source]
-            for part in expression.removeprefix("@.").split("."):
-                if not part:
-                    continue
-                indexed = re.fullmatch(r"([^\[]+)\[(\d+)\]", part)
-                quoted = re.fullmatch(r'([^\[]+)\["([^"]+)"\]', part)
-                wildcard = re.fullmatch(r"([^\[]+)\[\*\]", part)
-                selected = []
-                for value in values:
-                    if indexed:
-                        name, index = indexed.groups()
-                        value = value.get(name) if isinstance(value, dict) else None
-                        if isinstance(value, list) and int(index) < len(value):
-                            selected.append(value[int(index)])
-                    elif quoted:
-                        name, key = quoted.groups()
-                        value = value.get(name) if isinstance(value, dict) else None
-                        if isinstance(value, dict) and key in value:
-                            selected.append(value[key])
-                    elif wildcard:
-                        value = value.get(wildcard.group(1)) if isinstance(value, dict) else None
-                        if isinstance(value, list):
-                            selected.extend(value)
-                    elif part == "*" and isinstance(value, dict):
-                        selected.extend(value.values())
-                    elif isinstance(value, dict) and part in value:
-                        selected.append(value[part])
-                values = selected
-            if not values:
-                sys.exit(1)
-            for value in values:
-                if isinstance(value, bool):
-                    print("true" if value else "false")
-                elif value is not None:
-                    print(value)
-            """,
-        )
-        self._write_executable(
-            "uci",
-            r"""
-            #!/usr/bin/env python3
-            import json
-            import os
-            from pathlib import Path
-            import sys
-
-            root = Path(os.environ["OPL_NETFLEET_DEPLOY_ROOT"])
-
-            def location(value):
-                config, key = value.split(".", 1)
-                return root / "etc/config" / config, key
-
-            def load(path):
-                return json.loads(path.read_text()) if path.exists() else {}
-
-            def save(path, value):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(value, sort_keys=True) + "\n")
-
-            args = [item for item in sys.argv[1:] if item != "-q"]
-            if not args:
-                sys.exit(1)
-            action = args[0]
-            if action == "get":
-                path, key = location(args[1])
-                data = load(path)
-                if key not in data:
+                args = sys.argv[1:]
+                if "-i" in args:
+                    source = json.load(open(args[args.index("-i") + 1]))
+                elif "-s" in args:
+                    source = json.loads(args[args.index("-s") + 1])
+                else:
+                    source = json.load(sys.stdin)
+                expression = args[args.index("-e") + 1]
+                values = [source]
+                for part in expression.removeprefix("@.").split("."):
+                    if not part:
+                        continue
+                    indexed = re.fullmatch(r"([^\[]+)\[(\d+)\]", part)
+                    quoted = re.fullmatch(r'([^\[]+)\["([^"]+)"\]', part)
+                    wildcard = re.fullmatch(r"([^\[]+)\[\*\]", part)
+                    selected = []
+                    for value in values:
+                        if indexed:
+                            name, index = indexed.groups()
+                            value = value.get(name) if isinstance(value, dict) else None
+                            if isinstance(value, list) and int(index) < len(value):
+                                selected.append(value[int(index)])
+                        elif quoted:
+                            name, key = quoted.groups()
+                            value = value.get(name) if isinstance(value, dict) else None
+                            if isinstance(value, dict) and key in value:
+                                selected.append(value[key])
+                        elif wildcard:
+                            value = value.get(wildcard.group(1)) if isinstance(value, dict) else None
+                            if isinstance(value, list):
+                                selected.extend(value)
+                        elif part == "*" and isinstance(value, dict):
+                            selected.extend(value.values())
+                        elif isinstance(value, dict) and part in value:
+                            selected.append(value[part])
+                    values = selected
+                if not values:
                     sys.exit(1)
-                print(data[key])
-            elif action == "set":
-                target, value = args[1].split("=", 1)
-                path, key = location(target)
-                data = load(path)
-                data[key] = value
-                save(path, data)
-            elif action == "delete":
-                path, prefix = location(args[1])
-                data = load(path)
-                for key in list(data):
-                    if key == prefix or key.startswith(prefix + "."):
-                        del data[key]
-                save(path, data)
-            elif action == "commit":
-                pass
-            else:
-                sys.exit(1)
-            """,
-        )
+                for value in values:
+                    if isinstance(value, bool):
+                        print("true" if value else "false")
+                    elif value is not None:
+                        print(value)
+                """,
+            )
+        if not self._link_fast_tool("uci"):
+            self._write_executable(
+                "uci",
+                r"""
+                #!/usr/bin/env python3
+                import json
+                import os
+                from pathlib import Path
+                import sys
+
+                root = Path(os.environ["OPL_NETFLEET_DEPLOY_ROOT"])
+
+                def location(value):
+                    config, key = value.split(".", 1)
+                    return root / "etc/config" / config, key
+
+                def load(path):
+                    return json.loads(path.read_text()) if path.exists() else {}
+
+                def save(path, value):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(json.dumps(value, sort_keys=True) + "\n")
+
+                args = [item for item in sys.argv[1:] if item != "-q"]
+                if not args:
+                    sys.exit(1)
+                action = args[0]
+                if action == "get":
+                    path, key = location(args[1])
+                    data = load(path)
+                    if key not in data:
+                        sys.exit(1)
+                    print(data[key])
+                elif action == "set":
+                    target, value = args[1].split("=", 1)
+                    path, key = location(target)
+                    data = load(path)
+                    data[key] = value
+                    save(path, data)
+                elif action == "delete":
+                    path, prefix = location(args[1])
+                    data = load(path)
+                    for key in list(data):
+                        if key == prefix or key.startswith(prefix + "."):
+                            del data[key]
+                    save(path, data)
+                elif action == "commit":
+                    pass
+                else:
+                    sys.exit(1)
+                """,
+            )
         self._write_executable(
             "ucode",
             r"""

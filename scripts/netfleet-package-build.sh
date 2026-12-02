@@ -155,6 +155,7 @@ output_explicit=$output
 work=$(mktemp -d "${TMPDIR:-/tmp}/opl-netfleet-sdk.XXXXXX")
 backup=$(mktemp -d "${TMPDIR:-/tmp}/opl-netfleet-sdk-backup.XXXXXX")
 staged_packages=()
+mihomo_staged=0
 variant_artifact=''
 restore_sdk() {
   [[ -z "$variant_artifact" ]] || rm -f -- "$variant_artifact"
@@ -250,18 +251,55 @@ if [[ "$preflight" == 1 ]]; then
   exit 0
 fi
 [[ ! -e "$output/manifest.json" ]] || die 'candidate output already exists; verify and reuse it or choose a new directory'
+clean_sdk_package_outputs() {
+  local pkg
+  for pkg in "$@"; do
+    rm -rf "$sdk/build_dir/target-"*"/${pkg}-"* "$sdk/staging_dir/target-"*"/pkginfo/${pkg}."* "$sdk/staging_dir/target-"*"/pkginfo/${pkg}-"*
+    find "$sdk/bin/packages" -type f \( -name "${pkg}-*.apk" -o -name "${pkg}_*.ipk" \) -delete 2>/dev/null || true
+    case "$pkg" in
+      opl-netfleet)
+        rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/staging_dir/target-"*"/root-"*"/usr/bin/netfleetd"
+        ;;
+      luci-app-netfleet)
+        rm -rf "$sdk/staging_dir/target-"*"/root-"*"/www/luci-static/resources/netfleet" "$sdk/staging_dir/target-"*"/root-"*"/www/luci-static/resources/view/netfleet"
+        ;;
+    esac
+  done
+}
+
+stage_mihomo_meta() {
+  [[ "$mihomo_staged" == 0 ]] || return 0
+  if [[ -e "$sdk/package/mihomo-meta" ]]; then mv "$sdk/package/mihomo-meta" "$backup/mihomo-meta"; fi
+  staged_packages+=(mihomo-meta)
+  mihomo_staged=1
+  cp -R "$work/openwrt/mihomo-meta" "$sdk/package/mihomo-meta"
+  cp "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$sdk/package/mihomo-meta/LICENSE"
+}
+
+mihomo_cache_key_for_arch() {
+  local target_arch=$1
+  python3 - "$work/openwrt/mihomo-meta" "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$package_format" "$target_arch" "$core_version" <<'PYMKEY'
+import hashlib, sys
+from pathlib import Path
+meta_dir, lic, fmt, arch, ver = sys.argv[1:]
+h = hashlib.sha256()
+h.update(f'{fmt}:{arch}:{ver}\n'.encode())
+for root_p in sorted(p for p in Path(meta_dir).rglob('*') if p.is_file()):
+    h.update(str(root_p.relative_to(meta_dir)).encode() + b'\0' + root_p.read_bytes() + b'\0')
+h.update(Path(lic).read_bytes())
+print(h.hexdigest()[:24])
+PYMKEY
+}
+
 if [[ "$core_only" == 1 ]]; then
   [[ -n "$apk_private_key" ]] || die 'core-only requires an APK signing key'
   grep -Eq '^CONFIG_USE_APK=y$' "$sdk/.config" || die 'core-only requires an APK SDK'
   [[ ! -e "$output/core-manifest.json" ]] || die 'core candidate already exists'
-  [[ ! -e "$sdk/package/mihomo-meta" ]] || mv "$sdk/package/mihomo-meta" "$backup/mihomo-meta"
-  staged_packages+=(mihomo-meta)
-  cp -R "$work/openwrt/mihomo-meta" "$sdk/package/mihomo-meta"
-  cp "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$sdk/package/mihomo-meta/LICENSE"
+  stage_mihomo_meta
   cp "$apk_private_key" "$sdk/private-key.pem"
   chmod 0600 "$sdk/private-key.pem"
   "$sdk/staging_dir/host/bin/openssl" ec -in "$sdk/private-key.pem" -pubout >"$sdk/public-key.pem"
-  "$make_bin" -C "$sdk" package/mihomo-meta/clean V=s
+  clean_sdk_package_outputs mihomo-meta
   "$make_bin" -j"$jobs" -C "$sdk" package/mihomo-meta/compile NETFLEET_CORE_ARCH="$core_package_arch" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
   artifact="$sdk/bin/packages/$build_target_arch/base/mihomo-meta-${core_version}-r1.apk"
   variant_artifact=$artifact
@@ -325,17 +363,11 @@ stage_luci_app() {
   cp -R "$work/openwrt/luci-app-netfleet/." "$sdk/package/luci-app-netfleet/"
 }
 
-stage_mihomo_meta() {
-  if [[ -e "$sdk/package/mihomo-meta" ]]; then mv "$sdk/package/mihomo-meta" "$backup/mihomo-meta"; fi
-  staged_packages+=(mihomo-meta)
-  cp -R "$work/openwrt/mihomo-meta" "$sdk/package/mihomo-meta"
-  cp "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$sdk/package/mihomo-meta/LICENSE"
-}
-
 stage_opl_netfleet
 stage_luci_app
 
 reused_packages=()
+mihomo_cache_root=${NETFLEET_MIHOMO_APK_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/opl-netfleet/mihomo-apk-cache}
 mihomo_cache_apk=''
 mihomo_cache_hit=0
 if [[ "$package_format" == apk ]]; then
@@ -344,19 +376,7 @@ else
   core_pattern="mihomo-meta_${core_version}-r1_${build_target_arch}.ipk"
 fi
 if [[ "${NETFLEET_DISABLE_CORE_CACHE:-0}" != 1 && "$package_format" == apk ]]; then
-  mihomo_cache_root=${NETFLEET_MIHOMO_APK_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/opl-netfleet/mihomo-apk-cache}
-  mihomo_cache_key=$(python3 - "$work/openwrt/mihomo-meta" "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$package_format" "$build_target_arch" "$core_version" <<'PYMKEY'
-import hashlib, sys
-from pathlib import Path
-meta_dir, lic, fmt, arch, ver = sys.argv[1:]
-h = hashlib.sha256()
-h.update(f'{fmt}:{arch}:{ver}\n'.encode())
-for root_p in sorted(p for p in Path(meta_dir).rglob('*') if p.is_file()):
-    h.update(str(root_p.relative_to(meta_dir)).encode() + b'\0' + root_p.read_bytes() + b'\0')
-h.update(Path(lic).read_bytes())
-print(h.hexdigest()[:24])
-PYMKEY
-  )
+  mihomo_cache_key=$(mihomo_cache_key_for_arch "$build_target_arch")
   mihomo_cache_apk="$mihomo_cache_root/$mihomo_cache_key/$core_pattern"
   if [[ -s "$mihomo_cache_apk" ]]; then
     mihomo_cache_hit=1
@@ -370,9 +390,11 @@ fi
 
 preflight_seconds=$SECONDS
 sdk_prepare_seconds=0
-rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/staging_dir/target-"*"/root-"*"/usr/bin/netfleetd"
-clean_targets=(package/opl-netfleet/clean package/luci-app-netfleet/clean)
-"$make_bin" -C "$sdk" "${clean_targets[@]}" V=s
+clean_targets=(opl-netfleet luci-app-netfleet)
+if [[ "$mihomo_cache_hit" == 0 ]]; then
+  clean_targets+=(mihomo-meta)
+fi
+clean_sdk_package_outputs "${clean_targets[@]}"
 clean_seconds=$((SECONDS - preflight_seconds - sdk_prepare_seconds))
 if [[ "$mihomo_cache_hit" == 1 ]]; then
   compile_targets=(package/opl-netfleet/compile package/luci-app-netfleet/compile)
@@ -557,10 +579,6 @@ manifest['feed_metadata'] = {'name': metadata_path.name, 'sha256': hashlib.sha25
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
   if [[ -n "$extra_arch_targets" ]]; then
-    if [[ "$mihomo_cache_hit" == 1 ]]; then
-      stage_mihomo_meta
-      mihomo_cache_hit=0
-    fi
     opl_canon=$(basename "${artifacts[0]}")
     luci_canon=$(basename "${artifacts[1]}")
     mihomo_canon=$(basename "${artifacts[2]}")
@@ -568,22 +586,43 @@ PY
       [[ -n "$varch" ]] || continue
       [[ "$(map_goarch "$varch")" == "$(map_goarch "$build_target_arch")" ]] ||
         die "extra architecture $varch requires a compatible Go architecture"
-      find "$sdk/bin/packages" -type f \( -name "$opl_canon" -o -name "$mihomo_canon" \) -delete
-      rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/staging_dir/target-"*"/root-"*"/usr/bin/netfleetd"
-      "$make_bin" -C "$sdk" package/opl-netfleet/clean package/mihomo-meta/clean V=s
-      "$make_bin" -j"$jobs" -C "$sdk" package/mihomo-meta/compile package/opl-netfleet/compile \
-        NETFLEET_CORE_ARCH="$varch" NETFLEET_PKG_ARCH="$varch" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
+      varch_mihomo_cache_apk=''
+      varch_mihomo_hit=0
+      if [[ "${NETFLEET_DISABLE_CORE_CACHE:-0}" != 1 ]]; then
+        varch_mihomo_key=$(mihomo_cache_key_for_arch "$varch")
+        varch_mihomo_cache_apk="$mihomo_cache_root/$varch_mihomo_key/$core_pattern"
+        if [[ -s "$varch_mihomo_cache_apk" ]]; then
+          varch_mihomo_hit=1
+          reused_packages+=("mihomo-meta:$varch")
+        fi
+      fi
+      vwork=$work/variant-$varch
+      mkdir -p "$vwork"
+      if [[ "$varch_mihomo_hit" == 1 ]]; then
+        clean_sdk_package_outputs opl-netfleet
+        "$make_bin" -j"$jobs" -C "$sdk" package/opl-netfleet/compile \
+          NETFLEET_PKG_ARCH="$varch" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
+        cp "$varch_mihomo_cache_apk" "$vwork/$mihomo_canon"
+      else
+        stage_mihomo_meta
+        clean_sdk_package_outputs opl-netfleet mihomo-meta
+        "$make_bin" -j"$jobs" -C "$sdk" package/mihomo-meta/compile package/opl-netfleet/compile \
+          NETFLEET_CORE_ARCH="$varch" NETFLEET_PKG_ARCH="$varch" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
+        variant_mihomo=()
+        while IFS= read -r file; do variant_mihomo+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$mihomo_canon" -print | sort)
+        [[ ${#variant_mihomo[@]} -eq 1 ]] || die "expected one $varch mihomo-meta artifact ($mihomo_canon), found ${#variant_mihomo[@]}"
+        cp "${variant_mihomo[0]}" "$vwork/$mihomo_canon"
+        if [[ -n "$varch_mihomo_cache_apk" ]]; then
+          mkdir -p "$(dirname "$varch_mihomo_cache_apk")"
+          cp "${variant_mihomo[0]}" "$varch_mihomo_cache_apk.tmp.$$"
+          mv -f "$varch_mihomo_cache_apk.tmp.$$" "$varch_mihomo_cache_apk"
+        fi
+      fi
       variant_opl=()
       while IFS= read -r file; do variant_opl+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$opl_canon" -print | sort)
       [[ ${#variant_opl[@]} -eq 1 ]] || die "expected one $varch opl-netfleet artifact ($opl_canon), found ${#variant_opl[@]}"
-      variant_mihomo=()
-      while IFS= read -r file; do variant_mihomo+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$mihomo_canon" -print | sort)
-      [[ ${#variant_mihomo[@]} -eq 1 ]] || die "expected one $varch mihomo-meta artifact ($mihomo_canon), found ${#variant_mihomo[@]}"
-      vwork=$work/variant-$varch
-      mkdir -p "$vwork"
       cp "${variant_opl[0]}" "$vwork/$opl_canon"
       cp "$signed_dir/$luci_canon" "$vwork/$luci_canon"
-      cp "${variant_mihomo[0]}" "$vwork/$mihomo_canon"
       for vpkg in "$vwork/$opl_canon" "$vwork/$mihomo_canon"; do
         "$sdk/staging_dir/host/bin/apk" adbsign --allow-untrusted --reset-signatures \
           --sign-key "$sdk/private-key.pem" "$vpkg"

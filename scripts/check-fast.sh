@@ -26,6 +26,8 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import time
+import unittest
 
 root, has_go, has_bun = sys.argv[1:]
 test_modules = sorted(
@@ -34,10 +36,23 @@ test_modules = sorted(
 )
 heavy = [name for name in ("tests.test_release_tools", "tests.test_deploy_openwrt") if name in test_modules]
 rest = [name for name in test_modules if name not in heavy]
-lanes: list[tuple[str, list[str], str]] = [
-    (name.removeprefix("tests."), [sys.executable, "-m", "unittest", name], root)
-    for name in heavy
-]
+lanes: list[tuple[str, list[str], str]] = []
+if "tests.test_release_tools" in heavy:
+    lanes.append(("test_release_tools", [sys.executable, "-m", "unittest", "tests.test_release_tools"], root))
+if "tests.test_deploy_openwrt" in heavy:
+    def iter_test_ids(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from iter_test_ids(item)
+            else:
+                yield item.id()
+
+    deploy_ids = list(iter_test_ids(unittest.defaultTestLoader.loadTestsFromName("tests.test_deploy_openwrt")))
+    shard_count = max(2, min(4, os.cpu_count() or 2))
+    for idx in range(shard_count):
+        chunk = deploy_ids[idx::shard_count]
+        if chunk:
+            lanes.append((f"test_deploy_openwrt-{idx + 1}", [sys.executable, "-m", "unittest", *chunk], root))
 if rest:
     lanes.append(("python-other", [sys.executable, "-m", "unittest", *rest], root))
 if has_go == "1":
@@ -46,24 +61,25 @@ if has_bun == "1":
     lanes.append(("ui", [os.path.join(root, "scripts", "check-ui.sh")], root))
     lanes.append(("cloud", [os.path.join(root, "scripts", "check-cloud.sh")], root))
 
-def run_lane(item: tuple[str, list[str], str]) -> tuple[str, int, str]:
+def run_lane(item: tuple[str, list[str], str]) -> tuple[str, int, str, float]:
     name, cmd, cwd = item
+    started = time.monotonic()
     res = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
-    return name, res.returncode, (res.stdout or "") + (res.stderr or "")
+    return name, res.returncode, (res.stdout or "") + (res.stderr or ""), time.monotonic() - started
 
 with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
     results = list(pool.map(run_lane, lanes))
 
 failed = False
-for name, code, out in results:
+for name, code, out, elapsed in results:
     if code != 0:
         failed = True
-        print(f"=== FAILED [{name}] ===", file=sys.stderr)
+        print(f"=== FAILED [{name}] ({elapsed:.1f}s) ===", file=sys.stderr)
         print(out, file=sys.stderr)
     else:
         lines = [line for line in out.strip().splitlines() if line]
         summary = lines[-1] if lines else "ok"
-        print(f"[ok] {name}: {summary}")
+        print(f"[ok] {name} ({elapsed:.1f}s): {summary}")
 
 if failed:
     sys.exit(1)
