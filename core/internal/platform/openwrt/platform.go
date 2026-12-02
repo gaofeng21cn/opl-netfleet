@@ -95,7 +95,7 @@ func (p *Platform) ControllerClient(ctx context.Context) (*reconciler.MihomoClie
 	secret := p.Gateway.uciGet(ctx, "mixin", "api_secret", "")
 	if p.BackendKind() == "native-mihomo" {
 		if _, err := os.Stat(p.Gateway.sockPath()); err == nil {
-			cli := UnixHTTPClient(p.Gateway.sockPath(), 15*time.Second)
+			cli := UnixHTTPClient(p.Gateway.sockPath(), 30*time.Second)
 			return &reconciler.MihomoClient{BaseURL: "http://localhost", Secret: secret, Client: cli}, nil
 		}
 	}
@@ -109,6 +109,44 @@ func (p *Platform) ControllerClient(ctx context.Context) (*reconciler.MihomoClie
 		Secret:  secret,
 		Client:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second},
 	}, nil
+}
+
+func readEffectiveProbeSlots(configPath, manifestPath string) []compiler.ProbeSlot {
+	var slots []compiler.ProbeSlot
+	if raw, err := os.ReadFile(configPath); err == nil {
+		if config, err := ParseYAMLOrJSON(raw); err == nil {
+			listeners, _ := config["listeners"].([]any)
+			for _, entry := range listeners {
+				listener, _ := entry.(map[string]any)
+				name, _ := listener["name"].(string)
+				if listener["type"] != "http" || !strings.HasPrefix(name, "NETFLEET-PROBE-SLOT-") {
+					continue
+				}
+				users, _ := listener["users"].([]any)
+				if len(users) == 0 {
+					continue
+				}
+				user, _ := users[0].(map[string]any)
+				password, _ := user["password"].(string)
+				group, _ := listener["proxy"].(string)
+				port := toInt(listener["port"])
+				if port >= 1024 && port <= 65535 && strings.TrimSpace(password) != "" {
+					slots = append(slots, compiler.ProbeSlot{Name: name, Group: group, Port: port, Password: password})
+				}
+			}
+		}
+	}
+	if len(slots) > 0 {
+		sort.Slice(slots, func(i, j int) bool { return slots[i].Name < slots[j].Name })
+		return slots
+	}
+	if manifestPath != "" {
+		var manifest compiler.Manifest
+		if raw, err := os.ReadFile(manifestPath); err == nil && json.Unmarshal(raw, &manifest) == nil {
+			return manifest.Slots
+		}
+	}
+	return nil
 }
 
 func (p *Platform) StageSources(pol policy.PolicyDocumentV3) ([]compiler.Source, []string, error) {
@@ -154,6 +192,7 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 		Base:             base,
 		Sources:          sources,
 		OutputDir:        p.ProviderStageDir(),
+		ExistingSlots:    readEffectiveProbeSlots(p.EffectiveConfigPath(), filepath.Join(p.ProviderStageDir(), "manifest.json")),
 		MixedPort:        mixed,
 		ControllerAddr:   listen,
 		ControllerSecret: secret,

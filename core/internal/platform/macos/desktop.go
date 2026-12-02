@@ -828,7 +828,12 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 	if err != nil {
 		return err
 	}
+	var existingSlots []compiler.ProbeSlot
+	if a.manifest != nil {
+		existingSlots = a.manifest.Slots
+	}
 	compiled, err := compiler.Compile(compiler.CompileOptions{
+		ExistingSlots:    existingSlots,
 		Policy:           p,
 		Base:             *a.base,
 		Sources:          sources,

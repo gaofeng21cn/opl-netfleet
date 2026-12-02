@@ -17,7 +17,7 @@ guest_check_receipt() {
 }
 guest_on_failure() {
 	echo "OpenWrt package qualification failed at stage: $stage" >&2
-	for path in "$candidate/manifest.json" "$fixture"/*.json "$fixture"/*.txt "$fixture/package-manager.log"; do
+	for path in "$candidate/manifest.json" "$fixture"/*.json "$fixture"/*.txt "$fixture/package-manager.log" "$fixture/package-hot-reload.stderr"; do
 		[ ! -s "$path" ] || { echo "--- $path" >&2; tail -80 "$path" >&2; }
 	done
 	ps w >&2 || true
@@ -208,6 +208,36 @@ assert_json "$fixture/package-restart-status.json" '@.result.runtime.runtime_ok'
 assert_json "$fixture/package-restart-status.json" '@.result.egresses[0].state' normal
 assert_json "$fixture/package-restart-status.json" '@.result.egresses[0].data_path' preferred
 
+guest_stage hot_reload_slot_sync
+slot_name=NETFLEET-PROBE-SLOT-0
+slot_manifest=/etc/opl-netfleet/native/run/providers/manifest.json
+slot_config=/etc/opl-netfleet/native/run/config.yaml
+manifest_slot_port() { jsonfilter -i "$slot_manifest" -e "@.probe_slots[@.name=\"$slot_name\"].port"; }
+config_slot_port() { jsonfilter -i "$slot_config" -e "@.listeners[@.name=\"$slot_name\"].port"; }
+slot_is_listening() {
+	netstat -tln | awk -v addr="127.0.0.1:$1" '$4 == addr && $6 == "LISTEN" { found=1 } END { exit !found }'
+}
+slot_port=$(manifest_slot_port)
+[ -n "$slot_port" ]
+[ "$(config_slot_port)" = "$slot_port" ]
+slot_is_listening "$slot_port"
+mihomo_pid=$(pidof mihomo)
+ubus call opl-netfleet config_get '{}' >"$fixture/package-config-get.json"
+assert_json "$fixture/package-config-get.json" '@.ok' true
+revision=$(jsonfilter -i "$fixture/package-config-get.json" -e '@.result.revision')
+[ -n "$revision" ]
+reload_start=$(date +%s)
+reload_rc=0
+ubus -t 60 call opl-netfleet config_apply "$(printf '{"request":{"revision":"%s","safety":{"region_switch_margin_ms":160}}}' "$revision")" >"$fixture/package-hot-reload.json" 2>"$fixture/package-hot-reload.stderr" || reload_rc=$?
+printf 'config_apply start_epoch=%s elapsed_seconds=%s exit=%s\n' "$reload_start" "$(( $(date +%s) - reload_start ))" "$reload_rc" >"$fixture/package-hot-reload.txt"
+[ "$reload_rc" = 0 ]
+assert_json "$fixture/package-hot-reload.json" '@.ok' true
+assert_json "$fixture/package-hot-reload.json" '@.result.applied' true
+[ "$(pidof mihomo)" = "$mihomo_pid" ]
+[ "$(manifest_slot_port)" = "$slot_port" ]
+[ "$(config_slot_port)" = "$slot_port" ]
+slot_is_listening "$slot_port"
+
 stage=lifecycle_over_package
 ubus -t 60 call opl-netfleet disable '{}' >"$fixture/package-disable.json"
 assert_json "$fixture/package-disable.json" '@.ok' true
@@ -258,5 +288,5 @@ apk del luci-app-netfleet opl-netfleet >>"$fixture/package-manager.log" 2>&1
 
 stage=complete
 version=$(jsonfilter -i "$candidate/manifest.json" -e '@.package_version')
-printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"restart_hydration":true,"updater_check":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
+printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"restart_hydration":true,"hot_reload_slot_sync":true,"updater_check":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
 	"$source_commit" "$source_tree" "$manifest_sha" "$version" "$rss_kb"

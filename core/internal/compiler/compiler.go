@@ -69,6 +69,7 @@ type CompileOptions struct {
 	ControllerAddr    string
 	ControllerSecret  string
 	MixedPort         int
+	ExistingSlots     []ProbeSlot
 	Now               func() time.Time
 	PseudoProxyFilter string
 }
@@ -465,20 +466,42 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		slotCount = 4
 	}
 	usedPorts := map[int]bool{}
-	for i := 0; i < slotCount; i++ {
+	slots := make([]ProbeSlot, slotCount)
+	for i := range slots {
 		name := fmt.Sprintf("NETFLEET-PROBE-SLOT-%d", i)
+		existing := ProbeSlot{}
+		if i < len(opts.ExistingSlots) && opts.ExistingSlots[i].Name == "" {
+			existing = opts.ExistingSlots[i]
+		}
+		for _, slot := range opts.ExistingSlots {
+			if slot.Name == name {
+				existing = slot
+				break
+			}
+		}
+		slots[i] = ProbeSlot{Name: name, Group: name}
+		if existing.Port >= 1024 && existing.Port <= 65535 && !usedPorts[existing.Port] && strings.TrimSpace(existing.Password) != "" {
+			slots[i].Port = existing.Port
+			slots[i].Password = existing.Password
+			usedPorts[existing.Port] = true
+		}
+	}
+	for _, slot := range slots {
+		name := slot.Name
 		members := []string{"REJECT"}
 		for _, n := range manifest.Nodes {
 			members = append(members, NodeName(n.ProviderID, n.Name))
 		}
-		port := randomPort()
-		for usedPorts[port] {
-			port = randomPort()
+		if slot.Port == 0 {
+			slot.Port = randomPort()
+			for usedPorts[slot.Port] {
+				slot.Port = randomPort()
+			}
+			usedPorts[slot.Port] = true
+			slot.Password = randomHex(48)
 		}
-		usedPorts[port] = true
-		password := randomHex(48)
 		groups = append(groups, groupConfig(name, "select", members, fileProviders, true))
-		manifest.Slots = append(manifest.Slots, ProbeSlot{Name: name, Group: name, Port: port, Password: password})
+		manifest.Slots = append(manifest.Slots, slot)
 	}
 	if len(manifest.Slots) > 0 {
 		listeners := make([]any, 0, len(manifest.Slots))

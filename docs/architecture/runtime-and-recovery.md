@@ -108,6 +108,10 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 
 ## Activation 与无中断热重载
 
+重新编译时按槽位名称复用有效的探针监听端口与凭据。OpenWrt 以当前有效配置中的
+监听器校准探针槽位。热重载通过控制器回读后才发布新 manifest 和探针池。失败时恢复
+旧运行配置、编译 Profile、manifest 和同批 provider 文件，再按有效配置重建探针池。
+
 `netfleetd` 是唯一控制面及写队列 owner。所有接入（`onboarding`）、配置保存应用、订阅管理、首次设置、迁移、启停（`enable`/`disable`）、热重载、选路与恢复均经 Control API v1（`/v1/*`）或 `netfleetd action` CLI 进入同一互斥写锁，不建立第二个状态 writer 或锁外改配路径。
 
 - onboarding 预览与状态查询完全只读；apply 在同一写锁内绑定后端 Profile、订阅缓存与 policy revision，安装软件包本身不触发隐式接管；

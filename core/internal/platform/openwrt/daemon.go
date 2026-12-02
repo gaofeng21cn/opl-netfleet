@@ -10,10 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,7 +275,9 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 			if !startup && p.Automation.SubscriptionRefreshEnabled {
 				refEvery := time.Duration(maxInt(p.Automation.SubscriptionRefreshIntervalSeconds, 1800)) * time.Second
 				if lastRefresh.IsZero() || time.Since(lastRefresh) >= refEvery {
-					_, _ = d.refreshSubscriptionsLocked(ctx, "")
+					if _, err := d.refreshSubscriptionsLocked(ctx, ""); err != nil {
+						fmt.Fprintf(os.Stderr, "netfleetd: subscription refresh failed: %v\n", err)
+					}
 					lastRefresh = time.Now()
 				}
 			}
@@ -545,12 +549,30 @@ func (d *Daemon) ensureRuntimeClientsLocked(ctx context.Context) {
 	d.rec.SetClient(mclient)
 	d.apiSrv.SetMihomoClient(mclient)
 	d.slotPool = nil
-	if d.manifest == nil || len(d.manifest.Slots) == 0 {
+	var slots []compiler.ProbeSlot
+	if d.manifest != nil {
+		slots = d.manifest.Slots
+	}
+	if liveSlots := readEffectiveProbeSlots(d.plat.EffectiveConfigPath(), ""); len(liveSlots) > 0 {
+		slots = liveSlots
+		if d.manifest != nil && !slices.Equal(d.manifest.Slots, slots) {
+			manifest := *d.manifest
+			manifest.Slots = slots
+			d.manifest = &manifest
+			d.apiSrv.SetManifest(d.manifest)
+		}
+	}
+	if len(slots) == 0 {
 		return
 	}
-	slotURLs := make([]string, len(d.manifest.Slots))
-	for i, slot := range d.manifest.Slots {
-		slotURLs[i] = fmt.Sprintf("http://netfleet:%s@127.0.0.1:%d", slot.Password, slot.Port)
+	slotURLs := make([]string, len(slots))
+	for i, slot := range slots {
+		proxy := url.URL{
+			Scheme: "http",
+			User:   url.UserPassword("netfleet", slot.Password),
+			Host:   net.JoinHostPort("127.0.0.1", strconv.Itoa(slot.Port)),
+		}
+		slotURLs[i] = proxy.String()
 	}
 	d.slotPool = prober.NewSlotPool(len(slotURLs), mclient, slotURLs...)
 }
@@ -559,29 +581,88 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 	if d.base == nil {
 		return errors.New("base_bundle_missing")
 	}
+	profilePath := d.plat.CompiledProfilePath()
+	manifestPath := filepath.Join(d.plat.ProviderStageDir(), "manifest.json")
+	providerPattern := filepath.Join(d.plat.ProviderStageDir(), "provider-*.yaml")
+	prevManifest := d.manifest
+	prevFiles := map[string][]byte{}
+	if hotReload {
+		providers, err := filepath.Glob(providerPattern)
+		if err != nil {
+			return err
+		}
+		for _, path := range append(providers, profilePath, manifestPath) {
+			data, err := os.ReadFile(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("snapshot compiled file: %w", err)
+			}
+			prevFiles[path] = data
+		}
+	}
+	rollbackCompiled := func(cause error) error {
+		currentProviders, listErr := filepath.Glob(providerPattern)
+		restoreErr := listErr
+		for _, path := range append(currentProviders, profilePath, manifestPath) {
+			if _, existed := prevFiles[path]; existed {
+				continue
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				restoreErr = errors.Join(restoreErr, err)
+			}
+		}
+		for path, data := range prevFiles {
+			restoreErr = errors.Join(restoreErr, atomicWriteFile(path, data, 0o600))
+		}
+		d.manifest = prevManifest
+		d.apiSrv.SetManifest(prevManifest)
+		d.ensureRuntimeClientsLocked(ctx)
+		message := "配置热重载失败并已回滚"
+		if restoreErr != nil {
+			cause = errors.Join(cause, fmt.Errorf("restore compiled files: %w", restoreErr))
+			message = "配置热重载失败且产物回滚不完整"
+		}
+		fmt.Fprintf(os.Stderr, "netfleetd: hot reload failed: %v\n", cause)
+		d.apiSrv.EmitEvent("runtime.reload_failed", message, map[string]any{"error": cause.Error()})
+		return cause
+	}
+
 	compiled, err := d.plat.Compile(ctx, p, *d.base)
 	if err != nil {
+		if hotReload {
+			return rollbackCompiled(err)
+		}
 		return err
 	}
-	man := compiled.Manifest
-	d.manifest = &man
-	d.apiSrv.SetManifest(d.manifest)
-
-	d.ensureRuntimeClientsLocked(ctx)
 	if hotReload {
+		mclient, err := d.plat.ControllerClient(ctx)
+		if err != nil {
+			return rollbackCompiled(err)
+		}
+		d.rec.SetClient(mclient)
 		effPath := d.plat.EffectiveConfigPath()
 		nextCfg := compiled
 		if d.plat.BackendKind() == "native-mihomo" {
-			rendered, rerr := d.plat.Gateway.RenderProfile(ctx)
-			if rerr != nil {
-				return rerr
+			rendered, err := d.plat.Gateway.RenderProfile(ctx)
+			if err != nil {
+				return rollbackCompiled(err)
 			}
-			raw, _ := marshalJSON(rendered)
-			nextCfg.YAML = raw
+			nextCfg.YAML, err = marshalJSON(rendered)
+			if err != nil {
+				return rollbackCompiled(err)
+			}
 		}
 		if err := d.rec.HotReload(ctx, effPath, nextCfg, effPath, d.plat.Gateway.cfg.MihomoBin, nil); err != nil {
-			return err
+			return rollbackCompiled(err)
 		}
+	}
+
+	d.manifest = &compiled.Manifest
+	d.apiSrv.SetManifest(d.manifest)
+	d.ensureRuntimeClientsLocked(ctx)
+	if hotReload {
 		_ = d.runSelectionLocked(ctx)
 	}
 	return nil

@@ -12,12 +12,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 )
 
@@ -703,4 +710,189 @@ func TestEnsureRulesetsSkipsValidAndRepairsMissing(t *testing.T) {
 	if err != nil || !bytes.Equal(got, needData) {
 		t.Fatalf("repaired file mismatch: err=%v data=%q", err, got)
 	}
+}
+
+func TestCompileAndReloadPreservesSlotsRollsBackAndReconcilesLiveListeners(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := atomicWriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+
+	validator := filepath.Join(root, "validate")
+	if err := os.WriteFile(validator, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "ucode":
+			return []byte(`{"allow-lan":true,"tproxy-port":7892,"dns":{"enable":true,"listen":"[::]:1053"}}`), nil
+		case strings.Join(args, " ") == "-q get netfleet.config.profile":
+			return []byte("file:OPL-NetFleet.json\n"), nil
+		default:
+			return nil, nil
+		}
+	}}
+	plat := NewPlatform(root, NewGateway(GatewayConfig{StateRoot: root, Runner: runner, MihomoBin: validator}))
+	var reloads atomic.Int32
+	var rejectReload atomic.Bool
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/configs" && r.URL.Query().Get("force") == "true":
+			reloads.Add(1)
+			if rejectReload.Swap(false) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"message":"fixture rejected candidate"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/proxies":
+			_, _ = w.Write([]byte(`{"proxies":{}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/proxies/NETFLEET-PROBE-SLOT-0":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer controller.Close()
+	plat.MihomoClient = &reconciler.MihomoClient{BaseURL: controller.URL, Client: controller.Client()}
+	rec := reconciler.New(plat, nil, filepath.Join(root, "recovery.json"))
+	defer rec.Close()
+	srv, err := api.NewServer(api.Options{StateDir: root, Reconciler: rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{
+		plat: plat, rec: rec, apiSrv: srv, base: &policy.BaseBundle{},
+		store: policy.NewStore(filepath.Join(root, "policy.json")),
+	}
+	p := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "fixture", Enabled: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers: map[string]policy.Provider{
+			"alpha": {Section: "alpha", Role: "primary", Billing: "subscription", Enabled: true},
+		},
+		Egresses:  map[string]policy.Egress{"overseas": {DisplayName: "海外加速", Mode: "automatic", Enabled: true}},
+		Selection: policy.Selection{ProbeSlotCount: 1},
+	}
+	writeSub := func(section, node string) {
+		t.Helper()
+		write(filepath.Join(plat.SubscriptionsDir(), section+".yaml"), []byte(
+			"proxies:\n  - {name: "+node+", type: http, server: 127.0.0.1, port: 18080}\n"))
+	}
+	writeSub("alpha", "fixture-first")
+
+	startProbeProxy := func(password string) int {
+		t.Helper()
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			request := r.Clone(r.Context())
+			request.Header.Set("Authorization", r.Header.Get("Proxy-Authorization"))
+			user, pass, ok := request.BasicAuth()
+			if !ok || user != "netfleet" || pass != password {
+				http.Error(w, "fixture proxy authentication failed", http.StatusProxyAuthRequired)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(proxy.Close)
+		return proxy.Listener.Addr().(*net.TCPAddr).Port
+	}
+	const portName = "NETFLEET-PROBE-SLOT-0"
+	slot := compiler.ProbeSlot{Name: portName, Group: portName, Port: startProbeProxy("fixture-first"), Password: "fixture-first"}
+	writeLive := func(slot compiler.ProbeSlot) {
+		t.Helper()
+		raw, err := marshalJSON(map[string]any{"listeners": []any{
+			map[string]any{"type": "http", "name": slot.Name, "proxy": slot.Group, "port": slot.Port,
+				"users": []map[string]string{{"username": "netfleet", "password": slot.Password}}},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(plat.EffectiveConfigPath(), raw)
+	}
+	assertPool := func() {
+		t.Helper()
+		if d.slotPool == nil {
+			t.Fatal("slot pool is missing")
+		}
+		results, err := d.slotPool.RunBatch(ctx, prober.Node{ProviderID: "alpha", Name: "fixture-first"},
+			[]prober.ProbeSpec{{
+				ID: "fixture", TimeoutMS: 1000,
+				HTTPSteps: []prober.HTTPStep{{URL: "http://probe.invalid/", StepRules: []prober.MatchRule{{
+					StatusIn: []int{204}, Verdict: prober.Passed, StopOnMatch: true,
+				}}}},
+			}}, prober.ProbeExecutor{})
+		if err != nil || results["fixture"].State != prober.Passed {
+			t.Fatalf("slot pool did not authenticate to the live listener: state=%s, error=%v", results["fixture"].State, err)
+		}
+	}
+	writeLive(slot)
+	for _, margin := range []int{150, 160} {
+		p.Selection.RegionSwitchMarginMS = margin
+		if err := d.compileAndReloadLocked(ctx, p, true); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(d.manifest.Slots, []compiler.ProbeSlot{slot}) ||
+			!slices.Equal(readEffectiveProbeSlots(plat.EffectiveConfigPath(), ""), []compiler.ProbeSlot{slot}) {
+			t.Fatal("hot reload changed the probe listener")
+		}
+		assertPool()
+	}
+
+	manifestPath := filepath.Join(plat.ProviderStageDir(), "manifest.json")
+	providerPath := filepath.Join(plat.ProviderStageDir(), "provider-alpha.yaml")
+	previousFiles := map[string][]byte{}
+	for _, path := range []string{plat.CompiledProfilePath(), manifestPath, providerPath, plat.EffectiveConfigPath()} {
+		previousFiles[path] = read(path)
+	}
+	previousManifest := d.manifest
+	p.Providers["beta"] = policy.Provider{Section: "beta", Role: "reserve", Billing: "subscription", Enabled: true}
+	writeSub("alpha", "fixture-changed")
+	writeSub("beta", "fixture-added")
+	p.Selection.RegionSwitchMarginMS = 170
+	rejectReload.Store(true)
+	if err := d.compileAndReloadLocked(ctx, p, true); err == nil || !strings.Contains(err.Error(), "fixture rejected candidate") {
+		t.Fatalf("expected controller reload failure, got %v", err)
+	}
+	if reloads.Load() != 4 {
+		t.Fatalf("expected two successful reloads, a rejection, and a rollback, got %d requests", reloads.Load())
+	}
+	for path, previous := range previousFiles {
+		if !bytes.Equal(read(path), previous) {
+			t.Errorf("%s was not restored", filepath.Base(path))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(plat.ProviderStageDir(), "provider-beta.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("new provider file was not removed: %v", err)
+	}
+	if d.manifest != previousManifest {
+		t.Error("previous in-memory manifest was not restored")
+	}
+	events := srv.EventsSnapshotData().Events
+	if !slices.ContainsFunc(events, func(e api.Event) bool { return e.Kind == "runtime.reload_failed" }) {
+		t.Error("reload failure event is missing")
+	}
+	assertPool()
+
+	slot.Password = "fixture-live:@"
+	slot.Port = startProbeProxy(slot.Password)
+	writeLive(slot)
+	d.ensureRuntimeClientsLocked(ctx)
+	if !slices.Equal(d.manifest.Slots, []compiler.ProbeSlot{slot}) || !bytes.Equal(read(manifestPath), previousFiles[manifestPath]) {
+		t.Error("runtime clients did not reconcile the stale manifest against the live listener")
+	}
+	assertPool()
 }

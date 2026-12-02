@@ -195,6 +195,29 @@ func FormatSubscriptionDisplayName(name, alias, fallback string) string {
 }
 
 // BuildStatusSnapshot builds a schema-v3 StatusSnapshot matching ui/src/types.ts and Cloud contracts.
+func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]compiler.RouteUnit) string {
+	if len(unitIDs) == 0 {
+		return ""
+	}
+	for _, id := range unitIDs {
+		if id == eid {
+			return id
+		}
+	}
+	for _, id := range unitIDs {
+		ru := unitByID[id]
+		if ru.Kind == "fallback" || (len(ru.RequiredProbeIDs) == 0 && ru.FallbackRouteUnitID == "") {
+			return id
+		}
+	}
+	for _, id := range unitIDs {
+		if len(unitByID[id].RequiredProbeIDs) == 0 {
+			return id
+		}
+	}
+	return unitIDs[0]
+}
+
 func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
 	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes
@@ -392,21 +415,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			}
 		}
 		unitIDs := nonNilStrings(egressUnits[eid])
-		defaultUID := eid
-		if len(unitIDs) > 0 {
-			foundExact := false
-			for _, id := range unitIDs {
-				if id == eid {
-					foundExact = true
-					break
-				}
-			}
-			if !foundExact {
-				defaultUID = unitIDs[0]
-			}
-		} else {
-			defaultUID = ""
-		}
+		defaultUID := selectDefaultRouteUnitID(eid, unitIDs, unitByID)
 		rep := routeByID[defaultUID]
 		repLeaf := rep.SelectedLeaf
 		if rep.ProviderID != "" {

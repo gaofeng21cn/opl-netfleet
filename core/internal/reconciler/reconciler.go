@@ -675,7 +675,9 @@ func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextC
 			}
 			defer os.Remove(tmpPath)
 			if mihomoBin != "" {
-				if err := ValidateWithMihomo(ctx, mihomoBin, tmpPath); err != nil {
+				err := ValidateWithMihomo(ctx, mihomoBin, tmpPath)
+				os.Remove(tmpPath)
+				if err != nil {
 					return err
 				}
 			}
@@ -733,7 +735,10 @@ func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextC
 				if u.Kind == "fallback" {
 					targetGroup = u.Name + " · 优选"
 				}
-				choice := choiceByGroup[targetGroup]
+				choice, ok := choiceByGroup[targetGroup]
+				if !ok {
+					choice = choiceByGroup[u.Group]
+				}
 				if choice != "" && containsString(u.Members, choice) {
 					if proxies[targetGroup].Now != choice {
 						return rollbackInPlace(fmt.Errorf("reload readback mismatch for %s: got %q want %q", targetGroup, proxies[targetGroup].Now, choice))

@@ -167,3 +167,45 @@ func TestExecuteProbesRetriesTransientEOF(t *testing.T) {
 		t.Fatalf("expected probe retry to succeed, out=%+v hits=%d", out, hits.Load())
 	}
 }
+
+func TestDefaultRouteUnitPrefersPrimaryOverAlphabeticallyEarlierFork(t *testing.T) {
+	const forkID = "ru-111111111111"
+	const primaryID = "ru-999999999999"
+	dir := t.TempDir()
+	rec := reconciler.New(reconciler.NoopPlatform{}, nil, filepath.Join(dir, "recovery.json"))
+	defer rec.Close()
+	if err := rec.SetRoutes(context.Background(), []reconciler.RouteState{
+		{ID: forkID, EgressID: "overseas", Name: "海外加速 · Gmail", State: "fallback_degraded", DataPath: "fallback"},
+		{ID: primaryID, EgressID: "overseas", Name: "海外加速", State: "normal", DataPath: "preferred"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := NewServer(Options{
+		StateDir:   dir,
+		Reconciler: rec,
+		Manifest: &compiler.Manifest{RouteUnits: []compiler.RouteUnit{
+			{ID: forkID, EgressID: "overseas", Name: "海外加速 · Gmail", Kind: "select",
+				RequiredProbeIDs: []string{"gmail-imap", "gmail-smtp"}, FallbackRouteUnitID: primaryID},
+			{ID: primaryID, EgressID: "overseas", Name: "海外加速", Kind: "fallback"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := samplePolicy()
+	rev, err := p.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetPolicyState(p, rev)
+	status := srv.BuildStatusSnapshot(ProjectionOptions{})
+	egresses := status["egresses"].([]map[string]any)
+	if len(egresses) != 1 {
+		t.Fatalf("egress count = %d", len(egresses))
+	}
+	overseas := egresses[0]
+	if overseas["id"] != "overseas" || overseas["default_route_unit_id"] != primaryID ||
+		overseas["state"] != "normal" || overseas["data_path"] != "preferred" {
+		t.Fatalf("unexpected overseas projection: %+v", overseas)
+	}
+}

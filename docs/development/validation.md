@@ -65,7 +65,7 @@ receipt 绑定精确 commit/tree、runner/guest 架构、QEMU、accelerator 和�
 这只修改 VM 的官方包源传输，回执记录使用了本地镜像，
 不能作为真实设备的公网链路验收，也不能关闭签名校验。
 
-默认完整 suite 在隔离端口与独立虚机磁盘目录下**并发**启动 `--release-lane native`（源码注入 `netfleetd` 与基线验证 TProxy/fail-open/crash_cleanup/RSS 与控制面就绪）与 `--release-lane package`（从签名包仓库实际 `apk add` 安装并验证启停、升级检查 `updater_check`、升级回读与卸载清理），也支持单独运行其中一条通道或通过 `NETFLEET_VM_PARALLEL=0` 顺序执行；`--diagnostic` 支持针对 `25.12.5` 执行定向引导排查。这些都是 synthetic platform proof；真实 provider、DNS、TPROXY、硬件和应用验收按
+默认完整 suite 在隔离端口与独立虚机磁盘目录下**并发**启动 `--release-lane native`（源码注入 `netfleetd` 与基线验证 TProxy/fail-open/crash_cleanup/RSS 与控制面就绪）与 `--release-lane package`（从签名包仓库实际 `apk add` 安装并验证启停、热重载期间 Mihomo PID 与探针监听端口保持一致（`hot_reload_slot_sync`）、升级检查 `updater_check`、升级回读与卸载清理），也支持单独运行其中一条通道或通过 `NETFLEET_VM_PARALLEL=0` 顺序执行；`--diagnostic` 支持针对 `25.12.5` 执行定向引导排查。这些都是 synthetic platform proof；真实 provider、DNS、TPROXY、硬件和应用验收按
 [Canary 推广与复原](../operations/canary-promotion.md)独立完成。
 
 runtime 检查在 guest 内持续采样守护进程内存与运行指标，确认 `yq_required == false`、`netfleetd` 控制面 API 就绪且常驻内存 RSS 保持在目标约束（< 30 MiB）内，不作为路由器吞吐上限结论。

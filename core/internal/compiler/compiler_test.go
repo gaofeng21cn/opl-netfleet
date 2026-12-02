@@ -215,3 +215,63 @@ func TestCompileDropsRolePoolsAndSupportsBlockProxyQUIC(t *testing.T) {
 		t.Fatalf("expected QUIC REJECT rule when BlockProxyQUIC=true, got rules=%v", c.Manifest.Rules)
 	}
 }
+
+func TestCompileReusesExistingProbeSlots(t *testing.T) {
+	p, err := policy.Load(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Selection.ProbeSlotCount = 4
+	for _, tc := range []struct {
+		name     string
+		existing []ProbeSlot
+		reused   map[int]ProbeSlot
+	}{
+		{
+			name: "out of order names, duplicate port, invalid port, and missing slot",
+			existing: []ProbeSlot{
+				{Name: "NETFLEET-PROBE-SLOT-2", Port: 65536, Password: "fixture"},
+				{Name: "NETFLEET-PROBE-SLOT-1", Port: 1024, Password: "duplicate"},
+				{Name: "NETFLEET-PROBE-SLOT-0", Port: 1024, Password: "named-fixture"},
+			},
+			reused: map[int]ProbeSlot{0: {Port: 1024, Password: "named-fixture"}},
+		},
+		{
+			name: "unnamed index, whitespace password, and both port bounds",
+			existing: []ProbeSlot{
+				{Port: 65535, Password: "unnamed-fixture"},
+				{Port: 1030, Password: "   "},
+				{Port: 1023, Password: "fixture"},
+				{Name: "NETFLEET-PROBE-SLOT-3", Port: 1024, Password: "last-fixture"},
+			},
+			reused: map[int]ProbeSlot{
+				0: {Port: 65535, Password: "unnamed-fixture"},
+				3: {Port: 1024, Password: "last-fixture"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compiled, err := Compile(CompileOptions{Policy: p, ExistingSlots: tc.existing})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(compiled.Manifest.Slots) != 4 {
+				t.Fatalf("slot count = %d", len(compiled.Manifest.Slots))
+			}
+			usedPorts := map[int]bool{}
+			for i, slot := range compiled.Manifest.Slots {
+				if slot.Port < 1024 || slot.Port > 65535 || usedPorts[slot.Port] {
+					t.Errorf("slot %d has invalid or duplicate port %d", i, slot.Port)
+				}
+				usedPorts[slot.Port] = true
+				if existing, ok := tc.reused[i]; ok {
+					if slot.Port != existing.Port || slot.Password != existing.Password {
+						t.Errorf("slot %d did not retain its existing listener", i)
+					}
+				} else if len(slot.Password) != 48 {
+					t.Errorf("slot %d did not receive a fresh password", i)
+				}
+			}
+		})
+	}
+}
