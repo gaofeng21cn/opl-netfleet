@@ -483,6 +483,7 @@ function setBuiltinProbeOverride(controller, builtin, nextEnabled, nextMode) {
 
 function probeKindLabel(kind) {
 	if (kind === 'tls') return 'TLS';
+	if (kind === 'ssh') return 'SSH';
 	if (kind === 'builtin') return '内置覆写';
 	if (String(kind || '').endsWith('_region')) return '地区资格';
 	return 'HTTPS';
@@ -525,8 +526,8 @@ function safety(controller) {
 		]);
 	});
 	const customRows = customProbes.map(function(probe) {
-		const targetText = probe.kind === 'disney_region' || probe.kind === 'netflix_region' ? '服务端地区资格' : probe.kind === 'tls'
-			? String(probe.host || '') + ':' + String(probe.port || '')
+		const targetText = probe.kind === 'disney_region' || probe.kind === 'netflix_region' ? '服务端地区资格' : (probe.kind === 'tls' || probe.kind === 'ssh')
+			? String(probe.host || '') + ':' + String(probe.port || (probe.kind === 'ssh' ? 22 : ''))
 			: String(probe.url || '') + ' (' + (Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : String(probe.expected_status || '')) + ')';
 		const title = probe.label || probe.id;
 		return E('tr', {}, [
@@ -605,11 +606,16 @@ function safety(controller) {
 			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '新探针 ID', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': '稳定 ID，如 my-api', 'value': draftProbe.id, 'input': function(event) { draftProbe.id = event.target.value.trim(); } }),
 			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '新探针名称', 'placeholder': '显示名称（可选）', 'value': draftProbe.label, 'input': function(event) { draftProbe.label = event.target.value; } }),
 			select(draftProbe.service, serviceOptions.length ? serviceOptions : [ [ '', '请先配置服务' ] ], function(event) { draftProbe.service = event.target.value; }, false, '新探针所属服务'),
-			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ], [ 'disney_region', 'Disney+ 地区资格' ], [ 'netflix_region', 'Netflix 地区资格' ] ], function(event) { draftProbe.kind = event.target.value; controller.redraw(); }, false, '新探针协议'),
+			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ], [ 'ssh', 'SSH 端口' ], [ 'disney_region', 'Disney+ 地区资格' ], [ 'netflix_region', 'Netflix 地区资格' ] ], function(event) {
+				draftProbe.kind = event.target.value;
+				if (draftProbe.kind === 'ssh' && (!draftProbe.port || draftProbe.port === '465')) draftProbe.port = '22';
+				if (draftProbe.kind === 'tls' && (!draftProbe.port || draftProbe.port === '22')) draftProbe.port = '465';
+				controller.redraw();
+			}, false, '新探针协议'),
 			select(draftProbe.mode, [ [ 'required', '门禁' ], [ 'advisory', '观测' ] ], function(event) { draftProbe.mode = event.target.value; }, false, '新探针策略'),
-			draftProbe.kind.endsWith('_region') ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': 'TLS 主机', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
+			draftProbe.kind.endsWith('_region') ? null : (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': draftProbe.kind === 'ssh' ? 'SSH 主机' : 'TLS 主机', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': draftProbe.kind === 'ssh' ? '主机名，如 ssh.example.com' : '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
 				E('input', { 'class': 'cbi-input-text', 'type': 'url', 'aria-label': 'HTTPS 地址', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': 'https://api.example.com/health', 'value': draftProbe.url, 'input': function(event) { draftProbe.url = event.target.value.trim(); } }),
-			draftProbe.kind.endsWith('_region') ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'aria-label': 'TLS 端口', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
+			draftProbe.kind.endsWith('_region') ? null : (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'aria-label': draftProbe.kind === 'ssh' ? 'SSH 端口' : 'TLS 端口', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
 				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '预期状态码', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': '状态码，如 200 或 401', 'value': draftProbe.expected_status, 'input': function(event) { draftProbe.expected_status = event.target.value.trim(); } }),
 			draftProbe.kind === 'http' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '预期正文', 'placeholder': '正文包含（可选）', 'value': draftProbe.expected_body_contains, 'input': function(event) { draftProbe.expected_body_contains = event.target.value; } }) : null,
 			compactButton('添加探针', function() {
@@ -630,15 +636,15 @@ function safety(controller) {
 					kind: draftProbe.kind,
 					timeout_ms: 5000
 				};
-				if (draftProbe.kind === 'tls') {
+				if (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') {
 					const port = Number(draftProbe.port);
 					if (!draftProbe.host || !Number.isInteger(port) || port < 1 || port > 65535) {
-						ui.addNotification(null, E('p', {}, 'TLS 探针需要填写有效主机名和 1-65535 端口。'), 'warning');
+						ui.addNotification(null, E('p', {}, (draftProbe.kind === 'ssh' ? 'SSH' : 'TLS') + ' 探针需要填写有效主机名和 1-65535 端口。'), 'warning');
 						return;
 					}
 					entry.host = draftProbe.host;
 					entry.port = port;
-					entry.verify_cert = true;
+					if (draftProbe.kind === 'tls') entry.verify_cert = true;
 				} else if (draftProbe.kind === 'http') {
 					const expected = parseExpectedStatusInput(draftProbe.expected_status);
 					if (!draftProbe.url.startsWith('https://') || expected === null) {

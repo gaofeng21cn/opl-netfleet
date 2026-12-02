@@ -207,7 +207,7 @@
               "service": { "type": "string", "minLength": 1 },
               "enabled": { "type": "boolean" },
               "mode": { "type": "string", "enum": ["required", "advisory"] },
-              "kind": { "type": "string", "enum": ["http", "tls", "disney_region", "netflix_region", "builtin"] },
+              "kind": { "type": "string", "enum": ["http", "tls", "ssh", "disney_region", "netflix_region", "builtin"] },
               "timeout_ms": { "type": "integer", "minimum": 500, "maximum": 30000 },
               "url": { "type": "string" },
               "method": { "type": "string", "enum": ["GET", "HEAD"] },

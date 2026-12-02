@@ -1224,6 +1224,8 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			switch {
 			case sp.Kind == "tls" && sp.TLSStep != nil:
 				target = fmt.Sprintf("%s:%d", sp.TLSStep.Host, sp.TLSStep.Port)
+			case sp.Kind == "ssh" && sp.SSHStep != nil:
+				target = fmt.Sprintf("%s:%d", sp.SSHStep.Host, sp.SSHStep.Port)
 			case sp.ID == "disney-region":
 				target = "Disney+ 地区资格"
 			case sp.ID == "netflix-region":

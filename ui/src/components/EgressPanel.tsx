@@ -39,6 +39,9 @@ function probeResultLabel(item: ServiceProbeResult): { text: string; cls: string
     return { text: item.country ? `支持 · ${item.country}` : '支持', cls: 'is-ok' };
   }
   if (item.eligibility === 'restricted') {
+    if (item.kind === 'ssh' || item.kind === 'tls') {
+      return { text: '端口受限', cls: 'is-warning' };
+    }
     return { text: '地区受限', cls: 'is-warning' };
   }
   if (item.eligibility === 'unknown') {

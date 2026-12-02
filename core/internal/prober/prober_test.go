@@ -1,6 +1,7 @@
 package prober
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -397,4 +399,149 @@ func startTestTLSServer(t *testing.T) (net.Listener, *x509.CertPool) {
 		}
 	}()
 	return ln, pool
+}
+
+func TestSSHProbe(t *testing.T) {
+	// 1. Direct SSH server expecting client identification banner first (RFC 4253 / first-packet proxy safe).
+	startSSHServer := func(mode string) (string, int, func()) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+					if mode == "eof" {
+						return
+					}
+					br := bufio.NewReader(c)
+					line, rerr := br.ReadString('\n')
+					if rerr != nil || !strings.HasPrefix(line, "SSH-2.0-") {
+						return
+					}
+					switch mode {
+					case "ssh":
+						_, _ = io.WriteString(c, "Welcome notice\r\nSSH-2.0-OpenSSH_9.6p1\r\n")
+					case "http":
+						_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\n\r\n")
+					}
+				}(conn)
+			}
+		}()
+		host, portStr, _ := net.SplitHostPort(ln.Addr().String())
+		var port int
+		_, _ = fmt.Sscan(portStr, &port)
+		return host, port, func() { _ = ln.Close() }
+	}
+
+	sshHost, sshPort, stopSSH := startSSHServer("ssh")
+	defer stopSSH()
+
+	// MergePackage + ValidatePackage integration.
+	merged := MergePackage(ProbePackage{
+		Schema: "opl-netfleet-probes.v1", Version: "1.0.0",
+		Probes: []ProbeSpec{{ID: "gmail-imap", Service: "gmail", Mode: "required", Kind: "tls", TLSStep: &TLSStep{Host: "imap.example.invalid", Port: 993}}},
+	}, []policy.ServiceProbe{{
+		ID: "ssh-gateway", Label: "SSH Gateway", Service: "overseas-default", Mode: "required", Kind: "ssh", Host: "ssh.example.invalid", Port: 22, TimeoutMS: 2000,
+	}})
+	if err := ValidatePackage(merged); err != nil {
+		t.Fatalf("merged ssh package should validate cleanly: %v", err)
+	}
+
+	spec := ProbeSpec{
+		ID: "ssh-check", Service: "overseas-default", Mode: "required", Kind: "ssh", TimeoutMS: 2000,
+		SSHStep: &SSHStep{Host: sshHost, Port: sshPort},
+	}
+	res, err := (ProbeExecutor{}).Run(context.Background(), spec)
+	if err != nil || res.State != Passed || res.Eligibility != "supported" || res.Reason != "ssh_banner_verified" {
+		t.Fatalf("direct SSH probe failed: %+v err=%v", res, err)
+	}
+
+	// 2. Via HTTP CONNECT proxy (200 OK -> SSH banner, and 403 -> Denied ssh_port_blocked).
+	var blockConnect atomic.Bool
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			clientConn, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				reqLine, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				var target string
+				fmt.Sscanf(reqLine, "CONNECT %s ", &target)
+				for {
+					h, err := br.ReadString('\n')
+					if err != nil || strings.TrimRight(h, "\r\n") == "" {
+						break
+					}
+				}
+				if blockConnect.Load() {
+					_, _ = io.WriteString(c, "HTTP/1.1 403 Forbidden\r\n\r\n")
+					return
+				}
+				up, err := net.DialTimeout("tcp", target, 2*time.Second)
+				if err != nil {
+					_, _ = io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					return
+				}
+				defer up.Close()
+				_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); _, _ = io.Copy(up, br) }()
+				go func() { defer wg.Done(); _, _ = io.Copy(c, up) }()
+				wg.Wait()
+			}(clientConn)
+		}
+	}()
+
+	proxyExec := ProbeExecutor{ProxyURL: "http://netfleet:pass@" + proxyLn.Addr().String(), Timeout: 2 * time.Second}
+	res, err = proxyExec.Run(context.Background(), spec)
+	if err != nil || res.State != Passed || res.Reason != "ssh_banner_verified" {
+		t.Fatalf("proxied SSH probe failed: %+v err=%v", res, err)
+	}
+
+	blockConnect.Store(true)
+	res, err = proxyExec.Run(context.Background(), spec)
+	if err != nil || res.State != Denied || res.Eligibility != "restricted" || res.Reason != "ssh_port_blocked" {
+		t.Fatalf("403 blocked CONNECT should yield denied ssh_port_blocked, got %+v err=%v", res, err)
+	}
+
+	// 3. Non-SSH response yields Denied ssh_banner_invalid.
+	httpHost, httpPort, stopHTTP := startSSHServer("http")
+	defer stopHTTP()
+	res, err = (ProbeExecutor{}).Run(context.Background(), ProbeSpec{
+		ID: "ssh-bad-banner", Service: "overseas-default", Mode: "required", Kind: "ssh", TimeoutMS: 2000,
+		SSHStep: &SSHStep{Host: httpHost, Port: httpPort},
+	})
+	if err != nil || res.State != Denied || res.Eligibility != "restricted" || res.Reason != "ssh_banner_invalid" {
+		t.Fatalf("non-SSH response should yield denied ssh_banner_invalid, got %+v err=%v", res, err)
+	}
+
+	// 4. Immediate EOF yields Unknown.
+	eofHost, eofPort, stopEOF := startSSHServer("eof")
+	defer stopEOF()
+	res, err = (ProbeExecutor{}).Run(context.Background(), ProbeSpec{
+		ID: "ssh-eof", Service: "overseas-default", Mode: "required", Kind: "ssh", TimeoutMS: 2000,
+		SSHStep: &SSHStep{Host: eofHost, Port: eofPort},
+	})
+	if err != nil || res.State != Unknown || res.Eligibility != "unknown" {
+		t.Fatalf("EOF should yield unknown, got %+v err=%v", res, err)
+	}
 }

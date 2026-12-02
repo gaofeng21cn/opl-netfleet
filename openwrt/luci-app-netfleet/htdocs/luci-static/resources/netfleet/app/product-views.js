@@ -686,7 +686,8 @@ function egressPanel(status, egress, controller) {
 			].filter(Boolean)));
 		}
 		const probes = (qualification.results || []).map(function(item) {
-			const result = item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted' ? '地区受限'
+			const result = item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted'
+				? ((item.kind === 'ssh' || item.kind === 'tls') ? '端口受限' : '地区受限')
 				: item.eligibility === 'supported' ? (text(item.country, '') ? '支持 · ' + item.country : '支持') : item.ok ? '通过' : '未通过';
 			const cls = item.eligibility === 'supported' || (item.eligibility !== 'restricted' && item.eligibility !== 'unknown' && item.ok)
 				? 'is-ok' : (item.eligibility === 'unknown' ? 'is-muted' : 'is-warning');

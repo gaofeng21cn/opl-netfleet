@@ -21,7 +21,7 @@ export interface ServiceProbeConfig {
   service: string;
   enabled?: boolean;
   mode: 'required' | 'advisory';
-  kind: 'http' | 'tls' | 'disney_region' | 'netflix_region' | 'builtin';
+  kind: 'http' | 'tls' | 'ssh' | 'disney_region' | 'netflix_region' | 'builtin';
   timeout_ms?: number;
   url?: string;
   method?: 'GET' | 'HEAD';
@@ -50,7 +50,7 @@ export interface ServiceProbeResult {
   label?: string;
   service: string;
   mode: 'required' | 'advisory' | string;
-  kind: 'http' | 'tls' | 'disney_region' | 'netflix_region' | string;
+  kind: 'http' | 'tls' | 'ssh' | 'disney_region' | 'netflix_region' | string;
   ok: boolean;
   delay_ms: number | null;
   status_code?: number | null;

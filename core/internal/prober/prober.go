@@ -1,6 +1,7 @@
 package prober
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -655,6 +656,7 @@ type ProbeSpec struct {
 	TimeoutMS    int          `json:"timeout_ms,omitempty"`
 	HTTPSteps    []HTTPStep   `json:"http_steps,omitempty"`
 	TLSStep      *TLSStep     `json:"tls_step,omitempty"`
+	SSHStep      *SSHStep     `json:"ssh_step,omitempty"`
 	VerdictRules VerdictRules `json:"verdict_rules,omitempty"`
 }
 
@@ -675,6 +677,11 @@ type TLSStep struct {
 	Port       int    `json:"port"`
 	SNI        string `json:"sni,omitempty"`
 	VerifyCert bool   `json:"verify_cert,omitempty"`
+}
+
+type SSHStep struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
 }
 
 type Extraction struct {
@@ -751,7 +758,7 @@ func ValidatePackage(p ProbePackage) error {
 		if x.Mode != "required" && x.Mode != "advisory" {
 			return fmt.Errorf("probe %q mode invalid", x.ID)
 		}
-		if x.Kind != "http" && x.Kind != "tls" {
+		if x.Kind != "http" && x.Kind != "tls" && x.Kind != "ssh" {
 			return fmt.Errorf("probe %q kind invalid", x.ID)
 		}
 		if x.Kind == "http" && len(x.HTTPSteps) == 0 {
@@ -759,6 +766,9 @@ func ValidatePackage(p ProbePackage) error {
 		}
 		if x.Kind == "tls" && x.TLSStep == nil {
 			return fmt.Errorf("probe %q has no tls_step", x.ID)
+		}
+		if x.Kind == "ssh" && (x.SSHStep == nil || strings.TrimSpace(x.SSHStep.Host) == "" || x.SSHStep.Port < 1 || x.SSHStep.Port > 65535) {
+			return fmt.Errorf("probe %q has invalid ssh_step", x.ID)
 		}
 	}
 	return nil
@@ -813,6 +823,13 @@ func MergePackage(base ProbePackage, overrides []policy.ServiceProbe) ProbePacka
 		}
 		if x.Kind == "tls" {
 			q.TLSStep = &TLSStep{Host: x.Host, Port: x.Port, SNI: x.SNI, VerifyCert: x.VerifyCert == nil || *x.VerifyCert}
+		}
+		if x.Kind == "ssh" {
+			port := x.Port
+			if port <= 0 {
+				port = 22
+			}
+			q.SSHStep = &SSHStep{Host: x.Host, Port: port}
 		}
 		if i, ok := byID[q.ID]; ok {
 			out.Probes[i] = q
@@ -881,6 +898,9 @@ func (e ProbeExecutor) Run(ctx context.Context, p ProbeSpec) (QualificationResul
 	e.Timeout = timeout
 	if p.Kind == "tls" {
 		return e.runTLS(ctx, p, start)
+	}
+	if p.Kind == "ssh" {
+		return e.runSSH(ctx, p, start)
 	}
 	return e.runHTTP(ctx, p, start)
 }
@@ -1020,6 +1040,96 @@ func (e ProbeExecutor) runTLS(ctx context.Context, p ProbeSpec, start time.Time)
 		Eligibility: "supported",
 		TLSVerified: &ok,
 		Reason:      nonEmpty(p.VerdictRules.DefaultReason, "tls_verified"),
+		DelayMS:     int(time.Since(start).Milliseconds()),
+		At:          time.Now(),
+	}, nil
+}
+
+func (e ProbeExecutor) runSSH(ctx context.Context, p ProbeSpec, start time.Time) (QualificationResult, error) {
+	step := p.SSHStep
+	if step == nil || strings.TrimSpace(step.Host) == "" {
+		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: "missing ssh_step"}, nil
+	}
+	port := step.Port
+	if port <= 0 {
+		port = 22
+	}
+	target := net.JoinHostPort(step.Host, fmt.Sprint(port))
+	conn, err := e.dialProxyOrDirect(ctx, target)
+	if err != nil {
+		if strings.Contains(err.Error(), "proxy CONNECT failed:") && (strings.Contains(err.Error(), " 403 ") || strings.HasSuffix(err.Error(), " 403")) {
+			return QualificationResult{
+				State:       Denied,
+				Eligibility: "restricted",
+				Reason:      "ssh_port_blocked",
+				DelayMS:     int(time.Since(start).Milliseconds()),
+				At:          time.Now(),
+			}, nil
+		}
+		return QualificationResult{
+			State:       Unknown,
+			Eligibility: "unknown",
+			Reason:      err.Error(),
+			DelayMS:     int(time.Since(start).Milliseconds()),
+			At:          time.Now(),
+		}, nil
+	}
+	defer conn.Close()
+	deadline := time.Now().Add(e.Timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+	// Send client identification first so first-packet proxies initiate upstream dial immediately.
+	if _, err := io.WriteString(conn, "SSH-2.0-NetFleetProbe\r\n"); err != nil {
+		return QualificationResult{
+			State:       Unknown,
+			Eligibility: "unknown",
+			Reason:      err.Error(),
+			DelayMS:     int(time.Since(start).Milliseconds()),
+			At:          time.Now(),
+		}, nil
+	}
+	reader := bufio.NewReader(io.LimitReader(conn, 4096))
+	sawData := false
+	var readErr error
+	for i := 0; i < 16; i++ {
+		line, err := reader.ReadString('\n')
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed != "" {
+			sawData = true
+		}
+		if strings.HasPrefix(trimmed, "SSH-2.0-") || strings.HasPrefix(trimmed, "SSH-1.99-") {
+			return QualificationResult{
+				State:       Passed,
+				Eligibility: "supported",
+				Reason:      nonEmpty(p.VerdictRules.DefaultReason, "ssh_banner_verified"),
+				DelayMS:     int(time.Since(start).Milliseconds()),
+				At:          time.Now(),
+			}, nil
+		}
+		if err != nil {
+			readErr = err
+			break
+		}
+	}
+	if sawData {
+		return QualificationResult{
+			State:       Denied,
+			Eligibility: "restricted",
+			Reason:      "ssh_banner_invalid",
+			DelayMS:     int(time.Since(start).Milliseconds()),
+			At:          time.Now(),
+		}, nil
+	}
+	reason := "ssh_banner_eof"
+	if readErr != nil {
+		reason = readErr.Error()
+	}
+	return QualificationResult{
+		State:       Unknown,
+		Eligibility: "unknown",
+		Reason:      reason,
 		DelayMS:     int(time.Since(start).Milliseconds()),
 		At:          time.Now(),
 	}, nil
