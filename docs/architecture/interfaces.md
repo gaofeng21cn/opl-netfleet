@@ -70,7 +70,7 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 配置读取的只读字段 `health_probes_shared` 表示 path/guard 是否引用同一个 probe ID，
 不进入配置写请求。探针地址的编辑、冲突校验与保留规则见[配置来源与应用解释](management.md#配置来源与应用解释)。
 
-高级配置允许用户在设备已经存在的资源边界内维护 `schema_version: 3` 结构：从当前后端已有稳定命名 subscription 新增或移除 `providers`；使用同一共享地区目录维护 `provider_regions`；新增、移除和命名 `egresses`，设置其 `mode`、资源范围 `scope`、切换门槛与可选 `fallback_egress`（无环回退链，末端固定为直连）；维护 `service_overrides`（将指定服务改绑到已启用 `egress` 或 `direct`）；外部 Profile 模式下维护 `legacy_bindings`；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local `routing_rules`（目标为已启用 `egress` 或 `direct`）；以及维护按 `service` 归属的业务实测探针 `service_probes`（HTTP 状态/正文断言、TLS 握手/证书验证、Disney+/Netflix 地区资格）。配置 owner 同时提供只读 v2 → v3 迁移预览接口，返回服务归属变化、手工 `DIRECT` 移除、探针新归属与回退链差异。规则字段与校验由[产品对象](domain-model.md#配置解耦合同schema_version-3)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 v3 policy validator，并且必须保留至少一个启用的主用 provider 与至少一个已启用出口。
+高级配置允许用户在设备已经存在的资源边界内维护 `schema_version: 3` 结构：从当前后端已有稳定命名 subscription 新增或移除 `providers`；使用同一共享地区目录维护 `provider_regions`；新增、移除和命名 `egresses`，设置其 `mode`、资源范围 `scope`、切换门槛与可选 `fallback_egress`（无环回退链，末端固定为直连）；维护 `service_overrides`（将指定服务改绑到已启用 `egress` 或 `direct`）；外部 Profile 模式下维护 `legacy_bindings`；新增或移除 `domain_suffix` 或 `ip_cidr` 的 target-local `routing_rules`（目标为已启用 `egress` 或 `direct`）；以及维护按 `service` 归属的业务实测探针 `service_probes`（HTTP 状态/正文断言、TLS 握手/证书验证、SSH 横幅校验、Disney+/Netflix 地区资格）。配置 owner 同时提供只读 v2 → v3 迁移预览接口，返回服务归属变化、手工 `DIRECT` 移除、探针新归属与回退链差异。规则字段与校验由[产品对象](domain-model.md#配置解耦合同schema_version-3)负责。新增 provider 的稳定 ID 固定使用当前后端 subscription section，地区 filter 固定来自设备 owner 返回的共享目录，浏览器不能提交自定义正则。所有结构变化仍先经过完整 v3 policy validator，并且必须保留至少一个启用的主用 provider 与至少一个已启用出口。
 
 ### 手动地区操作
 

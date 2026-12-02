@@ -244,10 +244,11 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
     if (!parts.length) return null;
     return parts.length === 1 ? parts[0] : parts.slice(0, 8);
   };
+  const validHostPort = Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535);
   const canAddProbe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probeId) &&
     !draft.serviceProbes.some((item) => item.id === probeId) &&
     draft.serviceProbes.length < 16 &&
-    ((probeKind === 'disney_region' || probeKind === 'netflix_region') || (probeKind === 'tls' ? Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535) : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
+    ((probeKind === 'disney_region' || probeKind === 'netflix_region') || (probeKind === 'tls' || probeKind === 'ssh' ? validHostPort : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
 
   return <>
     <div className="nf-config-section-heading"><h3>业务资格探针</h3><p>资格结果属于具体服务，例如 Disney+ 与 Netflix 各自独立判断。资格不通过的节点会被跳过，候选耗尽后按出口配置继续回退。</p></div>
@@ -256,8 +257,8 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
         <tbody>{draft.serviceProbes.length > 0 ? draft.serviceProbes.map((probe, index) => <tr key={probe.id}>
           <td><strong>{probe.label || probe.id}</strong><small>{probe.id}</small></td>
           <td>{serviceName(probe.service)}</td>
-          <td>{probe.kind === 'tls' ? 'TLS' : probe.kind.endsWith('_region') ? '地区资格' : 'HTTPS'}</td>
-          <td>{probe.kind === 'disney_region' ? 'Disney+ 地区资格' : probe.kind === 'netflix_region' ? 'Netflix 地区资格' : probe.kind === 'tls' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
+          <td>{probe.kind === 'ssh' ? 'SSH' : probe.kind === 'tls' ? 'TLS' : probe.kind.endsWith('_region') ? '地区资格' : 'HTTPS'}</td>
+          <td>{probe.kind === 'disney_region' ? 'Disney+ 地区资格' : probe.kind === 'netflix_region' ? 'Netflix 地区资格' : probe.kind === 'tls' || probe.kind === 'ssh' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
           <td><select aria-label={`${probe.id} 策略`} value={probe.mode} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { mode: event.target.value as 'required' | 'advisory' }) })}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
           <td><input type="checkbox" aria-label={`启用 ${probe.id}`} checked={probe.enabled !== false} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { enabled: event.target.checked }) })} /></td>
           <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td>
@@ -268,11 +269,16 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
       <input aria-label="探针 ID" value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
       <input aria-label="探针名称" value={probeLabel} placeholder="显示名称（可选）" onChange={(event) => setProbeLabel(event.target.value)} />
       <select aria-label="探针所属服务" value={targetService} onChange={(event) => setProbeService(event.target.value)}>{draft.services.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>
-      <select aria-label="探针协议" value={probeKind} onChange={(event) => setProbeKind(event.target.value as ServiceProbeConfig['kind'])}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="disney_region">Disney+ 地区资格</option><option value="netflix_region">Netflix 地区资格</option></select>
+      <select aria-label="探针协议" value={probeKind} onChange={(event) => {
+        const nextKind = event.target.value as ServiceProbeConfig['kind'];
+        setProbeKind(nextKind);
+        if (nextKind === 'ssh' && (!probePort || probePort === '465')) setProbePort('22');
+        if (nextKind === 'tls' && (!probePort || probePort === '22')) setProbePort('465');
+      }}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="ssh">SSH 端口</option><option value="disney_region">Disney+ 地区资格</option><option value="netflix_region">Netflix 地区资格</option></select>
       <select aria-label="探针策略" value={probeMode} onChange={(event) => setProbeMode(event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select>
-      {probeKind === 'disney_region' || probeKind === 'netflix_region' ? null : probeKind === 'tls' ? <>
-        <input aria-label="TLS 主机" value={probeHost} placeholder="smtp.gmail.com" onChange={(event) => setProbeHost(event.target.value.trim())} />
-        <input aria-label="TLS 端口" type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
+      {probeKind === 'disney_region' || probeKind === 'netflix_region' ? null : probeKind === 'tls' || probeKind === 'ssh' ? <>
+        <input aria-label={probeKind === 'ssh' ? 'SSH 主机' : 'TLS 主机'} value={probeHost} placeholder={probeKind === 'ssh' ? 'ssh.example.invalid' : 'smtp.gmail.com'} onChange={(event) => setProbeHost(event.target.value.trim())} />
+        <input aria-label={probeKind === 'ssh' ? 'SSH 端口' : 'TLS 端口'} type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
       </> : <>
         <input aria-label="HTTPS 地址" value={probeUrl} placeholder="https://api.example.com/health" onChange={(event) => setProbeUrl(event.target.value.trim())} />
         <input aria-label="预期状态码" value={probeStatus} placeholder="200 或 400,401" onChange={(event) => setProbeStatus(event.target.value.trim())} />
@@ -283,6 +289,8 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
           ? { id: probeId, label: probeLabel.trim() || (probeKind === 'disney_region' ? 'Disney+ 地区资格' : 'Netflix 地区资格'), service: targetService, enabled: true, mode: probeMode, kind: probeKind, timeout_ms: 6500 }
           : probeKind === 'tls'
           ? { id: probeId, label: probeLabel.trim() || probeId, service: targetService, enabled: true, mode: probeMode, kind: 'tls', timeout_ms: 5000, host: probeHost, port: Number(probePort), verify_cert: true }
+          : probeKind === 'ssh'
+          ? { id: probeId, label: probeLabel.trim() || probeId, service: targetService, enabled: true, mode: probeMode, kind: 'ssh', timeout_ms: 5000, host: probeHost, port: Number(probePort) }
           : { id: probeId, label: probeLabel.trim() || probeId, service: targetService, enabled: true, mode: probeMode, kind: 'http', timeout_ms: 5000, url: probeUrl, method: 'GET', expected_status: parseCodes(probeStatus)!, ...(probeBody.trim() ? { expected_body_contains: probeBody.trim() } : {}) };
         onChange({ ...draft, serviceProbes: [...draft.serviceProbes, entry] });
         setProbeId(''); setProbeLabel(''); setProbeUrl(''); setProbeBody(''); setProbeHost('');

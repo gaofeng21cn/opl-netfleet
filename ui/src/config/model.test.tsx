@@ -221,5 +221,23 @@ describe('本地配置参考模型', () => {
     expect(html).toContain('smtp.gmail.com:465');
     nextDraft.serviceProbes[0].port = 99999;
     expect(validateConfigDraft(nextDraft)).toContain('TLS 探针 gmail-smtp 需要有效主机名和端口。');
+
+    nextDraft.serviceProbes = [{
+      id: 'gateway-ssh',
+      label: 'Gateway SSH',
+      service: 'gmail',
+      enabled: true,
+      mode: 'required',
+      kind: 'ssh',
+      host: 'ssh.example.invalid',
+      port: 22,
+      timeout_ms: 5000,
+    }];
+    expect(validateConfigDraft(nextDraft)).toEqual([]);
+    const sshHtml = renderToStaticMarkup(<SafetySection status={status} draft={nextDraft} onChange={() => undefined} />);
+    expect(sshHtml).toContain('SSH');
+    expect(sshHtml).toContain('ssh.example.invalid:22');
+    nextDraft.serviceProbes[0].port = 0;
+    expect(validateConfigDraft(nextDraft)).toContain('SSH 探针 gateway-ssh 需要有效主机名和端口。');
   });
 });

@@ -270,6 +270,8 @@ export function validateConfigDraft(draft: ConfigDraft): string[] {
       if (!codes.length || codes.some((code) => !Number.isInteger(code) || Number(code) < 100 || Number(code) > 599)) errors.push(`探针 ${probe.id} 预期状态码无效。`);
     } else if (probe.kind === 'tls') {
       if (!probe.host?.trim() || !Number.isInteger(probe.port) || Number(probe.port) < 1 || Number(probe.port) > 65535) errors.push(`TLS 探针 ${probe.id} 需要有效主机名和端口。`);
+    } else if (probe.kind === 'ssh') {
+      if (!probe.host?.trim() || !Number.isInteger(probe.port) || Number(probe.port) < 1 || Number(probe.port) > 65535) errors.push(`SSH 探针 ${probe.id} 需要有效主机名和端口。`);
     }
   }
   if (draft.regions.some((region) => !region.displayName.trim())) errors.push('地区显示名称不能为空。');
