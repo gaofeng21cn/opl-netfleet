@@ -27,6 +27,8 @@ const (
 	defaultAPKRepoFile = "/etc/apk/repositories.d/opl-netfleet.list"
 )
 
+var apkArchFile = "/etc/apk/arch"
+
 type UpdaterPolicy struct {
 	Mode                 string           `json:"mode"`
 	WindowStart          string           `json:"window_start"`
@@ -312,14 +314,21 @@ func (d *Daemon) detectPackageManager(ctx context.Context) (string, bool) {
 	if _, err := os.Stat("/usr/bin/apk"); err == nil {
 		return "apk", true
 	}
+	if _, err := d.plat.Runner.Run(ctx, "apk", "--print-arch"); err == nil {
+		return "apk", true
+	}
 	if _, err := exec.LookPath("opkg"); err == nil {
 		return "opkg", false
 	}
-	_ = ctx
 	return "unknown", false
 }
 
 func (d *Daemon) detectArch(ctx context.Context) string {
+	if b, err := os.ReadFile(apkArchFile); err == nil {
+		if arch := strings.TrimSpace(string(b)); arch != "" {
+			return arch
+		}
+	}
 	if meta := d.readBuildMeta(); meta != nil {
 		if a, ok := meta["target_arch"].(string); ok && a != "" {
 			return a
@@ -346,18 +355,36 @@ func (d *Daemon) readBuildMeta() map[string]any {
 	return out
 }
 
+func extractAPKVersion(pkgName, line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], pkgName+"-") {
+		return ""
+	}
+	ver := strings.TrimPrefix(fields[0], pkgName+"-")
+	if len(ver) == 0 || ver[0] < '0' || ver[0] > '9' {
+		return ""
+	}
+	if idx := strings.Index(ver, "-r"); idx > 0 {
+		ver = ver[:idx]
+	}
+	return ver
+}
+
 func (d *Daemon) installedPackageVersion(ctx context.Context, pkgMgr, pkgName string) string {
-	if pkgMgr == "apk" {
-		if out, err := d.plat.Runner.Run(ctx, "apk", "info", "-e", pkgName); err == nil {
-			line := strings.TrimSpace(string(out))
-			// apk info -e outputs lines like opl-netfleet-0.9.52-r1 or opl-netfleet-0.9.52
-			prefix := pkgName + "-"
-			if strings.HasPrefix(line, prefix) {
-				ver := strings.TrimPrefix(line, prefix)
-				if idx := strings.Index(ver, "-r"); idx > 0 {
-					ver = ver[:idx]
-				}
-				return ver
+	if pkgMgr != "apk" {
+		return ""
+	}
+	if out, err := d.plat.Runner.Run(ctx, "apk", "list", "-I", pkgName); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if version := extractAPKVersion(pkgName, line); version != "" {
+				return version
+			}
+		}
+	}
+	if out, err := d.plat.Runner.Run(ctx, "apk", "info", "-e", pkgName); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if version := extractAPKVersion(pkgName, line); version != "" {
+				return version
 			}
 		}
 	}
@@ -565,7 +592,7 @@ func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion s
 		}
 		apkArgs = append(apkArgs, dst)
 	}
-	simArgs := append([]string{"add", "--no-network", "--simulate"}, apkArgs...)
+	simArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--simulate"}, apkArgs...)
 	if out, serr := d.plat.Runner.Run(ctx, "apk", simArgs...); serr != nil {
 		return nil, fmt.Errorf("apk simulate failed: %s", strings.TrimSpace(string(out)))
 	}
@@ -654,7 +681,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, targetVer s
 		return errors.New("no_apk_staged")
 	}
 
-	args := append([]string{"add", "--no-network"}, apks...)
+	args := append([]string{"add", "--no-network", "--repositories-file", "/dev/null"}, apks...)
 	if out, err := exec.CommandContext(ctx, "apk", args...).CombinedOutput(); err != nil {
 		op.State = "failed"
 		op.Error = strings.TrimSpace(string(out))
@@ -715,7 +742,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, targetVer s
 			}
 		}
 		if len(prevAPKs) > 0 {
-			rbArgs := append([]string{"add", "--no-network", "--force-downgrade"}, prevAPKs...)
+			rbArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--force-downgrade"}, prevAPKs...)
 			if exec.CommandContext(ctx, "apk", rbArgs...).Run() == nil {
 				op.State = "failed"
 				op.Recovery = "restored"
@@ -748,7 +775,7 @@ func (d *Daemon) upgradeRollback(ctx context.Context) (map[string]any, error) {
 	if len(apks) == 0 {
 		return nil, errors.New("rollback_archive_unavailable")
 	}
-	args := append([]string{"add", "--no-network", "--force-downgrade"}, apks...)
+	args := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--force-downgrade"}, apks...)
 	if out, err := d.plat.Runner.Run(ctx, "apk", args...); err != nil {
 		return nil, fmt.Errorf("rollback_failed: %s", strings.TrimSpace(string(out)))
 	}

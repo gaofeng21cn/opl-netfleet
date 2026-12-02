@@ -194,8 +194,17 @@ assert_json "$fixture/package-disable.json" '@.result.clean' true
 ! nft list table inet netfleet >/dev/null 2>&1
 
 stage=updater_check
+pkg_ver=$(jsonfilter -i "$candidate/manifest.json" -e '@.package_version')
+core_ver=$(jsonfilter -i "$candidate/manifest.json" -e '@.dependency_artifacts[0].version' 2>/dev/null || true)
 ubus call opl-netfleet components_get '{}' >"$fixture/components-get.json"
 assert_json "$fixture/components-get.json" '@.ok' true
+assert_json "$fixture/components-get.json" '@.result.architecture' aarch64_generic
+assert_json "$fixture/components-get.json" '@.result.components[0].id' netfleet
+assert_json "$fixture/components-get.json" '@.result.components[0].installed_version' "$pkg_ver"
+assert_json "$fixture/components-get.json" '@.result.components[1].id' luci
+assert_json "$fixture/components-get.json" '@.result.components[1].installed_version' "$pkg_ver"
+assert_json "$fixture/components-get.json" '@.result.components[2].id' mihomo
+[ -z "$core_ver" ] || assert_json "$fixture/components-get.json" '@.result.components[2].installed_version' "$core_ver"
 assert_json "$fixture/components-get.json" '@.result.feed.configured' true
 ubus call opl-netfleet components_check '{}' >"$fixture/components-check.json"
 assert_json "$fixture/components-check.json" '@.ok' true

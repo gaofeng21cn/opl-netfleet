@@ -151,3 +151,67 @@ func TestUpdaterSelectsArchVariantManifest(t *testing.T) {
 		t.Fatalf("expected arch variant version 0.9.54, got %+v", comps[0])
 	}
 }
+
+func TestUpdaterDetectArchFromFileAndListVersions(t *testing.T) {
+	origArchFile := apkArchFile
+	defer func() { apkArchFile = origArchFile }()
+
+	archPath := filepath.Join(t.TempDir(), "arch")
+	if err := os.WriteFile(archPath, []byte("aarch64_cortex-a53\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	apkArchFile = archPath
+
+	stateRoot := t.TempDir()
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	gwCfg.Runner = &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name == "apk" && len(args) == 1 && args[0] == "--print-arch" {
+			return []byte("aarch64\n"), nil
+		}
+		if name == "apk" && len(args) >= 2 && args[0] == "info" && args[1] == "-e" {
+			// OpenWrt 25.12 apk info -e prints bare package name without version.
+			return []byte(args[2] + "\n"), nil
+		}
+		if name == "apk" && len(args) >= 2 && args[0] == "list" && args[1] == "-I" {
+			switch args[2] {
+			case "opl-netfleet":
+				return []byte("opl-netfleet-core-0.9.99 aarch64_cortex-a53 {other}\nopl-netfleet-0.9.54 aarch64_cortex-a53 {feeds/base/opl-netfleet} (GPL-3.0-only) [installed]\n"), nil
+			case "luci-app-netfleet":
+				return []byte("luci-app-netfleet-0.9.54 noarch {feeds/base/luci-app-netfleet} (MIT) [installed]\n"), nil
+			case "mihomo-meta":
+				return []byte("mihomo-meta-1.19.30-r1 aarch64_cortex-a53 {feeds/base/mihomo-meta} (GPL-3.0-or-later) [installed]\n"), nil
+			}
+		}
+		return nil, nil
+	}}
+	d, err := NewDaemon(DaemonOptions{
+		Version:    "0.9.54",
+		StateDir:   stateRoot,
+		SocketPath: filepath.Join(t.TempDir(), "sock"),
+		GatewayCfg: &gwCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.rec.Close()
+
+	comps := d.componentsGet(context.Background())
+	if comps["architecture"] != "aarch64_cortex-a53" {
+		t.Fatalf("expected /etc/apk/arch override aarch64_cortex-a53, got %v", comps["architecture"])
+	}
+	items := comps["components"].([]map[string]any)
+	want := map[string]string{
+		"netfleet": "0.9.54",
+		"luci":     "0.9.54",
+		"mihomo":   "1.19.30",
+	}
+	for _, it := range items {
+		id := it["id"].(string)
+		if it["installed_version"] != want[id] {
+			t.Fatalf("component %s installed_version = %v, want %s", id, it["installed_version"], want[id])
+		}
+	}
+}
