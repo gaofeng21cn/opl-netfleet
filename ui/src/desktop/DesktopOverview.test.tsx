@@ -50,6 +50,33 @@ describe('桌面出口视图的状态证据', () => {
     expect(html).toContain('已回退至海外加速');
     expect(html).toContain('JP 日本 · Alpha 正式机场');
   });
+
+  it('出口卡片展示本地化业务分组、分叉标识与统一探针文案', () => {
+    const status = structuredClone(fixtureScenarios.healthy.status);
+    status.services = status.services.map(svc =>
+      svc.id === 'gemini'
+        ? {
+          ...svc,
+          region_id: 'japan',
+          provider_id: 'alpha',
+          selected_leaf: 'JP-Tokyo-02',
+          delay_ms: 78,
+        }
+        : svc,
+    );
+    const html = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} />);
+    expect(html).toContain('含 1 项分叉');
+    expect(html).toContain('独立分叉');
+    expect(html).toContain('跟随基准');
+    expect(html).toContain('AI 服务');
+    expect(html).not.toContain('ai-services');
+    expect(html).toContain('无需探针');
+    expect(html).toContain('openai-https：通过 · 184 ms');
+
+    const streamingHtml = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[2]} />);
+    expect(streamingHtml).toContain('支持 · US · 184 ms');
+    expect(streamingHtml).toContain('流媒体');
+  });
 });
 
 describe('来源与业务归属证据', () => {

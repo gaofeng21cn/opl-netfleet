@@ -17,8 +17,18 @@ export function regionalDisplayName(value?: string | null): string {
   return name ? `${code} ${name}` : code;
 }
 
-export const regionName = (snapshot: StatusSnapshot, id?: string | null) =>
-  regionalDisplayName(snapshot.regions.find((item) => item.id === id)?.display_name || id || '未提供');
+export const regionName = (snapshot: StatusSnapshot, id?: string | null) => {
+  const region = snapshot.regions.find((item) => item.id === id);
+  const display = region?.display_name || id || '未提供';
+  const flag = region?.flag?.trim() || '';
+  if (flag && display !== '未提供' && !REGIONAL_INDICATOR_PAIR.test(display.trim())) {
+    return regionalDisplayName(`${flag} ${display}`);
+  }
+  return regionalDisplayName(display);
+};
+
+export const businessGroupName = (snapshot: StatusSnapshot, id?: string | null) =>
+  snapshot.business_groups.find((item) => item.id === id)?.display_name || id || '';
 
 export const egressName = (egress: EgressStatus) => egress.display_name || egress.id;
 
@@ -109,9 +119,31 @@ export function egressModeName(egress: EgressStatus): string {
   return egress.mode === 'automatic' ? '自动选优' : '手动选择';
 }
 
-export function egressStateName(egress: EgressStatus): string {
-  return ({ normal: '正常', fallback_degraded: '已回退至海外加速', direct_degraded: '直连降级',
-    pending: '等待线路确认', unavailable: '当前不可用', disabled: '已关闭' }[egress.state] || '状态待确认');
+export function qualificationName(state?: string | null): string {
+  return ({
+    passed: '资格通过',
+    denied: '资格不符',
+    unknown: '资格待确认',
+    not_required: '无需探针',
+  }[state || ''] || '资格待确认');
+}
+
+export function egressStateName(egress: EgressStatus, snapshot?: StatusSnapshot): string {
+  if (egress.state === 'fallback_degraded') {
+    const fallbackId = egress.selected_egress_id && egress.selected_egress_id !== egress.id
+      ? egress.selected_egress_id
+      : egress.fallback_egress;
+    const fallback = fallbackId ? snapshot?.egresses.find((item) => item.id === fallbackId) : undefined;
+    return `已回退至${fallback ? egressName(fallback) : '海外加速'}`;
+  }
+  return ({
+    normal: '正常',
+    direct_degraded: '直连降级',
+    pending: '等待线路确认',
+    unknown_grace: '资格待复测',
+    unavailable: '当前不可用',
+    disabled: '已关闭',
+  }[egress.state] || '状态待确认');
 }
 
 export const displayEventName = (

@@ -195,7 +195,7 @@ func FormatSubscriptionDisplayName(name, alias, fallback string) string {
 }
 
 // BuildStatusSnapshot builds a schema-v3 StatusSnapshot matching ui/src/types.ts and Cloud contracts.
-func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]compiler.RouteUnit) string {
+func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]compiler.RouteUnit, routeByID map[string]reconciler.RouteState) string {
 	if len(unitIDs) == 0 {
 		return ""
 	}
@@ -204,14 +204,40 @@ func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]
 			return id
 		}
 	}
+	baselineUID := ""
 	for _, id := range unitIDs {
 		ru := unitByID[id]
 		if ru.Kind == "fallback" || (len(ru.RequiredProbeIDs) == 0 && ru.FallbackRouteUnitID == "") {
+			baselineUID = id
+			break
+		}
+	}
+	if baselineUID == "" {
+		for _, id := range unitIDs {
+			if len(unitByID[id].RequiredProbeIDs) == 0 {
+				baselineUID = id
+				break
+			}
+		}
+	}
+	hasServiceBearingProbed := false
+	for _, id := range unitIDs {
+		ru := unitByID[id]
+		if len(ru.RequiredProbeIDs) > 0 && len(ru.ServiceIDs) > 0 {
+			hasServiceBearingProbed = true
+			break
+		}
+	}
+	if baselineUID != "" && (len(unitByID[baselineUID].ServiceIDs) > 0 || len(unitIDs) == 1 || !hasServiceBearingProbed) {
+		return baselineUID
+	}
+	for _, id := range unitIDs {
+		if len(unitByID[id].RequiredProbeIDs) > 0 && routeByID[id].State == "normal" {
 			return id
 		}
 	}
 	for _, id := range unitIDs {
-		if len(unitByID[id].RequiredProbeIDs) == 0 {
+		if len(unitByID[id].RequiredProbeIDs) > 0 {
 			return id
 		}
 	}
@@ -300,15 +326,19 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			probesByService[sp.Service] = append(probesByService[sp.Service], sp)
 		}
 	}
-	buildQualResults := func(nodeUID string, specs []prober.ProbeSpec) []map[string]any {
+	buildQualResults := func(nodeUID string, specs []prober.ProbeSpec) ([]map[string]any, any) {
 		out := []map[string]any{}
 		if health == nil || nodeUID == "" || len(specs) == 0 {
-			return out
+			return out, nil
 		}
+		var latestAt int64
 		for _, sp := range specs {
 			res, ok := health.GetProbeResult(nodeUID, sp.ID)
 			if !ok {
 				continue
+			}
+			if ts := res.At.Unix(); ts > latestAt {
+				latestAt = ts
 			}
 			var delayVal any
 			if res.DelayMS > 0 {
@@ -319,6 +349,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"label":       nonEmptyString(sp.Label, sp.ID),
 				"service":     sp.Service,
 				"mode":        sp.Mode,
+				"kind":        sp.Kind,
 				"ok":          res.State == prober.Passed,
 				"delay_ms":    delayVal,
 				"status_code": res.StatusCode,
@@ -327,36 +358,67 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"reason":      res.Reason,
 			})
 		}
-		return out
+		var sampledAt any
+		if latestAt > 0 {
+			sampledAt = latestAt
+		}
+		return out, sampledAt
+	}
+
+	effectiveRouteView := func(rs reconciler.RouteState, ru compiler.RouteUnit) (selectedEgressID, selectedLeaf, providerID, regionID, role string, delayMS int) {
+		selectedEgressID = nonEmptyString(rs.EgressID, ru.EgressID)
+		selectedLeaf = rs.SelectedLeaf
+		providerID = rs.ProviderID
+		regionID = rs.RegionID
+		role = rs.Role
+		delayMS = rs.DelayMS
+		if rs.DataPath == "fallback" {
+			fbID := nonEmptyString(rs.FallbackRouteUnitID, ru.FallbackRouteUnitID)
+			if fbUnit, ok := unitByID[fbID]; ok {
+				selectedEgressID = fbUnit.EgressID
+				if fbState, hasFB := routeByID[fbUnit.ID]; hasFB && selectedLeaf == "" {
+					selectedLeaf = fbState.SelectedLeaf
+					providerID = fbState.ProviderID
+					regionID = fbState.RegionID
+					role = fbState.Role
+					delayMS = fbState.DelayMS
+				}
+			}
+		}
+		return selectedEgressID, selectedLeaf, providerID, regionID, role, delayMS
 	}
 
 	if manifest != nil {
 		for _, ru := range manifest.RouteUnits {
 			unitByID[ru.ID] = ru
 			egressUnits[ru.EgressID] = append(egressUnits[ru.EgressID], ru.ID)
+		}
+		for _, ru := range manifest.RouteUnits {
 			rs := routeByID[ru.ID]
 			if rs.ID == "" {
 				rs = reconciler.RouteState{ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name, DataPath: "unknown", State: "pending"}
 			}
-			displayLeaf := rs.SelectedLeaf
-			if rs.ProviderID != "" {
-				displayLeaf = compiler.StripNodePrefix(rs.ProviderID, displayLeaf)
+			_, fullLeaf, provID, regID, role, effDelay := effectiveRouteView(rs, ru)
+			displayLeaf := fullLeaf
+			if provID != "" {
+				displayLeaf = compiler.StripNodePrefix(provID, displayLeaf)
 			}
-			if rs.SelectedLeaf != "" {
-				selectedNodes[rs.SelectedLeaf] = true
+			if fullLeaf != "" {
+				selectedNodes[fullLeaf] = true
 			}
-			if rs.ProviderID != "" {
-				selectedProviders[rs.ProviderID] = true
+			if provID != "" {
+				selectedProviders[provID] = true
 			}
-			if rs.RegionID != "" {
-				selectedRegions[rs.RegionID] = true
+			if regID != "" {
+				selectedRegions[regID] = true
 			}
 			var delayPtr any
-			if rs.DelayMS > 0 {
-				delayPtr = rs.DelayMS
+			if effDelay > 0 {
+				delayPtr = effDelay
 			}
 			var ruQualResults []map[string]any
-			if nodeUID := nodeUIDByFull[rs.SelectedLeaf]; nodeUID != "" {
+			var ruQualSampledAt any
+			if nodeUID := nodeUIDByFull[fullLeaf]; nodeUID != "" {
 				seenSpecs := map[string]bool{}
 				ruSpecs := []prober.ProbeSpec{}
 				for _, sid := range ru.ServiceIDs {
@@ -367,7 +429,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 						}
 					}
 				}
-				ruQualResults = buildQualResults(nodeUID, ruSpecs)
+				ruQualResults, ruQualSampledAt = buildQualResults(nodeUID, ruSpecs)
 			}
 			if ruQualResults == nil {
 				ruQualResults = []map[string]any{}
@@ -382,15 +444,16 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"data_path":              nonEmptyString(rs.DataPath, "unknown"),
 				"selected_group":         nullableString(rs.SelectedGroup),
 				"selected_leaf":          nullableString(displayLeaf),
-				"provider_id":            nullableString(rs.ProviderID),
-				"region_id":              nullableString(rs.RegionID),
-				"role":                   nullableString(rs.Role),
+				"provider_id":            nullableString(provID),
+				"region_id":              nullableString(regID),
+				"role":                   nullableString(role),
 				"fallback_route_unit_id": nullableString(ru.FallbackRouteUnitID),
 				"delay_ms":               delayPtr,
 				"qualification": map[string]any{
-					"state":     qualState(ru.RequiredProbeIDs, rs.Qualification),
-					"probe_ids": nonNilStringsCopy(ru.RequiredProbeIDs),
-					"results":   ruQualResults,
+					"state":      qualState(ru.RequiredProbeIDs, rs.Qualification),
+					"probe_ids":  nonNilStringsCopy(ru.RequiredProbeIDs),
+					"results":    ruQualResults,
+					"sampled_at": ruQualSampledAt,
 				},
 			})
 			for _, sid := range ru.ServiceIDs {
@@ -414,16 +477,35 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				selectable = append(selectable, rid)
 			}
 		}
-		unitIDs := nonNilStrings(egressUnits[eid])
-		defaultUID := selectDefaultRouteUnitID(eid, unitIDs, unitByID)
+		unitIDs := append([]string(nil), egressUnits[eid]...)
+		sort.SliceStable(unitIDs, func(i, j int) bool {
+			ui, uj := unitByID[unitIDs[i]], unitByID[unitIDs[j]]
+			baseI, baseJ := len(ui.RequiredProbeIDs) == 0, len(uj.RequiredProbeIDs) == 0
+			if baseI != baseJ {
+				return baseI
+			}
+			if ui.Name != uj.Name {
+				return ui.Name < uj.Name
+			}
+			return ui.ID < uj.ID
+		})
+		if unitIDs == nil {
+			unitIDs = []string{}
+		}
+		defaultUID := selectDefaultRouteUnitID(eid, unitIDs, unitByID, routeByID)
 		rep := routeByID[defaultUID]
-		repLeaf := rep.SelectedLeaf
-		if rep.ProviderID != "" {
-			repLeaf = compiler.StripNodePrefix(rep.ProviderID, repLeaf)
+		repUnit := unitByID[defaultUID]
+		repSelectedEgress, repFullLeaf, repProvID, repRegID, repRole, repDelayMS := effectiveRouteView(rep, repUnit)
+		if repSelectedEgress == "" {
+			repSelectedEgress = eid
+		}
+		repLeaf := repFullLeaf
+		if repProvID != "" {
+			repLeaf = compiler.StripNodePrefix(repProvID, repLeaf)
 		}
 		var repDelay any
-		if rep.DelayMS > 0 {
-			repDelay = rep.DelayMS
+		if repDelayMS > 0 {
+			repDelay = repDelayMS
 		}
 		regMargin := eg.RegionSwitchMarginMS
 		if regMargin <= 0 {
@@ -447,13 +529,13 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"default_route_unit_id":   nullableString(defaultUID),
 			"state":                   nonEmptyString(rep.State, "pending"),
 			"data_path":               nonEmptyString(rep.DataPath, "unknown"),
-			"selected_egress_id":      nullableString(eid),
+			"selected_egress_id":      nullableString(repSelectedEgress),
 			"selected_route_unit_id":  nullableString(rep.ID),
 			"selected_group":          nullableString(rep.SelectedGroup),
 			"selected_leaf":           nullableString(repLeaf),
-			"provider_id":             nullableString(rep.ProviderID),
-			"region_id":               nullableString(rep.RegionID),
-			"role":                    nullableString(rep.Role),
+			"provider_id":             nullableString(repProvID),
+			"region_id":               nullableString(repRegID),
+			"role":                    nullableString(repRole),
 			"delay_ms":                repDelay,
 			"selectable_regions":      selectable,
 			"region_switch_margin_ms": regMargin,
@@ -697,9 +779,10 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			rs := serviceToUnit[svc.ID]
 			ru := unitByID[rs.ID]
 			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			displayLeaf := rs.SelectedLeaf
-			if rs.ProviderID != "" {
-				displayLeaf = compiler.StripNodePrefix(rs.ProviderID, displayLeaf)
+			svcSelectedEgress, fullLeaf, svcProvID, svcRegID, svcRole, svcDelayMS := effectiveRouteView(rs, ru)
+			displayLeaf := fullLeaf
+			if svcProvID != "" {
+				displayLeaf = compiler.StripNodePrefix(svcProvID, displayLeaf)
 			}
 			targetEgress := svc.DefaultEgress
 			targetDirect := targetEgress == "direct"
@@ -716,7 +799,12 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			svcPath := nonEmptyString(rs.DataPath, "unknown")
 			svcQualState := qualState(ru.RequiredProbeIDs, rs.Qualification)
 			svcQualIDs := nonNilStringsCopy(ru.RequiredProbeIDs)
+			var svcDelayPtr any
+			if !targetDirect && svcDelayMS > 0 {
+				svcDelayPtr = svcDelayMS
+			}
 			var svcQualResults []map[string]any
+			var svcQualSampledAt any
 			if targetDirect {
 				svcState = "normal"
 				svcPath = "direct"
@@ -732,8 +820,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 					if len(svcQualIDs) == 0 {
 						svcQualIDs = allIDs
 					}
-					if nodeUID := nodeUIDByFull[rs.SelectedLeaf]; nodeUID != "" {
-						svcQualResults = buildQualResults(nodeUID, probesByService[svc.ID])
+					if nodeUID := nodeUIDByFull[fullLeaf]; nodeUID != "" {
+						svcQualResults, svcQualSampledAt = buildQualResults(nodeUID, probesByService[svc.ID])
 					}
 				}
 				if svcQualResults == nil {
@@ -749,17 +837,19 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"probe_ids":              svcQualIDs,
 				"state":                  svcState,
 				"data_path":              svcPath,
-				"selected_egress_id":     nullableString(rs.EgressID),
+				"selected_egress_id":     nullableString(svcSelectedEgress),
 				"selected_route_unit_id": nullableString(rs.ID),
 				"selected_group":         nullableString(rs.SelectedGroup),
 				"selected_leaf":          nullableString(displayLeaf),
-				"provider_id":            nullableString(rs.ProviderID),
-				"region_id":              nullableString(rs.RegionID),
-				"role":                   nullableString(rs.Role),
+				"provider_id":            nullableString(svcProvID),
+				"region_id":              nullableString(svcRegID),
+				"role":                   nullableString(svcRole),
+				"delay_ms":               svcDelayPtr,
 				"qualification": map[string]any{
-					"state":     svcQualState,
-					"probe_ids": svcQualIDs,
-					"results":   svcQualResults,
+					"state":      svcQualState,
+					"probe_ids":  svcQualIDs,
+					"results":    svcQualResults,
+					"sampled_at": svcQualSampledAt,
 				},
 			})
 		}

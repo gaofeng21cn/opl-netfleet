@@ -326,6 +326,12 @@ func SelectBest(candidates []Candidate, current *Candidate, manualRegion string,
 	if same(current, best) {
 		return SelectionDecision{Candidate: *current, Changed: false, Reason: "current candidate retained"}
 	}
+	if manualRegion != "" && current.RegionID != manualRegion {
+		return SelectionDecision{Candidate: best, Changed: true, Reason: "manual region changed"}
+	}
+	if roleRank(best.Role) < roleRank(current.Role) {
+		return SelectionDecision{Candidate: best, Changed: true, Reason: "primary tier available"}
+	}
 	if manualRegion != "" || current.RegionID == "" || best.RegionID == current.RegionID {
 		if current.DelayMS-best.DelayMS < leafMargin {
 			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
@@ -891,16 +897,32 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		})
 	}
 
+	effectiveManualRegion := func(egressID string) string {
+		if m := opts.Policy.Egresses[egressID].ManualRegion; m != "" {
+			return m
+		}
+		return opts.ManualRegion
+	}
+	unitHasPrimary := map[string]bool{}
+	for _, ru := range opts.Manifest.RouteUnits {
+		for _, full := range ru.Members {
+			if mn, ok := nodeByFullName[full]; ok && mn.Role == "primary" {
+				unitHasPrimary[ru.ID] = true
+				break
+			}
+		}
+	}
+
 	latencyCfg := prober.Layer1Config{
 		GlobalConcurrency:      sel.MaxProbeConcurrency,
 		PerProviderConcurrency: sel.PerProviderProbeConcurrency,
 		URL:                    opts.LatencyURL,
 		Timeout:                2 * time.Second,
 	}
+	earlyCommitted := map[string]string{}
 	if client != nil {
 		latencyCfg.Secret = client.Secret
 		earlyMu := sync.Mutex{}
-		committedFallback := map[string]bool{}
 		l1Ctx := ctx
 		var cancelL1 context.CancelFunc
 		if opts.MaxDelayWait > 0 {
@@ -919,13 +941,23 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			earlyMu.Lock()
 			defer earlyMu.Unlock()
 			for _, ru := range opts.Manifest.RouteUnits {
-				if ru.Kind != "fallback" || committedFallback[ru.ID] || !containsString(ru.Members, full) {
+				if ru.Kind != "fallback" || earlyCommitted[ru.ID] != "" || !containsString(ru.Members, full) {
+					continue
+				}
+				prev := currentRoutes[ru.ID]
+				if prev.State == "normal" && prev.DataPath == "preferred" && prev.SelectedLeaf != "" {
+					continue
+				}
+				if mr := effectiveManualRegion(ru.EgressID); mr != "" && sample.Node.RegionID != mr {
+					continue
+				}
+				if unitHasPrimary[ru.ID] && sample.Node.Role != "primary" {
 					continue
 				}
 				prefGroup := ru.Name + " · 优选"
 				if err := client.Select(ctx, prefGroup, full); err == nil {
 					_ = client.Select(ctx, ru.Group, prefGroup)
-					committedFallback[ru.ID] = true
+					earlyCommitted[ru.ID] = full
 					_ = r.applyRouteResult(ctx, RouteState{
 						ID:            ru.ID,
 						EgressID:      ru.EgressID,
@@ -955,23 +987,18 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		unitByID[ru.ID] = ru
 	}
 
-	// Evaluate each RouteUnit deterministically.
+	baselineUnits := make([]compiler.RouteUnit, 0, len(opts.Manifest.RouteUnits))
+	probedUnits := make([]compiler.RouteUnit, 0, len(opts.Manifest.RouteUnits))
 	for _, ru := range opts.Manifest.RouteUnits {
-		eg := opts.Policy.Egresses[ru.EgressID]
-		manualRegion := eg.ManualRegion
-		if manualRegion == "" && opts.ManualRegion != "" {
-			manualRegion = opts.ManualRegion
+		if len(ru.RequiredProbeIDs) == 0 {
+			baselineUnits = append(baselineUnits, ru)
+		} else {
+			probedUnits = append(probedUnits, ru)
 		}
-		regionMargin := sel.RegionSwitchMarginMS
-		if eg.RegionSwitchMarginMS > 0 {
-			regionMargin = eg.RegionSwitchMarginMS
-		}
-		leafMargin := sel.LeafSwitchMarginMS
-		if eg.LeafSwitchMarginMS > 0 {
-			leafMargin = eg.LeafSwitchMarginMS
-		}
+	}
 
-		prev := currentRoutes[ru.ID]
+	egressBaseline := map[string]string{}
+	buildCandidates := func(ru compiler.RouteUnit) []Candidate {
 		candidates := make([]Candidate, 0, len(ru.Members))
 		for _, full := range ru.Members {
 			mn, ok := nodeByFullName[full]
@@ -980,55 +1007,93 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			sample, hasSample := opts.Health.Get(mn.UID)
 			avail := hasSample && sample.State == prober.Available
-			delayMS := sample.DelayMS
 			candidates = append(candidates, Candidate{
 				ProviderID:    mn.ProviderID,
 				RegionID:      mn.RegionID,
 				NodeUID:       mn.UID,
 				NodeName:      mn.Name,
 				Role:          mn.Role,
-				DelayMS:       delayMS,
+				DelayMS:       sample.DelayMS,
 				Available:     avail,
 				Qualification: prober.Unknown,
 			})
 		}
-
-		if len(ru.RequiredProbeIDs) == 0 {
-			var curCand *Candidate
-			if prev.SelectedLeaf != "" {
-				if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok {
-					if s, ok := opts.Health.Get(mn.UID); ok && s.State == prober.Available {
-						curCand = &Candidate{ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role, DelayMS: s.DelayMS, Available: true}
-					}
-				}
-			}
-			dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
-			prefGroup := ru.Name + " · 优选"
-			if dec.Candidate.NodeName != "" {
-				full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
-				if client != nil && (dec.Changed || prev.State != "normal") {
-					if err := client.Select(ctx, prefGroup, full); err != nil {
-						return err
-					}
-					_ = client.Select(ctx, ru.Group, prefGroup)
-				}
-				_ = r.applyRouteResult(ctx, RouteState{
-					ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
-					SelectedGroup: prefGroup, SelectedLeaf: full,
-					ProviderID: dec.Candidate.ProviderID, RegionID: dec.Candidate.RegionID, Role: dec.Candidate.Role,
-					DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
-				})
-			} else {
-				if client != nil {
-					_ = client.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
-				}
-				_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
-			}
-			continue
+		return candidates
+	}
+	egressMargins := func(eg policy.Egress) (int, int) {
+		regionMargin := sel.RegionSwitchMarginMS
+		if eg.RegionSwitchMarginMS > 0 {
+			regionMargin = eg.RegionSwitchMarginMS
 		}
+		leafMargin := sel.LeafSwitchMarginMS
+		if eg.LeafSwitchMarginMS > 0 {
+			leafMargin = eg.LeafSwitchMarginMS
+		}
+		return regionMargin, leafMargin
+	}
 
-		// 带必填探针的路由单元：当前在用节点优先 -> 有序队列逐个批验证，并严格处理 unknown 宽限
-		ordered := orderCandidatesForProbing(candidates, prev.SelectedLeaf, manualRegion, regionMargin, leafMargin)
+	// Pass 1: evaluate unprobed baseline units first to anchor each egress's optimal route.
+	for _, ru := range baselineUnits {
+		eg := opts.Policy.Egresses[ru.EgressID]
+		manualRegion := effectiveManualRegion(ru.EgressID)
+		regionMargin, leafMargin := egressMargins(eg)
+		prev := currentRoutes[ru.ID]
+		candidates := buildCandidates(ru)
+
+		var curCand *Candidate
+		if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
+			if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && (manualRegion == "" || mn.RegionID == manualRegion) {
+				if s, ok := opts.Health.Get(mn.UID); ok && s.State == prober.Available {
+					curCand = &Candidate{ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role, DelayMS: s.DelayMS, Available: true}
+				}
+			}
+		}
+		dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
+		prefGroup := ru.Name + " · 优选"
+		if dec.Candidate.NodeName != "" {
+			full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
+			egressBaseline[ru.EgressID] = full
+			needsMihomoSelect := dec.Changed || prev.State != "normal" || (earlyCommitted[ru.ID] != "" && earlyCommitted[ru.ID] != full)
+			if client != nil && needsMihomoSelect {
+				if err := client.Select(ctx, prefGroup, full); err != nil {
+					return err
+				}
+				_ = client.Select(ctx, ru.Group, prefGroup)
+			}
+			_ = r.applyRouteResult(ctx, RouteState{
+				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
+				SelectedGroup: prefGroup, SelectedLeaf: full,
+				ProviderID: dec.Candidate.ProviderID, RegionID: dec.Candidate.RegionID, Role: dec.Candidate.Role,
+				DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
+			})
+		} else {
+			if client != nil {
+				_ = client.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
+			}
+			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
+		}
+	}
+
+	// Pass 2: evaluate required-probe route units anchored on their egress baseline, forking only when denied/unavailable.
+	for _, ru := range probedUnits {
+		eg := opts.Policy.Egresses[ru.EgressID]
+		manualRegion := effectiveManualRegion(ru.EgressID)
+		regionMargin, leafMargin := egressMargins(eg)
+		prev := currentRoutes[ru.ID]
+		candidates := buildCandidates(ru)
+
+		baselineLeaf := egressBaseline[ru.EgressID]
+		if baselineLeaf == "" {
+			baseDec := SelectBest(candidates, nil, manualRegion, regionMargin, leafMargin)
+			if baseDec.Candidate.NodeName != "" {
+				baselineLeaf = compiler.NodeName(baseDec.Candidate.ProviderID, baseDec.Candidate.NodeName)
+			}
+		}
+		prevLeaf := ""
+		if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
+			prevLeaf = prev.SelectedLeaf
+		}
+		ordered := orderCandidatesForProbing(candidates, prevLeaf, baselineLeaf, manualRegion, regionMargin, leafMargin)
 		limit := sel.MaxProbeCandidatesPerUnit
 		if limit <= 0 {
 			limit = 8
@@ -1049,31 +1114,38 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		sawUnknownInUse := false
 		unknownRounds := prev.UnknownRounds
 
-		for _, cand := range ordered {
-			full := compiler.NodeName(cand.ProviderID, cand.NodeName)
-			inUse := prev.SelectedLeaf == full
-			provDigest := ""
-			for _, mp := range opts.Manifest.Providers {
-				if mp.ID == cand.ProviderID {
-					provDigest = mp.Digest
-					break
-				}
+		if opts.SlotPool == nil || len(specs) == 0 {
+			if len(ordered) > 0 {
+				cp := ordered[0]
+				chosen = &cp
+				chosenVerdict = prober.Unknown
 			}
+		} else {
+			for _, cand := range ordered {
+				full := compiler.NodeName(cand.ProviderID, cand.NodeName)
+				inUse := prevLeaf == full
+				provDigest := ""
+				for _, mp := range opts.Manifest.Providers {
+					if mp.ID == cand.ProviderID {
+						provDigest = mp.Digest
+						break
+					}
+				}
 
-			// Evaluate batch for this node via SlotPool when multiple probes or slots exist.
-			allPassed := true
-			anyDenied := false
-			anyUnknown := false
+				allPassed := true
+				anyDenied := false
+				anyUnknown := false
 
-			if opts.SlotPool != nil && len(specs) > 0 {
-				// Use first missing/expired cache key or run full batch when needed.
 				needRun := false
 				for _, sp := range specs {
 					key := prober.QualificationKey{
 						PolicySHA: policySHA, ProviderDigest: provDigest,
-						ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
+						ServiceID: sp.Service + ":" + sp.ID, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
 					}
 					if res, cached := opts.Health.CachedQualification(key, inUse, opts.Debounce); cached {
+						if _, ok := opts.Health.GetProbeResult(cand.NodeUID, sp.ID); !ok {
+							opts.Health.PutProbeResult(cand.NodeUID, sp.ID, res)
+						}
 						if res.State == prober.Denied {
 							anyDenied = true
 							allPassed = false
@@ -1093,11 +1165,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					} else {
 						for _, sp := range specs {
 							r := batchRes[sp.ID]
+							key := prober.QualificationKey{
+								PolicySHA: policySHA, ProviderDigest: provDigest,
+								ServiceID: sp.Service + ":" + sp.ID, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
+							}
 							if r.State == prober.Unknown && inUse {
-								key := prober.QualificationKey{
-									PolicySHA: policySHA, ProviderDigest: provDigest,
-									ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
-								}
 								r, _ = opts.Health.EvaluateCandidate(ctx, key, true, opts.Debounce, func(ctx context.Context) (prober.QualificationResult, error) {
 									m, err := opts.SlotPool.RunBatch(ctx, prober.Node{ProviderID: cand.ProviderID, Name: cand.NodeName, UID: cand.NodeUID}, []prober.ProbeSpec{sp}, opts.Executor)
 									if err != nil {
@@ -1111,10 +1183,6 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 								})
 								opts.Health.PutProbeResult(cand.NodeUID, sp.ID, r)
 							} else {
-								key := prober.QualificationKey{
-									PolicySHA: policySHA, ProviderDigest: provDigest,
-									ServiceID: sp.Service, NodeUID: cand.NodeUID, ProbeVersion: opts.Probes.Version,
-								}
 								if opts.Debounce.Now != nil {
 									r.At = opts.Debounce.Now()
 								}
@@ -1136,21 +1204,21 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 						}
 					}
 				}
-			}
 
-			if allPassed {
-				cp := cand
-				chosen = &cp
-				chosenVerdict = prober.Passed
-				break
-			}
-			if !anyDenied && anyUnknown && inUse {
-				sawUnknownInUse = true
-				if unknownRounds <= opts.Debounce.UnknownGraceLimit {
+				if allPassed {
 					cp := cand
 					chosen = &cp
-					chosenVerdict = prober.Unknown
+					chosenVerdict = prober.Passed
 					break
+				}
+				if !anyDenied && anyUnknown && inUse {
+					sawUnknownInUse = true
+					if unknownRounds <= opts.Debounce.UnknownGraceLimit {
+						cp := cand
+						chosen = &cp
+						chosenVerdict = prober.Unknown
+						break
+					}
 				}
 			}
 		}
@@ -1201,8 +1269,15 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 	return r.SetRuntimeState(ctx, true, true, false)
 }
 
-func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {
+func orderCandidatesForProbing(candidates []Candidate, currentLeaf, baselineLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {
+	if regionMargin < 0 {
+		regionMargin = 0
+	}
+	if leafMargin < 0 {
+		leafMargin = 0
+	}
 	var inUse *Candidate
+	var baseline *Candidate
 	rest := make([]Candidate, 0, len(candidates))
 	for _, c := range candidates {
 		if !c.Available {
@@ -1212,15 +1287,18 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion
 			continue
 		}
 		full := compiler.NodeName(c.ProviderID, c.NodeName)
-		if currentLeaf == full {
+		if currentLeaf != "" && currentLeaf == full {
 			cp := c
 			inUse = &cp
 			continue
 		}
+		if baselineLeaf != "" && baselineLeaf == full {
+			cp := c
+			baseline = &cp
+			continue
+		}
 		rest = append(rest, c)
 	}
-	_ = regionMargin
-	_ = leafMargin
 	sort.SliceStable(rest, func(i, j int) bool {
 		a, b := rest[i], rest[j]
 		if roleRank(a.Role) != roleRank(b.Role) {
@@ -1228,6 +1306,9 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion
 		}
 		if a.DelayMS != b.DelayMS {
 			return a.DelayMS < b.DelayMS
+		}
+		if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
+			return *a.RemainingBytes > *b.RemainingBytes
 		}
 		if a.ProviderID != b.ProviderID {
 			return a.ProviderID < b.ProviderID
@@ -1300,10 +1381,51 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion
 		}
 		tierStart = tierEnd
 	}
-	if inUse != nil {
+	if inUse == nil {
+		if baseline != nil {
+			return append([]Candidate{*baseline}, diversified...)
+		}
+		return diversified
+	}
+	if baseline != nil && same(inUse, *baseline) {
 		return append([]Candidate{*inUse}, diversified...)
 	}
-	return diversified
+
+	beatsWithMargin := func(cand, cur Candidate) bool {
+		if roleRank(cand.Role) != roleRank(cur.Role) {
+			return roleRank(cand.Role) < roleRank(cur.Role)
+		}
+		if manualRegion != "" || cur.RegionID == "" || cand.RegionID == cur.RegionID {
+			return cur.DelayMS-cand.DelayMS >= leafMargin
+		}
+		return cur.DelayMS-cand.DelayMS >= regionMargin
+	}
+
+	better := make([]Candidate, 0, len(diversified))
+	others := make([]Candidate, 0, len(diversified))
+	for _, c := range diversified {
+		if beatsWithMargin(c, *inUse) {
+			better = append(better, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+
+	preferBaseline := baseline != nil && (roleRank(baseline.Role) < roleRank(inUse.Role) ||
+		(roleRank(baseline.Role) == roleRank(inUse.Role) && baseline.DelayMS <= inUse.DelayMS) ||
+		beatsWithMargin(*baseline, *inUse))
+
+	out := make([]Candidate, 0, len(candidates))
+	if preferBaseline {
+		out = append(out, *baseline)
+	}
+	out = append(out, better...)
+	out = append(out, *inUse)
+	if baseline != nil && !preferBaseline {
+		out = append(out, *baseline)
+	}
+	out = append(out, others...)
+	return out
 }
 
 func (r *Reconciler) applyRouteResult(ctx context.Context, next RouteState) error {
@@ -1342,6 +1464,10 @@ func (r *Reconciler) Level2Fallback(ctx context.Context, routeID string, upstrea
 		r.state.Routes[idx].DegradedFailures++
 		wait := int64(DegradedBackoff(r.state.Routes[idx].DegradedFailures).Seconds())
 		r.state.Routes[idx].NextRetryAt = now + wait
+		r.state.Routes[idx].ProviderID = ""
+		r.state.Routes[idx].RegionID = ""
+		r.state.Routes[idx].Role = ""
+		r.state.Routes[idx].DelayMS = 0
 		if upstream != "" {
 			r.state.Routes[idx].DataPath = "fallback"
 			r.state.Routes[idx].State = "fallback_degraded"

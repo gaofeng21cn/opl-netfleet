@@ -209,3 +209,117 @@ func TestDefaultRouteUnitPrefersPrimaryOverAlphabeticallyEarlierFork(t *testing.
 		t.Fatalf("unexpected overseas projection: %+v", overseas)
 	}
 }
+
+func TestProjectionDeterministicDefaultRouteUnitAndFallbackInheritance(t *testing.T) {
+	dir := t.TempDir()
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := prober.LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowAt := time.Unix(1_700_000_500, 0)
+	health := prober.NewHealthTable()
+	health.PutProbeResult("u-tw", "ai-openai", prober.QualificationResult{
+		State: prober.Passed, Eligibility: "supported", Country: "TW", DelayMS: 64, StatusCode: 401, Reason: "openai_supported", At: nowAt,
+	})
+
+	rec := reconciler.New(reconciler.NoopPlatform{}, nil, filepath.Join(dir, "recovery.json"))
+	defer rec.Close()
+	// Give the probed unit an ID that sorts lexicographically BEFORE the baseline unit ("ru-000..." < "ru-zzz...")
+	// to prove default_route_unit_id picks the unprobed baseline rather than sorting by SHA-256 hash.
+	_ = rec.SetRoutes(context.Background(), []reconciler.RouteState{
+		{
+			ID: "ru-000-openai", EgressID: "ai", Name: "AI 出口 · OpenAI", SelectedGroup: "AI 出口 · OpenAI",
+			SelectedLeaf: "[p1] Taiwan 01", ProviderID: "p1", RegionID: "tw", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 29, Qualification: prober.Passed,
+		},
+		{
+			ID: "ru-zzz-ai-base", EgressID: "ai", Name: "AI 出口", SelectedGroup: "AI 出口 · 优选",
+			SelectedLeaf: "[p1] Taiwan 01", ProviderID: "p1", RegionID: "tw", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 29, Qualification: prober.Passed,
+		},
+		{
+			ID: "ru-111-gemini", EgressID: "ai", Name: "AI 出口 · Gemini", SelectedGroup: "海外加速",
+			DataPath: "fallback", State: "fallback_degraded", FallbackRouteUnitID: "ru-overseas", Qualification: prober.Unknown,
+		},
+		{
+			ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", SelectedGroup: "海外加速 · 优选",
+			SelectedLeaf: "[p1] Japan 01", ProviderID: "p1", RegionID: "jp", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 45, Qualification: prober.Passed,
+		},
+		{
+			ID: "ru-disney", EgressID: "streaming", Name: "流媒体 · Disney+", SelectedGroup: "流媒体 · Disney+",
+			SelectedLeaf: "[p1] Japan 01", ProviderID: "p1", RegionID: "jp", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 45, Qualification: prober.Passed,
+		},
+	})
+
+	p := samplePolicy()
+	p.Regions["tw"] = policy.Region{DisplayName: "台湾", Mode: "automatic"}
+	p.Egresses["ai"] = policy.Egress{DisplayName: "AI 出口", DisplayOrder: 20, Enabled: true, Mode: "automatic"}
+	p.Egresses["streaming"] = policy.Egress{DisplayName: "流媒体", DisplayOrder: 30, Enabled: true, Mode: "automatic"}
+
+	srv, err := NewServer(Options{
+		StateDir:   dir,
+		Reconciler: rec,
+		BaseBundle: &base,
+		Probes:     &pkg,
+		Health:     health,
+		Manifest: &compiler.Manifest{
+			Nodes: []compiler.ManifestNode{
+				{UID: "u-tw", ProviderID: "p1", Name: "Taiwan 01", RegionID: "tw", Role: "primary"},
+				{UID: "u-jp", ProviderID: "p1", Name: "Japan 01", RegionID: "jp", Role: "primary"},
+			},
+			RouteUnits: []compiler.RouteUnit{
+				{ID: "ru-000-openai", EgressID: "ai", Name: "AI 出口 · OpenAI", Group: "AI 出口 · OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}},
+				{ID: "ru-zzz-ai-base", EgressID: "ai", Name: "AI 出口", Group: "AI 出口", Kind: "fallback", ServiceIDs: []string{"claude", "ai-other"}},
+				{ID: "ru-111-gemini", EgressID: "ai", Name: "AI 出口 · Gemini", Group: "AI 出口 · Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, FallbackRouteUnitID: "ru-overseas"},
+				{ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "fallback", ServiceIDs: []string{"youtube"}},
+				{ID: "ru-streaming-empty", EgressID: "streaming", Name: "流媒体", Group: "流媒体", Kind: "fallback", ServiceIDs: nil},
+				{ID: "ru-disney", EgressID: "streaming", Name: "流媒体 · Disney+", Group: "流媒体 · Disney+", Kind: "select", RequiredProbeIDs: []string{"disney-region"}, ServiceIDs: []string{"disney-plus"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, _ := p.Revision()
+	srv.SetPolicyState(p, rev)
+
+	status := srv.BuildStatusSnapshot(ProjectionOptions{})
+	egresses := map[string]map[string]any{}
+	for _, eg := range status["egresses"].([]map[string]any) {
+		egresses[eg["id"].(string)] = eg
+	}
+	if egresses["ai"]["default_route_unit_id"] != "ru-zzz-ai-base" {
+		t.Fatalf("expected AI egress to pick unprobed baseline ru-zzz-ai-base, got %v", egresses["ai"]["default_route_unit_id"])
+	}
+	// When an egress has no services on its empty baseline unit (e.g. streaming), default_route_unit_id selects the active probed unit.
+	if egresses["streaming"]["default_route_unit_id"] != "ru-disney" || egresses["streaming"]["selected_leaf"] != "Japan 01" {
+		t.Fatalf("expected streaming to select active probed unit ru-disney, got %+v", egresses["streaming"])
+	}
+
+	services := map[string]map[string]any{}
+	for _, svc := range status["services"].([]map[string]any) {
+		services[svc["id"].(string)] = svc
+	}
+	gemini := services["gemini"]
+	if gemini["selected_egress_id"] != "overseas" || gemini["selected_leaf"] != "Japan 01" || gemini["delay_ms"] != 45 {
+		t.Fatalf("expected fallback service gemini to inherit overseas live path, got %+v", gemini)
+	}
+	openai := services["openai"]
+	if openai["delay_ms"] != 29 {
+		t.Fatalf("expected service delay_ms=29, got %v", openai["delay_ms"])
+	}
+	qual := openai["qualification"].(map[string]any)
+	if qual["sampled_at"] != int64(1_700_000_500) {
+		t.Fatalf("expected qualification.sampled_at=1700000500, got %v", qual["sampled_at"])
+	}
+	results := qual["results"].([]map[string]any)
+	if len(results) == 0 || results[0]["kind"] != "http" {
+		t.Fatalf("expected ServiceProbeResult to include kind='http', got %+v", results)
+	}
+}

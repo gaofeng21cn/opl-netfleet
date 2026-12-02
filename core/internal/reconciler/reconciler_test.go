@@ -2,11 +2,16 @@ package reconciler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,7 +117,7 @@ func TestOrderCandidatesForProbingCoversRegionsAndProvidersBeforeRepeat(t *testi
 		{ProviderID: "p1", RegionID: "us", NodeUID: "us1-1", NodeName: "US1", Role: "primary", DelayMS: 150, Available: true},
 		{ProviderID: "res", RegionID: "tw", NodeUID: "twr-1", NodeName: "TW1", Role: "reserve", DelayMS: 5, Available: true},
 	}
-	ordered := orderCandidatesForProbing(cands, "", "", 150, 150)
+	ordered := orderCandidatesForProbing(cands, "", "", "", 150, 150)
 	if len(ordered) != len(cands) {
 		t.Fatalf("expected %d candidates, got %d", len(cands), len(ordered))
 	}
@@ -193,5 +198,328 @@ func TestHydrateFromLiveRestoresActiveRoutes(t *testing.T) {
 	}
 	if route := snapshot.Routes[3]; route.SelectedLeaf != "" || route.DataPath != "" {
 		t.Fatalf("cycle resolved to a false route: %+v", route)
+	}
+}
+
+func TestSelectBestManualRegionAndPrimaryRecovery(t *testing.T) {
+	cands := []Candidate{
+		{ProviderID: "res", RegionID: "tw", NodeUID: "r-tw", Role: "reserve", DelayMS: 15, Available: true},
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "p-jp", Role: "primary", DelayMS: 95, Available: true},
+		{ProviderID: "p1", RegionID: "tw", NodeUID: "p-tw", Role: "primary", DelayMS: 30, Available: true},
+	}
+	// Switching manualRegion overrides current region immediately even within margin.
+	curInJP := Candidate{ProviderID: "p1", RegionID: "jp", NodeUID: "p-jp", Role: "primary", DelayMS: 40, Available: true}
+	decManual := SelectBest(cands, &curInJP, "tw", 150, 150)
+	if !decManual.Changed || decManual.Candidate.NodeUID != "p-tw" || decManual.Reason != "manual region changed" {
+		t.Fatalf("expected immediate switch on manual region change, got %+v", decManual)
+	}
+
+	// Primary tier available reclaims over an active reserve node immediately regardless of delay advantage.
+	curReserve := Candidate{ProviderID: "res", RegionID: "tw", NodeUID: "r-tw", Role: "reserve", DelayMS: 15, Available: true}
+	decPrimary := SelectBest(cands, &curReserve, "", 150, 150)
+	if !decPrimary.Changed || decPrimary.Candidate.NodeUID != "p-tw" || decPrimary.Reason != "primary tier available" {
+		t.Fatalf("expected primary tier reclaim over reserve, got %+v", decPrimary)
+	}
+}
+
+func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	selected := map[string]string{}
+	selectHistory := map[string][]string{}
+	delays := map[string]int{
+		"[p1] India 01":  98,
+		"[p1] Taiwan 01": 29,
+		"[p1] Japan 01":  85,
+	}
+
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/providers/proxies/"):
+			http.NotFound(w, req)
+		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/proxies/") && strings.HasSuffix(req.URL.Path, "/delay"):
+			raw := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/proxies/"), "/delay")
+			if strings.Contains(raw, "Taiwan") {
+				// Delay Taiwan slightly so India finishes first and triggers cold-start Early Commit.
+				time.Sleep(40 * time.Millisecond)
+			}
+			mu.Lock()
+			d := delays[raw]
+			mu.Unlock()
+			if d <= 0 {
+				http.Error(w, "timeout", http.StatusGatewayTimeout)
+				return
+			}
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"delay":%d}`, d)))
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/proxies/"):
+			group := strings.TrimPrefix(req.URL.Path, "/proxies/")
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			mu.Lock()
+			selected[group] = body.Name
+			selectHistory[group] = append(selectHistory[group], body.Name)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer controller.Close()
+
+	var denyTaiwanGemini atomic.Bool
+	denyTaiwanGemini.Store(true)
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		slotLeaf := selected["NETFLEET-PROBE-SLOT-0"]
+		mu.Unlock()
+		switch req.URL.Path {
+		case "/gemini":
+			if denyTaiwanGemini.Load() && strings.Contains(slotLeaf, "Taiwan") {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("User location is not supported"))
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("API_KEY_INVALID"))
+		case "/openai":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_api_key"}`))
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer probeSrv.Close()
+
+	p := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "test", Enabled: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers:       map[string]policy.Provider{"p1": {Section: "p1", Enabled: true, Role: "primary", Billing: "subscription"}},
+		Regions: map[string]policy.Region{
+			"in": {DisplayName: "印度", Mode: "automatic"},
+			"jp": {DisplayName: "日本", Mode: "automatic"},
+			"tw": {DisplayName: "台湾", Mode: "automatic"},
+		},
+		Egresses: map[string]policy.Egress{
+			"ai": {DisplayName: "AI 出口", Enabled: true, Mode: "automatic"},
+		},
+		Selection: policy.Selection{
+			RegionSwitchMarginMS: 150,
+			LeafSwitchMarginMS:   150,
+			// Force serialized Layer 1 sampling so India finishes deterministically before Taiwan.
+			MaxProbeConcurrency:        1,
+			PerProviderProbeConcurrency: 1,
+		},
+	}
+	members := []string{"[p1] India 01", "[p1] Taiwan 01", "[p1] Japan 01"}
+	manifest := compiler.Manifest{
+		Providers: []compiler.ManifestProvider{{ID: "p1", Digest: "d1", Role: "primary"}},
+		Nodes: []compiler.ManifestNode{
+			{UID: "u-in", ProviderID: "p1", Name: "India 01", RegionID: "in", Role: "primary"},
+			{UID: "u-tw", ProviderID: "p1", Name: "Taiwan 01", RegionID: "tw", Role: "primary"},
+			{UID: "u-jp", ProviderID: "p1", Name: "Japan 01", RegionID: "jp", Role: "primary"},
+		},
+		RouteUnits: []compiler.RouteUnit{
+			{ID: "ru-ai-gemini", EgressID: "ai", Name: "AI 出口 · Gemini", Group: "AI 出口 · Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, Members: members},
+			{ID: "ru-ai-base", EgressID: "ai", Name: "AI 出口", Group: "AI 出口", Kind: "fallback", ServiceIDs: []string{"claude", "ai-other"}, Members: members},
+			{ID: "ru-ai-openai", EgressID: "ai", Name: "AI 出口 · OpenAI", Group: "AI 出口 · OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}, Members: members},
+		},
+	}
+	probes := prober.ProbePackage{
+		Schema:  "opl-netfleet-probes.v1",
+		Version: "1.0.0",
+		Probes: []prober.ProbeSpec{
+			{
+				ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http", TimeoutMS: 2000,
+				HTTPSteps: []prober.HTTPStep{{
+					Name: "g", Method: "GET", URL: probeSrv.URL + "/gemini",
+					StepRules: []prober.MatchRule{
+						{Verdict: prober.Passed, Reason: "gemini_supported", StopOnMatch: true, StatusIn: []int{400}},
+						{Verdict: prober.Denied, Reason: "gemini_location_restricted", StopOnMatch: true, StatusIn: []int{403}},
+					},
+				}},
+			},
+			{
+				ID: "ai-openai", Service: "openai", Mode: "required", Kind: "http", TimeoutMS: 2000,
+				HTTPSteps: []prober.HTTPStep{{
+					Name: "o", Method: "GET", URL: probeSrv.URL + "/openai",
+					StepRules: []prober.MatchRule{
+						{Verdict: prober.Passed, Reason: "openai_supported", StopOnMatch: true, StatusIn: []int{401}},
+					},
+				}},
+			},
+		},
+	}
+
+	mclient := &MihomoClient{BaseURL: controller.URL, Client: controller.Client()}
+	rec := New(NoopPlatform{}, mclient, "")
+	defer rec.Close()
+	pool := prober.NewSlotPool(1, mclient)
+	clockNow := time.Unix(1_700_000_000, 0)
+	health := prober.NewHealthTable()
+
+	opts := RoundOptions{
+		Policy: p, Manifest: manifest, Probes: probes, Health: health, SlotPool: pool,
+		LatencyURL: controller.URL + "/204",
+		Debounce: prober.DebouncePolicy{
+			SelectionTTL: 30 * time.Minute, DeniedCooldown: 300 * time.Second,
+			UnknownBackoff: 30 * time.Second, UnknownRetryDelay: 10 * time.Millisecond, UnknownGraceLimit: 1,
+			Now: func() time.Time { return clockNow },
+		},
+		Now: func() time.Time { return clockNow },
+	}
+
+	// Round 1: Early Commit picks India 01 (98ms) first, but Pass 1 reconciles Mihomo & RouteState
+	// back to Taiwan 01 (29ms). OpenAI follows Taiwan baseline (29ms); Gemini is denied in Taiwan
+	// and forks to next fastest Japan 01 (85ms) instead of India (98ms).
+	if err := rec.RunSelectionRound(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	routes := map[string]RouteState{}
+	for _, rs := range rec.Snapshot().Routes {
+		routes[rs.ID] = rs
+	}
+	if routes["ru-ai-base"].SelectedLeaf != "[p1] Taiwan 01" {
+		t.Fatalf("expected baseline unit reconciled to Taiwan 01, got %+v", routes["ru-ai-base"])
+	}
+	mu.Lock()
+	if got := selected["AI 出口 · 优选"]; got != "[p1] Taiwan 01" {
+		mu.Unlock()
+		t.Fatalf("expected Mihomo preferred group reconciled from Early Commit to Taiwan 01, got %q (history=%v)", got, selectHistory["AI 出口 · 优选"])
+	}
+	mu.Unlock()
+	if routes["ru-ai-openai"].SelectedLeaf != "[p1] Taiwan 01" || routes["ru-ai-openai"].Qualification != prober.Passed {
+		t.Fatalf("expected OpenAI anchored to Taiwan 01 baseline, got %+v", routes["ru-ai-openai"])
+	}
+	if routes["ru-ai-gemini"].SelectedLeaf != "[p1] Japan 01" || routes["ru-ai-gemini"].Qualification != prober.Passed {
+		t.Fatalf("expected Gemini forked to Japan 01 (85ms), got %+v", routes["ru-ai-gemini"])
+	}
+
+	// Round 2 (immediately): Early Commit must NOT disrupt healthy Taiwan 01 baseline even though India responds first.
+	mu.Lock()
+	selectHistory["AI 出口 · 优选"] = nil
+	mu.Unlock()
+	if err := rec.RunSelectionRound(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(selectHistory["AI 出口 · 优选"]) != 0 {
+		mu.Unlock()
+		t.Fatalf("Early Commit should not overwrite healthy route, got selections %v", selectHistory["AI 出口 · 优选"])
+	}
+	mu.Unlock()
+
+	// Round 3: Advance past 300s denied cooldown & allow Taiwan Gemini -> Gemini reconverges to Taiwan 01 baseline
+	// even though 85ms - 29ms = 56ms < 150ms margin!
+	denyTaiwanGemini.Store(false)
+	clockNow = clockNow.Add(301 * time.Second)
+	if err := rec.RunSelectionRound(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	routes = map[string]RouteState{}
+	for _, rs := range rec.Snapshot().Routes {
+		routes[rs.ID] = rs
+	}
+	if routes["ru-ai-gemini"].SelectedLeaf != "[p1] Taiwan 01" {
+		t.Fatalf("expected Gemini to reconverge to Taiwan 01 baseline once qualified, got %+v", routes["ru-ai-gemini"])
+	}
+}
+
+func TestRunSelectionRoundHonestUnknownWithoutSlotPoolAndMultiProbeIsolation(t *testing.T) {
+	ctx := context.Background()
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/delay"):
+			_, _ = w.Write([]byte(`{"delay":35}`))
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/proxies/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer controller.Close()
+
+	var failSMTP atomic.Bool
+	failSMTP.Store(true)
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/imap" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if failSMTP.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probeSrv.Close()
+
+	p := policy.PolicyDocumentV3{
+		SchemaVersion: 3,
+		Main:          policy.Main{Target: "test", Enabled: true},
+		Egresses:      map[string]policy.Egress{"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"}},
+	}
+	manifest := compiler.Manifest{
+		Providers: []compiler.ManifestProvider{{ID: "p1", Digest: "d1", Role: "primary"}},
+		Nodes:     []compiler.ManifestNode{{UID: "u1", ProviderID: "p1", Name: "JP 01", RegionID: "jp", Role: "primary"}},
+		RouteUnits: []compiler.RouteUnit{{
+			ID: "ru-gmail", EgressID: "overseas", Name: "海外加速 · Gmail", Group: "海外加速 · Gmail", Kind: "select",
+			RequiredProbeIDs: []string{"gmail-imap", "gmail-smtp"}, ServiceIDs: []string{"gmail"},
+			Members: []string{"[p1] JP 01"},
+		}},
+	}
+	probes := prober.ProbePackage{
+		Schema:  "opl-netfleet-probes.v1",
+		Version: "1.0.0",
+		Probes: []prober.ProbeSpec{
+			{
+				ID: "gmail-imap", Service: "gmail", Mode: "required", Kind: "http",
+				HTTPSteps: []prober.HTTPStep{{Name: "i", Method: "GET", URL: probeSrv.URL + "/imap", StepRules: []prober.MatchRule{{Verdict: prober.Passed, StopOnMatch: true, StatusIn: []int{200}}}}},
+			},
+			{
+				ID: "gmail-smtp", Service: "gmail", Mode: "required", Kind: "http",
+				HTTPSteps: []prober.HTTPStep{{Name: "s", Method: "GET", URL: probeSrv.URL + "/smtp", StepRules: []prober.MatchRule{
+					{Verdict: prober.Passed, StopOnMatch: true, StatusIn: []int{200}},
+					{Verdict: prober.Denied, StopOnMatch: true, StatusIn: []int{403}},
+				}}},
+			},
+		},
+	}
+
+	mclient := &MihomoClient{BaseURL: controller.URL, Client: controller.Client()}
+	rec := New(NoopPlatform{}, mclient, "")
+	defer rec.Close()
+	health := prober.NewHealthTable()
+
+	// 1. Without SlotPool, required-probe unit must remain prober.Unknown (never fake prober.Passed).
+	err := rec.RunSelectionRound(ctx, RoundOptions{
+		Policy: p, Manifest: manifest, Probes: probes, Health: health, SlotPool: nil, LatencyURL: controller.URL + "/204",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Snapshot().Routes[0]; got.SelectedLeaf != "[p1] JP 01" || got.Qualification != prober.Unknown {
+		t.Fatalf("expected prober.Unknown without SlotPool, got %+v", got)
+	}
+
+	// 2. Multi-probe key isolation: IMAP passed + SMTP denied on same service "gmail" must evaluate independently
+	// (SMTP denied must not be overwritten by IMAP passed, nor fail to downgrade the unit).
+	pool := prober.NewSlotPool(1, mclient)
+	err = rec.RunSelectionRound(ctx, RoundOptions{
+		Policy: p, Manifest: manifest, Probes: probes, Health: health, SlotPool: pool, LatencyURL: controller.URL + "/204",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Snapshot().Routes[0]; got.State != "direct_degraded" {
+		t.Fatalf("expected direct_degraded when gmail-smtp is denied, got %+v", got)
+	}
+	imapRes, okImap := health.GetProbeResult("u1", "gmail-imap")
+	smtpRes, okSMTP := health.GetProbeResult("u1", "gmail-smtp")
+	if !okImap || imapRes.State != prober.Passed || !okSMTP || smtpRes.State != prober.Denied {
+		t.Fatalf("expected isolated multi-probe results (imap=passed, smtp=denied), got imap=%+v smtp=%+v", imapRes, smtpRes)
 	}
 }

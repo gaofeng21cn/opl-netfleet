@@ -1931,6 +1931,9 @@
 .netfleet-native .netfleet-pill.is-ok { color: var(--nf-success); }
 .netfleet-native .netfleet-pill.is-warning { color: var(--nf-warning); }
 .netfleet-native .netfleet-pill.is-accent { color: var(--nf-accent); background: var(--nf-accent-soft); }
+.netfleet-native .netfleet-route-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.netfleet-native .netfleet-route-cell small { flex-basis: 100%; margin-top: 2px; color: var(--nf-muted); font-size: 12px; }
+.netfleet-native .netfleet-muted { color: var(--nf-muted); font-size: 12.5px; }
 .netfleet-native .netfleet-system-section { margin-top: 18px; padding: 16px 18px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); }
 .netfleet-native .netfleet-system-section:first-child { margin-top: 0; }
 .netfleet-native .netfleet-data-table thead th,
