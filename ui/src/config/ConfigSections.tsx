@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, CircleAlert, Files, Gauge, Network, Plus, RefreshCw, Route, ShieldCheck, Trash2, Waypoints } from 'lucide-react';
 import type { ConfigDraft, ConfigSectionId, RoutingRuleDraft } from './model';
-import type { ServiceProbeConfig, StatusSnapshot } from '../types';
+import type { BuiltinServiceProbeConfig, ServiceProbeConfig, StatusSnapshot } from '../types';
 import { regionalDisplayName } from '../lib/format';
 import { configSectionsFor } from '../lib/vocabulary';
 import { SubscriptionsPreview } from './SubscriptionsPreview';
@@ -226,8 +226,16 @@ export function AutomationSection({ draft, onChange }: SectionProps) {
   </section>;
 }
 
+function probeKindLabel(kind: string): string {
+  if (kind === 'tls') return 'TLS';
+  if (kind === 'ssh') return 'SSH';
+  if (kind === 'builtin') return '内置覆写';
+  if (kind.endsWith('_region')) return '地区资格';
+  return 'HTTPS';
+}
+
 function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | 'onChange'>) {
-  const [probeKind, setProbeKind] = useState<ServiceProbeConfig['kind']>('http');
+  const [probeKind, setProbeKind] = useState<Exclude<ServiceProbeConfig['kind'], 'builtin'>>('http');
   const [probeId, setProbeId] = useState('');
   const [probeLabel, setProbeLabel] = useState('');
   const [probeService, setProbeService] = useState('');
@@ -239,49 +247,93 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
   const [probePort, setProbePort] = useState('465');
   const targetService = draft.services.some((item) => item.id === probeService) ? probeService : draft.services[0]?.id || '';
   const serviceName = (id: string) => draft.services.find((item) => item.id === id)?.display_name || id;
+  const builtins = draft.builtinServiceProbes ?? [];
+  const builtinIds = new Set(builtins.map((item) => item.id));
+  const customProbes = draft.serviceProbes.filter((item) => !builtinIds.has(item.id));
   const parseCodes = (raw: string) => {
     const parts = raw.split(',').map((item) => Number(item.trim())).filter((code) => Number.isInteger(code) && code >= 100 && code <= 599);
     if (!parts.length) return null;
     return parts.length === 1 ? parts[0] : parts.slice(0, 8);
   };
+  const setBuiltinOverride = (builtin: BuiltinServiceProbeConfig, nextEnabled: boolean, nextMode: 'required' | 'advisory') => {
+    const rest = draft.serviceProbes.filter((item) => item.id !== builtin.id);
+    if (nextEnabled === builtin.default_enabled && nextMode === builtin.default_mode) {
+      onChange({ ...draft, serviceProbes: rest });
+      return;
+    }
+    onChange({
+      ...draft,
+      serviceProbes: [...rest, {
+        id: builtin.id,
+        label: builtin.label || builtin.id,
+        service: builtin.service,
+        enabled: nextEnabled,
+        mode: nextMode,
+        kind: 'builtin',
+      }],
+    });
+  };
   const validHostPort = Boolean(probeHost.trim() && Number.isInteger(Number(probePort)) && Number(probePort) >= 1 && Number(probePort) <= 65535);
   const canAddProbe = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probeId) &&
+    !builtinIds.has(probeId) &&
     !draft.serviceProbes.some((item) => item.id === probeId) &&
     draft.serviceProbes.length < 16 &&
     ((probeKind === 'disney_region' || probeKind === 'netflix_region') || (probeKind === 'tls' || probeKind === 'ssh' ? validHostPort : Boolean(probeUrl.startsWith('https://') && parseCodes(probeStatus) !== null)));
 
   return <>
-    <div className="nf-config-section-heading"><h3>业务资格探针</h3><p>资格结果属于具体服务，例如 Disney+ 与 Netflix 各自独立判断。资格不通过的节点会被跳过，候选耗尽后按出口配置继续回退。</p></div>
+    {builtins.length > 0 && <div className="nf-probe-layer">
+      <div className="nf-config-section-heading"><h3>内置业务探针</h3><p>随 probes.v1 内置并自动分叉启用出口下的对应服务；仅需在此微调门禁策略或启停状态。</p></div>
+      <div className="nf-table-wrap nf-config-table">
+        <table><thead><tr><th>名称 / ID</th><th>所属服务</th><th>校验目标</th><th>配置来源</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
+          <tbody>{builtins.map((builtin) => {
+            const override = draft.serviceProbes.find((item) => item.id === builtin.id);
+            const effectiveEnabled = override ? override.enabled !== false : builtin.default_enabled;
+            const effectiveMode = override?.mode || builtin.default_mode;
+            const title = builtin.label || builtin.id;
+            return <tr key={builtin.id}>
+              <td><strong>{title}</strong><small>{builtin.id}</small></td>
+              <td>{serviceName(builtin.service)}</td>
+              <td>{probeKindLabel(builtin.kind)} · {builtin.target || probeKindLabel(builtin.kind)}</td>
+              <td><span className={`nf-qual-pill ${override ? 'is-accent' : 'is-muted'}`}>{override ? '已覆写' : '内置默认'}</span></td>
+              <td><select aria-label={`${title} 策略`} value={effectiveMode} onChange={(event) => setBuiltinOverride(builtin, effectiveEnabled, event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
+              <td><input type="checkbox" aria-label={`启用 ${title}`} checked={effectiveEnabled} onChange={(event) => setBuiltinOverride(builtin, event.target.checked, effectiveMode)} /></td>
+              <td>{override ? <button className="nf-button-secondary" type="button" onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((item) => item.id !== builtin.id) })}>恢复默认</button> : <small>默认</small>}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </div>}
+    <div className="nf-config-section-heading"><h3>{builtins.length > 0 ? '自定义业务探针' : '业务资格探针'}</h3><p>资格结果属于具体服务，例如 Disney+ 与 Netflix 各自独立判断。资格不通过的节点会被跳过，候选耗尽后按出口配置继续回退。</p></div>
     <div className="nf-table-wrap nf-config-table">
       <table><thead><tr><th>名称 / ID</th><th>所属服务</th><th>协议</th><th>目标</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
-        <tbody>{draft.serviceProbes.length > 0 ? draft.serviceProbes.map((probe, index) => <tr key={probe.id}>
+        <tbody>{customProbes.length > 0 ? customProbes.map((probe) => <tr key={probe.id}>
           <td><strong>{probe.label || probe.id}</strong><small>{probe.id}</small></td>
           <td>{serviceName(probe.service)}</td>
-          <td>{probe.kind === 'ssh' ? 'SSH' : probe.kind === 'tls' ? 'TLS' : probe.kind.endsWith('_region') ? '地区资格' : 'HTTPS'}</td>
+          <td>{probeKindLabel(probe.kind)}</td>
           <td>{probe.kind === 'disney_region' ? 'Disney+ 地区资格' : probe.kind === 'netflix_region' ? 'Netflix 地区资格' : probe.kind === 'tls' || probe.kind === 'ssh' ? `${probe.host}:${probe.port}` : `${probe.url} (${Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : probe.expected_status})`}</td>
           <td><select aria-label={`${probe.id} 策略`} value={probe.mode} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { mode: event.target.value as 'required' | 'advisory' }) })}><option value="required">门禁</option><option value="advisory">观测</option></select></td>
           <td><input type="checkbox" aria-label={`启用 ${probe.id}`} checked={probe.enabled !== false} onChange={(event) => onChange({ ...draft, serviceProbes: replaceAt(draft.serviceProbes, probe.id, { enabled: event.target.checked }) })} /></td>
-          <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((_, at) => at !== index) })}><Trash2 aria-hidden="true" /></button></td>
-        </tr>) : <tr><td colSpan={7}>未配置业务实测探针</td></tr>}</tbody>
+          <td><button className="nf-icon-button" type="button" title="移除探针" aria-label={`移除 ${probe.id}`} onClick={() => onChange({ ...draft, serviceProbes: draft.serviceProbes.filter((item) => item.id !== probe.id) })}><Trash2 aria-hidden="true" /></button></td>
+        </tr>) : <tr><td colSpan={7}>{builtins.length > 0 ? '暂无额外自定义探针' : '未配置业务实测探针'}</td></tr>}</tbody>
       </table>
     </div>
     <div className="nf-inline-add nf-rule-add">
-      <input aria-label="探针 ID" value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
+      <input aria-label="探针 ID" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={probeId} placeholder="稳定 ID，如 my-api" onChange={(event) => setProbeId(event.target.value.trim())} />
       <input aria-label="探针名称" value={probeLabel} placeholder="显示名称（可选）" onChange={(event) => setProbeLabel(event.target.value)} />
       <select aria-label="探针所属服务" value={targetService} onChange={(event) => setProbeService(event.target.value)}>{draft.services.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>
       <select aria-label="探针协议" value={probeKind} onChange={(event) => {
-        const nextKind = event.target.value as ServiceProbeConfig['kind'];
+        const nextKind = event.target.value as Exclude<ServiceProbeConfig['kind'], 'builtin'>;
         setProbeKind(nextKind);
         if (nextKind === 'ssh' && (!probePort || probePort === '465')) setProbePort('22');
         if (nextKind === 'tls' && (!probePort || probePort === '22')) setProbePort('465');
       }}><option value="http">HTTPS</option><option value="tls">TLS 端口</option><option value="ssh">SSH 端口</option><option value="disney_region">Disney+ 地区资格</option><option value="netflix_region">Netflix 地区资格</option></select>
       <select aria-label="探针策略" value={probeMode} onChange={(event) => setProbeMode(event.target.value as 'required' | 'advisory')}><option value="required">门禁</option><option value="advisory">观测</option></select>
       {probeKind === 'disney_region' || probeKind === 'netflix_region' ? null : probeKind === 'tls' || probeKind === 'ssh' ? <>
-        <input aria-label={probeKind === 'ssh' ? 'SSH 主机' : 'TLS 主机'} value={probeHost} placeholder={probeKind === 'ssh' ? 'ssh.example.invalid' : 'smtp.gmail.com'} onChange={(event) => setProbeHost(event.target.value.trim())} />
+        <input aria-label={probeKind === 'ssh' ? 'SSH 主机' : 'TLS 主机'} autoCapitalize="none" autoCorrect="off" spellCheck={false} value={probeHost} placeholder={probeKind === 'ssh' ? 'ssh.example.invalid' : 'smtp.gmail.com'} onChange={(event) => setProbeHost(event.target.value.trim())} />
         <input aria-label={probeKind === 'ssh' ? 'SSH 端口' : 'TLS 端口'} type="number" min="1" max="65535" value={probePort} onChange={(event) => setProbePort(event.target.value.trim())} />
       </> : <>
-        <input aria-label="HTTPS 地址" value={probeUrl} placeholder="https://api.example.com/health" onChange={(event) => setProbeUrl(event.target.value.trim())} />
-        <input aria-label="预期状态码" value={probeStatus} placeholder="200 或 400,401" onChange={(event) => setProbeStatus(event.target.value.trim())} />
+        <input aria-label="HTTPS 地址" type="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={probeUrl} placeholder="https://api.example.com/health" onChange={(event) => setProbeUrl(event.target.value.trim())} />
+        <input aria-label="预期状态码" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={probeStatus} placeholder="200 或 400,401" onChange={(event) => setProbeStatus(event.target.value.trim())} />
         <input aria-label="预期正文" value={probeBody} placeholder="正文包含（可选）" onChange={(event) => setProbeBody(event.target.value)} />
       </>}
       <button type="button" disabled={!canAddProbe} onClick={() => {

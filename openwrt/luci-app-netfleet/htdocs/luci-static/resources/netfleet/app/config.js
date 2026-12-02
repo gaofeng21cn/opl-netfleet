@@ -70,9 +70,10 @@ function sectionHeading(title, help) {
 	return E('div', { 'class': 'netfleet-config-heading' }, [ E('h3', {}, title), E('p', {}, help) ]);
 }
 
-function select(value, options, onchange, disabled) {
+function select(value, options, onchange, disabled, ariaLabel) {
 	const attrs = { 'class': 'cbi-input-select', 'change': onchange };
 	if (disabled) attrs.disabled = true;
+	if (ariaLabel) attrs['aria-label'] = ariaLabel;
 	return E('select', attrs, options.map(function(option) {
 		const optionAttrs = { 'value': String(option[0]) };
 		if (String(option[0]) === String(value)) optionAttrs.selected = true;
@@ -80,10 +81,11 @@ function select(value, options, onchange, disabled) {
 	}));
 }
 
-function checkbox(checked, label, onchange, disabled) {
+function checkbox(checked, label, onchange, disabled, ariaLabel) {
 	const attrs = { 'type': 'checkbox', 'change': onchange };
 	if (checked) attrs.checked = true;
 	if (disabled) attrs.disabled = true;
+	if (ariaLabel) attrs['aria-label'] = ariaLabel;
 	return E('label', { 'class': 'netfleet-check' }, [ E('input', attrs), E('span', {}, label) ]);
 }
 
@@ -460,10 +462,40 @@ function parseExpectedStatusInput(raw) {
 	return parts.length === 1 ? parts[0] : parts.slice(0, 8);
 }
 
+function setBuiltinProbeOverride(controller, builtin, nextEnabled, nextMode) {
+	update(controller, function(next) {
+		const list = removeById(next.service_probes || [], builtin.id);
+		const defaultEnabled = builtin.default_enabled !== false;
+		const defaultMode = builtin.default_mode || 'required';
+		if (nextEnabled !== defaultEnabled || nextMode !== defaultMode) {
+			list.push({
+				id: builtin.id,
+				label: builtin.label || builtin.id,
+				service: builtin.service,
+				enabled: nextEnabled,
+				mode: nextMode,
+				kind: 'builtin'
+			});
+		}
+		next.service_probes = list;
+	});
+}
+
+function probeKindLabel(kind) {
+	if (kind === 'tls') return 'TLS';
+	if (kind === 'ssh') return 'SSH';
+	if (kind === 'builtin') return '内置覆写';
+	if (String(kind || '').endsWith('_region')) return '地区资格';
+	return 'HTTPS';
+}
+
 function safety(controller) {
 	const value = controller.configDraft.safety;
 	const sharedProbe = controller.configDraft.health_probes_shared === true;
 	const probes = controller.configDraft.service_probes || [];
+	const builtins = controller.configDraft.builtin_service_probes || [];
+	const builtinIds = new Set(builtins.map(function(item) { return item.id; }));
+	const customProbes = probes.filter(function(item) { return !builtinIds.has(item.id); });
 	const serviceOptions = (controller.configDraft.services || []).map(function(item) {
 		return [ item.id, item.display_name || item.id ];
 	});
@@ -471,23 +503,52 @@ function safety(controller) {
 		const found = (controller.configDraft.services || []).find(function(item) { return item.id === id; });
 		return found ? (found.display_name || found.id) : id;
 	};
-	const probeRows = probes.map(function(probe, index) {
-		const targetText = probe.kind === 'disney_region' || probe.kind === 'netflix_region' ? '服务端地区资格' : probe.kind === 'tls'
-			? String(probe.host || '') + ':' + String(probe.port || '')
-			: String(probe.url || '') + ' (' + (Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : String(probe.expected_status || '')) + ')';
+	const builtinRows = builtins.map(function(builtin) {
+		const override = optionById(probes, builtin.id);
+		const effectiveEnabled = override ? override.enabled !== false : builtin.default_enabled !== false;
+		const effectiveMode = (override && override.mode) || builtin.default_mode || 'required';
+		const title = builtin.label || builtin.id;
+		const targetText = builtin.target || probeKindLabel(builtin.kind);
 		return E('tr', {}, [
-			E('td', {}, [ E('strong', {}, probe.label || probe.id), E('small', {}, probe.id) ]),
+			E('td', {}, [ E('strong', {}, title), E('small', {}, builtin.id) ]),
+			E('td', {}, serviceName(builtin.service)),
+			E('td', {}, [ E('span', {}, probeKindLabel(builtin.kind) + ' · ' + targetText) ]),
+			E('td', {}, E('span', { 'class': 'netfleet-pill ' + (override ? 'is-accent' : 'is-muted') }, override ? '已覆写' : '内置默认')),
+			E('td', {}, select(effectiveMode, [ [ 'required', '门禁（required）' ], [ 'advisory', '观测（advisory）' ] ], function(event) {
+				setBuiltinProbeOverride(controller, builtin, effectiveEnabled, event.target.value);
+			}, false, title + ' 策略')),
+			E('td', {}, checkbox(effectiveEnabled, effectiveEnabled ? '启用' : '停用', function(event) {
+				setBuiltinProbeOverride(controller, builtin, event.target.checked, effectiveMode);
+			}, false, '启用 ' + title)),
+			E('td', {}, override ? compactButton('恢复默认', function() {
+				update(controller, function(next) { next.service_probes = removeById(next.service_probes || [], builtin.id); });
+			}) : E('span', { 'class': 'netfleet-muted' }, '默认'))
+		]);
+	});
+	const customRows = customProbes.map(function(probe) {
+		const targetText = probe.kind === 'disney_region' || probe.kind === 'netflix_region' ? '服务端地区资格' : (probe.kind === 'tls' || probe.kind === 'ssh')
+			? String(probe.host || '') + ':' + String(probe.port || (probe.kind === 'ssh' ? 22 : ''))
+			: String(probe.url || '') + ' (' + (Array.isArray(probe.expected_status) ? probe.expected_status.join('/') : String(probe.expected_status || '')) + ')';
+		const title = probe.label || probe.id;
+		return E('tr', {}, [
+			E('td', {}, [ E('strong', {}, title), E('small', {}, probe.id) ]),
 			E('td', {}, serviceName(probe.service)),
-			E('td', {}, probe.kind === 'tls' ? 'TLS' : probe.kind.endsWith('_region') ? '地区资格' : 'HTTPS'),
+			E('td', {}, probeKindLabel(probe.kind)),
 			E('td', {}, [ E('span', {}, targetText), probe.expected_body_contains ? E('small', {}, '含 "' + probe.expected_body_contains + '"') : null ].filter(Boolean)),
 			E('td', {}, select(probe.mode, [ [ 'required', '门禁（required）' ], [ 'advisory', '观测（advisory）' ] ], function(event) {
-				update(controller, function(next) { next.service_probes[index].mode = event.target.value; });
-			})),
+				update(controller, function(next) {
+					const target = optionById(next.service_probes || [], probe.id);
+					if (target) target.mode = event.target.value;
+				});
+			}, false, title + ' 策略')),
 			E('td', {}, checkbox(probe.enabled !== false, probe.enabled !== false ? '启用' : '停用', function(event) {
-				update(controller, function(next) { next.service_probes[index].enabled = event.target.checked; });
-			})),
+				update(controller, function(next) {
+					const target = optionById(next.service_probes || [], probe.id);
+					if (target) target.enabled = event.target.checked;
+				});
+			}, false, '启用 ' + title)),
 			E('td', {}, compactButton('移除', function() {
-				update(controller, function(next) { next.service_probes.splice(index, 1); });
+				update(controller, function(next) { next.service_probes = removeById(next.service_probes || [], probe.id); });
 			}, true))
 		]);
 	});
@@ -501,7 +562,7 @@ function safety(controller) {
 		} });
 	}
 	function urlField(field) {
-		return E('input', { 'class': 'cbi-input-text', 'type': 'url', 'value': value[field], 'change': function(event) {
+		return E('input', { 'class': 'cbi-input-text', 'type': 'url', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'value': value[field], 'change': function(event) {
 			update(controller, function(next) {
 				next.safety[field] = event.target.value;
 				if (sharedProbe && field === 'path_probe_url') next.safety.guard_probe_url = event.target.value;
@@ -517,36 +578,53 @@ function safety(controller) {
 		E('div', { 'class': 'netfleet-config-rows' }, [
 			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.block_proxy_quic = event.target.checked; });
-			}))
+			}, false, '拦截代理 QUIC（UDP/443）'))
 		]),
+		builtins.length ? E('div', { 'class': 'netfleet-probe-layer' }, [
+			E('div', { 'class': 'netfleet-section-heading' }, [
+				E('h3', {}, '内置业务探针'),
+				E('p', {}, '随 probes.v1 内置并自动分叉启用出口下的对应服务；仅需在此微调门禁策略或启停状态。')
+			]),
+			E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table netfleet-probe-builtin' }, [
+				E('table', {}, [
+					E('thead', {}, E('tr', {}, [ '名称 / ID', '所属服务', '校验目标', '配置来源', '策略', '启用', '操作' ].map(function(label) { return E('th', {}, label); }))),
+					E('tbody', {}, builtinRows)
+				])
+			])
+		]) : null,
 		E('div', { 'class': 'netfleet-section-heading' }, [
-			E('h3', {}, '业务资格探针'),
+			E('h3', {}, builtins.length ? '自定义业务探针' : '业务资格探针'),
 			E('p', {}, '探针绑定具体业务服务。资格通过的线路优先使用，业务不符合时按配置回退到海外加速，再退到直连。')
 		]),
 		E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table' }, [
 			E('table', {}, [
 				E('thead', {}, E('tr', {}, [ '名称 / ID', '所属服务', '协议', '目标与期望', '策略', '启用', '操作' ].map(function(label) { return E('th', {}, label); }))),
-				E('tbody', {}, probeRows.length ? probeRows : [ E('tr', {}, E('td', { 'colspan': 7 }, '未配置业务资格探针')) ])
+				E('tbody', {}, customRows.length ? customRows : [ E('tr', {}, E('td', { 'colspan': 7 }, builtins.length ? '暂无额外自定义探针' : '未配置业务资格探针')) ])
 			])
 		]),
 		E('div', { 'class': 'netfleet-inline-add netfleet-service-probe-add' }, [
-			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '稳定 ID，如 my-api', 'value': draftProbe.id, 'input': function(event) { draftProbe.id = event.target.value.trim(); } }),
-			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '显示名称（可选）', 'value': draftProbe.label, 'input': function(event) { draftProbe.label = event.target.value; } }),
-			select(draftProbe.service, serviceOptions.length ? serviceOptions : [ [ '', '请先配置服务' ] ], function(event) { draftProbe.service = event.target.value; }),
-			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ], [ 'disney_region', 'Disney+ 地区资格' ], [ 'netflix_region', 'Netflix 地区资格' ] ], function(event) { draftProbe.kind = event.target.value; controller.redraw(); }),
-			select(draftProbe.mode, [ [ 'required', '门禁' ], [ 'advisory', '观测' ] ], function(event) { draftProbe.mode = event.target.value; }),
-			draftProbe.kind.endsWith('_region') ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
-				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'https://api.example.com/health', 'value': draftProbe.url, 'input': function(event) { draftProbe.url = event.target.value.trim(); } }),
-			draftProbe.kind.endsWith('_region') ? null : draftProbe.kind === 'tls' ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
-				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '状态码，如 200 或 401', 'value': draftProbe.expected_status, 'input': function(event) { draftProbe.expected_status = event.target.value.trim(); } }),
-			draftProbe.kind === 'http' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': '正文包含（可选）', 'value': draftProbe.expected_body_contains, 'input': function(event) { draftProbe.expected_body_contains = event.target.value; } }) : null,
+			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '新探针 ID', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': '稳定 ID，如 my-api', 'value': draftProbe.id, 'input': function(event) { draftProbe.id = event.target.value.trim(); } }),
+			E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '新探针名称', 'placeholder': '显示名称（可选）', 'value': draftProbe.label, 'input': function(event) { draftProbe.label = event.target.value; } }),
+			select(draftProbe.service, serviceOptions.length ? serviceOptions : [ [ '', '请先配置服务' ] ], function(event) { draftProbe.service = event.target.value; }, false, '新探针所属服务'),
+			select(draftProbe.kind, [ [ 'http', 'HTTPS' ], [ 'tls', 'TLS 端口' ], [ 'ssh', 'SSH 端口' ], [ 'disney_region', 'Disney+ 地区资格' ], [ 'netflix_region', 'Netflix 地区资格' ] ], function(event) {
+				draftProbe.kind = event.target.value;
+				if (draftProbe.kind === 'ssh' && (!draftProbe.port || draftProbe.port === '465')) draftProbe.port = '22';
+				if (draftProbe.kind === 'tls' && (!draftProbe.port || draftProbe.port === '22')) draftProbe.port = '465';
+				controller.redraw();
+			}, false, '新探针协议'),
+			select(draftProbe.mode, [ [ 'required', '门禁' ], [ 'advisory', '观测' ] ], function(event) { draftProbe.mode = event.target.value; }, false, '新探针策略'),
+			draftProbe.kind.endsWith('_region') ? null : (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': draftProbe.kind === 'ssh' ? 'SSH 主机' : 'TLS 主机', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': draftProbe.kind === 'ssh' ? '主机名，如 ssh.example.com' : '主机名，如 smtp.gmail.com', 'value': draftProbe.host, 'input': function(event) { draftProbe.host = event.target.value.trim(); } }) :
+				E('input', { 'class': 'cbi-input-text', 'type': 'url', 'aria-label': 'HTTPS 地址', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': 'https://api.example.com/health', 'value': draftProbe.url, 'input': function(event) { draftProbe.url = event.target.value.trim(); } }),
+			draftProbe.kind.endsWith('_region') ? null : (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') ? E('input', { 'class': 'cbi-input-text', 'type': 'number', 'aria-label': draftProbe.kind === 'ssh' ? 'SSH 端口' : 'TLS 端口', 'min': 1, 'max': 65535, 'placeholder': '端口', 'value': draftProbe.port, 'input': function(event) { draftProbe.port = event.target.value.trim(); } }) :
+				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '预期状态码', 'autocorrect': 'off', 'autocapitalize': 'none', 'spellcheck': 'false', 'placeholder': '状态码，如 200 或 401', 'value': draftProbe.expected_status, 'input': function(event) { draftProbe.expected_status = event.target.value.trim(); } }),
+			draftProbe.kind === 'http' ? E('input', { 'class': 'cbi-input-text', 'type': 'text', 'aria-label': '预期正文', 'placeholder': '正文包含（可选）', 'value': draftProbe.expected_body_contains, 'input': function(event) { draftProbe.expected_body_contains = event.target.value; } }) : null,
 			compactButton('添加探针', function() {
-				if (!draftProbe.service || !stableId(draftProbe.id) || probes.some(function(item) { return item.id === draftProbe.id; })) {
-					ui.addNotification(null, E('p', {}, '请填写唯一且合法的探针稳定 ID。'), 'warning');
+				if (!draftProbe.service || !stableId(draftProbe.id) || builtinIds.has(draftProbe.id) || probes.some(function(item) { return item.id === draftProbe.id; })) {
+					ui.addNotification(null, E('p', {}, '请填写不与内置或现有探针重复的合法稳定 ID。'), 'warning');
 					return;
 				}
 				if (probes.length >= 16) {
-					ui.addNotification(null, E('p', {}, '最多支持 16 条业务实测探针。'), 'warning');
+					ui.addNotification(null, E('p', {}, '最多支持 16 条业务实测探针（含内置覆写）。'), 'warning');
 					return;
 				}
 				const entry = {
@@ -558,15 +636,15 @@ function safety(controller) {
 					kind: draftProbe.kind,
 					timeout_ms: 5000
 				};
-				if (draftProbe.kind === 'tls') {
+				if (draftProbe.kind === 'tls' || draftProbe.kind === 'ssh') {
 					const port = Number(draftProbe.port);
 					if (!draftProbe.host || !Number.isInteger(port) || port < 1 || port > 65535) {
-						ui.addNotification(null, E('p', {}, 'TLS 探针需要填写有效主机名和 1-65535 端口。'), 'warning');
+						ui.addNotification(null, E('p', {}, (draftProbe.kind === 'ssh' ? 'SSH' : 'TLS') + ' 探针需要填写有效主机名和 1-65535 端口。'), 'warning');
 						return;
 					}
 					entry.host = draftProbe.host;
 					entry.port = port;
-					entry.verify_cert = true;
+					if (draftProbe.kind === 'tls') entry.verify_cert = true;
 				} else if (draftProbe.kind === 'http') {
 					const expected = parseExpectedStatusInput(draftProbe.expected_status);
 					if (!draftProbe.url.startsWith('https://') || expected === null) {
@@ -599,7 +677,7 @@ function safety(controller) {
 				sharedProbe ? null : fieldRow('最终保护地址', '用于启用、切换和最终退路的检查；需符合设备已有的预期响应状态。', urlField('guard_probe_url'))
 			])
 		])
-	]);
+	].filter(Boolean));
 }
 
 function content(controller) {
@@ -760,9 +838,15 @@ function changeText(change, controller) {
 	};
 	let owner = '';
 	if (change.id) {
-		const collection = change.scope === 'provider' ? controller.configDraft.providers : change.scope === 'region' ? controller.configDraft.regions : controller.configDraft.egresses;
+		const collection = change.scope === 'provider'
+			? controller.configDraft.providers
+			: change.scope === 'region'
+				? controller.configDraft.regions
+				: change.scope === 'safety'
+					? (controller.configDraft.builtin_service_probes || []).concat(controller.configDraft.service_probes || [])
+					: controller.configDraft.egresses;
 		const item = (collection || []).find(function(entry) { return entry.id === change.id; });
-		owner = (item && item.display_name ? item.display_name : change.id) + '：';
+		owner = (item && (item.display_name || item.label) ? (item.display_name || item.label) : change.id) + '：';
 	}
 	function value(input) {
 		if (input === true) return '开启';

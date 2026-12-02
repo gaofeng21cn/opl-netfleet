@@ -17,6 +17,7 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 )
 
@@ -28,6 +29,7 @@ type Platform struct {
 	Runner       CommandRunner
 	MihomoClient *reconciler.MihomoClient
 	HTTPClient   *http.Client
+	Probes       *prober.ProbePackage
 }
 
 func NewPlatform(stateRoot string, gw *Gateway) *Platform {
@@ -190,6 +192,7 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 	compiled, err := compiler.Compile(compiler.CompileOptions{
 		Policy:           pol,
 		Base:             base,
+		BuiltinProbes:    p.Probes,
 		Sources:          sources,
 		OutputDir:        p.ProviderStageDir(),
 		ExistingSlots:    readEffectiveProbeSlots(p.EffectiveConfigPath(), filepath.Join(p.ProviderStageDir(), "manifest.json")),

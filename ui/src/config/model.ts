@@ -1,4 +1,4 @@
-import type { DeviceConfigSnapshot, ServiceProbeConfig, StatusSnapshot } from '../types';
+import type { BuiltinServiceProbeConfig, DeviceConfigSnapshot, ServiceProbeConfig, StatusSnapshot } from '../types';
 
 export type ConfigSectionId = 'foundation' | 'network' | 'providers' | 'regions' | 'exits' | 'routing' | 'automation' | 'safety' | 'files';
 
@@ -66,6 +66,7 @@ export interface ConfigDraft {
   serviceOverrides: ServiceOverrideDraft[];
   routingRules: RoutingRuleDraft[];
   serviceProbes: ServiceProbeConfig[];
+  builtinServiceProbes?: BuiltinServiceProbeConfig[];
   automation: {
     enabled: boolean;
     selectionIntervalSeconds: number;
@@ -158,6 +159,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       ...item,
       ...(Array.isArray(item.expected_status) ? { expected_status: item.expected_status.slice() } : {}),
     })),
+    builtinServiceProbes: (config.builtin_service_probes ?? []).map((item) => ({ ...item })),
     automation: {
       enabled: config.automation.enabled,
       selectionIntervalSeconds: config.automation.selection_interval_seconds,
@@ -228,6 +230,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     serviceOverrides: [],
     routingRules: [],
     serviceProbes: [],
+    builtinServiceProbes: [],
     automation: {
       enabled: automation?.enabled !== false,
       selectionIntervalSeconds: automation?.selection_interval_seconds || 1800,

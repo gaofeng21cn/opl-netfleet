@@ -310,7 +310,7 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 			RegionSwitchMarginMS: 150,
 			LeafSwitchMarginMS:   150,
 			// Force serialized Layer 1 sampling so India finishes deterministically before Taiwan.
-			MaxProbeConcurrency:        1,
+			MaxProbeConcurrency:         1,
 			PerProviderProbeConcurrency: 1,
 		},
 	}
@@ -425,6 +425,134 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 	}
 	if routes["ru-ai-gemini"].SelectedLeaf != "[p1] Taiwan 01" {
 		t.Fatalf("expected Gemini to reconverge to Taiwan 01 baseline once qualified, got %+v", routes["ru-ai-gemini"])
+	}
+}
+
+func TestRunSelectionRoundRetainsHealthyInUseLeafWithinProbeLimit(t *testing.T) {
+	ctx := context.Background()
+	inUse := compiler.NodeName("p1", "in-use")
+	var slotLeaf atomic.Pointer[string]
+	var probesRun atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/delay"):
+			leaf := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/proxies/"), "/delay")
+			delay := 50
+			if leaf == inUse {
+				delay = 300
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"delay": delay})
+		case req.Method == http.MethodPut && req.URL.Path == "/proxies/NETFLEET-PROBE-SLOT-0":
+			var body struct {
+				Name string `json:"name"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			slotLeaf.Store(&body.Name)
+			w.WriteHeader(http.StatusNoContent)
+		case req.URL.Path == "/qualify":
+			probesRun.Add(1)
+			if leaf := slotLeaf.Load(); leaf != nil && *leaf == inUse {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+			}
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/proxies/"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+
+	const limit = 8
+	unit := compiler.RouteUnit{
+		ID: "ru-ai-gemini", EgressID: "ai", Name: "AI · Gemini", Group: "AI · Gemini", Kind: "select",
+		RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"},
+	}
+	manifest := compiler.Manifest{Providers: []compiler.ManifestProvider{{ID: "p1", Digest: "d1"}}}
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("better-%02d", i)
+		if i == 9 {
+			name = "in-use"
+		}
+		manifest.Nodes = append(manifest.Nodes, compiler.ManifestNode{UID: name, ProviderID: "p1", Name: name, RegionID: "jp", Role: "primary"})
+		unit.Members = append(unit.Members, compiler.NodeName("p1", name))
+	}
+	manifest.RouteUnits = []compiler.RouteUnit{unit}
+
+	client := &MihomoClient{BaseURL: server.URL, Client: server.Client()}
+	rec := New(NoopPlatform{}, client, "")
+	defer rec.Close()
+	if err := rec.SetRoutes(ctx, []RouteState{{
+		ID: unit.ID, EgressID: unit.EgressID, State: "normal", DataPath: "preferred", SelectedLeaf: inUse,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	health := prober.NewHealthTable()
+	err := rec.RunSelectionRound(ctx, RoundOptions{
+		Policy: policy.PolicyDocumentV3{
+			Selection: policy.Selection{MaxProbeCandidatesPerUnit: limit, LeafSwitchMarginMS: 100},
+		},
+		Manifest: manifest, Health: health, SlotPool: prober.NewSlotPool(1, client), LatencyURL: server.URL + "/204",
+		Probes: prober.ProbePackage{Version: "1.0.0", Probes: []prober.ProbeSpec{{
+			ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http",
+			HTTPSteps: []prober.HTTPStep{{
+				Name: "qualify", Method: "GET", URL: server.URL + "/qualify",
+				StepRules: []prober.MatchRule{
+					{Verdict: prober.Passed, StopOnMatch: true, StatusIn: []int{200}},
+					{Verdict: prober.Denied, StopOnMatch: true, StatusIn: []int{403}},
+				},
+			}},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Snapshot().Routes[0]; got.SelectedLeaf != inUse || got.State != "normal" || got.DataPath != "preferred" || got.Qualification != prober.Passed {
+		t.Fatalf("expected healthy in-use route without fallback, got %+v", got)
+	}
+	if got := probesRun.Load(); got != limit {
+		t.Fatalf("ran %d probes, want %d", got, limit)
+	}
+	for i := 0; i < limit-1; i++ {
+		uid := fmt.Sprintf("better-%02d", i)
+		if result, ok := health.GetProbeResult(uid, "ai-gemini"); !ok || result.State != prober.Denied {
+			t.Errorf("expected %s denied before checking in-use leaf, got %+v", uid, result)
+		}
+	}
+}
+
+func TestRunSelectionRoundUsesRemainingQuotaForTiedDelay(t *testing.T) {
+	ctx := context.Background()
+	rec := New(NoopPlatform{}, nil, "")
+	defer rec.Close()
+	health := prober.NewHealthTable()
+	health.Put(prober.Sample{Node: prober.Node{UID: "u1"}, State: prober.Available, DelayMS: 50})
+	health.Put(prober.Sample{Node: prober.Node{UID: "u2"}, State: prober.Available, DelayMS: 50})
+
+	err := rec.RunSelectionRound(ctx, RoundOptions{
+		Health: health,
+		Manifest: compiler.Manifest{
+			Nodes: []compiler.ManifestNode{
+				{UID: "u1", ProviderID: "p1", Name: "JP 01", RegionID: "jp", Role: "primary"},
+				{UID: "u2", ProviderID: "p2", Name: "JP 01", RegionID: "jp", Role: "primary"},
+			},
+			RouteUnits: []compiler.RouteUnit{{
+				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "fallback",
+				Members: []string{compiler.NodeName("p1", "JP 01"), compiler.NodeName("p2", "JP 01")},
+			}},
+		},
+		QuotaByProv:          map[string]string{"p1": "available", "p2": "available"},
+		RemainingBytesByProv: map[string]int64{"p1": 100, "p2": 900},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.Snapshot().Routes[0]; got.SelectedLeaf != compiler.NodeName("p2", "JP 01") || got.DelayMS != 50 {
+		t.Fatalf("expected p2 on a delay tie by remaining quota, got %+v", got)
 	}
 }
 

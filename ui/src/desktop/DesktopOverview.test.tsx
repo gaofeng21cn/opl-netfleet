@@ -73,6 +73,10 @@ describe('桌面出口视图的状态证据', () => {
     expect(html).toContain('无需探针');
     expect(html).toContain('openai-https：通过 · 184 ms');
 
+    const compactHtml = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} compact active />);
+    expect(compactHtml).toContain('nf-exit-divergences');
+    expect(compactHtml).toContain('JP 日本 · Alpha 正式机场 · JP-Tokyo-02');
+
     const streamingHtml = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[2]} />);
     expect(streamingHtml).toContain('支持 · US · 184 ms');
     expect(streamingHtml).toContain('流媒体');

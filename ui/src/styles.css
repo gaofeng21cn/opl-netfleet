@@ -778,6 +778,10 @@
 .nf-exit-current dd { font-size: 13px; font-weight: 500; margin: 4px 0 0; }
 .nf-exit-current small { display: block; font-size: 12px; font-weight: 400; color: var(--nf-muted); margin-top: 3px; }
 .nf-exit-reason { margin: 10px 0 0; color: var(--nf-muted); font-size: 12px; }
+.nf-exit-divergences { list-style: none; margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--nf-border); display: grid; gap: 6px; }
+.nf-exit-divergences li { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; font-size: 12px; line-height: 1.45; }
+.nf-exit-divergences small { color: var(--nf-muted); font-size: 11px; }
+.nf-probe-layer { margin-bottom: 18px; }
 .nf-exit-details { margin-top: 12px; border-top: 1px solid var(--nf-border); padding-top: 10px; font-size: 12px; }
 .nf-exit-details summary { color: var(--nf-accent); cursor: pointer; }
 .nf-exit-business { display: grid; grid-template-columns: 130px minmax(0,1fr); gap: 12px; padding: 10px 0; line-height: 1.6; }

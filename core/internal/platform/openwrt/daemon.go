@@ -131,6 +131,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		store:    policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
 		siteSync: siteSync,
 	}
+	d.plat.Probes = d.probes
 	apiSrv, err := api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
 		PolicyPath:    filepath.Join(opts.StateDir, "policy.json"),
@@ -806,9 +807,13 @@ func (d *Daemon) runSelectionLocked(ctx context.Context) error {
 	}
 	probes = prober.MergePackage(probes, p.ServiceProbes)
 	quota := map[string]string{}
+	remainingBytes := map[string]int64{}
 	for _, s := range d.subs.List() {
 		if s.Quota.State != "" {
 			quota[s.ID] = s.Quota.State
+		}
+		if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
+			remainingBytes[s.ID] = *s.Quota.RemainingBytes
 		}
 	}
 	latURL := "https://www.gstatic.com/generate_204"
@@ -819,7 +824,7 @@ func (d *Daemon) runSelectionLocked(ctx context.Context) error {
 	}
 	return d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: *d.manifest, Probes: probes, Health: d.health, SlotPool: d.slotPool,
-		LatencyURL: latURL, QuotaByProv: quota, Debounce: prober.DefaultDebouncePolicy(),
+		LatencyURL: latURL, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: prober.DefaultDebouncePolicy(),
 	})
 }
 

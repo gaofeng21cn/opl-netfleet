@@ -12,7 +12,7 @@
 | 事实 | 目标与方法 | 标准化结果 | 明确禁止 |
 | --- | --- | --- | --- |
 | 节点延迟与通道健康 | `prober` 读取配额并排除明确 `exhausted` 订阅，在全局并发上限与单机场令牌桶限流下直接调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果实时流式写入内存节点池；在首个合格样本就绪时触发 `Early Commit`，随后在有界预算内完成剩余探测 | 每个节点元素为 `(provider_id, role, region_id, node_name, delay_ms, sample_state, quota)`；内存池直接按 `provider_regions`（含独立识别 `macau`/`russia`）与 `PSEUDO_PROXY_FILTER` 投影共享候选池，无磁盘 `pending.json` | 阻塞式 `/providers/proxies/{source}/healthcheck` 整包请求、禁用或改写 Mihomo 内置 `url-test` 矩阵、向明确 `exhausted` 订阅测速、把历史均值或业务探针耗时混入排序 |
-| 服务资格探针（`service_probes`） | 对声明 `required`（或 `advisory`）探针（来自 policy 或 `probes.v1`）的路由单元，经 `K` 个（默认 2 个）独立回环 HTTP listener 槽位（`NetFleet · 验证槽位-1..K`）并发验证：同节点多服务单槽批测、多节点跨槽位安全并行 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因（`netflix_originals_only` 与典型地区拒绝统一归为 `denied`，并区分官方 ChatGPT App `ai-openai-web` 为 `advisory` 探针），结果仅保存在控制面内存缓存与有界证据中 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务 |
+| 服务资格探针（`service_probes`） | 对声明 `required`（或 `advisory`）探针（由 `probes.v1` 经 `policy.service_probes` 合并后生效；轻量覆写 `kind: "builtin"` 仅调整 `enabled`/`mode`/`timeout_ms`/`label` 而不覆盖内置多步规则）的路由单元，经 `K` 个（默认 2 个）独立回环 HTTP listener 槽位（`NetFleet · 验证槽位-1..K`）并发验证：同节点多服务单槽批测、多节点跨槽位安全并行；编译器同样基于合并后的有效必填探针集合自动分叉独立路由单元 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因（`netflix_originals_only` 与典型地区拒绝统一归为 `denied`，并区分官方 ChatGPT App `ai-openai-web` 为 `advisory` 探针），结果仅保存在控制面内存缓存与有界证据中 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务 |
 | 运行期通道健康 | 无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速）保留少量轻量原生 `fallback` 容灾链：复用 `path_probe_id` / `guard_probe_id` 的 timeout、interval 与 `max_failed_times` | 数据面在当前优选、主用机场池、备用机场池与直连护栏间保持控制面间隔内的秒级容灾 | 把 protected probe 耗时写入排序、用测速 URL 冒充关键业务健康 |
 | 配额 | 读取当前后端 subscription metadata，不发额外业务请求 | `available`、`exhausted` 或 `unknown`，可带 `remaining_bytes`；手工月重置日仅供 UI 参考，见[订阅对象](domain-model.md#后端与订阅归属) | 把 ping 不通或 `unknown` 判为耗尽、按参考日期清零用量、假定买断一定无限量 |
 
@@ -60,7 +60,7 @@
    - **第一阶段（出口基准）**：先为每个 `egress` 的无 `required` 探针主路由单元通过 `SelectBest` 确定出口基准最优节点并直接写入生效（若某出口全部服务均带必填探针而无无探针单元，则按出口授权候选计算虚拟出口基准）；
    - **第二阶段（带必填探针单元锚定基准选优）**：带 `required` 探针的路由单元以同一出口的基准节点为默认锚点构造有序验证队列：
      - 当前在用节点为空时，优先验证出口基准节点，再按 `(region, provider)` 轮询配额交错挑选不同地区/机场的代表候选与其余节点；
-     - 当前已有在用节点时，若出口基准节点在更优故障层级或同层延迟不劣于在用节点、或跨越切换门槛，则优先验证出口基准节点；其他满足 `region_switch_margin_ms` / `leaf_switch_margin_ms` 切换门槛的多样性候选也在在用节点之前尝试；否则优先复测当前在用节点并在其仍有效时保留在用路径（避免同出口服务无故震荡），仅当基准与在用节点均被探针拒绝或不可用时再按多样性队列向下分叉；单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点。
+     - 当前已有在用节点时，若出口基准节点在更优故障层级或同层延迟不劣于在用节点、或跨越切换门槛，则优先验证出口基准节点；其他满足 `region_switch_margin_ms` / `leaf_switch_margin_ms` 切换门槛的多样性候选也在在用节点之前尝试（延迟完全同速时结合已知可用订阅剩余流量 `RemainingBytes` 降序作平手权重）；否则优先复测当前在用节点并在其仍有效时保留在用路径（避免同出口服务无故震荡），仅当基准与在用节点均被探针拒绝或不可用时再按多样性队列向下分叉；单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点，并在截断预算时保留仍在许可范围内且可用的当前在用节点（若被更多更优候选挤出前 8，则替换末尾第 `limit` 个候选），避免健康在用路径因前排候选全被拒绝而误降级。
 5. **跨槽位隔离批探针与防抖**：
    - 所有服务探针经独立回环监听槽位（`K` 槽位池，默认 `K=2`）发出，探测期间不改动任何线上选择器；当槽位池或有效探针定义缺失时，带 `required` 探针的路由单元保持最佳可用节点但必须标为 `unknown`（“资格待确认”），严禁跳过实测直接标为 `passed`（“资格通过”）。
    - 同一 `(provider, node)` 的多个待测服务合并为一个批次单次切换并并发实测（缓存键按 `(policy_sha, provider_digest, service_id + ":" + probe_id, node_uid, probe_version)` 隔离同服务多探针），多个候选节点可跨不同空闲槽位安全并发验证；结果保存在内存缓存并投影至脱敏诊断状态。

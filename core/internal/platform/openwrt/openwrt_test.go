@@ -712,6 +712,50 @@ func TestEnsureRulesetsSkipsValidAndRepairsMissing(t *testing.T) {
 	}
 }
 
+func TestDaemonPlatformCompileUsesInstalledBuiltinProbes(t *testing.T) {
+	root := t.TempDir()
+	probes, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "openwrt", "files", "etc", "opl-netfleet", "probes.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Use a distinct ID to verify that the installed package, rather than the embedded default, drives compilation.
+	probes = bytes.Replace(probes, []byte(`"ai-gemini"`), []byte(`"installed-gemini"`), 1)
+	if err := os.WriteFile(filepath.Join(root, "probes.v1.json"), probes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gwCfg := GatewayConfig{
+		StateRoot: root, NativeRoot: filepath.Join(root, "native"), RunDir: filepath.Join(root, "run"), Runner: &fakeRunner{},
+	}
+	d, err := NewDaemon(DaemonOptions{StateDir: root, GatewayCfg: &gwCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	p := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "test"},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Egresses:        map[string]policy.Egress{"ai": {DisplayName: "AI", Enabled: true, Mode: "automatic"}},
+		Providers:       map[string]policy.Provider{"p1": {Section: "p1", Enabled: true, Role: "primary", Billing: "subscription"}},
+	}
+	base := policy.BaseBundle{Services: []policy.Service{{
+		ID: "gemini", DisplayName: "Gemini", DefaultEgress: "ai", Rules: []string{"DOMAIN,gemini.google.com"},
+	}}}
+	got, err := d.plat.Compile(context.Background(), p, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range got.Manifest.RouteUnits {
+		if unit.Kind == "select" && slices.Equal(unit.ServiceIDs, []string{"gemini"}) &&
+			slices.Equal(unit.RequiredProbeIDs, []string{"installed-gemini"}) {
+			return
+		}
+	}
+	t.Fatalf("expected independent Gemini route unit from installed probes.v1.json, got %+v", got.Manifest.RouteUnits)
+}
+
 func TestCompileAndReloadPreservesSlotsRollsBackAndReconcilesLiveListeners(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

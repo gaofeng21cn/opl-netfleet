@@ -994,7 +994,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 // BuildDeviceConfigSnapshot builds a DeviceConfigSnapshot matching ui/src/types.ts.
 func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, base, subMgr := s.current, s.revision, s.base, s.subs
+	p, rev, base, subMgr, probePkg := s.current, s.revision, s.base, s.subs, s.probes
 	s.mu.RUnlock()
 
 	if rev == "" {
@@ -1171,7 +1171,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		ruleInterval = 604800
 	}
 
-	return map[string]any{
+	payload := map[string]any{
 		"revision":      rev,
 		"active":        active,
 		"pending_apply": opts.PendingApply,
@@ -1217,6 +1217,36 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"block_proxy_quic":             p.Main.BlockProxyQUIC,
 		},
 	}
+	if probePkg != nil && len(probePkg.Probes) > 0 {
+		builtin := make([]map[string]any, 0, len(probePkg.Probes))
+		for _, sp := range probePkg.Probes {
+			target := ""
+			switch {
+			case sp.Kind == "tls" && sp.TLSStep != nil:
+				target = fmt.Sprintf("%s:%d", sp.TLSStep.Host, sp.TLSStep.Port)
+			case sp.Kind == "ssh" && sp.SSHStep != nil:
+				target = fmt.Sprintf("%s:%d", sp.SSHStep.Host, sp.SSHStep.Port)
+			case sp.ID == "disney-region":
+				target = "Disney+ 地区资格"
+			case sp.ID == "netflix-region":
+				target = "Netflix 地区资格"
+			case sp.Kind == "http" && len(sp.HTTPSteps) > 0:
+				target = sp.HTTPSteps[0].URL
+			}
+			builtin = append(builtin, map[string]any{
+				"id":              sp.ID,
+				"label":           nonEmptyString(sp.Label, sp.ID),
+				"service":         sp.Service,
+				"kind":            sp.Kind,
+				"default_enabled": sp.Enabled == nil || *sp.Enabled,
+				"default_mode":    sp.Mode,
+				"timeout_ms":      sp.TimeoutMS,
+				"target":          target,
+			})
+		}
+		payload["builtin_service_probes"] = builtin
+	}
+	return payload
 }
 
 // MergeConfigMutation merges a validated UI ConfigMutationRequest into a copy of current PolicyDocumentV3.
@@ -1459,8 +1489,39 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	if !reflect.DeepEqual(cur.RoutingRules, next.RoutingRules) {
 		add("routing", "", "routing_rules", len(cur.RoutingRules), len(next.RoutingRules))
 	}
-	if !reflect.DeepEqual(cur.ServiceProbes, next.ServiceProbes) {
-		add("safety", "", "service_probes", len(cur.ServiceProbes), len(next.ServiceProbes))
+	builtinIDs := map[string]bool{}
+	splitProbes := func(probes []policy.ServiceProbe) (map[string][]string, []policy.ServiceProbe) {
+		builtin := map[string][]string{}
+		var custom []policy.ServiceProbe
+		for _, sp := range probes {
+			if sp.Kind != "builtin" {
+				custom = append(custom, sp)
+				continue
+			}
+			builtinIDs[sp.ID] = true
+			values := []string{sp.Mode}
+			if sp.Enabled != nil {
+				values = append(values, fmt.Sprintf("enabled=%t", *sp.Enabled))
+			}
+			if sp.TimeoutMS > 0 {
+				values = append(values, fmt.Sprintf("%d ms", sp.TimeoutMS))
+			}
+			if sp.Label != "" {
+				values = append(values, sp.Label)
+			}
+			builtin[sp.ID] = values
+		}
+		return builtin, custom
+	}
+	curBuiltin, curCustom := splitProbes(cur.ServiceProbes)
+	nextBuiltin, nextCustom := splitProbes(next.ServiceProbes)
+	for _, id := range policy.SortedIDs(builtinIDs) {
+		if before, after := curBuiltin[id], nextBuiltin[id]; !reflect.DeepEqual(before, after) {
+			add("safety", id, "service_probes", before, after)
+		}
+	}
+	if !reflect.DeepEqual(curCustom, nextCustom) {
+		add("safety", "", "service_probes", len(curCustom), len(nextCustom))
 	}
 	if cur.Automation.Enabled != next.Automation.Enabled {
 		add("automation", "", "enabled", cur.Automation.Enabled, next.Automation.Enabled)

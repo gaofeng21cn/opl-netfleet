@@ -21,7 +21,7 @@ export interface ServiceProbeConfig {
   service: string;
   enabled?: boolean;
   mode: 'required' | 'advisory';
-  kind: 'http' | 'tls' | 'ssh' | 'disney_region' | 'netflix_region';
+  kind: 'http' | 'tls' | 'ssh' | 'disney_region' | 'netflix_region' | 'builtin';
   timeout_ms?: number;
   url?: string;
   method?: 'GET' | 'HEAD';
@@ -32,6 +32,17 @@ export interface ServiceProbeConfig {
   port?: number;
   sni?: string;
   verify_cert?: boolean;
+}
+
+export interface BuiltinServiceProbeConfig {
+  id: string;
+  label: string;
+  service: string;
+  kind: string;
+  default_enabled: boolean;
+  default_mode: 'required' | 'advisory';
+  timeout_ms?: number;
+  target: string;
 }
 
 export interface ServiceProbeResult {
@@ -267,6 +278,7 @@ export interface DeviceConfigSnapshot {
   service_overrides: Record<string, { egress?: string; target?: 'direct' }>;
   routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }>;
   service_probes?: ServiceProbeConfig[];
+  builtin_service_probes?: BuiltinServiceProbeConfig[];
   automation: { enabled: boolean; selection_interval_seconds: number; subscription_refresh_enabled: boolean; subscription_refresh_interval_seconds: number; rule_refresh_enabled?: boolean; rule_refresh_interval_seconds?: number; plugin_auto_update_enabled?: boolean; plugin_auto_update_interval_seconds?: number };
   health_probes_shared?: boolean;
   safety: { healthcheck_interval_seconds?: number; region_switch_margin_ms: number; leaf_switch_margin_ms: number; runtime_grace_seconds: number; latency_url: string; path_probe_url: string; guard_probe_url: string };

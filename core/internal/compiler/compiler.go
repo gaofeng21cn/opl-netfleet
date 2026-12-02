@@ -17,6 +17,7 @@ import (
 
 	"github.com/dlclark/regexp2"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,6 +64,7 @@ type Source struct {
 type CompileOptions struct {
 	Policy            policy.PolicyDocumentV3
 	Base              policy.BaseBundle
+	BuiltinProbes     *prober.ProbePackage
 	Sources           []Source
 	OutputDir         string
 	ProbeVersion      string
@@ -564,7 +566,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		if !ok || !eg.Enabled {
 			continue
 		}
-		required := requiredProbeIDsForService(svc.ID, p.ServiceProbes)
+		required := effectiveRequiredProbeIDs(svc.ID, opts.BuiltinProbes, p.ServiceProbes)
 		if len(required) == 0 {
 			for i := range manifest.RouteUnits {
 				if manifest.RouteUnits[i].EgressID == egID && manifest.RouteUnits[i].Kind == "fallback" {
@@ -782,6 +784,20 @@ func dedupeStrings(xs []string) []string {
 		}
 	}
 	return out
+}
+
+func effectiveRequiredProbeIDs(service string, builtin *prober.ProbePackage, overrides []policy.ServiceProbe) []string {
+	if builtin == nil || len(builtin.Probes) == 0 {
+		return requiredProbeIDsForService(service, overrides)
+	}
+	merged := prober.MergePackage(*builtin, overrides)
+	var ids []string
+	for _, sp := range merged.Probes {
+		if sp.Service == service && sp.Mode == "required" && (sp.Enabled == nil || *sp.Enabled) {
+			ids = append(ids, sp.ID)
+		}
+	}
+	return ids
 }
 
 func requiredProbeIDsForService(service string, probes []policy.ServiceProbe) []string {
