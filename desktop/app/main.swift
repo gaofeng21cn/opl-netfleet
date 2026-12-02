@@ -1,7 +1,9 @@
 import AppKit
+import OPLMacMenuBarKit
 import WebKit
 
 // The AppKit host owns window chrome, the menu bar and the privileged bridge.
+@MainActor
 final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation, NSWindowDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
@@ -48,6 +50,10 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSApp.applicationIconImage = icon
         }
         updater = AppUpdater()
+        updater?.onStateChange = { [weak self] in
+            self?.buildStatusItems()
+            self?.updateStatusItem()
+        }
         buildMenu()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -181,7 +187,14 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         buildProxyItems(into: statusMenu)
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "显示 OPL NetFleet", action: #selector(showWindow), keyEquivalent: "").target = self
-        statusMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates(_:)), keyEquivalent: "").target = self
+        if let updater {
+            OPLStatusMenuUpdateHelper.addUpdateItems(
+                to: statusMenu,
+                updater: updater,
+                target: self,
+                action: #selector(checkForUpdates(_:))
+            )
+        }
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "退出并恢复网络", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
     }
@@ -315,18 +328,22 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         send(["command": command])
     }
 
-    // Menu items mirror the page's reported state; the page remains the owner.
     private func updateStatusItem() {
         let running = pageState.running
         let detail = running
             ? (pageState.mode == "netfleet" ? " · \(pageState.summary)" : " · 原生配置") + " · \(networkName(pageState.networkMode))"
             : ""
-        statusItem.button?.toolTip = "OPL NetFleet\(running ? " · 代理运行中" : " · 代理已停止")\(detail)"
+        let baseToolTip = "OPL NetFleet\(running ? " · 代理运行中" : " · 代理已停止")\(detail)"
+        statusItem.button?.toolTip = updater?.tooltip(base: baseToolTip) ?? baseToolTip
         let symbol = running ? "network" : "network.slash"
-        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OPL NetFleet")
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "OPL NetFleet")
             ?? NSImage(systemSymbolName: "network", accessibilityDescription: "OPL NetFleet")
-        buildProxyItems(into: proxyMenu)
-        buildStatusItems()
+        statusItem.button?.image = image.map { image in
+            OPLMenuBarUpdateBadge.badgedImage(
+                base: image,
+                hasUpdate: updater?.hasAvailableUpdate == true
+            )
+        }
     }
 
     @objc private func startProxy(_ sender: Any?) {
@@ -471,10 +488,12 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
         }.resume()
         shutdownTimer = Timer.scheduledTimer(withTimeInterval: 50, repeats: false) { [weak self] _ in
-            guard let self, self.stopping, self.service?.isRunning == true else { return }
-            self.stopping = false
-            NSApp.reply(toApplicationShouldTerminate: false)
-            self.showError("服务尚未完成退出，应用保持打开。请检查诊断后重试。")
+            MainActor.assumeIsolated {
+                guard let self, self.stopping, self.service?.isRunning == true else { return }
+                self.stopping = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+                self.showError("服务尚未完成退出，应用保持打开。请检查诊断后重试。")
+            }
         }
         return .terminateLater
     }
@@ -527,6 +546,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                             return HostRegion(id: regionId, name: regionName, selected: region["selected"] as? Bool ?? false)
                         })
                 })
+            buildProxyItems(into: proxyMenu)
+            buildStatusItems()
             updateStatusItem()
             return
         }
@@ -622,7 +643,11 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 }
 
-let app = NSApplication.shared
-let delegate = NetFleetApp()
-app.delegate = delegate
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = NetFleetApp()
+    app.delegate = delegate
+    withExtendedLifetime(delegate) {
+        app.run()
+    }
+}

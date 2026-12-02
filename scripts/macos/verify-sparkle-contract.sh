@@ -45,8 +45,10 @@ if len(raw) != 32:
     raise SystemExit(f"Expected 32-byte Ed25519 public key, got {len(raw)} bytes")
 PY
 
-# 3. Native Sparkle updater wired into Swift host; retired hand-rolled DMG updater and raw ZIP EOCD parser removed.
-grep -Fq 'SPUStandardUpdaterController' "$APP_PKG/AppUpdater.swift"
+# 3. Shared OPL updater and native Sparkle updater wired into Swift host; retired hand-rolled DMG updater and raw ZIP EOCD parser removed.
+grep -Fq 'import OPLMacMenuBarKit' "$APP_PKG/AppUpdater.swift"
+grep -Fq 'OPLAppUpdater' "$APP_PKG/AppUpdater.swift"
+grep -Fq '.product(name: "OPLMacMenuBarKit", package: "opl-mac-menubar-kit")' "$APP_PKG/Package.swift"
 grep -Fq 'checkForUpdates' "$APP_PKG/main.swift"
 grep -Fq 'Installer.xpc' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Downloader.xpc' "$ROOT_DIR/scripts/macos/build-app.py"

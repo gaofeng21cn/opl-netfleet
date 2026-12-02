@@ -10,13 +10,15 @@ let package = Package(
         .executable(name: "OPLNetFleet", targets: ["OPLNetFleet"])
     ],
     dependencies: [
-        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1")
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+        .package(url: "https://github.com/gaofeng21cn/opl-mac-menubar-kit", from: "0.1.0")
     ],
     targets: [
         .executableTarget(
             name: "OPLNetFleet",
             dependencies: [
-                .product(name: "Sparkle", package: "Sparkle")
+                .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "OPLMacMenuBarKit", package: "opl-mac-menubar-kit")
             ],
             path: ".",
             exclude: [
