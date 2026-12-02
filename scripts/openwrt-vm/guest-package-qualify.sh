@@ -188,6 +188,27 @@ ubus call opl-netfleet probe '{}' >"$fixture/package-probe.json"
 assert_json "$fixture/package-probe.json" '@.ok' true
 assert_json "$fixture/package-probe.json" '@.result.ok' true
 
+stage=restart_hydration
+/etc/init.d/opl-netfleet restart
+restart_deadline=$(( $(date +%s) + 20 ))
+while [ "$(date +%s)" -lt "$restart_deadline" ]; do
+	if ubus -t 1 call opl-netfleet status '{}' >"$fixture/package-restart-status.json" 2>/dev/null &&
+		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.ok')" = true ] &&
+		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.active')" = true ] &&
+		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.runtime.runtime_ok')" = true ] &&
+		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.egresses[0].state')" = normal ] &&
+		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.egresses[0].data_path')" = preferred ]; then
+		break
+	fi
+	sleep 1
+done
+assert_json "$fixture/package-restart-status.json" '@.ok' true
+assert_json "$fixture/package-restart-status.json" '@.result.active' true
+assert_json "$fixture/package-restart-status.json" '@.result.runtime.runtime_ok' true
+assert_json "$fixture/package-restart-status.json" '@.result.egresses[0].state' normal
+assert_json "$fixture/package-restart-status.json" '@.result.egresses[0].data_path' preferred
+
+stage=lifecycle_over_package
 ubus -t 60 call opl-netfleet disable '{}' >"$fixture/package-disable.json"
 assert_json "$fixture/package-disable.json" '@.ok' true
 assert_json "$fixture/package-disable.json" '@.result.clean' true
@@ -237,5 +258,5 @@ apk del luci-app-netfleet opl-netfleet >>"$fixture/package-manager.log" 2>&1
 
 stage=complete
 version=$(jsonfilter -i "$candidate/manifest.json" -e '@.package_version')
-printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"updater_check":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
+printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"restart_hydration":true,"updater_check":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
 	"$source_commit" "$source_tree" "$manifest_sha" "$version" "$rss_kb"

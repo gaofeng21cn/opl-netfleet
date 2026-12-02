@@ -239,37 +239,54 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	return nil
 }
 
+func (d *Daemon) reconcileStartupActive(ctx context.Context) {
+	if d.rec.Snapshot().Active {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.manifest == nil || d.rec.Snapshot().Active || !d.isRuntimeActive(ctx) {
+		return
+	}
+	d.ensureRuntimeClientsLocked(ctx)
+	if p, _, err := d.store.Read(); err == nil && p.Main.Enabled {
+		_ = d.rec.HydrateFromLive(ctx, p, *d.manifest)
+	}
+}
+
 func (d *Daemon) automationLoop(ctx context.Context) {
 	pollTick := time.NewTicker(15 * time.Second)
 	defer pollTick.Stop()
 	lastSelect := time.Time{}
 	lastRefresh := time.Time{}
+	startup := true
 	for {
+		d.reconcileStartupActive(ctx)
+		d.mu.Lock()
+		p, _, err := d.store.Read()
+		if err == nil && p.Main.Enabled && p.Automation.Enabled && d.manifest != nil && d.rec.Snapshot().Active {
+			selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
+			if lastSelect.IsZero() || time.Since(lastSelect) >= selEvery {
+				_ = d.runSelectionLocked(ctx)
+				lastSelect = time.Now()
+			}
+			if !startup && p.Automation.SubscriptionRefreshEnabled {
+				refEvery := time.Duration(maxInt(p.Automation.SubscriptionRefreshIntervalSeconds, 1800)) * time.Second
+				if lastRefresh.IsZero() || time.Since(lastRefresh) >= refEvery {
+					_, _ = d.refreshSubscriptionsLocked(ctx, "")
+					lastRefresh = time.Now()
+				}
+			}
+		}
+		d.mu.Unlock()
+		if !startup {
+			d.maybeAutoUpgrade(ctx)
+		}
+		startup = false
 		select {
 		case <-ctx.Done():
 			return
 		case <-pollTick.C:
-			d.maybeAutoUpgrade(ctx)
-			p, _, err := d.store.Read()
-			if err != nil || !p.Main.Enabled || !p.Automation.Enabled {
-				continue
-			}
-			d.mu.Lock()
-			if d.manifest != nil && d.rec.Snapshot().Active {
-				selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
-				if lastSelect.IsZero() || time.Since(lastSelect) >= selEvery {
-					_ = d.runSelectionLocked(ctx)
-					lastSelect = time.Now()
-				}
-				if p.Automation.SubscriptionRefreshEnabled {
-					refEvery := time.Duration(maxInt(p.Automation.SubscriptionRefreshIntervalSeconds, 1800)) * time.Second
-					if lastRefresh.IsZero() || time.Since(lastRefresh) >= refEvery {
-						_, _ = d.refreshSubscriptionsLocked(ctx, "")
-						lastRefresh = time.Now()
-					}
-				}
-			}
-			d.mu.Unlock()
 		}
 	}
 }
@@ -520,6 +537,24 @@ func (d *Daemon) isRuntimeActive(ctx context.Context) bool {
 	return ready
 }
 
+func (d *Daemon) ensureRuntimeClientsLocked(ctx context.Context) {
+	mclient, _ := d.plat.ControllerClient(ctx)
+	if mclient == nil {
+		return
+	}
+	d.rec.SetClient(mclient)
+	d.apiSrv.SetMihomoClient(mclient)
+	d.slotPool = nil
+	if d.manifest == nil || len(d.manifest.Slots) == 0 {
+		return
+	}
+	slotURLs := make([]string, len(d.manifest.Slots))
+	for i, slot := range d.manifest.Slots {
+		slotURLs[i] = fmt.Sprintf("http://netfleet:%s@127.0.0.1:%d", slot.Password, slot.Port)
+	}
+	d.slotPool = prober.NewSlotPool(len(slotURLs), mclient, slotURLs...)
+}
+
 func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocumentV3, hotReload bool) error {
 	if d.base == nil {
 		return errors.New("base_bundle_missing")
@@ -532,18 +567,7 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 	d.manifest = &man
 	d.apiSrv.SetManifest(d.manifest)
 
-	mclient, _ := d.plat.ControllerClient(ctx)
-	if mclient != nil {
-		d.rec.SetClient(mclient)
-		d.apiSrv.SetMihomoClient(mclient)
-		if len(man.Slots) > 0 {
-			slotURLs := make([]string, len(man.Slots))
-			for i, sl := range man.Slots {
-				slotURLs[i] = fmt.Sprintf("http://netfleet:%s@127.0.0.1:%d", sl.Password, sl.Port)
-			}
-			d.slotPool = prober.NewSlotPool(len(slotURLs), mclient, slotURLs...)
-		}
-	}
+	d.ensureRuntimeClientsLocked(ctx)
 	if hotReload {
 		effPath := d.plat.EffectiveConfigPath()
 		nextCfg := compiled
@@ -580,17 +604,9 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 	if err := d.plat.Start(ctx); err != nil {
 		return nil, err
 	}
-	mclient, _ := d.plat.ControllerClient(ctx)
-	if mclient != nil {
-		d.rec.SetClient(mclient)
-		d.apiSrv.SetMihomoClient(mclient)
-		if d.manifest != nil && len(d.manifest.Slots) > 0 {
-			slotURLs := make([]string, len(d.manifest.Slots))
-			for i, sl := range d.manifest.Slots {
-				slotURLs[i] = fmt.Sprintf("http://netfleet:%s@127.0.0.1:%d", sl.Password, sl.Port)
-			}
-			d.slotPool = prober.NewSlotPool(len(slotURLs), mclient, slotURLs...)
-		}
+	d.ensureRuntimeClientsLocked(ctx)
+	if err := d.rec.SetRuntimeState(ctx, true, true, false); err != nil {
+		return nil, err
 	}
 	_ = d.runSelectionLocked(ctx)
 	d.apiSrv.EmitEvent("runtime.enabled", "NetFleet 已启用", nil)
@@ -607,6 +623,9 @@ func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
 		}
 	}
 	if err := d.plat.Stop(ctx); err != nil {
+		return nil, err
+	}
+	if err := d.rec.SetRuntimeState(ctx, false, false, true); err != nil {
 		return nil, err
 	}
 	d.apiSrv.EmitEvent("runtime.disabled", "已停用 NetFleet 接管并恢复直连/原生状态", nil)

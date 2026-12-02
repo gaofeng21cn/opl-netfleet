@@ -3,12 +3,16 @@ package reconciler
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 )
 
 func int64Ptr(v int64) *int64 { return &v }
@@ -126,5 +130,68 @@ func TestOrderCandidatesForProbingCoversRegionsAndProvidersBeforeRepeat(t *testi
 	}
 	if ordered[len(ordered)-1].Role != "reserve" {
 		t.Fatalf("expected reserve candidate after all primary candidates, got %+v", ordered[len(ordered)-1])
+	}
+}
+
+func TestHydrateFromLiveRestoresActiveRoutes(t *testing.T) {
+	ctx := context.Background()
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/proxies" {
+			t.Errorf("unexpected controller request: %s %s", req.Method, req.URL.Path)
+			http.NotFound(w, req)
+			return
+		}
+		_, _ = w.Write([]byte(`{"proxies":{
+			"Overseas":{"now":"Overseas preferred"},
+			"Overseas preferred":{"now":"[alpha] Japan"},
+			"[alpha] Japan":{"type":"Socks5"},
+			"AI":{"now":"Overseas"},
+			"Streaming":{"now":"NETFLEET-DIRECT-GUARD"},
+			"Loop":{"now":"Loop child"},
+			"Loop child":{"now":"Loop"}
+		}}`))
+	}))
+	defer controller.Close()
+
+	r := New(nil, &MihomoClient{BaseURL: controller.URL, Client: controller.Client()}, "")
+	defer r.Close()
+	manifest := compiler.Manifest{
+		Nodes: []compiler.ManifestNode{{Name: "Japan", ProviderID: "alpha", RegionID: "jp", Role: "primary"}},
+		RouteUnits: []compiler.RouteUnit{
+			{ID: "overseas", EgressID: "overseas", Group: "Overseas"},
+			{ID: "ai", EgressID: "ai", Group: "AI", FallbackRouteUnitID: "overseas"},
+			{ID: "streaming", EgressID: "streaming", Group: "Streaming"},
+			{ID: "loop", EgressID: "loop", Group: "Loop"},
+		},
+	}
+	if err := r.applyRouteResult(ctx, RouteState{
+		ID: "overseas", SelectedLeaf: "[alpha] Japan", DataPath: "preferred", DelayMS: 42, Qualification: prober.Passed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.HydrateFromLive(ctx, policy.PolicyDocumentV3{}, manifest); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := r.Snapshot()
+	if !snapshot.Active || !snapshot.RuntimeOK || len(snapshot.Routes) != 4 {
+		t.Fatalf("unexpected runtime state: %+v", snapshot)
+	}
+	preferred := snapshot.Routes[0]
+	if preferred.State != "normal" || preferred.DataPath != "preferred" ||
+		preferred.SelectedGroup != "Overseas preferred" || preferred.SelectedLeaf != "[alpha] Japan" ||
+		preferred.ProviderID != "alpha" || preferred.RegionID != "jp" || preferred.Role != "primary" ||
+		preferred.DelayMS != 42 || preferred.Qualification != prober.Passed {
+		t.Fatalf("unexpected preferred route: %+v", preferred)
+	}
+	if route := snapshot.Routes[1]; route.State != "fallback_degraded" ||
+		route.DataPath != "fallback" || route.FallbackRouteUnitID != "overseas" || route.SelectedLeaf != preferred.SelectedLeaf {
+		t.Fatalf("unexpected fallback route: %+v", route)
+	}
+	if route := snapshot.Routes[2]; route.State != "direct_degraded" || route.DataPath != "direct" ||
+		route.SelectedGroup != "Streaming" || route.SelectedLeaf != "NETFLEET-DIRECT-GUARD" {
+		t.Fatalf("unexpected direct route: %+v", route)
+	}
+	if route := snapshot.Routes[3]; route.SelectedLeaf != "" || route.DataPath != "" {
+		t.Fatalf("cycle resolved to a false route: %+v", route)
 	}
 }

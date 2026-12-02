@@ -179,6 +179,7 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 | 安装/compile/staged 校验失败或平台上游不可用 | 当前后端 Profile、网络接入和服务完全不变 |
 | enable、owner readback 或 protected probe 失败 | 先应用各出口的活动护栏，再恢复 Recovery Profile owner/runtime；runtime 失败才调用所选后端 stop/cleanup。保护探针失败单独报告，绝不重新启用失败的 NetFleet Profile |
 | 手动 select 后 protected probe 失败 | 恢复原 selector；selector 回退失败则先应用各出口的活动护栏，再恢复 Recovery Profile，原生 runtime 失败才进入后端 passthrough |
+| 控制面重启后接回运行中的 Mihomo | 确认已接管的 Profile 和控制器就绪，读取当前 selector 链和已编译 manifest 恢复路由状态与探针槽位。启用自动化时立即运行一轮选优，补齐新一轮测得的延迟和资格 |
 | 软件包生命周期重启 Mihomo | 恢复原 preferred 与可见 selector。原为自动选优时尽力预热其 path 与 guard 健康状态，再用有界的启动保护探针确认恢复。健康的备用路径可以通过最终验证 |
 | 单节点或同地区单 provider 失败 | connection refused 立即、其他错误按 `max_failed_times`/timeout 窗口触发原生 health-check；当前叶子失活后下一次选路换叶子，健康叶子只有替代项严格快超过 `leaf_switch_margin_ms` 才换 |
 | 当前地区仍可用但替代地区 proxy-path delay 优势小于 `selection.region_switch_margin_ms`（默认 150） | 保持当前地区 |

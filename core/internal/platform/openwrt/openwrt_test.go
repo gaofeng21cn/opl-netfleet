@@ -117,7 +117,7 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"version":"v1.19.30"}`))
 		case r.URL.Path == "/proxies" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`{"proxies":{"海外加速":{"type":"Selector","now":"自动选择","all":["自动选择","日本 01","DIRECT"]},"海外加速 · 优选":{"type":"Selector","now":"日本 01","all":["日本 01","DIRECT"]},"日本 01":{"type":"Shadowsocks"}}}`))
+			_, _ = w.Write([]byte(`{"proxies":{"海外加速":{"type":"Selector","now":"海外加速 · 优选"},"海外加速 · 优选":{"type":"Selector","now":"[alpha] 日本 01"},"[alpha] 日本 01":{"type":"Http"}}}`))
 		case strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay"):
 			_, _ = w.Write([]byte(`{"delay":45}`))
 		case r.URL.Path == "/configs" && r.Method == http.MethodPut:
@@ -289,16 +289,51 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 		t.Fatalf("missing events payload: %v", ev)
 	}
 
-	// 5. Disable stops core and cleans up nftables + policy routing (Fail-Open).
-	dis := callRPC("disable", `{}`)
-	if dis["disabled"] != true || dis["clean"] != true || coreRunning || nftActive || routesActive {
-		t.Fatalf("disable left dataplane dirty: %v", dis)
-	}
-
 	cancel()
 	if serr := <-errCh; serr != nil {
 		t.Fatalf("daemon Serve returned error: %v", serr)
 	}
+
+	t.Run("restart hydrates active gateway and disable clears it", func(t *testing.T) {
+		restarted, err := NewDaemon(DaemonOptions{
+			Version: "0.9.51", StateDir: stateRoot, SocketPath: sockPath, GatewayCfg: &gwCfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restarted.Close()
+		if restarted.manifest == nil || restarted.slotPool != nil || restarted.rec.Snapshot().Active {
+			t.Fatal("expected a fresh daemon with its staged manifest")
+		}
+		restarted.reconcileStartupActive(context.Background())
+		snapshot := restarted.rec.Snapshot()
+		if restarted.slotPool == nil || !snapshot.Active || !snapshot.RuntimeOK {
+			t.Fatalf("restart did not hydrate runtime: %+v", snapshot)
+		}
+		status := restarted.statusPayload(context.Background())
+		egresses := status["egresses"].([]map[string]any)
+		found := false
+		for _, egress := range egresses {
+			if egress["id"] == "overseas" {
+				found = true
+				if egress["state"] != "normal" || egress["data_path"] != "preferred" {
+					t.Fatalf("unexpected overseas route after restart: %v", egress)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("overseas egress missing after restart")
+		}
+
+		dis, err := restarted.disableAction(context.Background())
+		if err != nil || dis["disabled"] != true || dis["clean"] != true || coreRunning || nftActive || routesActive {
+			t.Fatalf("disable left dataplane dirty: %v, %v", dis, err)
+		}
+		snapshot = restarted.rec.Snapshot()
+		if snapshot.Active || snapshot.RuntimeOK || len(snapshot.Routes) != 0 {
+			t.Fatalf("disable left active reconciler state: %+v", snapshot)
+		}
+	})
 
 	// 6. Offline status readback continues cleanly after daemon stops.
 	off := callRPC("status", `{}`)

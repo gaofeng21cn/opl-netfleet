@@ -464,9 +464,136 @@ func (r *Reconciler) SetClient(c *MihomoClient) {
 		return
 	}
 	_ = r.Submit(context.Background(), func(context.Context) error {
+		r.stateMu.Lock()
 		r.mihomo = c
+		r.stateMu.Unlock()
 		return nil
 	})
+}
+
+func (r *Reconciler) controllerClient() *MihomoClient {
+	r.stateMu.RLock()
+	defer r.stateMu.RUnlock()
+	return r.mihomo
+}
+
+func (r *Reconciler) SetRuntimeState(ctx context.Context, active, runtimeOK, clearRoutes bool) error {
+	return r.Submit(ctx, func(context.Context) error {
+		r.stateMu.Lock()
+		defer r.stateMu.Unlock()
+		r.state.Active = active
+		r.state.RuntimeOK = runtimeOK
+		if clearRoutes {
+			r.state.Routes = nil
+		}
+		if runtimeOK {
+			r.state.LastError = ""
+		}
+		r.state.UpdatedAt = time.Now()
+		return nil
+	})
+}
+
+func (r *Reconciler) HydrateFromLive(ctx context.Context, p policy.PolicyDocumentV3, man compiler.Manifest) error {
+	client := r.controllerClient()
+	if client == nil {
+		return errors.New("mihomo client unavailable")
+	}
+	proxies, err := client.GetProxies(ctx)
+	if err != nil {
+		return err
+	}
+	if len(proxies) == 0 {
+		return errors.New("mihomo proxies unavailable")
+	}
+
+	nodes := make(map[string]compiler.ManifestNode, len(man.Nodes))
+	for _, node := range man.Nodes {
+		nodes[compiler.NodeName(node.ProviderID, node.Name)] = node
+	}
+	groupRoutes := make(map[string]string, len(man.RouteUnits))
+	for _, unit := range man.RouteUnits {
+		groupRoutes[unit.Group] = unit.ID
+	}
+
+	routes := make([]RouteState, 0, len(man.RouteUnits))
+	for _, unit := range man.RouteUnits {
+		if egress, exists := p.Egresses[unit.EgressID]; exists && !egress.Enabled {
+			continue
+		}
+		route := RouteState{
+			ID: unit.ID, EgressID: unit.EgressID, Name: unit.Name,
+			FallbackRouteUnitID: unit.FallbackRouteUnitID,
+		}
+		route.SelectedGroup, route.SelectedLeaf, route.DataPath = liveRoutePath(unit, proxies, groupRoutes, nodes)
+		switch route.DataPath {
+		case "direct":
+			route.State = "direct_degraded"
+			if unit.EgressID == "direct" {
+				route.State = "normal"
+			}
+		case "fallback":
+			route.State = "fallback_degraded"
+		case "preferred":
+			route.State = "normal"
+		}
+		if node, exists := nodes[route.SelectedLeaf]; exists {
+			route.ProviderID, route.RegionID, route.Role = node.ProviderID, node.RegionID, node.Role
+		}
+		routes = append(routes, route)
+	}
+
+	return r.Submit(ctx, func(context.Context) error {
+		r.stateMu.Lock()
+		defer r.stateMu.Unlock()
+		previous := make(map[string]RouteState, len(r.state.Routes))
+		for _, route := range r.state.Routes {
+			previous[route.ID] = route
+		}
+		for i := range routes {
+			route := &routes[i]
+			prior := previous[route.ID]
+			if route.DataPath == "preferred" && prior.DataPath == "preferred" && route.SelectedLeaf == prior.SelectedLeaf {
+				route.DelayMS = prior.DelayMS
+				route.Qualification = prior.Qualification
+				route.UnknownRounds = prior.UnknownRounds
+			}
+		}
+		r.state.Routes = routes
+		r.state.Active = true
+		r.state.RuntimeOK = true
+		r.state.LastError = ""
+		r.state.UpdatedAt = time.Now()
+		return nil
+	})
+}
+
+func liveRoutePath(unit compiler.RouteUnit, proxies map[string]ProxyInfo, groupRoutes map[string]string, nodes map[string]compiler.ManifestNode) (group, leaf, path string) {
+	current := unit.Group
+	fallback := false
+	for depth := 0; depth <= 8; depth++ {
+		switch current {
+		case "DIRECT", "NETFLEET-DIRECT-GUARD":
+			return unit.Group, current, "direct"
+		case "", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS":
+			return "", "", ""
+		}
+		proxy, exists := proxies[current]
+		if proxy.Now == "" {
+			if _, known := nodes[current]; group != "" && (known || (exists && len(proxy.All) == 0)) {
+				if fallback {
+					return group, current, "fallback"
+				}
+				return group, current, "preferred"
+			}
+			break
+		}
+		if id := groupRoutes[current]; id != "" && id != unit.ID {
+			fallback = true
+		}
+		group, current = current, proxy.Now
+	}
+	return "", "", ""
 }
 
 func (r *Reconciler) Snapshot() RuntimeState {
@@ -707,6 +834,7 @@ type RoundOptions struct {
 // qualification probes over isolated slots, and Level 2 fallback transitions without
 // escalating recoverable unknown verdicts into Level 4 recovery.
 func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) error {
+	client := r.controllerClient()
 	if opts.Health == nil {
 		opts.Health = prober.NewHealthTable()
 	}
@@ -764,8 +892,8 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		URL:                    opts.LatencyURL,
 		Timeout:                2 * time.Second,
 	}
-	if r.mihomo != nil {
-		latencyCfg.Secret = r.mihomo.Secret
+	if client != nil {
+		latencyCfg.Secret = client.Secret
 		earlyMu := sync.Mutex{}
 		committedFallback := map[string]bool{}
 		l1Ctx := ctx
@@ -776,9 +904,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		}
 		l1Client := opts.Layer1Client
 		if l1Client == nil {
-			l1Client = r.mihomo.Client
+			l1Client = client.Client
 		}
-		_ = prober.RunLayer1(l1Ctx, l1Client, r.mihomo.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
+		_ = prober.RunLayer1(l1Ctx, l1Client, client.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
 			if sample.State != prober.Available {
 				return
 			}
@@ -790,8 +918,8 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					continue
 				}
 				prefGroup := ru.Name + " · 优选"
-				if err := r.mihomo.Select(ctx, prefGroup, full); err == nil {
-					_ = r.mihomo.Select(ctx, ru.Group, prefGroup)
+				if err := client.Select(ctx, prefGroup, full); err == nil {
+					_ = client.Select(ctx, ru.Group, prefGroup)
 					committedFallback[ru.ID] = true
 					_ = r.applyRouteResult(ctx, RouteState{
 						ID:            ru.ID,
@@ -873,11 +1001,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			prefGroup := ru.Name + " · 优选"
 			if dec.Candidate.NodeName != "" {
 				full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
-				if r.mihomo != nil && (dec.Changed || prev.State != "normal") {
-					if err := r.mihomo.Select(ctx, prefGroup, full); err != nil {
+				if client != nil && (dec.Changed || prev.State != "normal") {
+					if err := client.Select(ctx, prefGroup, full); err != nil {
 						return err
 					}
-					_ = r.mihomo.Select(ctx, ru.Group, prefGroup)
+					_ = client.Select(ctx, ru.Group, prefGroup)
 				}
 				_ = r.applyRouteResult(ctx, RouteState{
 					ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
@@ -886,8 +1014,8 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
 				})
 			} else {
-				if r.mihomo != nil {
-					_ = r.mihomo.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
+				if client != nil {
+					_ = client.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
 				}
 				_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
 			}
@@ -1024,8 +1152,8 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 		if chosen != nil {
 			full := compiler.NodeName(chosen.ProviderID, chosen.NodeName)
-			if r.mihomo != nil && (prev.SelectedLeaf != full || prev.State != "normal") {
-				if err := r.mihomo.Select(ctx, ru.Group, full); err != nil {
+			if client != nil && (prev.SelectedLeaf != full || prev.State != "normal") {
+				if err := client.Select(ctx, ru.Group, full); err != nil {
 					return err
 				}
 			}
@@ -1050,22 +1178,22 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			fbGroup = fbUnit.Group
 		}
 		if fbGroup != "" {
-			if r.mihomo != nil {
-				if err := r.mihomo.Select(ctx, ru.Group, fbGroup); err != nil {
+			if client != nil {
+				if err := client.Select(ctx, ru.Group, fbGroup); err != nil {
 					return err
 				}
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, fbGroup, "DIRECT")
 		} else {
-			if r.mihomo != nil {
-				if err := r.mihomo.Select(ctx, ru.Group, "DIRECT"); err != nil {
+			if client != nil {
+				if err := client.Select(ctx, ru.Group, "DIRECT"); err != nil {
 					return err
 				}
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
 		}
 	}
-	return nil
+	return r.SetRuntimeState(ctx, true, true, false)
 }
 
 func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {
