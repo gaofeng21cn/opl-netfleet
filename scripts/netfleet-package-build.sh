@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-usage() { printf '%s\n' 'Usage: scripts/netfleet-package-build.sh --sdk <openwrt-sdk> [--ref <git-ref>] [--output <dir>] [--apk-private-key <pem>] [--netfleetd-bin <file>] [--mihomo-asset <tar.gz>] [--preflight] [--jobs <1..16>] [--core-only --core-arch <architecture>] [--skip-ipk]'; }
+usage() { printf '%s\n' 'Usage: scripts/netfleet-package-build.sh --sdk <openwrt-sdk> [--ref <git-ref>] [--output <dir>] [--apk-private-key <pem>] [--netfleetd-bin <file>] [--mihomo-asset <tar.gz>] [--preflight] [--jobs <1..16>] [--core-only --core-arch <architecture>] [--extra-arches <comma-list|none>] [--skip-ipk]'; }
 die() { printf 'netfleet-package-build: %s\n' "$1" >&2; exit 1; }
-sdk=''; ref='HEAD'; output=''; apk_private_key=''; netfleetd_bin=''; bundle_sign_key=''; mihomo_asset=''; preflight=0; jobs=4; core_only=0; core_package_arch=''; skip_ipk=0
+sdk=''; ref='HEAD'; output=''; apk_private_key=''; netfleetd_bin=''; bundle_sign_key=''; mihomo_asset=''; preflight=0; jobs=4; core_only=0; core_package_arch=''; extra_arches=''; extra_arches_set=0; skip_ipk=0
 SECONDS=0
 while (($#)); do
   case "$1" in
@@ -17,6 +17,7 @@ while (($#)); do
     --preflight) preflight=1; shift;;
     --core-only) core_only=1; shift;;
     --core-arch) (($# >= 2)) || die '--core-arch requires an architecture'; core_package_arch=$2; shift 2;;
+    --extra-arches) (($# >= 2)) || die '--extra-arches requires a value'; extra_arches=$2; extra_arches_set=1; shift 2;;
     --jobs) (($# >= 2)) || die '--jobs requires a count'; jobs=$2; shift 2;;
     -h|--help) usage; exit 0;;
     *) die "unknown option: $1";;
@@ -24,6 +25,9 @@ while (($#)); do
 done
 [[ "$jobs" =~ ^([1-9]|1[0-6])$ ]] || die '--jobs must be an integer from 1 to 16'
 [[ -z "$core_package_arch" || "$core_only" == 1 ]] || die '--core-arch requires --core-only'
+[[ "$extra_arches_set" == 0 || "$extra_arches" == none || "$extra_arches" =~ ^[a-z0-9_+-]+(,[a-z0-9_+-]+)*$ ]] ||
+  die '--extra-arches must be a comma-separated list of architectures or none'
+[[ "$extra_arches_set" == 0 || "$core_only" == 0 ]] || die '--extra-arches cannot be used with --core-only'
 [[ -n "$sdk" ]] || die 'OpenWrt SDK is required; no package was fabricated'
 sdk=$(cd "$sdk" 2>/dev/null && pwd) || die 'SDK is unavailable'
 [[ -f "$sdk/Makefile" ]] || die "not an OpenWrt SDK: $sdk"
@@ -117,6 +121,7 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   [[ "$preflight" == 0 ]] || build_args+=(--preflight)
   [[ "$core_only" == 0 ]] || build_args+=(--core-only)
   [[ -z "$core_package_arch" ]] || build_args+=(--core-arch "$core_package_arch")
+  [[ "$extra_arches_set" == 0 ]] || build_args+=(--extra-arches "$extra_arches")
   if [[ -n "$apk_private_key" ]]; then
     container_args+=(-v "$apk_private_key:$apk_private_key:ro")
     build_args+=(--apk-private-key "$apk_private_key")
@@ -212,6 +217,33 @@ m=json.load(open(sys.argv[1]))
 if sys.argv[2] not in m.get('package_architectures', [m['architecture']]):
     raise SystemExit('unsupported pinned Mihomo package architecture')
 PYARCH
+fi
+extra_arch_targets=''
+if [[ "$core_only" == 0 ]] && grep -Eq '^CONFIG_USE_APK=y$' "$sdk/.config" 2>/dev/null; then
+  extra_arch_targets=$(python3 - "$core_lock" "$build_target_arch" "$extra_arches_set" "$extra_arches" <<'PYEXTRA'
+import json, sys
+lock = json.load(open(sys.argv[1]))
+primary = sys.argv[2]
+explicit_set = sys.argv[3] == '1'
+explicit_val = sys.argv[4]
+supported = lock.get('package_architectures', [lock['architecture']])
+if explicit_set:
+    if explicit_val == 'none':
+        targets = []
+    else:
+        targets = []
+        for item in explicit_val.split(','):
+            if item == primary or item in targets:
+                continue
+            if item not in supported:
+                raise SystemExit(f'unsupported extra architecture: {item}')
+            targets.append(item)
+else:
+    targets = [item for item in supported if item != primary]
+for item in targets:
+    print(item)
+PYEXTRA
+  )
 fi
 if [[ "$preflight" == 1 ]]; then
   printf 'preflight_ok source=%s architecture=%s make=%s\n' "$commit" "$build_target_arch" "$make_version"
@@ -524,6 +556,137 @@ manifest['feed_index'] = {'name': index_path.name, 'sha256': hashlib.sha256(inde
 manifest['feed_metadata'] = {'name': metadata_path.name, 'sha256': hashlib.sha256(metadata_path.read_bytes()).hexdigest()}
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
+  if [[ -n "$extra_arch_targets" ]]; then
+    if [[ "$mihomo_cache_hit" == 1 ]]; then
+      stage_mihomo_meta
+      mihomo_cache_hit=0
+    fi
+    opl_canon=$(basename "${artifacts[0]}")
+    luci_canon=$(basename "${artifacts[1]}")
+    mihomo_canon=$(basename "${artifacts[2]}")
+    while IFS= read -r varch; do
+      [[ -n "$varch" ]] || continue
+      [[ "$(map_goarch "$varch")" == "$(map_goarch "$build_target_arch")" ]] ||
+        die "extra architecture $varch requires a compatible Go architecture"
+      find "$sdk/bin/packages" -type f \( -name "$opl_canon" -o -name "$mihomo_canon" \) -delete
+      rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/staging_dir/target-"*"/root-"*"/usr/bin/netfleetd"
+      "$make_bin" -C "$sdk" package/opl-netfleet/clean package/mihomo-meta/clean V=s
+      "$make_bin" -j"$jobs" -C "$sdk" package/mihomo-meta/compile package/opl-netfleet/compile \
+        NETFLEET_CORE_ARCH="$varch" NETFLEET_PKG_ARCH="$varch" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
+      variant_opl=()
+      while IFS= read -r file; do variant_opl+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$opl_canon" -print | sort)
+      [[ ${#variant_opl[@]} -eq 1 ]] || die "expected one $varch opl-netfleet artifact ($opl_canon), found ${#variant_opl[@]}"
+      variant_mihomo=()
+      while IFS= read -r file; do variant_mihomo+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$mihomo_canon" -print | sort)
+      [[ ${#variant_mihomo[@]} -eq 1 ]] || die "expected one $varch mihomo-meta artifact ($mihomo_canon), found ${#variant_mihomo[@]}"
+      vwork=$work/variant-$varch
+      mkdir -p "$vwork"
+      cp "${variant_opl[0]}" "$vwork/$opl_canon"
+      cp "$signed_dir/$luci_canon" "$vwork/$luci_canon"
+      cp "${variant_mihomo[0]}" "$vwork/$mihomo_canon"
+      for vpkg in "$vwork/$opl_canon" "$vwork/$mihomo_canon"; do
+        "$sdk/staging_dir/host/bin/apk" adbsign --allow-untrusted --reset-signatures \
+          --sign-key "$sdk/private-key.pem" "$vpkg"
+      done
+      "$sdk/staging_dir/host/bin/apk" verify --keys-dir "$trusted_dir" \
+        "$vwork/$opl_canon" "$vwork/$luci_canon" "$vwork/$mihomo_canon"
+      python3 - "$sdk/staging_dir/host/bin/apk" "$varch" "$vwork/$opl_canon" "$vwork/$luci_canon" "$vwork/$mihomo_canon" <<'PYVARCH'
+import json, subprocess, sys
+apk_tool, varch, opl_apk, luci_apk, mihomo_apk = sys.argv[1:]
+for path, expected_name, expected_arch in (
+    (opl_apk, 'opl-netfleet', varch),
+    (luci_apk, 'luci-app-netfleet', 'noarch'),
+    (mihomo_apk, 'mihomo-meta', varch),
+):
+    info = json.loads(subprocess.check_output([apk_tool, 'adbdump', '--format', 'json', path], text=True))['info']
+    if info.get('name') != expected_name or info.get('arch') != expected_arch:
+        raise SystemExit(f'unexpected APK identity for {path}: {info}')
+PYVARCH
+      (
+        cd "$vwork"
+        "$sdk/staging_dir/host/bin/apk" mkndx \
+          --root "$vwork" \
+          --keys-dir "$sdk" \
+          --allow-untrusted \
+          --output "$output/packages-${varch}.adb" \
+          --sign "$sdk/private-key.pem" \
+          "$opl_canon" "$luci_canon" "$mihomo_canon"
+      )
+      [[ -s "$output/packages-${varch}.adb" ]] || die "APK feed index is empty for $varch"
+      chmod 0644 "$output/packages-${varch}.adb"
+      python3 "$work/scripts/openwrt-feed-metadata.py" --apk "$sdk/staging_dir/host/bin/apk" \
+        --index "$output/packages-${varch}.adb" --architecture "$varch" --output "$output/index-${varch}.json"
+      chmod 0644 "$output/index-${varch}.json"
+      opl_variant_name="${opl_canon%.apk}-${varch}.apk"
+      mihomo_variant_name="${mihomo_canon%.apk}-${varch}.apk"
+      cp "$vwork/$opl_canon" "$output/$opl_variant_name"
+      cp "$vwork/$mihomo_canon" "$output/$mihomo_variant_name"
+      chmod 0644 "$output/$opl_variant_name" "$output/$mihomo_variant_name"
+      python3 - "$output" "$varch" "$core_lock" "$opl_canon" "$opl_variant_name" "$luci_canon" "$mihomo_canon" "$mihomo_variant_name" <<'PYMV'
+import hashlib, json, sys
+from pathlib import Path
+out, varch, core_lock, opl_canon, opl_var, luci_canon, mihomo_canon, mihomo_var = sys.argv[1:]
+out_dir = Path(out)
+manifest_path = out_dir / 'manifest.json'
+manifest = json.loads(manifest_path.read_text())
+core_source = json.loads(Path(core_lock).read_text())
+def sha256_of(name: str) -> tuple[str, int]:
+    data = (out_dir / name).read_bytes()
+    return hashlib.sha256(data).hexdigest(), len(data)
+opl_sha, opl_size = sha256_of(opl_var)
+luci_sha, luci_size = sha256_of(luci_canon)
+mihomo_sha, mihomo_size = sha256_of(mihomo_var)
+idx_sha, _ = sha256_of(f'packages-{varch}.adb')
+meta_sha, _ = sha256_of(f'index-{varch}.json')
+primary_artifacts = {item['package']: item for item in manifest['artifacts']}
+opl_item = {
+    'package': 'opl-netfleet',
+    'name': opl_var,
+    'canonical_name': opl_canon,
+    'package_arch': varch,
+    'version': primary_artifacts['opl-netfleet']['version'],
+    'sha256': opl_sha,
+    'size': opl_size,
+}
+if 'release' in primary_artifacts['opl-netfleet']:
+    opl_item['release'] = primary_artifacts['opl-netfleet']['release']
+luci_item = {
+    'package': 'luci-app-netfleet',
+    'name': luci_canon,
+    'canonical_name': luci_canon,
+    'package_arch': 'noarch',
+    'version': primary_artifacts['luci-app-netfleet']['version'],
+    'sha256': luci_sha,
+    'size': luci_size,
+}
+if 'release' in primary_artifacts['luci-app-netfleet']:
+    luci_item['release'] = primary_artifacts['luci-app-netfleet']['release']
+manifest.setdefault('arch_variants', {})[varch] = {
+    'package_arch': varch,
+    'feed_index': {'name': f'packages-{varch}.adb', 'sha256': idx_sha},
+    'feed_metadata': {'name': f'index-{varch}.json', 'sha256': meta_sha},
+    'artifacts': [opl_item, luci_item],
+    'dependency_artifacts': [{
+        'package': 'mihomo-meta',
+        'name': mihomo_var,
+        'canonical_name': mihomo_canon,
+        'package_arch': varch,
+        'version': core_source['version'],
+        'sha256': mihomo_sha,
+        'size': mihomo_size,
+        'upstream': core_source,
+    }],
+    'packages': {
+        'opl-netfleet': {'name': opl_var, 'canonical_name': opl_canon, 'sha256': opl_sha},
+        'luci-app-netfleet': {'name': luci_canon, 'canonical_name': luci_canon, 'sha256': luci_sha},
+        'mihomo-meta': {'name': mihomo_var, 'canonical_name': mihomo_canon, 'sha256': mihomo_sha},
+    },
+}
+manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+manifest_path.chmod(0o644)
+PYMV
+    done <<< "$extra_arch_targets"
+  fi
 fi
 python3 - "$output.build-timings.json" "$preflight_seconds" "$compile_seconds" "$sdk_prepare_seconds" "$clean_seconds" "$product_compile_seconds" "$SECONDS" "${reused_packages[*]:-}" <<'PYTIMING'
 import json, sys

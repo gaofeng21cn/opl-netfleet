@@ -12,6 +12,7 @@ STRIP:=:
 include $(INCLUDE_DIR)/package.mk
 
 define Package/opl-netfleet
+  $(if $(NETFLEET_PKG_ARCH),PKGARCH:=$(NETFLEET_PKG_ARCH))
   SECTION:=net
   CATEGORY:=Network
   TITLE:=OPL NetFleet control daemon and OpenWrt runtime

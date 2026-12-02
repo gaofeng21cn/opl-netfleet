@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 )
 
 type fakeRunner struct {
@@ -584,6 +586,31 @@ func TestHomeUpgradeMigrationUCISyncModesAndDNS(t *testing.T) {
 	pPolicy := dnsMap["proxy-server-nameserver-policy"].(map[string]any)
 	if pPolicy["node1.shared.test"] == nil || pPolicy["node2.shared.test"] == nil {
 		t.Fatalf("compiled subscription DNS was stripped by RenderProfile: %+v", pPolicy)
+	}
+
+	// 5. RPCD cloud_status / cloud_bind / cloud_disconnect integrate with site-sync storage without touching proxy_udp_dport.
+	rawCloudSt, err := d.DispatchRPC(context.Background(), "cloud_status", nil)
+	if err != nil {
+		t.Fatalf("cloud_status failed: %v", err)
+	}
+	stMap, _ := json.Marshal(rawCloudSt)
+	if !strings.Contains(string(stMap), `"connected":false`) {
+		t.Fatalf("unexpected cloud_status: %s", stMap)
+	}
+	if _, err := d.DispatchRPC(context.Background(), "cloud_bind", json.RawMessage(`{"request":{"origin":"https://netfleet.example.test","site_id":"lab","device_token":"Ab12Cd34Ab12Cd34Ab12Cd34Ab12Cd34Ab12Cd34XYZ"}}`)); err != nil {
+		t.Fatalf("cloud_bind failed: %v", err)
+	}
+	if err := (&daemonCloudAdapter{d: d}).ApplyCloudPolicy(context.Background(), sitesync.CloudPolicyPatch{
+		ProviderRoles: map[string]string{"beta": "reserve"},
+	}); err != nil {
+		t.Fatalf("ApplyCloudPolicy failed: %v", err)
+	}
+	updatedPol, _, _ := d.store.Read()
+	if updatedPol.Providers["beta"].Role != "reserve" {
+		t.Fatalf("expected beta role updated to reserve, got %q", updatedPol.Providers["beta"].Role)
+	}
+	if _, err := d.DispatchRPC(context.Background(), "cloud_disconnect", nil); err != nil {
+		t.Fatalf("cloud_disconnect failed: %v", err)
 	}
 }
 

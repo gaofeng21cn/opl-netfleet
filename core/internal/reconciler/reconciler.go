@@ -63,6 +63,12 @@ type ConnectionInfo struct {
 	Metadata        map[string]any `json:"metadata"`
 }
 
+// TrafficTotals reports cumulative byte counters from Mihomo /connections.
+type TrafficTotals struct {
+	UploadBytes   int64 `json:"upload_bytes"`
+	DownloadBytes int64 `json:"download_bytes"`
+}
+
 func (c *MihomoClient) httpClient() *http.Client {
 	if c.Client != nil {
 		return c.Client
@@ -191,6 +197,37 @@ func (c *MihomoClient) GetConnectionsSummary(ctx context.Context) ([]ConnectionI
 		return 0
 	}
 	return conns, toInt64(raw["uploadTotal"]), toInt64(raw["downloadTotal"]), nil
+}
+
+// GetTrafficTotals returns cumulative upload and download bytes from Mihomo /connections.
+func (c *MihomoClient) GetTrafficTotals(ctx context.Context) (TrafficTotals, error) {
+	raw, err := c.Do(ctx, http.MethodGet, "/connections", nil)
+	if err != nil {
+		return TrafficTotals{}, err
+	}
+	return TrafficTotals{
+		UploadBytes:   nonNegativeInt64(raw["uploadTotal"]),
+		DownloadBytes: nonNegativeInt64(raw["downloadTotal"]),
+	}, nil
+}
+
+func nonNegativeInt64(v any) int64 {
+	var n int64
+	switch x := v.(type) {
+	case float64:
+		n = int64(x)
+	case int64:
+		n = x
+	case int:
+		n = int64(x)
+	case json.Number:
+		parsed, _ := x.Int64()
+		n = parsed
+	}
+	if n < 0 {
+		return 0
+	}
+	return n
 }
 
 func (c *MihomoClient) CloseConnections(ctx context.Context, ids []string) error {

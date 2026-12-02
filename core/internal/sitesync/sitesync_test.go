@@ -1,0 +1,554 @@
+package sitesync
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
+)
+
+type fakeAdapter struct {
+	mu            sync.Mutex
+	mode          string
+	recovery      any
+	subs          []subscriptions.Source
+	synced        [][]CloudSubscription
+	syncedAuth    []bool
+	syncErr       error
+	selectCalls   []string
+	policyPatches []CloudPolicyPatch
+	refreshed     int
+	ranSelection  int
+	modeHistory   []string
+	setModeErr    error
+	traffic       *reconciler.TrafficTotals
+}
+
+func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m := f.mode
+	if m == "" {
+		m = "netfleet"
+	}
+	return map[string]any{
+		"operating_mode": m,
+		"recovery":       f.recovery,
+		"route_units": []map[string]any{{
+			"id":            "overseas",
+			"egress_id":     "overseas",
+			"name":          "海外加速",
+			"service_ids":   []string{"google-general"},
+			"state":         "normal",
+			"data_path":     "preferred",
+			"selected_leaf": "JP-01",
+			"provider_id":   "mojie",
+			"region_id":     "jp",
+			"role":          "primary",
+			"qualification": map[string]any{"state": "passed", "probe_ids": []string{"p1"}, "results": []any{}},
+		}},
+		"services": []map[string]any{{
+			"id":             "google-general",
+			"display_name":   "Google",
+			"business_group": "overseas",
+			"egress_id":      "overseas",
+			"route_unit_id":  "overseas",
+			"state":          "normal",
+			"data_path":      "preferred",
+			"selected_leaf":  "JP-01",
+			"provider_id":    "mojie",
+			"region_id":      "jp",
+			"role":           "primary",
+			"delay_ms":       42,
+			"alive":          true,
+		}},
+		"egresses": []map[string]any{{
+			"id":                 "overseas",
+			"display_name":       "海外加速",
+			"display_order":      10,
+			"mode":               "automatic",
+			"enabled":            true,
+			"route_unit_ids":     []string{"overseas"},
+			"state":              "normal",
+			"data_path":          "preferred",
+			"selected_leaf":      "JP-01",
+			"provider_id":        "mojie",
+			"region_id":          "jp",
+			"role":               "primary",
+			"user_mode":          "automatic",
+			"selectable_regions": []string{"jp", "sg"},
+			"delay_ms":           42,
+			"alive":              true,
+		}},
+		"business_groups": []map[string]any{{
+			"id":            "overseas",
+			"display_name":  "常规外网",
+			"display_order": 10,
+			"service_ids":   []string{"google-general"},
+		}},
+		"providers": []map[string]any{{
+			"id":           "mojie",
+			"display_name": "魔戒",
+			"quota": map[string]any{
+				"state":           "available",
+				"remaining_bytes": int64(5000),
+				"total_bytes":     int64(10000),
+			},
+		}},
+		"regions": []map[string]any{{
+			"id":                   "jp",
+			"display_name":         "🇯🇵 日本",
+			"available_node_count": 3,
+		}},
+	}
+}
+
+func (f *fakeAdapter) ConfigSnapshot(_ context.Context) map[string]any {
+	return map[string]any{
+		"revision": strings.Repeat("a", 64),
+		"providers": []map[string]any{{
+			"id":           "mojie",
+			"section":      "mojie",
+			"display_name": "魔戒",
+			"enabled":      true,
+			"role":         "primary",
+			"billing":      "subscription",
+		}},
+		"egresses": []map[string]any{{
+			"id":           "overseas",
+			"display_name": "海外加速",
+			"enabled":      true,
+			"mode":         "automatic",
+		}},
+		"routing_rules": []map[string]any{{
+			"kind":   "domain_suffix",
+			"value":  "example.com",
+			"target": "direct",
+		}},
+		"automation": map[string]any{
+			"enabled":                               true,
+			"selection_interval_seconds":            1800,
+			"subscription_refresh_enabled":          true,
+			"subscription_refresh_interval_seconds": 43200,
+		},
+	}
+}
+
+func (f *fakeAdapter) ListSubscriptions() []subscriptions.Source {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]subscriptions.Source(nil), f.subs...)
+}
+
+func (f *fakeAdapter) TrafficTotals(_ context.Context) (*reconciler.TrafficTotals, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.traffic, nil
+}
+
+func (f *fakeAdapter) RecentEvents() []EventRecord { return nil }
+
+func (f *fakeAdapter) SyncSubscriptions(_ context.Context, sources []CloudSubscription, authoritative bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.syncErr != nil {
+		return f.syncErr
+	}
+	f.synced = append(f.synced, sources)
+	f.syncedAuth = append(f.syncedAuth, authoritative)
+	return nil
+}
+
+func (f *fakeAdapter) SelectExit(_ context.Context, egressID, mode, regionID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.selectCalls = append(f.selectCalls, egressID+":"+mode+":"+regionID)
+	return nil
+}
+
+func (f *fakeAdapter) ApplyCloudPolicy(_ context.Context, patch CloudPolicyPatch) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policyPatches = append(f.policyPatches, patch)
+	return nil
+}
+
+func (f *fakeAdapter) RefreshSubscriptions(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshed++
+	return nil
+}
+
+func (f *fakeAdapter) RunSelection(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ranSelection++
+	return nil
+}
+
+func (f *fakeAdapter) SetMode(_ context.Context, targetMode string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.setModeErr != nil {
+		return f.setModeErr
+	}
+	f.mode = targetMode
+	f.modeHistory = append(f.modeHistory, targetMode)
+	return nil
+}
+
+func TestHeadlessGrantEnrollBindStatusAndDisconnect(t *testing.T) {
+	devToken := strings.Repeat("Ab12Cd34", 5) + "XYZ" // 43 chars
+	var sawAuthHeader string
+	var sawBody map[string]any
+	unenrolled := false
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/enroll":
+			sawAuthHeader = r.Header.Get("Authorization")
+			_ = json.NewDecoder(r.Body).Decode(&sawBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"site_id":      "lab",
+				"name":         "Lab Gateway",
+				"revision":     2,
+				"device_token": devToken,
+				"enrolled":     "created",
+			})
+		case "/api/v1/agent/unenroll":
+			if r.Header.Get("Authorization") == "Bearer "+devToken {
+				unenrolled = true
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer cloudSrv.Close()
+
+	stateDir := t.TempDir()
+	adapter := &fakeAdapter{subs: []subscriptions.Source{{ID: "mojie", Section: "mojie", Name: "Mojie", URL: "https://example.invalid/sub"}}}
+	mgr := NewManager(Options{
+		StateDir:          stateDir,
+		Adapter:           adapter,
+		AllowLoopbackHTTP: true,
+		HostnameFunc:      func() string { return "lab-qhora" },
+	})
+
+	res, err := mgr.Enroll(context.Background(), EnrollRequest{
+		Origin:     cloudSrv.URL,
+		GrantToken: "hdr.payload.sig",
+		SiteID:     "lab",
+		Name:       "Lab Gateway",
+	})
+	if err != nil {
+		t.Fatalf("grant enroll failed: %v", err)
+	}
+	if !res.Connected || res.SiteID != "lab" || res.Revision != 2 || res.Enrolled != "created" {
+		t.Fatalf("unexpected enroll result: %+v", res)
+	}
+	if sawAuthHeader != "Bearer hdr.payload.sig" {
+		t.Fatalf("expected grant bearer header, got %q", sawAuthHeader)
+	}
+	if _, hasPass := sawBody["password"]; hasPass {
+		t.Fatal("password field must not be sent on grant enroll")
+	}
+
+	// Verify config.json mode 0600 and status redacts token.
+	info, err := os.Stat(filepath.Join(stateDir, "site-sync", "config.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json perm=%v err=%v want 0600", info.Mode().Perm(), err)
+	}
+	st := mgr.Status(context.Background())
+	rawStatus, _ := json.Marshal(st)
+	if strings.Contains(string(rawStatus), devToken) {
+		t.Fatal("Status() leaked raw device_token")
+	}
+	if !st.Connected || st.SiteID != "lab" || st.LocalSubscriptionCount != 1 {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// Test Disconnect calls unenroll and cleans files while preserving device-id.
+	if err := mgr.Disconnect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !unenrolled {
+		t.Fatal("expected unenroll call to Cloud")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "site-sync", "config.json")); !os.IsNotExist(err) {
+		t.Fatal("config.json should be removed on disconnect")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "site-sync", "device-id")); err != nil {
+		t.Fatal("device-id should be preserved across disconnect")
+	}
+
+	// Test pre-issued token Bind.
+	bindRes, err := mgr.Bind(context.Background(), BindRequest{
+		Origin:      cloudSrv.URL,
+		SiteID:      "home",
+		Name:        "Home",
+		DeviceToken: devToken,
+	})
+	if err != nil || !bindRes.Connected || bindRes.SiteID != "home" || bindRes.Enrolled != "bound" {
+		t.Fatalf("bind failed: res=%+v err=%v", bindRes, err)
+	}
+}
+
+func TestOplCloudDiscoveryAndSSRFRejection(t *testing.T) {
+	devToken := strings.Repeat("Zx98Yv76", 5) + "QRS"
+	dispatchedOrigin := ""
+
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/agent/enroll" && r.Header.Get("Authorization") == "Bearer grant-123" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "site_id": "office", "name": "Office", "revision": 0, "device_token": devToken,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer agentSrv.Close()
+	dispatchedOrigin = agentSrv.URL
+
+	discoverySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req["email"] {
+		case "blocked@example.test":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": "service_not_entitled"})
+		case "2fa@example.test":
+			_ = json.NewEncoder(w).Encode(map[string]any{"enabled": false, "requires_2fa": true})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"enabled": true, "origin": dispatchedOrigin, "grant_token": "grant-123",
+			})
+		}
+	}))
+	defer discoverySrv.Close()
+
+	mgr := NewManager(Options{StateDir: t.TempDir(), AllowLoopbackHTTP: true})
+	if _, err := mgr.Enroll(context.Background(), EnrollRequest{CloudOrigin: discoverySrv.URL, Email: "blocked@example.test", Password: "pw"}); err == nil || err.Error() != "service_not_entitled" {
+		t.Fatalf("expected service_not_entitled, got %v", err)
+	}
+	if _, err := mgr.Enroll(context.Background(), EnrollRequest{CloudOrigin: discoverySrv.URL, Email: "2fa@example.test", Password: "pw"}); err == nil || err.Error() != "requires_2fa" {
+		t.Fatalf("expected requires_2fa, got %v", err)
+	}
+	res, err := mgr.Enroll(context.Background(), EnrollRequest{CloudOrigin: discoverySrv.URL, Email: "ok@example.test", Password: "pw", SiteID: "office"})
+	if err != nil || res.SiteID != "office" {
+		t.Fatalf("expected discovery enroll success, got res=%+v err=%v", res, err)
+	}
+
+	// Without loopback bypass, private/local dispatched origins MUST be rejected.
+	for _, bad := range []string{"http://127.0.0.1:8788", "https://127.0.0.1", "https://router.local", "https://netfleet.internal", "https://10.0.0.1"} {
+		if ValidDispatchedOrigin(bad, false) {
+			t.Fatalf("ValidDispatchedOrigin unexpectedly accepted %s", bad)
+		}
+	}
+	if !ValidDispatchedOrigin("https://netfleet.medopl.com", false) {
+		t.Fatal("ValidDispatchedOrigin rejected https://netfleet.medopl.com")
+	}
+}
+
+func TestLegacyConfigCompatHeartbeatSyncCommandsAndFailOpen(t *testing.T) {
+	devToken := strings.Repeat("Lm45No67", 5) + "PQR"
+	stateDir := t.TempDir()
+	syncDir := filepath.Join(stateDir, "site-sync")
+	_ = os.MkdirAll(syncDir, 0o700)
+	_ = os.WriteFile(filepath.Join(syncDir, "device-id"), []byte("dev-f6bc09d8a82754bf15fc704c"), 0o600)
+	_ = os.WriteFile(filepath.Join(syncDir, "config.json"), []byte(`{
+		"enabled": true,
+		"origin": "",
+		"site_id": "home",
+		"name": "Home",
+		"device_id": "dev-f6bc09d8a82754bf15fc704c",
+		"token": "`+devToken+`",
+		"auto_sections": true,
+		"sections": {"mojie": "mojie"},
+		"managed_subscriptions_mode": "cloud"
+	}`), 0o600)
+
+	var mu sync.Mutex
+	var heartbeats []HeartbeatPayload
+	var receipts []CommandReceipt
+	desiredRev := 3
+	pending := []RemoteCommand{
+		{ID: "cmd-sel111", Kind: "select_exit", Payload: map[string]any{"egress_id": "overseas", "mode": "region", "region_id": "sg"}},
+		{ID: "cmd-pol222", Kind: "apply_policy", Payload: map[string]any{"provider_roles": map[string]any{"mojie": "reserve"}}},
+		{ID: "cmd-ref333", Kind: "refresh_subscriptions"},
+		{ID: "cmd-run444", Kind: "run_selection"},
+	}
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+devToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			var hb HeartbeatPayload
+			if err := json.NewDecoder(r.Body).Decode(&hb); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			// Verify private subscription URLs NEVER leak in local_subscriptions.
+			rawHB, _ := json.Marshal(hb)
+			if strings.Contains(string(rawHB), "secret-sub-url") {
+				t.Errorf("heartbeat leaked subscription URL: %s", rawHB)
+			}
+			heartbeats = append(heartbeats, hb)
+			curPending := pending
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "desired_revision": desiredRev, "poll_interval_seconds": 5, "pending_commands": curPending,
+			})
+		case "/api/v1/agent/subscriptions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"revision": desiredRev, "authoritative": true,
+				"subscriptions": []map[string]any{
+					{"id": "mojie", "name": "魔戒", "url": "https://example.invalid/mojie", "role": "primary"},
+					{"id": "doggo-main", "name": "Doggo", "url": "https://example.invalid/doggo", "role": "reserve"},
+				},
+			})
+		case "/api/v1/agent/command-receipt":
+			var rec CommandReceipt
+			_ = json.NewDecoder(r.Body).Decode(&rec)
+			receipts = append(receipts, rec)
+			filtered := pending[:0]
+			for _, cmd := range pending {
+				if cmd.ID != rec.ID {
+					filtered = append(filtered, cmd)
+				}
+			}
+			pending = filtered
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer cloudSrv.Close()
+
+	// Update seeded legacy config with httptest origin.
+	b, _ := os.ReadFile(filepath.Join(syncDir, "config.json"))
+	b = []byte(strings.Replace(string(b), `"origin": ""`, `"origin": "`+cloudSrv.URL+`"`, 1))
+	_ = os.WriteFile(filepath.Join(syncDir, "config.json"), b, 0o600)
+
+	adapter := &fakeAdapter{
+		mode:    "netfleet",
+		subs:    []subscriptions.Source{{ID: "mojie", Section: "mojie", Name: "Mojie", URL: "https://secret-sub-url.example.invalid/sub", NodeCount: 12}},
+		traffic: &reconciler.TrafficTotals{UploadBytes: 1024, DownloadBytes: 4096},
+	}
+	now := time.Unix(1700000000, 0)
+	mgr := NewManager(Options{
+		StateDir:          stateDir,
+		Adapter:           adapter,
+		AllowLoopbackHTTP: true,
+		Clock:             func() time.Time { return now },
+	})
+
+	// 1. Fail-Open: if SyncSubscriptions returns error, applied.json MUST NOT update to 3.
+	adapter.syncErr = errors.New("apply_boom")
+	if _, err := mgr.SyncOnce(context.Background()); err == nil {
+		t.Fatal("expected sync error on Fail-Open test")
+	}
+	if st := mgr.Status(context.Background()); st.AppliedRevision != 0 {
+		t.Fatalf("Fail-Open violated: applied_revision=%d want 0", st.AppliedRevision)
+	}
+
+	// 2. Normal sync succeeds: updates applied_revision=3, maps doggo-main -> doggo_main via auto_sections, executes commands.
+	adapter.syncErr = nil
+	res, err := mgr.SyncOnce(context.Background())
+	if err != nil || !res.OK {
+		t.Fatalf("SyncOnce failed: res=%+v err=%v", res, err)
+	}
+	st := mgr.Status(context.Background())
+	if st.AppliedRevision != 3 || st.PollIntervalSeconds != 5 || len(receipts) != 4 {
+		t.Fatalf("unexpected post-sync state: st=%+v receipts=%d", st, len(receipts))
+	}
+	if len(adapter.synced) != 1 || len(adapter.synced[0]) != 2 || adapter.synced[0][1].Section != "doggo_main" || !adapter.syncedAuth[0] {
+		t.Fatalf("unexpected synced sources: %+v", adapter.synced)
+	}
+	if !slices.Equal(adapter.selectCalls, []string{"overseas:region:sg"}) || len(adapter.policyPatches) != 1 || adapter.refreshed != 1 || adapter.ranSelection != 1 {
+		t.Fatalf("command execution mismatch: select=%v patches=%v ref=%d run=%d", adapter.selectCalls, adapter.policyPatches, adapter.refreshed, adapter.ranSelection)
+	}
+	if len(heartbeats) < 3 || heartbeats[len(heartbeats)-1].AppliedRevision != 3 || len(heartbeats[len(heartbeats)-1].CommandReceipts) != 4 {
+		t.Fatalf("expected follow-up heartbeat with applied_revision=3 and 4 receipts, got %+v", heartbeats)
+	}
+}
+
+func TestSetModeGuardedRollbackOnUnreachableCloud(t *testing.T) {
+	devToken := strings.Repeat("Pq12Rs34", 5) + "TUV"
+	var mu sync.Mutex
+	cloudUp := true
+	pendingCmds := []RemoteCommand{{ID: "cmd-mode1", Kind: "set_mode", Payload: map[string]any{"mode": "openwrt"}}}
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			if !cloudUp {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "desired_revision": 0, "poll_interval_seconds": 60,
+				"pending_commands": pendingCmds,
+			})
+		case "/api/v1/agent/command-receipt":
+			pendingCmds = nil
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer cloudSrv.Close()
+
+	adapter := &fakeAdapter{mode: "netfleet"}
+	mgr := NewManager(Options{
+		StateDir:          t.TempDir(),
+		Adapter:           adapter,
+		AllowLoopbackHTTP: true,
+		ProbeInterval:     10 * time.Millisecond,
+		ProbeDeadline:     40 * time.Millisecond,
+	})
+	if _, err := mgr.Bind(context.Background(), BindRequest{Origin: cloudSrv.URL, SiteID: "lab", DeviceToken: devToken}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate cloud becoming unreachable right after initial heartbeat while switching mode.
+	hbCount := 0
+	now := time.Now()
+	mgr.clock = func() time.Time {
+		now = now.Add(25 * time.Millisecond)
+		adapter.mu.Lock()
+		if len(adapter.modeHistory) > 0 {
+			mu.Lock()
+			cloudUp = false
+			mu.Unlock()
+		}
+		adapter.mu.Unlock()
+		hbCount++
+		return now
+	}
+
+	if _, err := mgr.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce returned unexpected error: %v", err)
+	}
+	if !slices.Equal(adapter.modeHistory, []string{"openwrt", "netfleet"}) {
+		t.Fatalf("expected rollback from openwrt to netfleet, got %v", adapter.modeHistory)
+	}
+	recs := mgr.loadReceipts()
+	if len(recs) != 1 || recs[0].OK || recs[0].Error != "mode_switch_cloud_unreachable_rolled_back" {
+		t.Fatalf("expected rollback receipt, got %+v", recs)
+	}
+}

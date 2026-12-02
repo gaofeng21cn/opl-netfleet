@@ -197,4 +197,33 @@ func TestAPIServerAuthConcurrencyStatusAndHotProbeReload(t *testing.T) {
 	if uresp.StatusCode != http.StatusOK {
 		t.Fatalf("unix healthz=%d", uresp.StatusCode)
 	}
+
+	// Verify /v1/cloud binds and redacts tokens cleanly.
+	code, env = doJSON("GET", "/v1/cloud", nil)
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("GET /v1/cloud failed: code=%d env=%+v", code, env)
+	}
+	cloudBytes, _ := json.Marshal(env.Result)
+	if !bytes.Contains(cloudBytes, []byte(`"connected":false`)) {
+		t.Fatalf("expected disconnected cloud status, got %s", cloudBytes)
+	}
+	devToken := "Ab12Cd34Ab12Cd34Ab12Cd34Ab12Cd34Ab12Cd34XYZ"
+	code, env = doJSON("POST", "/v1/cloud/bind", map[string]any{
+		"origin":       "https://netfleet.example.test",
+		"site_id":      "lab",
+		"name":         "Lab",
+		"device_token": devToken,
+	})
+	if code != http.StatusOK || !env.OK {
+		t.Fatalf("POST /v1/cloud/bind failed: code=%d env=%+v", code, env)
+	}
+	code, env = doJSON("GET", "/v1/cloud", nil)
+	cloudBytes, _ = json.Marshal(env.Result)
+	if !bytes.Contains(cloudBytes, []byte(`"connected":true`)) || bytes.Contains(cloudBytes, []byte(devToken)) {
+		t.Fatalf("unexpected/leaky cloud status after bind: %s", cloudBytes)
+	}
+	code, _ = doJSON("POST", "/v1/cloud/disconnect", nil)
+	if code != http.StatusOK {
+		t.Fatalf("POST /v1/cloud/disconnect failed: %d", code)
+	}
 }

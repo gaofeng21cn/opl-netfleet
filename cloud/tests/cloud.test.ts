@@ -1532,3 +1532,196 @@ test("web UX formatters hide duplicate-free site slugs, translate paths/rules, a
   assert.equal(formatUserAgent(undefined), "Clash.Meta");
   assert.equal(formatUserAgent("sing-box/1.10"), "sing-box/1.10");
 });
+
+test("device:enroll grant enrolls headless device and accepts Go sitesync heartbeat v3", async () => {
+  const { privateKey, pem } = makeEd25519Keypair();
+  const verifier = new OplCloudGrantVerifier({
+    issuer: "https://cloud.medopl.com",
+    audience: "opl-netfleet-cloud",
+    service: "netfleet_cloud",
+    publicKeyRaw: pem,
+  });
+  const provider = new OplCloudIdentityProvider({
+    cloudOrigin: "https://cloud.medopl.com",
+    verifier,
+  });
+  const app = new CloudApp(new MemoryStore(), provider);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const claimsBase = {
+    iss: "https://cloud.medopl.com",
+    aud: "opl-netfleet-cloud",
+    service: "netfleet_cloud",
+    scope: "device:enroll",
+    sub: "1042",
+    email: "owner@example.invalid",
+    role: "user",
+    iat: nowSec,
+    exp: nowSec + 120,
+  };
+  const grant1 = signGrant(privateKey, { ...claimsBase, jti: "jti-once-1" });
+
+  const first = await app.enroll(
+    new Headers({ authorization: `Bearer ${grant1}` }),
+    { site_id: "lab", name: "Lab" },
+  );
+  assert.equal(first.status, 200);
+
+  const token = (first.body as { device_token: string }).device_token;
+  const goHeartbeatPayload = {
+    site_id: "lab",
+    applied_revision: 0,
+    mode: "netfleet",
+    route_units: [
+      {
+        id: "overseas",
+        egress_id: "overseas",
+        name: "海外加速",
+        service_ids: ["google-general"],
+        state: "normal",
+        data_path: "preferred",
+        selected_leaf: "JP-01",
+        provider_id: "mojie",
+        region_id: "jp",
+        role: "primary",
+        qualification: { state: "passed", probe_ids: ["p1"] },
+      },
+    ],
+    services: [
+      {
+        id: "google-general",
+        display_name: "Google",
+        business_group: "overseas",
+        egress_id: "overseas",
+        route_unit_id: "overseas",
+        state: "normal",
+        data_path: "preferred",
+        selected_leaf: "JP-01",
+        provider_id: "mojie",
+        region_id: "jp",
+        role: "primary",
+        node_id: "node-28e88be0b08e",
+        node_name: "JP-01",
+        provider_name: "魔戒",
+        region_name: "🇯🇵 日本",
+        rtt_ms: 42,
+        alive: true,
+      },
+    ],
+    egresses: [
+      {
+        id: "overseas",
+        display_name: "海外加速",
+        display_order: 10,
+        mode: "automatic",
+        enabled: true,
+        route_unit_ids: ["overseas"],
+        state: "normal",
+        data_path: "preferred",
+        selected_leaf: "JP-01",
+        provider_id: "mojie",
+        region_id: "jp",
+        role: "primary",
+        user_mode: "automatic",
+        selectable_regions: ["jp", "sg"],
+        node_id: "node-28e88be0b08e",
+        node_name: "JP-01",
+        provider_name: "魔戒",
+        region_name: "🇯🇵 日本",
+        rtt_ms: 42,
+        alive: true,
+      },
+    ],
+    business_groups: [
+      {
+        id: "overseas",
+        display_name: "常规外网",
+        display_order: 10,
+        service_ids: ["google-general"],
+      },
+    ],
+    selection: { automatic_egress_ids: ["overseas"] },
+    traffic: { upload_bytes: 1024, download_bytes: 4096 },
+    quotas: [
+      {
+        provider: "mojie",
+        provider_name: "魔戒",
+        remaining_bytes: 5000,
+        total_bytes: 10000,
+      },
+    ],
+    recovery: false,
+    available_regions: [{ id: "jp", name: "🇯🇵 日本", available_count: 3 }],
+    local_subscriptions: [
+      {
+        id: "mojie",
+        name: "Mojie",
+        display_name: "Mojie",
+        has_url: true,
+        node_count: 12,
+      },
+    ],
+    policy_summary: {
+      revision: "a".repeat(64),
+      providers: [
+        {
+          id: "mojie",
+          section: "mojie",
+          display_name: "魔戒",
+          enabled: true,
+          role: "primary",
+          billing: "subscription",
+        },
+      ],
+      egresses: [
+        {
+          id: "overseas",
+          display_name: "海外加速",
+          enabled: true,
+          mode: "automatic",
+          region_ids: ["jp", "sg"],
+        },
+      ],
+      services: [
+        {
+          id: "google-general",
+          display_name: "Google",
+          business_group: "overseas",
+          egress_id: "overseas",
+          route_unit_id: "overseas",
+        },
+      ],
+      business_groups: [
+        {
+          id: "overseas",
+          display_name: "常规外网",
+          display_order: 10,
+          service_ids: ["google-general"],
+        },
+      ],
+      routing_rules: [
+        { kind: "domain_suffix", value: "example.com", target: "direct" },
+      ],
+      automation: {
+        enabled: true,
+        selection_interval_seconds: 1800,
+        subscription_refresh_enabled: true,
+        subscription_refresh_interval_seconds: 43200,
+      },
+    },
+    command_receipts: [
+      {
+        id: "cmd-sel111",
+        kind: "select_exit",
+        ok: true,
+        detail: { egress_id: "overseas", mode: "region" },
+        finished_at: "2026-12-02T00:00:00Z",
+      },
+    ],
+    managed_subscriptions_mode: "cloud",
+  };
+  const hb = await app.heartbeat(
+    new Headers({ authorization: `Bearer ${token}` }),
+    goHeartbeatPayload,
+  );
+  assert.equal(hb.status, 200);
+});

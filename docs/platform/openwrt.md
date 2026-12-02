@@ -55,10 +55,10 @@ VM 与 SDK 都消费它。SDK 只校验、解压和封装，不编译 Go。核�
 发布 manifest 同时提供固定源码入口和包装实现入口；不把 Nikki 服务作为依赖安装。
 同一官方静态 ARM64 核心可封装为 `source.json` 明确列出的 `aarch64_generic` 与
 `aarch64_cortex-a53` 包；APK 元数据必须与目标 `/etc/apk/arch` 一致，不把编译器
-`apk --print-arch` 的通用 CPU 名称当作设备包架构。构建入口的 `--core-only --core-arch`
+`apk --print-arch` 的通用 CPU 名称当作设备包架构。`scripts/netfleet-package-build.sh` 默认为 `build_target_arch`（`aarch64_generic`）生成主 Feed（`packages.adb` / `index.json`），同时为 `source.json` 中声明的其他兼容架构（如 `aarch64_cortex-a53`，可通过 `--extra-arches` 覆盖或置 `none`）分别用 `NETFLEET_PKG_ARCH` 与 `NETFLEET_CORE_ARCH` 重编并签名对应架构的 `opl-netfleet-<ver>-<arch>.apk`、`mihomo-meta-<ver>-r1-<arch>.apk`、`packages-<arch>.adb` 与 `index-<arch>.json`，统一登记在 `manifest.json["arch_variants"]` 并由 `scripts/verify-netfleet-release.py` 全量校验。`scripts/install-netfleet.sh` 会自动识别设备 `/etc/apk/arch`（支持 `NETFLEET_APK_ARCH` 覆盖）：主架构设备直接使用主 Feed，其他已宣告变体架构自动下载校验对应 `packages-<arch>.adb` 与架构变体 APK，按标准包文件名暂存并离线验签后安装升级。构建入口的 `--core-only --core-arch`
 只封装这一核心，不重建其他组件；架构变体必须独立验签、验证安装与回退，并证明核心
-字节与已获运行资格的固定资产一致。其他目标必须先增加对应经验证资产，不能
-把 ARM64 核心标为 `noarch`。NetFleet 包随主二进制按目标架构（如 `aarch64_generic`）封装，其他架构需要以相同 `CGO_ENABLED=0` Go 交叉编译并匹配对应兼容 `mihomo` 核心；已安装的 `mihomo` 提供者满足依赖时，NetFleet 定向升级不升级或替换它，核心更新仍是独立显式操作。
+字节与已获运行资格的固定资产一致。静态 `CGO_ENABLED=0` Go `netfleetd` 在兼容同 `GOARCH`（如 `arm64`）变体间安全复用；其他目标必须先增加对应经验证资产，不能
+把 ARM64 核心标为 `noarch`。已安装的 `mihomo` 提供者满足依赖时，NetFleet 定向升级不升级或替换它，核心更新仍是独立显式操作。
 
 ### 设备端组件维护
 
@@ -88,7 +88,7 @@ package source。workflow 只产生短期候选，不直接创建 Release。候�
 只接受已被该主线包含的候选提交；后续无关提交不要求重建已经通过资格验收的同一候选。发布完成后必须从公开 Release
 重新下载全部文件，校验文件集合、逐文件摘要以及 manifest 中的 source commit/tree，才可
 报告发布成功；已有 Release 不允许覆盖资产。VM 的 HTTP feed 覆盖只允许用于本机受控资格
-验证，公开安装入口默认只接受 HTTPS。NetFleet 主包随架构静态编译封装，发布验收与升级匹配 `manifest.json` 中记录的 `build_target_arch` 与 `package_arch`。
+验证，公开安装入口默认只接受 HTTPS。NetFleet 主包随架构静态编译封装，发布验收与升级优先匹配 `manifest.json` 的 `build_target_arch` / `package_arch`，并在非主架构设备上由 `install-netfleet.sh` 精确消费经校验的 `arch_variants[arch]` 变体索引与签名 APK。
 
 术语固定：OPL Instance 是用户私有 desired-configuration 权威；deployment bundle
 只是从该权威生成、供部署器消费的四文件产物，不是第二个 Instance，也不得手工维护。

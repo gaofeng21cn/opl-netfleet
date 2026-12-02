@@ -76,7 +76,7 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "cloud" {
-		if err := runOpenWrtCloud(os.Args[2:]); err != nil {
+		if err := runCloudCommand(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -400,26 +400,6 @@ func runOpenWrtUpgrade(args []string) error {
 		return openwrt.RunUpgradeCommit(context.Background(), *opID, *stageDir, *cStateDir, *targetVer)
 	}
 	out, code := openwrt.RunUpgradeCLI(context.Background(), *socket, *stateDir, sub, fs.Args()[1:])
-	if _, err := os.Stdout.Write(out); err != nil {
-		return err
-	}
-	if code != 0 {
-		os.Exit(code)
-	}
-	return nil
-}
-
-func runOpenWrtCloud(args []string) error {
-	fs := flag.NewFlagSet("cloud", flag.ContinueOnError)
-	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "netfleetd daemon socket")
-	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: netfleetd cloud <status|enroll|sync|disconnect>")
-	}
-	out, code := openwrt.RunCloudCLI(context.Background(), *socket, *stateDir, fs.Arg(0), fs.Args()[1:])
 	if _, err := os.Stdout.Write(out); err != nil {
 		return err
 	}

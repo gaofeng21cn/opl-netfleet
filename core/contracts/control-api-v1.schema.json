@@ -354,6 +354,10 @@
     "GET /v1/maintenance": { "response": "Envelope" },
     "POST /v1/maintenance/core": { "response": "Envelope" },
     "GET /v1/cloud": { "response": "Envelope" },
-    "POST /v1/cloud/enroll": { "response": "Envelope" }
+    "POST /v1/cloud/enroll": { "response": "Envelope" },
+    "POST /v1/cloud/bind": { "response": "Envelope" },
+    "POST /v1/cloud/sync": { "response": "Envelope" },
+    "POST /v1/cloud/adopt": { "response": "Envelope" },
+    "POST /v1/cloud/disconnect": { "response": "Envelope" }
   }
 }

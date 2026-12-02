@@ -271,6 +271,115 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
         expected_names.add("install-netfleet.sh")
     if feed_metadata is not None:
         expected_names.add('index.json')
+    arch_variants = manifest.get("arch_variants")
+    if arch_variants is not None:
+        if package_format != "apk" or not isinstance(arch_variants, dict) or not arch_variants:
+            fail("release arch variants metadata is invalid")
+        primary_dependency_upstream = dependencies[0].get("upstream") if dependencies else None
+        seen_variant_files: set[str] = set()
+        for varch, variant in arch_variants.items():
+            if (not isinstance(varch, str) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", varch)
+                    or varch == build_target_arch or not isinstance(variant, dict)):
+                fail("release arch variant key is invalid")
+            if variant.get("package_arch") != varch:
+                fail("release arch variant architecture does not match key")
+            v_index = variant.get("feed_index")
+            expected_idx_name = f"packages-{varch}.adb"
+            if (not isinstance(v_index, dict) or v_index.get("name") != expected_idx_name
+                    or expected_idx_name not in files
+                    or expected_idx_name in seen_variant_files
+                    or require_digest(v_index.get("sha256"), expected_idx_name) != digest(files[expected_idx_name])):
+                fail("release arch variant feed index is invalid")
+            seen_variant_files.add(expected_idx_name)
+            expected_names.add(expected_idx_name)
+
+            v_artifacts = variant.get("artifacts")
+            if not isinstance(v_artifacts, list) or not v_artifacts:
+                fail("release arch variant artifacts are missing")
+            v_seen: set[str] = set()
+            v_packages_expected: dict[str, dict[str, str]] = {}
+            v_meta_pkgs: dict[str, str] = {}
+            for item in v_artifacts:
+                if not isinstance(item, dict):
+                    fail("release arch variant artifact entry is invalid")
+                pkg = item.get("package")
+                name = item.get("name")
+                canon = item.get("canonical_name")
+                if not isinstance(pkg, str) or pkg not in required_packages or pkg in v_seen:
+                    fail("release arch variant package identity is invalid")
+                if (not isinstance(name, str) or Path(name).name != name or not name.endswith(".apk")
+                        or not isinstance(canon, str) or Path(canon).name != canon or not canon.endswith(".apk")):
+                    fail("release arch variant filename is invalid")
+                expected_pkg_arch = "noarch" if pkg == "luci-app-netfleet" else varch
+                if item.get("package_arch") != expected_pkg_arch:
+                    fail("release arch variant package architecture is invalid")
+                if pkg == "luci-app-netfleet":
+                    if name != artifact_files.get("luci-app-netfleet") or canon != name:
+                        fail("release arch variant luci package differs from primary noarch artifact")
+                elif name in artifact_files.values() or name in seen_variant_files:
+                    fail("release arch variant artifact collides with another package file")
+                path = files.get(name)
+                if path is None or item.get("size") != path.stat().st_size:
+                    fail(f"release arch variant bytes do not match manifest: {name}")
+                item_sha = require_digest(item.get("sha256"), name)
+                if item_sha != digest(path):
+                    fail(f"release arch variant bytes do not match manifest: {name}")
+                v_seen.add(pkg)
+                v_packages_expected[pkg] = {"name": name, "canonical_name": canon, "sha256": item_sha}
+                v_meta_pkgs[pkg] = artifact_version(item)
+                if pkg != "luci-app-netfleet":
+                    seen_variant_files.add(name)
+                expected_names.add(name)
+            if not required_packages.issubset(v_seen):
+                fail("release arch variant artifact set is incomplete")
+
+            v_deps = variant.get("dependency_artifacts", [])
+            if not isinstance(v_deps, list) or len(v_deps) != len(dependencies):
+                fail("release arch variant dependency set is invalid")
+            for item in v_deps:
+                if not isinstance(item, dict) or item.get("package") != "mihomo-meta":
+                    fail("release arch variant dependency identity is invalid")
+                name = item.get("name")
+                canon = item.get("canonical_name")
+                if (not isinstance(name, str) or Path(name).name != name or not name.endswith(".apk")
+                        or not isinstance(canon, str) or Path(canon).name != canon or not canon.endswith(".apk")
+                        or not canon.startswith("mihomo-meta-")
+                        or name in seen_variant_files or name in artifact_files.values()
+                        or name in dependency_names):
+                    fail("release arch variant dependency filename is invalid")
+                path = files.get(name)
+                if path is None or item.get("size") != path.stat().st_size:
+                    fail("release arch variant dependency bytes do not match manifest")
+                item_sha = require_digest(item.get("sha256"), name)
+                if item_sha != digest(path):
+                    fail("release arch variant dependency bytes do not match manifest")
+                upstream = item.get("upstream")
+                if (item.get("package_arch") != varch or not isinstance(upstream, dict)
+                        or varch not in upstream.get("package_architectures", [])
+                        or upstream.get("version") != item.get("version")):
+                    fail("release arch variant dependency architecture or version is invalid")
+                if primary_dependency_upstream is not None and upstream != primary_dependency_upstream:
+                    fail("release arch variant dependency upstream differs from primary")
+                v_packages_expected["mihomo-meta"] = {"name": name, "canonical_name": canon, "sha256": item_sha}
+                v_meta_pkgs["mihomo-meta"] = canon[len("mihomo-meta-"):-4]
+                seen_variant_files.add(name)
+                expected_names.add(name)
+
+            if variant.get("packages") != v_packages_expected:
+                fail("release arch variant package map is invalid")
+
+            v_meta = variant.get("feed_metadata")
+            expected_meta_name = f"index-{varch}.json"
+            if (not isinstance(v_meta, dict) or v_meta.get("name") != expected_meta_name
+                    or expected_meta_name not in files
+                    or expected_meta_name in seen_variant_files
+                    or require_digest(v_meta.get("sha256"), expected_meta_name) != digest(files[expected_meta_name])):
+                fail("release arch variant feed metadata identity is invalid")
+            meta_val = json.loads(files[expected_meta_name].read_text())
+            if meta_val != {"version": 2, "architecture": varch, "packages": v_meta_pkgs}:
+                fail("release arch variant ASU feed metadata differs from declared packages")
+            seen_variant_files.add(expected_meta_name)
+            expected_names.add(expected_meta_name)
     usign = None
     if is_release_bundle:
         usign_spec = importlib.util.spec_from_file_location(

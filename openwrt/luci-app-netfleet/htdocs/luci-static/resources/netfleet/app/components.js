@@ -427,6 +427,7 @@ function cloudSyncSection(controller, snapshot) {
 	const locked = componentsLocked(controller);
 	const cloud = controller.cloudState || snapshot.site_sync || {};
 	const connected = cloud.connected === true;
+	const siteName = cloud.name || cloud.site_name || '';
 	const badge = connected
 		? E('span', { 'class': 'netfleet-pill is-ok' }, '已连接')
 		: cloud.needs_reenroll
@@ -436,16 +437,17 @@ function cloudSyncSection(controller, snapshot) {
 	const draft = controller.cloudEnrollDraft || (controller.cloudEnrollDraft = {
 		origin: cloud.origin || '',
 		site_id: cloud.site_id || '',
-		name: cloud.site_name || '',
+		name: siteName,
 		auth_mode: 'token',
 		grant_token: '',
 		email: '',
-		password: ''
+		password: '',
+		totp_code: ''
 	});
 	if (!controller.cloudDraftInitialized) {
 		if (!draft.origin && cloud.origin) draft.origin = cloud.origin;
 		if (!draft.site_id && cloud.site_id) draft.site_id = cloud.site_id;
-		if (!draft.name && cloud.site_name) draft.name = cloud.site_name;
+		if (!draft.name && siteName) draft.name = siteName;
 		controller.cloudDraftInitialized = true;
 	}
 
@@ -456,16 +458,25 @@ function cloudSyncSection(controller, snapshot) {
 		]);
 	}
 
+	function applyCloudState(next) {
+		controller.cloudState = next;
+		controller.siteSyncStatus = next;
+		if (controller.components) controller.components.site_sync = next;
+	}
+
 	if (connected) {
 		const syncBtn = button(controller.cloudBusy ? '同步中…' : '立即同步', function() {
 			if (locked) return Promise.resolve();
 			controller.cloudBusy = true;
 			controller.redraw();
-			return api.cloudSync().then(function(next) {
-				controller.cloudState = next;
-				controller.siteSyncStatus = next;
-				if (controller.components) controller.components.site_sync = next;
-				managed.notify(null, E('p', {}, 'Cloud 心跳与订阅状态已同步。'), 'info');
+			return api.cloudSync().then(function(res) {
+				const next = (res && res.status) ? res.status : res;
+				applyCloudState(next);
+				if (res && res.sync && res.sync.ok === false && res.sync.error) {
+					managed.notify(null, E('p', {}, 'Cloud 心跳异常：' + errorLabel(res.sync.error)), 'error');
+				} else {
+					managed.notify(null, E('p', {}, 'Cloud 心跳与订阅状态已同步。'), 'info');
+				}
 			}).catch(function(error) {
 				managed.notify(null, E('p', {}, 'Cloud 同步失败：' + failure(error)), 'error');
 			}).finally(function() {
@@ -473,6 +484,32 @@ function cloudSyncSection(controller, snapshot) {
 				controller.redraw();
 			});
 		}, locked);
+
+		const localCount = Number(cloud.local_subscription_count || 0);
+		const adoptBtn = localCount > 0 ? button('上传本地订阅到云端', function() {
+			ui.showModal('导入本地订阅到 Cloud', [
+				E('p', {}, '将当前设备的 ' + String(localCount) + ' 条本地订阅安全加密导入 OPL NetFleet Cloud 订阅池，并自动授权给当前站点管理。'),
+				E('div', { 'class': 'right' }, [
+					button('取消', ui.hideModal), ' ',
+					E('button', { 'class': 'btn cbi-button cbi-button-action', 'click': function() {
+						ui.hideModal();
+						if (locked) return Promise.resolve();
+						controller.cloudBusy = true;
+						controller.redraw();
+						return api.cloudAdopt().then(function(res) {
+							if (res && res.status) applyCloudState(res.status);
+							const count = Array.isArray(res && res.adopted_ids) ? res.adopted_ids.length : localCount;
+							managed.notify(null, E('p', {}, '已将 ' + String(count) + ' 条本地订阅导入 Cloud 订阅池。'), 'info');
+						}).catch(function(error) {
+							managed.notify(null, E('p', {}, '导入订阅失败：' + failure(error)), 'error');
+						}).finally(function() {
+							controller.cloudBusy = false;
+							controller.redraw();
+						});
+					} }, '确认导入')
+				])
+			]);
+		}, locked || controller.cloudBusy) : null;
 
 		const disconnectBtn = button('断开绑定', function() {
 			ui.showModal('确认断开 Cloud 同步', [
@@ -485,9 +522,7 @@ function cloudSyncSection(controller, snapshot) {
 						controller.cloudBusy = true;
 						controller.redraw();
 						return api.cloudDisconnect().then(function(next) {
-							controller.cloudState = next;
-							controller.siteSyncStatus = next;
-							if (controller.components) controller.components.site_sync = next;
+							applyCloudState(next);
 							managed.notify(null, E('p', {}, '已断开 OPL NetFleet Cloud 同步。'), 'info');
 						}).catch(function(error) {
 							managed.notify(null, E('p', {}, '断开失败：' + failure(error)), 'error');
@@ -498,7 +533,17 @@ function cloudSyncSection(controller, snapshot) {
 					}, false, true)
 				])
 			]);
-		}, locked, true);
+		}, locked || controller.cloudBusy, true);
+
+		const syncAt = cloud.last_attempted_at || cloud.last_success_at || cloud.last_sync_at || 0;
+		const syncText = !syncAt
+			? '等待首次心跳'
+			: (cloud.last_ok === true || cloud.last_success_at
+				? formatTs(syncAt) + '（正常）'
+				: (cloud.last_ok === false ? formatTs(syncAt) + '（失败）' : formatTs(syncAt)));
+		const latestReceipt = Array.isArray(cloud.recent_receipts) && cloud.recent_receipts.length > 0
+			? cloud.recent_receipts[cloud.recent_receipts.length - 1]
+			: null;
 
 		return E('section', { 'class': 'cbi-section netfleet-system-section' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
@@ -506,15 +551,17 @@ function cloudSyncSection(controller, snapshot) {
 					E('div', { 'class': 'netfleet-inline-actions' }, [E('h3', {}, '云端多站点同步'), badge]),
 					E('p', { 'class': 'cbi-section-descr' }, '与 OPL NetFleet Cloud 保持心跳遥测与多账户订阅版本同步。')
 				]),
-				E('div', { 'class': 'netfleet-inline-actions' }, [syncBtn, disconnectBtn])
+				E('div', { 'class': 'netfleet-inline-actions' }, [syncBtn, adoptBtn, disconnectBtn].filter(Boolean))
 			]),
 			E('dl', { 'class': 'netfleet-component-meta' }, [
 				E('dt', {}, 'Cloud 控制台'), E('dd', {}, cloud.origin ? E('a', { 'href': cloud.origin, 'target': '_blank', 'rel': 'noopener' }, cloud.origin + ' ↗') : '未提供'),
-				E('dt', {}, '站点标识'), E('dd', {}, [cloud.site_name, cloud.site_id].filter(Boolean).join(' · ') || '未提供'),
+				E('dt', {}, '站点标识'), E('dd', {}, [siteName, cloud.site_id].filter(Boolean).join(' · ') || '未提供'),
 				E('dt', {}, '设备标识'), E('dd', { 'class': 'netfleet-num' }, cloud.device_id || '未生成'),
-				E('dt', {}, '订阅托管模式'), E('dd', {}, cloud.managed_subscriptions_mode === 'cloud' ? '云端统一托管' : '本地独立托管'),
+				E('dt', {}, '订阅托管模式'), E('dd', {}, cloud.managed_subscriptions_mode === 'cloud' ? '云端统一托管' : '本地独立托管（' + String(localCount) + ' 条本地订阅）'),
 				E('dt', {}, '版本与心跳'), E('dd', { 'class': 'netfleet-num' }, '已应用 rev ' + String(cloud.applied_revision ?? 0) + ' / 目标 rev ' + String(cloud.desired_revision ?? 0) + ' · 间隔 ' + String(cloud.poll_interval_seconds || 60) + ' 秒'),
-				E('dt', {}, '最近成功同步'), E('dd', {}, cloud.last_success_at ? formatTs(cloud.last_success_at) : (cloud.last_sync_at ? formatTs(cloud.last_sync_at) + '（尚未确认）' : '等待首次心跳')),
+				E('dt', {}, '最近心跳同步'), E('dd', {}, syncText),
+				latestReceipt ? E('dt', {}, '最近云端指令') : null,
+				latestReceipt ? E('dd', {}, (latestReceipt.kind || 'command') + (latestReceipt.ok ? '（已执行）' : '（失败）')) : null,
 				cloud.last_error ? E('dt', {}, '最近同步错误') : null,
 				cloud.last_error ? E('dd', { 'class': 'is-warning' }, errorLabel(cloud.last_error)) : null
 			].filter(Boolean))
@@ -535,6 +582,9 @@ function cloudSyncSection(controller, snapshot) {
 			if (draft.auth_mode === 'password') {
 				payload.email = (draft.email || '').trim();
 				payload.password = draft.password || '';
+				if ((draft.totp_code || '').trim()) {
+					payload.totp_code = draft.totp_code.trim();
+				}
 			} else {
 				payload.grant_token = (draft.grant_token || '').trim();
 			}
@@ -543,14 +593,11 @@ function cloudSyncSection(controller, snapshot) {
 			return api.cloudEnroll(payload).then(function(next) {
 				draft.grant_token = '';
 				draft.password = '';
-				controller.cloudState = next;
-				controller.siteSyncStatus = next;
-				if (controller.components) controller.components.site_sync = next;
+				draft.totp_code = '';
+				applyCloudState(next);
 				managed.notify(null, E('p', {}, '已成功绑定 OPL NetFleet Cloud 站点，正在执行首次同步。'), 'info');
-				return api.cloudSync().then(function(synced) {
-					controller.cloudState = synced;
-					controller.siteSyncStatus = synced;
-					if (controller.components) controller.components.site_sync = synced;
+				return api.cloudSync().then(function(res) {
+					applyCloudState((res && res.status) ? res.status : res);
 				}).catch(function() {});
 			}).catch(function(error) {
 				managed.notify(null, E('p', {}, 'Cloud 绑定失败：' + failure(error)), 'error');
@@ -571,7 +618,7 @@ function cloudSyncSection(controller, snapshot) {
 		]),
 		cloud.last_error ? E('p', { 'class': 'is-warning' }, '上次同步错误：' + errorLabel(cloud.last_error)) : null,
 		E('div', { 'class': 'netfleet-config-rows' }, [
-			row('Cloud 服务地址', '填写自建或托管控制台的 HTTPS 根地址。', E('input', {
+			row('Cloud 服务地址', '填写自建或托管控制台的 HTTPS 根地址（使用 OPL Cloud 账号登录时可留空自动发现）。', E('input', {
 				'class': 'cbi-input-text', 'type': 'url', 'aria-label': 'Cloud 服务地址', 'placeholder': 'https://cloud.example.com',
 				'value': draft.origin, 'input': function(e) { draft.origin = e.target.value; }
 			})),
@@ -605,6 +652,12 @@ function cloudSyncSection(controller, snapshot) {
 				? row('控制台密码', null, E('input', {
 					'class': 'cbi-input-text', 'type': 'password', 'aria-label': 'Cloud 控制台密码', 'value': draft.password,
 					'input': function(e) { draft.password = e.target.value; }
+				}))
+				: null,
+			draft.auth_mode === 'password'
+				? row('两步验证码（可选）', '如账号开启了双因素认证，请输入 6 位动态验证码。', E('input', {
+					'class': 'cbi-input-text', 'type': 'text', 'inputmode': 'numeric', 'autocomplete': 'one-time-code', 'aria-label': '两步验证码', 'placeholder': '未开启可留空',
+					'value': draft.totp_code, 'input': function(e) { draft.totp_code = e.target.value; }
 				}))
 				: null
 		].filter(Boolean))

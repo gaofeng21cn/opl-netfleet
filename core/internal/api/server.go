@@ -19,6 +19,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -111,7 +112,7 @@ type Server struct {
 	eventCap    int
 	eventsPath  string
 	mode        string
-	cloudCfg    map[string]any
+	cloudMgr    *sitesync.Manager
 	started     time.Time
 	httpServers []*http.Server
 	listeners   []net.Listener
@@ -134,6 +135,7 @@ type Options struct {
 	OnSelect      func(context.Context, string, string, bool) error
 	Version       string
 	Mode          string
+	Cloud         *sitesync.Manager
 }
 
 func NewServer(opts Options) (*Server, error) {
@@ -157,6 +159,10 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.Version == "" {
 		opts.Version = "0.0.0-phase2"
 	}
+	cloudMgr := opts.Cloud
+	if cloudMgr == nil {
+		cloudMgr = sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
+	}
 	s := &Server{
 		store:    policy.NewStore(opts.PolicyPath),
 		rec:      opts.Reconciler,
@@ -174,7 +180,7 @@ func NewServer(opts Options) (*Server, error) {
 		eventCap:   opts.EventCapacity,
 		eventsPath: filepath.Join(opts.StateDir, "events.json"),
 		mode:       opts.Mode,
-		cloudCfg:   map[string]any{"configured": false},
+		cloudMgr:   cloudMgr,
 		started:    time.Now(),
 	}
 	if s.mode == "" {
@@ -253,9 +259,17 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "maintenance/core":
 		s.maintenance(w)
 	case r.Method == http.MethodGet && path == "cloud":
-		s.getCloud(w)
+		s.getCloud(w, r)
 	case r.Method == http.MethodPost && (path == "cloud/enroll" || path == "cloud/site-sync"):
-		s.postCloud(w, r)
+		s.postCloudEnroll(w, r)
+	case r.Method == http.MethodPost && path == "cloud/bind":
+		s.postCloudBind(w, r)
+	case r.Method == http.MethodPost && path == "cloud/sync":
+		s.postCloudSync(w, r)
+	case r.Method == http.MethodPost && path == "cloud/adopt":
+		s.postCloudAdopt(w, r)
+	case r.Method == http.MethodPost && path == "cloud/disconnect":
+		s.postCloudDisconnect(w, r)
 	default:
 		write(w, http.StatusNotFound, Envelope{OK: false, Error: "unknown endpoint"})
 	}
@@ -578,25 +592,83 @@ func (s *Server) maintenance(w http.ResponseWriter) {
 	write(w, http.StatusOK, Envelope{OK: true, Result: map[string]any{"supported": true, "core": map[string]any{"running": s.rec != nil}}})
 }
 
-func (s *Server) getCloud(w http.ResponseWriter) {
-	s.mu.RLock()
-	cfg := s.cloudCfg
-	s.mu.RUnlock()
-	write(w, http.StatusOK, Envelope{OK: true, Result: cfg})
+func (s *Server) CloudManager() *sitesync.Manager {
+	return s.cloudMgr
 }
 
-func (s *Server) postCloud(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		write(w, http.StatusBadRequest, Envelope{OK: false, Error: err.Error()})
+func (s *Server) getCloud(w http.ResponseWriter, r *http.Request) {
+	write(w, http.StatusOK, Envelope{OK: true, Result: s.cloudMgr.Status(r.Context())})
+}
+
+func (s *Server) postCloudEnroll(w http.ResponseWriter, r *http.Request) {
+	var req sitesync.EnrollRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		write(w, http.StatusBadRequest, Envelope{OK: false, Error: "invalid_enroll_params"})
 		return
 	}
-	s.mu.Lock()
-	for k, v := range body {
-		s.cloudCfg[k] = v
+	res, err := s.cloudMgr.Enroll(r.Context(), req)
+	if err != nil {
+		write(w, cloudErrorStatus(err), Envelope{OK: false, Error: err.Error()})
+		return
 	}
-	s.mu.Unlock()
-	write(w, http.StatusOK, Envelope{OK: true, Result: s.cloudCfg})
+	write(w, http.StatusOK, Envelope{OK: true, Result: res})
+}
+
+func (s *Server) postCloudBind(w http.ResponseWriter, r *http.Request) {
+	var req sitesync.BindRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		write(w, http.StatusBadRequest, Envelope{OK: false, Error: "invalid_enroll_params"})
+		return
+	}
+	res, err := s.cloudMgr.Bind(r.Context(), req)
+	if err != nil {
+		write(w, cloudErrorStatus(err), Envelope{OK: false, Error: err.Error()})
+		return
+	}
+	write(w, http.StatusOK, Envelope{OK: true, Result: res})
+}
+
+func (s *Server) postCloudSync(w http.ResponseWriter, r *http.Request) {
+	res, err := s.cloudMgr.SyncOnce(r.Context())
+	if err != nil {
+		write(w, cloudErrorStatus(err), Envelope{OK: false, Error: err.Error(), Result: res})
+		return
+	}
+	write(w, http.StatusOK, Envelope{OK: true, Result: map[string]any{"sync": res, "status": s.cloudMgr.Status(r.Context())}})
+}
+
+func (s *Server) postCloudAdopt(w http.ResponseWriter, r *http.Request) {
+	res, err := s.cloudMgr.Adopt(r.Context())
+	if err != nil {
+		write(w, cloudErrorStatus(err), Envelope{OK: false, Error: err.Error()})
+		return
+	}
+	write(w, http.StatusOK, Envelope{OK: true, Result: res})
+}
+
+func (s *Server) postCloudDisconnect(w http.ResponseWriter, r *http.Request) {
+	if err := s.cloudMgr.Disconnect(r.Context()); err != nil {
+		write(w, http.StatusInternalServerError, Envelope{OK: false, Error: err.Error()})
+		return
+	}
+	write(w, http.StatusOK, Envelope{OK: true, Result: s.cloudMgr.Status(r.Context())})
+}
+
+func cloudErrorStatus(err error) int {
+	switch err.Error() {
+	case "enroll_unauthorized":
+		return http.StatusUnauthorized
+	case "service_not_entitled", "enroll_forbidden":
+		return http.StatusForbidden
+	case "site_conflict":
+		return http.StatusConflict
+	case "rate_limited":
+		return http.StatusTooManyRequests
+	case "cloud_discovery_unreachable", "cloud_unreachable", "heartbeat_failed", "adopt_failed":
+		return http.StatusBadGateway
+	default:
+		return http.StatusBadRequest
+	}
 }
 
 func (s *Server) emit(kind, msg string, detail any) {

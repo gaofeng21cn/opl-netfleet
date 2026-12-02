@@ -60,21 +60,39 @@ type releaseFeedConfig struct {
 }
 
 type releaseManifestArtifact struct {
-	Package string `json:"package"`
-	Name    string `json:"name"`
-	SHA256  string `json:"sha256"`
-	Size    int64  `json:"size"`
-	Version string `json:"version"`
+	Package       string `json:"package"`
+	Name          string `json:"name"`
+	CanonicalName string `json:"canonical_name,omitempty"`
+	PackageArch   string `json:"package_arch,omitempty"`
+	SHA256        string `json:"sha256"`
+	Size          int64  `json:"size"`
+	Version       string `json:"version"`
+}
+
+type releaseManifestVariant struct {
+	PackageArch         string                    `json:"package_arch"`
+	Artifacts           []releaseManifestArtifact `json:"artifacts"`
+	DependencyArtifacts []releaseManifestArtifact `json:"dependency_artifacts"`
 }
 
 type releaseManifestDoc struct {
-	Schema              string                    `json:"schema"`
-	PackageVersion      string                    `json:"package_version"`
-	PackageFormat       string                    `json:"package_format"`
-	PackageArch         string                    `json:"package_arch"`
-	BuildTargetArch     string                    `json:"build_target_arch"`
-	Artifacts           []releaseManifestArtifact `json:"artifacts"`
-	DependencyArtifacts []releaseManifestArtifact `json:"dependency_artifacts"`
+	Schema              string                            `json:"schema"`
+	PackageVersion      string                            `json:"package_version"`
+	PackageFormat       string                            `json:"package_format"`
+	PackageArch         string                            `json:"package_arch"`
+	BuildTargetArch     string                            `json:"build_target_arch"`
+	Artifacts           []releaseManifestArtifact         `json:"artifacts"`
+	DependencyArtifacts []releaseManifestArtifact         `json:"dependency_artifacts"`
+	ArchVariants        map[string]releaseManifestVariant `json:"arch_variants,omitempty"`
+}
+
+func selectManifestArtifacts(man releaseManifestDoc, arch string) ([]releaseManifestArtifact, []releaseManifestArtifact) {
+	if arch != "" && arch != "unknown" {
+		if variant, ok := man.ArchVariants[arch]; ok {
+			return variant.Artifacts, variant.DependencyArtifacts
+		}
+	}
+	return man.Artifacts, man.DependencyArtifacts
 }
 
 func defaultUpdaterPolicy() UpdaterPolicy {
@@ -283,7 +301,7 @@ func (d *Daemon) componentsGet(ctx context.Context) map[string]any {
 		"build":      buildMeta,
 		"dashboard":  d.dashboardInfo(ctx),
 		"components": comps,
-		"site_sync":  d.cloudStatus(ctx),
+		"site_sync":  d.siteSync.Status(ctx),
 	}
 }
 
@@ -409,10 +427,11 @@ func (d *Daemon) upgradeCheck(ctx context.Context) (map[string]any, error) {
 		return nil, errors.New("invalid_feed_manifest")
 	}
 	avail := map[string]any{}
-	for _, a := range man.Artifacts {
+	arts, deps := selectManifestArtifacts(man, d.detectArch(ctx))
+	for _, a := range arts {
 		avail[a.Package] = a.Version
 	}
-	for _, a := range man.DependencyArtifacts {
+	for _, a := range deps {
 		avail[a.Package] = a.Version
 	}
 	pol.AvailableVersion = man.PackageVersion
@@ -485,13 +504,14 @@ func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion s
 		return nil, errors.New("invalid_feed_manifest")
 	}
 
+	arts, deps := selectManifestArtifacts(man, d.detectArch(ctx))
 	var targets []releaseManifestArtifact
-	for _, a := range man.Artifacts {
+	for _, a := range arts {
 		if component == "" || component == "all" || component == "netfleet" || component == a.Package {
 			targets = append(targets, a)
 		}
 	}
-	for _, a := range man.DependencyArtifacts {
+	for _, a := range deps {
 		if component == "mihomo" && a.Package == "mihomo-meta" {
 			targets = append(targets, a)
 		}
@@ -961,4 +981,11 @@ func RunUpgradeCLI(ctx context.Context, socketPath, stateDir, action string, arg
 	default:
 		return mustMarshal(map[string]any{"ok": false, "error": "unknown_upgrade_action"}), 1
 	}
+}
+
+func nullableTimestamp(ts int64) any {
+	if ts <= 0 {
+		return nil
+	}
+	return ts
 }

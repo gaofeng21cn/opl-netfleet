@@ -27,6 +27,7 @@
           "profile_get",
           "backup_export",
           "diagnostics_get",
+          "cloud_status",
           "cloud_get"
         ]
       }
@@ -55,7 +56,9 @@
           "components_rollback",
           "components_policy_set",
           "cloud_enroll",
+          "cloud_bind",
           "cloud_sync",
+          "cloud_adopt",
           "cloud_disconnect"
         ]
       }

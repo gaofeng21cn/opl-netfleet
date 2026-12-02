@@ -12,7 +12,7 @@
 - **只读投影与诊断**：`GET /v1/health`、`GET /v1/status`、`GET /v1/events`、`GET /v1/connections`、`GET /v1/policy`、`GET /v1/subscriptions`；
 - **运行控制与选路**：`POST /v1/probe`、`POST /v1/service-probe`、`POST /v1/compile`、`POST /v1/enable`、`POST /v1/disable`、`POST /v1/egresses/{id}/select`、`POST /v1/select-auto`、`POST /v1/subscriptions/refresh`；
 - **配置、接入与维护**：`POST /v1/config/validate`、`POST /v1/config/apply`、`POST /v1/onboarding/discover`、`POST /v1/onboarding/apply`、`POST /v1/network/*`、`POST /v1/maintenance/*`；
-- **云配对与同步**：`POST /v1/cloud/enroll`、`POST /v1/cloud/sync`、`POST /v1/cloud/disconnect`。
+- **云配对与同步**：`GET /v1/cloud`、`POST /v1/cloud/enroll`、`POST /v1/cloud/bind`、`POST /v1/cloud/sync`、`POST /v1/cloud/adopt`、`POST /v1/cloud/disconnect`。
 
 ## 当前运行接口
 
@@ -126,16 +126,16 @@ OpenWrt 控制面通过统一 ubus `opl-netfleet` 命名空间直接暴露设备
 
 - **网络与维护维护接口**：`network_get` / `network_validate` / `network_apply`、`maintenance_get`、`profile_get` / `profile_save` / `profile_delete`、`backup_export` / `backup_restore`、`core_action`、`diagnostics_get` 与 `dashboard_get`，均经过 `netfleetd` 单一写入队列、schema/revision 校验与 Fail-Open 事务执行；
 - **组件与自治更新接口**：`components_get`、`components_check`、`components_update`、`components_rollback`、`components_policy_set` 与 `operation_get`。策略保存在 `/etc/opl-netfleet/updater.json`（支持 `notify_only` / `auto_patch` / `manual`、维护窗口与检查周期）；升级先通过本地 `/usr/bin/netfleetd` SHA-256、APK 签名及 `apk add --simulate` 预检，再派生与原进程脱离的 `/tmp/opl-netfleet-upgrade/.../netfleetd-worker upgrade _commit` 执行包替换与 60 秒健康守护，超时未恢复立即自动回退上一版缓存 APK 或进入直连兜底。对应 CLI 入口为 `/usr/bin/netfleetd upgrade <check|apply|rollback|status|policy>`；
-- **云端多站点同步接口**：`cloud_get`、`cloud_enroll`、`cloud_sync` 与 `cloud_disconnect`（`components_get.site_sync` 与 `subscriptions_get.site_sync` 同源返回当前连接状态），对应 CLI 入口为 `/usr/bin/netfleetd cloud <status|enroll|sync|disconnect>`。
+- **云端多站点同步接口**：`cloud_status`、`cloud_get`、`cloud_enroll`、`cloud_bind`、`cloud_sync`、`cloud_adopt` 与 `cloud_disconnect`（`components_get.site_sync` 与 `subscriptions_get.site_sync` 同源返回当前连接状态），对应 CLI 入口为 `/usr/bin/netfleetd cloud <status|enroll|bind|sync|adopt|disconnect>`（支持 `--grant-stdin` / `--token-stdin` 无头接入）。
 
 ## 跨站点控制面
 
 `opl-netfleet-cloud` 提供可选的独立 UniFi 风格多站点 Web 控制面。管理台登录时核验身份与访问资格，签发 `HttpOnly`、`SameSite=Lax` 的签名会话 Cookie，线上 HTTPS 使用 `Secure`。浏览器与服务端都从登录时起保留会话 7 天，日常请求不续期。退出登录清除当前浏览器的 Cookie，到期后重新核验身份与访问资格。
 
-数据按稳定 owner ID 分区。控制面支持通过设备端一次性 Gateway 账密登录配对（`POST /api/v1/agent/enroll`），按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
+数据按稳定 owner ID 分区。控制面支持通过设备端一次性 Gateway 账密登录或 OPL Cloud `device:enroll` 短时授予（`POST /api/v2/client/service-grant` -> `POST /api/v1/agent/enroll`，见 `scripts/netfleet-cloud-enroll.sh`）配对，按稳定 `device_id` 幂等签发单站点 `device_token`（服务端仅保存哈希，路由器不落盘保存用户密码，亦支持 `netfleetd cloud bind --token-stdin` 复用既有设备凭证），并支持设备自主解绑（`POST /api/v1/agent/unenroll`）与云端站点改名（`PUT /api/v1/sites/:id`）。
 
 设备通过 HTTPS 上报 Heartbeat：除脱敏速率、配额、运行模式与 RTT 外，同时向已认证的账号本人投影与 OpenWrt 界面一致的可读中文名称（出口策略、路由单元与服务分叉状态、地区与国旗、机场名、选中节点名、选路模式及回退至海外加速/直连降级态）、可用地区列表、本地订阅脱敏清单（严禁携带订阅 URL）、`policy_summary`（`providers` 主备与启用状态、`egresses` 及 `fallback_egress`、业务分流规则与自动化策略）及指令回执；未来若扩展免登录局域网展示面仍必须剥离真实 `node_name`。订阅池通过 AES-256-GCM 信封加密存储 `url` 与可选 `info_url`，管理端列表仅返回指纹，并支持经 `POST /api/v1/agent/adopt-subscriptions` 一键将路由器存量本地订阅导入云端池且自动授权当前站点；下发接口 `GET /api/v1/agent/subscriptions`（`authoritative: true`）同时原子同步 UCI 订阅与 `policy.json` 的启用机场集合及主备角色。
 
 云端通过 `PUT /api/v1/sites/:id/config` 与 `POST /api/v1/sites/:id/actions` 下发期望配置变更（订阅分配、机场主备、出口切区/自动、分流规则、自动化策略、运行模式切换、立即刷新/选优）并在 `POST /api/v1/agent/command-receipt` 收集回执；待执行期或改配后 90 秒窗口内心跳自适应加密至 5 秒，空闲恢复 60 秒。
 
-`site-sync` 已内置集成于常驻 `netfleetd` 控制面守护进程并随平台安装启用（未绑定云端前保持静默空闲、不发起外联）。配对、手动心跳同步与解绑可直接通过 LuCI 主导航的「系统与更新 → 云端多站点同步」卡片、`cloud_*` RPC 或 `/usr/bin/netfleetd cloud <status|enroll|sync|disconnect>` 命令执行；多账户订阅来源在 `status` 与 `subscriptions_get` 中统一以 `Name · Alias` 格式化展示并与云端下发结构保持一致。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。
+`site-sync` 由 Go `netfleetd` 主守护进程（`core/internal/sitesync`）托管并默认随平台安装启用（未绑定云端前保持静默空闲、不发起外联）。配对、订阅收编、手动心跳同步与解绑可直接通过 LuCI 主导航的「系统与更新 → 云端多站点同步」卡片、`cloud_*` RPCD、Control API v1 `/v1/cloud/*` 或 `/usr/bin/netfleetd cloud <status|enroll|bind|sync|adopt|disconnect>` 命令执行；多账户订阅来源在 `status` 与 `subscriptions_get` 中统一以 `Name · Alias` 格式化展示并与云端下发结构保持一致。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。

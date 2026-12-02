@@ -26,6 +26,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -58,7 +59,7 @@ type Daemon struct {
 	lockFile  *os.File
 	httpSrv   *http.Server
 	listeners []net.Listener
-	siteSync  *siteSyncRuntime
+	siteSync  *sitesync.Manager
 }
 
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -116,15 +117,17 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	mclient, _ := plat.ControllerClient(context.Background())
 	rec := reconciler.New(plat, mclient, filepath.Join(opts.StateDir, "recovery.json"))
 
+	siteSync := sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
 	d := &Daemon{
-		opts:   opts,
-		plat:   plat,
-		rec:    rec,
-		subs:   subs,
-		base:   basePtr,
-		probes: probesPtr,
-		health: prober.NewHealthTable(),
-		store:  policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
+		opts:     opts,
+		plat:     plat,
+		rec:      rec,
+		subs:     subs,
+		base:     basePtr,
+		probes:   probesPtr,
+		health:   prober.NewHealthTable(),
+		store:    policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
+		siteSync: siteSync,
 	}
 	apiSrv, err := api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
@@ -138,6 +141,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		Mihomo:        mclient,
 		Version:       opts.Version,
 		Mode:          "netfleet",
+		Cloud:         siteSync,
 		OnPolicyApply: func(ctx context.Context, p policy.PolicyDocumentV3) error {
 			d.mu.Lock()
 			defer d.mu.Unlock()
@@ -154,6 +158,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		return nil, err
 	}
 	d.apiSrv = apiSrv
+	siteSync.SetAdapter(&daemonCloudAdapter{d: d})
 	d.syncSubscriptionsFromUCI(context.Background())
 	policyPath := filepath.Join(opts.StateDir, "policy.json")
 	if p, rev, err := maybeMigratePolicy(policyPath, basePtr, d.store); err == nil {
@@ -169,41 +174,16 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	return d, nil
 }
 
+func (d *Daemon) Close() error {
+	if d.rec != nil {
+		d.rec.Close()
+	}
+	return nil
+}
+
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/openwrt/rpc", d.handleOpenWrtRPC)
-	mux.HandleFunc("/v1/cloud", func(w http.ResponseWriter, r *http.Request) {
-		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": d.cloudStatus(r.Context())})
-	})
-	mux.HandleFunc("/v1/cloud/enroll", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
-			return
-		}
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		res, err := d.cloudEnroll(r.Context(), raw)
-		if err != nil {
-			writeRPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
-	mux.HandleFunc("/v1/cloud/sync", func(w http.ResponseWriter, r *http.Request) {
-		res, err := d.cloudSync(r.Context())
-		if err != nil {
-			writeRPCJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
-	mux.HandleFunc("/v1/cloud/disconnect", func(w http.ResponseWriter, r *http.Request) {
-		res, err := d.cloudDisconnect(r.Context())
-		if err != nil {
-			writeRPCJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
-	})
 	mux.Handle("/", d.apiSrv.Handler())
 	return mux
 }
@@ -236,6 +216,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go d.automationLoop(bgCtx)
+	if d.siteSync != nil {
+		go d.siteSync.Loop(bgCtx)
+	}
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -266,7 +249,6 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-pollTick.C:
-			d.maybeCloudSync(ctx)
 			d.maybeAutoUpgrade(ctx)
 			p, _, err := d.store.Read()
 			if err != nil || !p.Main.Enabled || !p.Automation.Enabled {
@@ -477,14 +459,35 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		return d.dashboardInfo(ctx), nil
 	case "operation_get":
 		return map[string]any{"configuration": nil, "packages": d.currentUpgradeOp(), "subscription": nil}, nil
-	case "cloud_get":
-		return d.cloudStatus(ctx), nil
+	case "cloud_status", "cloud_get":
+		return d.siteSync.Status(ctx), nil
 	case "cloud_enroll":
-		return d.cloudEnroll(ctx, extractRPCRequest(params, rawParams))
+		reqRaw := extractRPCRequest(params, rawParams)
+		var req sitesync.EnrollRequest
+		if json.Unmarshal(reqRaw, &req) != nil {
+			return nil, errors.New("invalid_enroll_params")
+		}
+		return d.siteSync.Enroll(ctx, req)
+	case "cloud_bind":
+		reqRaw := extractRPCRequest(params, rawParams)
+		var req sitesync.BindRequest
+		if json.Unmarshal(reqRaw, &req) != nil {
+			return nil, errors.New("invalid_enroll_params")
+		}
+		return d.siteSync.Bind(ctx, req)
 	case "cloud_sync":
-		return d.cloudSync(ctx)
+		res, err := d.siteSync.SyncOnce(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"sync": res, "status": d.siteSync.Status(ctx)}, nil
+	case "cloud_adopt":
+		return d.siteSync.Adopt(ctx)
 	case "cloud_disconnect":
-		return d.cloudDisconnect(ctx)
+		if err := d.siteSync.Disconnect(ctx); err != nil {
+			return nil, err
+		}
+		return d.siteSync.Status(ctx), nil
 	default:
 		return nil, errors.New("unknown_method")
 	}
@@ -786,7 +789,7 @@ func (d *Daemon) subscriptionsGet(ctx context.Context) map[string]any {
 		"sources":       sources,
 		"subscriptions": list,
 		"dir":           d.plat.SubscriptionsDir(),
-		"site_sync":     d.cloudStatus(ctx),
+		"site_sync":     d.siteSync.Status(ctx),
 	}
 }
 

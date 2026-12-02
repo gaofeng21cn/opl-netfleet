@@ -59,9 +59,12 @@ var rpcdSchema = map[string]any{
 	"components_rollback":   map[string]any{},
 	"components_policy_set": map[string]any{"request": map[string]any{}},
 	"operation_get":         map[string]any{},
+	"cloud_status":          map[string]any{},
 	"cloud_get":             map[string]any{},
 	"cloud_enroll":          map[string]any{"request": map[string]any{}},
+	"cloud_bind":            map[string]any{"request": map[string]any{}},
 	"cloud_sync":            map[string]any{},
+	"cloud_adopt":           map[string]any{},
 	"cloud_disconnect":      map[string]any{},
 }
 
@@ -114,7 +117,7 @@ func RunRPCD(ctx context.Context, socketPath, stateDir, method string, stdin io.
 
 	// Safe offline readback when netfleetd daemon is stopped (e.g. during upgrade/pre-onboarding).
 	switch method {
-	case "status", "config_get", "onboarding_get", "components_get", "diagnostics_get", "operation_get", "cloud_get", "network_get", "maintenance_get", "dashboard_get", "subscriptions_get":
+	case "status", "config_get", "onboarding_get", "components_get", "diagnostics_get", "operation_get", "cloud_status", "cloud_get", "network_get", "maintenance_get", "dashboard_get", "subscriptions_get":
 		d, derr := NewDaemon(DaemonOptions{StateDir: stateDir, SocketPath: filepath.Join(os.TempDir(), fmt.Sprintf("nf-off-%d.sock", os.Getpid()))})
 		if derr == nil {
 			defer d.rec.Close()
