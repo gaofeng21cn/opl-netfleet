@@ -8,7 +8,7 @@ NetFleet 核心控制面已收敛为单一静态编译 Go 常驻进程 `netfleet
 
 | 扩展类型 | 载体与校验格式 | 唯一职责 | 生效方式 |
 | --- | --- | --- | --- |
-| **业务资格探针包** | JSON（`probes.v1` / `core/contracts/probes-v1.schema.json`，安装路径 `etc/opl-netfleet/probes.v1.json`） | 声明各服务的 HTTP/TLS/流媒体地区实测端点与断言判据 | 保存或包更新校验通过后，由 `netfleetd` 即时重新装载，不触发核心重启 |
+| **业务资格探针包** | JSON（`probes.v1` / `core/contracts/probes-v1.schema.json`，安装路径 `etc/opl-netfleet/probes.v1.json`） | 声明各服务的 HTTP/TLS/SSH/流媒体地区实测端点与断言判据 | 保存或包更新校验通过后，由 `netfleetd` 即时重新装载，不触发核心重启 |
 | **服务目录与分流规则集** | `base-v2.json` 服务目录与 `rulesets.lock.json` 锁定 MRS / CN CIDR 数据 | 定义服务归属、首条命中规则顺序及锁定的上游 `.mrs` 规则二进制块 | 校验完整大小与 SHA-256 后原子切换并由 `reconciler` 热重载 |
 | **观测与交互静态资源** | OpenWrt 版本化 LuCI JS/CSS 模块及随包/独立更新的 Zashboard `dist/` 静态面板资产 | 提供只读观测页与专业诊断控制台静态页面，不拥有策略或订阅 | 校验与部署通过后原子刷新资源，无需重启 Mihomo 数据面 |
 

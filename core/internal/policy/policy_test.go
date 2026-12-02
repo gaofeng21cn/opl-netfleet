@@ -138,3 +138,29 @@ func TestSynthesizePolicyExcludesRestrictedAIRegionsSafely(t *testing.T) {
 		t.Fatalf("expected hong_kong,macau,russia excluded on ai egress, got %q", want)
 	}
 }
+
+func TestSSHServiceProbeValidation(t *testing.T) {
+	p := validPolicy()
+	p.ServiceProbes = []ServiceProbe{{
+		ID: "ssh-gateway", Label: "SSH Gateway", Service: "overseas-default", Mode: "required", Kind: "ssh", Host: "ssh.example.invalid", Port: 22, TimeoutMS: 5000,
+	}}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("valid ssh probe rejected: %v", err)
+	}
+
+	pMissingHost := validPolicy()
+	pMissingHost.ServiceProbes = []ServiceProbe{{
+		ID: "ssh-bad-host", Service: "overseas-default", Mode: "required", Kind: "ssh", Port: 22,
+	}}
+	if err := pMissingHost.Validate(); err == nil {
+		t.Fatal("ssh probe without host should be rejected")
+	}
+
+	pBadPort := validPolicy()
+	pBadPort.ServiceProbes = []ServiceProbe{{
+		ID: "ssh-bad-port", Service: "overseas-default", Mode: "required", Kind: "ssh", Host: "ssh.example.invalid", Port: 70000,
+	}}
+	if err := pBadPort.Validate(); err == nil {
+		t.Fatal("ssh probe with invalid port should be rejected")
+	}
+}

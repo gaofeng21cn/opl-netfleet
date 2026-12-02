@@ -537,7 +537,7 @@ func MigrateMapV2ToV3(raw map[string]any, base BaseBundle) (PolicyDocumentV3, er
 			if sp.Mode != "required" && sp.Mode != "advisory" {
 				continue
 			}
-			if sp.Kind != "http" && sp.Kind != "tls" && sp.Kind != "disney_region" && sp.Kind != "netflix_region" {
+			if sp.Kind != "http" && sp.Kind != "tls" && sp.Kind != "ssh" && sp.Kind != "disney_region" && sp.Kind != "netflix_region" {
 				continue
 			}
 			rawCap, _ := m["capability"].(string)
