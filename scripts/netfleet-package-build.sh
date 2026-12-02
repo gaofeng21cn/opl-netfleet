@@ -99,10 +99,13 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
   fi
 
   common=$(git -C "$repo_dir" rev-parse --path-format=absolute --git-common-dir)
+  mihomo_apk_cache="${XDG_CACHE_HOME:-$HOME/.cache}/opl-netfleet/mihomo-apk-cache"
+  mkdir -p "$mihomo_apk_cache"
   container_args=(run --pull=never --rm --user 0:0 --platform linux/amd64
     -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=$repo_dir"
+    -e "NETFLEET_MIHOMO_APK_CACHE=$mihomo_apk_cache"
     -v "$repo_dir:$repo_dir:ro" -v "$common:$common:ro"
-    -v "$sdk:$sdk" -v "$output:$output"
+    -v "$sdk:$sdk" -v "$output:$output" -v "$mihomo_apk_cache:$mihomo_apk_cache"
     -v "$output.build-timings.json:$output.build-timings.json" -w "$repo_dir")
   if [[ -z "$mihomo_asset" ]]; then
     core_fname=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["filename"])' "$repo_dir/openwrt/mihomo-meta/source.json")
@@ -299,7 +302,39 @@ stage_mihomo_meta() {
 
 stage_opl_netfleet
 stage_luci_app
-stage_mihomo_meta
+
+reused_packages=()
+mihomo_cache_apk=''
+mihomo_cache_hit=0
+if [[ "$package_format" == apk ]]; then
+  core_pattern="mihomo-meta-${core_version}-r1.apk"
+else
+  core_pattern="mihomo-meta_${core_version}-r1_${build_target_arch}.ipk"
+fi
+if [[ "${NETFLEET_DISABLE_CORE_CACHE:-0}" != 1 && "$package_format" == apk ]]; then
+  mihomo_cache_root=${NETFLEET_MIHOMO_APK_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/opl-netfleet/mihomo-apk-cache}
+  mihomo_cache_key=$(python3 - "$work/openwrt/mihomo-meta" "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" "$package_format" "$build_target_arch" "$core_version" <<'PYMKEY'
+import hashlib, sys
+from pathlib import Path
+meta_dir, lic, fmt, arch, ver = sys.argv[1:]
+h = hashlib.sha256()
+h.update(f'{fmt}:{arch}:{ver}\n'.encode())
+for root_p in sorted(p for p in Path(meta_dir).rglob('*') if p.is_file()):
+    h.update(str(root_p.relative_to(meta_dir)).encode() + b'\0' + root_p.read_bytes() + b'\0')
+h.update(Path(lic).read_bytes())
+print(h.hexdigest()[:24])
+PYMKEY
+  )
+  mihomo_cache_apk="$mihomo_cache_root/$mihomo_cache_key/$core_pattern"
+  if [[ -s "$mihomo_cache_apk" ]]; then
+    mihomo_cache_hit=1
+    reused_packages+=(mihomo-meta)
+  fi
+fi
+
+if [[ "$mihomo_cache_hit" == 0 ]]; then
+  stage_mihomo_meta
+fi
 
 preflight_seconds=$SECONDS
 sdk_prepare_seconds=0
@@ -307,7 +342,11 @@ rm -rf "$sdk/staging_dir/target-"*"/root-"*"/usr/share/opl-netfleet" "$sdk/stagi
 clean_targets=(package/opl-netfleet/clean package/luci-app-netfleet/clean)
 "$make_bin" -C "$sdk" "${clean_targets[@]}" V=s
 clean_seconds=$((SECONDS - preflight_seconds - sdk_prepare_seconds))
-compile_targets=(package/mihomo-meta/compile package/opl-netfleet/compile package/luci-app-netfleet/compile)
+if [[ "$mihomo_cache_hit" == 1 ]]; then
+  compile_targets=(package/opl-netfleet/compile package/luci-app-netfleet/compile)
+else
+  compile_targets=(package/mihomo-meta/compile package/opl-netfleet/compile package/luci-app-netfleet/compile)
+fi
 "$make_bin" -j"$jobs" -C "$sdk" "${compile_targets[@]}" NO_DEPS=1 CONFIG_AUTOREMOVE= V=s
 
 compile_seconds=$((SECONDS - preflight_seconds))
@@ -367,15 +406,21 @@ for package_index in "${!product_packages[@]}"; do
   [[ ${#package_artifacts[@]} -eq 1 ]] || die "expected exactly one $package_name artifact ($artifact_pattern), found ${#package_artifacts[@]}"
   artifacts+=("${package_artifacts[0]}")
 done
-if [[ "$package_format" == apk ]]; then
-  core_pattern="mihomo-meta-${core_version}-r1.apk"
+if [[ "$mihomo_cache_hit" == 1 ]]; then
+  mkdir -p "$work/cached-core"
+  cp "$mihomo_cache_apk" "$work/cached-core/$core_pattern"
+  artifacts+=("$work/cached-core/$core_pattern")
 else
-  core_pattern="mihomo-meta_${core_version}-r1_${build_target_arch}.ipk"
+  core_artifacts=()
+  while IFS= read -r file; do core_artifacts+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$core_pattern" -print | sort)
+  [[ ${#core_artifacts[@]} -eq 1 ]] || die 'expected exactly one pinned Mihomo dependency package'
+  artifacts+=("${core_artifacts[0]}")
+  if [[ -n "$mihomo_cache_apk" ]]; then
+    mkdir -p "$(dirname "$mihomo_cache_apk")"
+    cp "${core_artifacts[0]}" "$mihomo_cache_apk.tmp.$$"
+    mv -f "$mihomo_cache_apk.tmp.$$" "$mihomo_cache_apk"
+  fi
 fi
-core_artifacts=()
-while IFS= read -r file; do core_artifacts+=("$file"); done < <(find "$sdk/bin/packages" -type f -name "$core_pattern" -print | sort)
-[[ ${#core_artifacts[@]} -eq 1 ]] || die 'expected exactly one pinned Mihomo dependency package'
-artifacts+=("${core_artifacts[0]}")
 
 bootstrap_source=$work/scripts/install-netfleet.sh
 [[ -f "$bootstrap_source" ]] || die 'feed bootstrap is missing from source'
@@ -480,10 +525,10 @@ manifest['feed_metadata'] = {'name': metadata_path.name, 'sha256': hashlib.sha25
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
 fi
-python3 - "$output.build-timings.json" "$preflight_seconds" "$compile_seconds" "$sdk_prepare_seconds" "$clean_seconds" "$product_compile_seconds" "$SECONDS" <<'PYTIMING'
+python3 - "$output.build-timings.json" "$preflight_seconds" "$compile_seconds" "$sdk_prepare_seconds" "$clean_seconds" "$product_compile_seconds" "$SECONDS" "${reused_packages[*]:-}" <<'PYTIMING'
 import json, sys
 from pathlib import Path
-out_file, preflight, compile_s, prepare, clean, prod_compile, total = sys.argv[1:]
+out_file, preflight, compile_s, prepare, clean, prod_compile, total, reused_raw = sys.argv[1:]
 Path(out_file).write_text(json.dumps({
     'preflight_seconds': int(preflight),
     'compile_seconds': int(compile_s),
@@ -492,7 +537,7 @@ Path(out_file).write_text(json.dumps({
     'product_compile_seconds': int(prod_compile),
     'packaging_seconds': int(total) - int(preflight) - int(compile_s),
     'total_seconds': int(total),
-    'reused_packages': [],
+    'reused_packages': [item for item in reused_raw.split() if item],
 }, sort_keys=True) + '\n')
 PYTIMING
 printf '%s\n' "$output/manifest.json"

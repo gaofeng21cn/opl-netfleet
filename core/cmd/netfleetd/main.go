@@ -68,6 +68,20 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "upgrade" {
+		if err := runOpenWrtUpgrade(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "cloud" {
+		if err := runOpenWrtCloud(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "check" {
 		if err := runCheck(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -360,5 +374,57 @@ func runOpenWrtGateway(args []string) error {
 		return err
 	}
 	writeJSON(map[string]any{"ok": true, "result": res})
+	return nil
+}
+
+func runOpenWrtUpgrade(args []string) error {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "netfleetd daemon socket")
+	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: netfleetd upgrade <check|apply|rollback|status|policy|_commit>")
+	}
+	sub := fs.Arg(0)
+	if sub == "_commit" {
+		cfs := flag.NewFlagSet("_commit", flag.ContinueOnError)
+		opID := cfs.String("op-id", "", "operation id")
+		stageDir := cfs.String("stage-dir", "", "staged apk directory")
+		cStateDir := cfs.String("state-dir", *stateDir, "OpenWrt state directory")
+		targetVer := cfs.String("target", "", "target version")
+		if err := cfs.Parse(fs.Args()[1:]); err != nil {
+			return err
+		}
+		return openwrt.RunUpgradeCommit(context.Background(), *opID, *stageDir, *cStateDir, *targetVer)
+	}
+	out, code := openwrt.RunUpgradeCLI(context.Background(), *socket, *stateDir, sub, fs.Args()[1:])
+	if _, err := os.Stdout.Write(out); err != nil {
+		return err
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
+	return nil
+}
+
+func runOpenWrtCloud(args []string) error {
+	fs := flag.NewFlagSet("cloud", flag.ContinueOnError)
+	socket := fs.String("socket", openwrt.DefaultDaemonSocket, "netfleetd daemon socket")
+	stateDir := fs.String("state-dir", "/etc/opl-netfleet", "OpenWrt state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: netfleetd cloud <status|enroll|sync|disconnect>")
+	}
+	out, code := openwrt.RunCloudCLI(context.Background(), *socket, *stateDir, fs.Arg(0), fs.Args()[1:])
+	if _, err := os.Stdout.Write(out); err != nil {
+		return err
+	}
+	if code != 0 {
+		os.Exit(code)
+	}
 	return nil
 }

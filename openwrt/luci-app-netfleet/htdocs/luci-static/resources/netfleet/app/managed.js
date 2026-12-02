@@ -172,7 +172,16 @@ function errorLabel(code) {
 		native_dependencies_unavailable: '原生后端依赖尚未齐备',
 		upstream_dns_unavailable: '没有可用的上游 DNS',
 		source_resource_unavailable: '缺少当前配置引用的本地资源',
-		profile_or_subscription_unavailable: '当前原生配置或订阅缓存不可读取'
+		profile_or_subscription_unavailable: '当前原生配置或订阅缓存不可读取',
+		feed_https_required: '更新源地址必须使用 HTTPS',
+		invalid_feed_manifest: '更新源清单格式无效',
+		requested_version_unavailable: '请求的目标版本在当前更新源不可用',
+		rollback_archive_unavailable: '本地未缓存上一版本回退包',
+		cloud_not_enrolled: '当前尚未绑定 OPL NetFleet Cloud',
+		cloud_origin_required: '请填写 Cloud 服务地址',
+		cloud_origin_must_be_https: 'Cloud 服务地址必须使用 HTTPS',
+		enroll_credentials_required: '请填写有效的授权 Token 或管理员账号密码',
+		operator_lock_busy: '另一项升级或维护任务正在执行，请稍后再试'
 	})[code] || (/^[a-z][a-z0-9_]*$/.test(String(code || '')) ? '操作未能完成，请查看技术详情或诊断记录' : String(code || '设备未返回成功结果'));
 }
 
@@ -236,7 +245,9 @@ function operationBusy(controller) {
 }
 
 function resultTime(value, label) {
-	return value > 0 ? (label || '完成于') + ' ' + new Date(value * 1000).toLocaleString() : '';
+	if (!(value > 0)) return '';
+	const ms = value > 1e11 ? value : value * 1000;
+	return (label || '完成于') + ' ' + new Date(ms).toLocaleString();
 }
 
 function dismissedResult(controller, kind, identity, dismiss) {

@@ -22,14 +22,24 @@ fi
 
 python3 - "$root" "$has_go" "$has_bun" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import os
 import subprocess
 import sys
 
 root, has_go, has_bun = sys.argv[1:]
+test_modules = sorted(
+    f"tests.{path.stem}"
+    for path in (Path(root) / "tests").glob("test_*.py")
+)
+heavy = [name for name in ("tests.test_release_tools", "tests.test_deploy_openwrt") if name in test_modules]
+rest = [name for name in test_modules if name not in heavy]
 lanes: list[tuple[str, list[str], str]] = [
-    ("python", [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], root),
+    (name.removeprefix("tests."), [sys.executable, "-m", "unittest", name], root)
+    for name in heavy
 ]
+if rest:
+    lanes.append(("python-other", [sys.executable, "-m", "unittest", *rest], root))
 if has_go == "1":
     lanes.append(("go", ["sh", "-eu", "-c", "go vet ./... && go test -race -count=1 ./..."], os.path.join(root, "core")))
 if has_bun == "1":

@@ -96,3 +96,35 @@ func (s *stubPlatform) Ready(context.Context) (bool, error) { return s.ready, ni
 func testCompiledFixture() compiler.Compiled {
 	return compiler.Compiled{YAML: []byte("mixed-port: 0\nmode: rule\nrules:\n  - MATCH,DIRECT\n")}
 }
+
+func TestOrderCandidatesForProbingCoversRegionsAndProvidersBeforeRepeat(t *testing.T) {
+	cands := []Candidate{
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1-1", NodeName: "JP1", Role: "primary", DelayMS: 10, Available: true},
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1-2", NodeName: "JP2", Role: "primary", DelayMS: 11, Available: true},
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1-3", NodeName: "JP3", Role: "primary", DelayMS: 12, Available: true},
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1-4", NodeName: "JP4", Role: "primary", DelayMS: 13, Available: true},
+		{ProviderID: "p2", RegionID: "jp", NodeUID: "jp2-1", NodeName: "JP2-1", Role: "primary", DelayMS: 40, Available: true},
+		{ProviderID: "p2", RegionID: "sg", NodeUID: "sg2-1", NodeName: "SG1", Role: "primary", DelayMS: 80, Available: true},
+		{ProviderID: "p1", RegionID: "us", NodeUID: "us1-1", NodeName: "US1", Role: "primary", DelayMS: 150, Available: true},
+		{ProviderID: "res", RegionID: "tw", NodeUID: "twr-1", NodeName: "TW1", Role: "reserve", DelayMS: 5, Available: true},
+	}
+	ordered := orderCandidatesForProbing(cands, "", "", 150, 150)
+	if len(ordered) != len(cands) {
+		t.Fatalf("expected %d candidates, got %d", len(cands), len(ordered))
+	}
+	top4Regions := map[string]bool{}
+	top4Providers := map[string]bool{}
+	for _, c := range ordered[:4] {
+		top4Regions[c.RegionID] = true
+		top4Providers[c.ProviderID] = true
+	}
+	if !top4Regions["jp"] || !top4Regions["sg"] || !top4Regions["us"] {
+		t.Fatalf("expected top 4 to cover all primary regions jp/sg/us, got %+v", ordered[:4])
+	}
+	if !top4Providers["p1"] || !top4Providers["p2"] {
+		t.Fatalf("expected top 4 to cover both p1 and p2 providers, got %+v", ordered[:4])
+	}
+	if ordered[len(ordered)-1].Role != "reserve" {
+		t.Fatalf("expected reserve candidate after all primary candidates, got %+v", ordered[len(ordered)-1])
+	}
+}

@@ -1922,3 +1922,17 @@
 	.netfleet-native .netfleet-operation.is-result { padding: 10px 12px; gap: 8px; }
 	.netfleet-native .netfleet-result-body { gap: 4px; }
 }
+
+.netfleet-native .netfleet-num { font-variant-numeric: tabular-nums; }
+.netfleet-native .netfleet-source-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 20px; padding: 10px 0; border-top: 1px solid var(--nf-border-subtle); font-size: 12.5px; color: var(--nf-muted); }
+.netfleet-native .netfleet-source-bar.is-stale { border-top-color: var(--nf-warning); color: var(--nf-warning); }
+.netfleet-native .netfleet-source-bar .netfleet-source-item:not(:first-child)::before { content: '·'; margin-right: 14px; color: var(--nf-muted); }
+.netfleet-native .netfleet-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--nf-radius-control); font-size: 12px; font-weight: 600; line-height: 1.5; background: var(--nf-surface-muted); color: var(--nf-muted); white-space: nowrap; }
+.netfleet-native .netfleet-pill.is-ok { color: var(--nf-success); }
+.netfleet-native .netfleet-pill.is-warning { color: var(--nf-warning); }
+.netfleet-native .netfleet-pill.is-accent { color: var(--nf-accent); background: var(--nf-accent-soft); }
+.netfleet-native .netfleet-system-section { margin-top: 18px; padding: 16px 18px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); }
+.netfleet-native .netfleet-system-section:first-child { margin-top: 0; }
+.netfleet-native .netfleet-data-table thead th,
+.netfleet-native .netfleet-component-table thead th { position: sticky; top: 0; z-index: 1; background: var(--nf-surface); }
+.netfleet-native :is(button, a, summary, [tabindex]):focus-visible { outline: 2px solid var(--nf-accent); outline-offset: 2px; }

@@ -158,3 +158,60 @@ proxies:
 		t.Fatalf("expected conflict error when two providers specify different resolvers for same server domain")
 	}
 }
+
+func TestCompileDropsRolePoolsAndSupportsBlockProxyQUIC(t *testing.T) {
+	b := policy.BaseBundle{
+		RuleProviders: map[string]map[string]any{
+			"youtube-domain": {"type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/youtube-domain.mrs"},
+			"google-domain":  {"type": "file", "behavior": "domain", "format": "mrs", "path": "./rulesets/google-domain.mrs"},
+		},
+		Services: []policy.Service{
+			{ID: "youtube", DisplayName: "YouTube", BusinessGroup: "overseas", DefaultEgress: "overseas", Rules: []string{"RULE-SET,youtube-domain"}},
+			{ID: "google-general", DisplayName: "Google", BusinessGroup: "overseas", DefaultEgress: "overseas", Rules: []string{"RULE-SET,google-domain"}},
+		},
+	}
+	p := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "edge", Enabled: true, BlockProxyQUIC: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers: map[string]policy.Provider{
+			"p1": {Section: "p1", Enabled: true, Role: "primary", Billing: "subscription"},
+			"p2": {Section: "p2", Enabled: true, Role: "reserve", Billing: "subscription"},
+		},
+		Regions: map[string]policy.Region{
+			"jp": {DisplayName: "日本", Mode: "automatic"},
+		},
+		ProviderRegions: map[string][]policy.ProviderRegion{
+			"p1": {{Region: "jp", Filter: "JP"}},
+			"p2": {{Region: "jp", Filter: "JP"}},
+		},
+		Egresses: map[string]policy.Egress{
+			"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic", Scope: &policy.Scope{}},
+		},
+	}
+	sources := []Source{
+		{ProviderID: "p1", Section: "p1", Nodes: []ProxyNode{{Name: "JP-1", Type: "http", Server: "127.0.0.1", Port: 18081}}},
+		{ProviderID: "p2", Section: "p2", Nodes: []ProxyNode{{Name: "JP-2", Type: "http", Server: "127.0.0.1", Port: 18082}}},
+	}
+	c, err := Compile(CompileOptions{Policy: p, Base: b, Sources: sources, OutputDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range c.Config["proxy-groups"].([]any) {
+		name := raw.(map[string]any)["name"].(string)
+		if strings.Contains(name, "主用池") || strings.Contains(name, "备用池") {
+			t.Fatalf("legacy role pool group leaked into compiled config: %s", name)
+		}
+	}
+	hasQUICReject := false
+	for _, r := range c.Manifest.Rules {
+		if strings.Contains(r, "DST-PORT,443") && strings.HasSuffix(r, ",REJECT") {
+			hasQUICReject = true
+			break
+		}
+	}
+	if !hasQUICReject {
+		t.Fatalf("expected QUIC REJECT rule when BlockProxyQUIC=true, got rules=%v", c.Manifest.Rules)
+	}
+}

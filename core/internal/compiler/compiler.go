@@ -509,9 +509,6 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		members := authorizedNodes(eid, eg, p, allNodes)
 		preferred := eg.DisplayName + " · 优选"
 		mainGroup := eg.DisplayName
-		primaryPool := eg.DisplayName + " · 主用池"
-		reservePool := eg.DisplayName + " · 备用池"
-		primary, reserve := splitRoles(members)
 
 		prefMembers := nodeNames(members)
 		if len(prefMembers) == 0 {
@@ -519,16 +516,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		}
 		groups = append(groups, groupConfig(preferred, "select", prefMembers, fileProviders, false))
 
-		mainMembers := []string{preferred}
-		if len(primary) > 0 {
-			groups = append(groups, groupConfig(primaryPool, "select", nodeNames(primary), fileProviders, false))
-			mainMembers = append(mainMembers, primaryPool)
-		}
-		if len(reserve) > 0 {
-			groups = append(groups, groupConfig(reservePool, "select", nodeNames(reserve), fileProviders, false))
-			mainMembers = append(mainMembers, reservePool)
-		}
-		mainMembers = append(mainMembers, guardName)
+		mainMembers := []string{preferred, guardName}
 
 		mainCfg := map[string]any{"name": mainGroup, "type": "select", "proxies": mainMembers}
 		groups = append(groups, mainCfg)
@@ -753,18 +741,6 @@ func authorizedNodes(eid string, e policy.Egress, p policy.PolicyDocumentV3, all
 	return out
 }
 
-func splitRoles(nodes []ProxyNode) ([]ProxyNode, []ProxyNode) {
-	a, b := []ProxyNode{}, []ProxyNode{}
-	for _, n := range nodes {
-		if n.Role == "reserve" {
-			b = append(b, n)
-		} else {
-			a = append(a, n)
-		}
-	}
-	return a, b
-}
-
 func nodeNames(nodes []ProxyNode) []string {
 	out := make([]string, 0, len(nodes))
 	for _, n := range nodes {
@@ -829,10 +805,44 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		providers[id] = v
 	}
 	inserted := false
+	quicEmitted := false
+	quicServices := map[string]string{
+		"youtube":        "youtube-domain",
+		"netflix":        "netflix-domain",
+		"disney-plus":    "disney-domain",
+		"google-general": "google-domain",
+	}
 	for _, svc := range b.Services {
 		if !inserted && svc.ID != "tailscale-direct" {
 			rules = append(rules, local...)
 			inserted = true
+		}
+		if p.Main.BlockProxyQUIC && !quicEmitted && svc.ID != "tailscale-direct" && svc.ID != "private-direct" {
+			quicEmitted = true
+			if serviceTarget(p, policy.Service{ID: "youtube", DefaultEgress: "overseas"}) != "direct" {
+				rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,googlevideo.com)),REJECT")
+			}
+			for _, pair := range []struct{ svcID, rpID string }{
+				{"youtube", "youtube-domain"},
+				{"disney-plus", "disney-domain"},
+				{"netflix", "netflix-domain"},
+				{"google-general", "google-domain"},
+			} {
+				if _, ok := providers[pair.rpID]; !ok {
+					continue
+				}
+				svcObj := policy.Service{ID: pair.svcID, DefaultEgress: "overseas"}
+				for _, bs := range b.Services {
+					if bs.ID == pair.svcID {
+						svcObj = bs
+						break
+					}
+				}
+				if serviceTarget(p, svcObj) != "direct" {
+					rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,"+pair.rpID+")),REJECT")
+				}
+			}
+			_ = quicServices
 		}
 		target := serviceGroups[svc.ID]
 		if target == "" {

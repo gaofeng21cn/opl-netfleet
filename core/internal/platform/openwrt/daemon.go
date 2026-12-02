@@ -58,6 +58,7 @@ type Daemon struct {
 	lockFile  *os.File
 	httpSrv   *http.Server
 	listeners []net.Listener
+	siteSync  *siteSyncRuntime
 }
 
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -171,6 +172,38 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 func (d *Daemon) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/openwrt/rpc", d.handleOpenWrtRPC)
+	mux.HandleFunc("/v1/cloud", func(w http.ResponseWriter, r *http.Request) {
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": d.cloudStatus(r.Context())})
+	})
+	mux.HandleFunc("/v1/cloud/enroll", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+			return
+		}
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		res, err := d.cloudEnroll(r.Context(), raw)
+		if err != nil {
+			writeRPCJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
+	mux.HandleFunc("/v1/cloud/sync", func(w http.ResponseWriter, r *http.Request) {
+		res, err := d.cloudSync(r.Context())
+		if err != nil {
+			writeRPCJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
+	mux.HandleFunc("/v1/cloud/disconnect", func(w http.ResponseWriter, r *http.Request) {
+		res, err := d.cloudDisconnect(r.Context())
+		if err != nil {
+			writeRPCJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeRPCJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res})
+	})
 	mux.Handle("/", d.apiSrv.Handler())
 	return mux
 }
@@ -233,6 +266,8 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-pollTick.C:
+			d.maybeCloudSync(ctx)
+			d.maybeAutoUpgrade(ctx)
 			p, _, err := d.store.Read()
 			if err != nil || !p.Main.Enabled || !p.Automation.Enabled {
 				continue
@@ -291,7 +326,11 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 	case "status":
 		return d.statusPayload(ctx), nil
 	case "events":
-		return d.apiSrv.EventsSnapshotData(), nil
+		var lines []string
+		if inc, hasInc := params["include_logs"].(bool); !hasInc || inc {
+			lines = d.readCoreLogLines(ctx, 80)
+		}
+		return d.apiSrv.EventsPayload(lines), nil
 	case "connections":
 		return d.apiSrv.ConnectionsSnapshotData(ctx, nil)
 	case "probe", "service_probe":
@@ -306,11 +345,16 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		return d.configPayload(ctx), nil
 	case "config_validate":
 		reqRaw := extractRPCRequest(params, rawParams)
-		_, rev, err := d.apiSrv.MergeConfigMutation(reqRaw)
+		cur, _, _ := d.store.Read()
+		next, rev, err := d.apiSrv.MergeConfigMutation(reqRaw)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"valid": true, "revision": rev}, nil
+		return map[string]any{
+			"valid":    true,
+			"revision": rev,
+			"changes":  api.DiffPolicies(cur, next, d.base),
+		}, nil
 	case "config_save":
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -382,7 +426,7 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		defer d.mu.Unlock()
 		return d.refreshSubscriptionsLocked(ctx, "")
 	case "subscriptions_get":
-		return map[string]any{"subscriptions": d.subs.List(), "dir": d.plat.SubscriptionsDir()}, nil
+		return d.subscriptionsGet(ctx), nil
 	case "subscriptions_set":
 		return d.subscriptionsSet(ctx, extractRPCRequest(params, rawParams))
 	case "subscriptions_refresh":
@@ -395,25 +439,52 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 	case "onboarding_apply":
 		return d.onboardingApply(ctx, extractRPCRequest(params, rawParams))
 	case "native_setup_get", "network_get":
-		return d.plat.Gateway.Status(ctx), nil
+		return d.networkGet(ctx), nil
 	case "network_validate":
-		return map[string]any{"valid": true}, nil
+		return d.networkValidate(ctx, extractRPCRequest(params, rawParams))
 	case "native_setup_apply", "network_apply":
-		return map[string]any{"applied": true}, nil
-	case "maintenance_get", "diagnostics_get":
-		return map[string]any{"status": d.statusPayload(ctx), "gateway": d.plat.Gateway.Status(ctx), "backend": d.plat.BackendKind()}, nil
+		return d.networkApply(ctx, extractRPCRequest(params, rawParams))
+	case "maintenance_get":
+		return d.maintenanceGet(ctx), nil
+	case "profile_get":
+		id, _ := params["id"].(string)
+		return d.profileGet(ctx, id)
+	case "profile_save":
+		return d.profileSave(ctx, extractRPCRequest(params, rawParams))
+	case "profile_delete":
+		return d.profileDelete(ctx, extractRPCRequest(params, rawParams))
+	case "backup_export":
+		return d.backupExport(ctx)
+	case "backup_restore":
+		return d.backupRestore(ctx, extractRPCRequest(params, rawParams))
+	case "core_action":
+		return d.coreAction(ctx, extractRPCRequest(params, rawParams))
+	case "diagnostics_get":
+		return d.diagnosticsGet(ctx), nil
 	case "components_get":
-		return map[string]any{
-			"supported": true,
-			"components": []map[string]any{
-				{"id": "netfleetd", "label": "NetFleet 控制面", "version": d.opts.Version, "source": "running"},
-				{"id": "mihomo", "label": "Mihomo 核心", "source": "system"},
-			},
-		}, nil
+		return d.componentsGet(ctx), nil
+	case "components_check":
+		return d.upgradeCheck(ctx)
+	case "components_update":
+		comp, _ := params["component"].(string)
+		ver, _ := params["version"].(string)
+		return d.upgradeApply(ctx, comp, ver)
+	case "components_rollback":
+		return d.upgradeRollback(ctx)
+	case "components_policy_set":
+		return d.upgradePolicySet(extractRPCRequest(params, rawParams))
 	case "dashboard_get":
-		return map[string]any{"available": true, "backend": d.plat.BackendKind()}, nil
+		return d.dashboardInfo(ctx), nil
 	case "operation_get":
-		return map[string]any{"configuration": nil, "packages": nil, "subscription": nil}, nil
+		return map[string]any{"configuration": nil, "packages": d.currentUpgradeOp(), "subscription": nil}, nil
+	case "cloud_get":
+		return d.cloudStatus(ctx), nil
+	case "cloud_enroll":
+		return d.cloudEnroll(ctx, extractRPCRequest(params, rawParams))
+	case "cloud_sync":
+		return d.cloudSync(ctx)
+	case "cloud_disconnect":
+		return d.cloudDisconnect(ctx)
 	default:
 		return nil, errors.New("unknown_method")
 	}
@@ -680,7 +751,117 @@ func (d *Daemon) refreshSubscriptionsLocked(ctx context.Context, targetID string
 	return map[string]any{"ok": true, "reloaded": reloaded, "results": res}, nil
 }
 
+func (d *Daemon) subscriptionsGet(ctx context.Context) map[string]any {
+	list := d.subs.List()
+	rawList, _ := json.Marshal(list)
+	sources := make([]map[string]any, 0, len(list))
+	for _, s := range list {
+		sec := nonEmptyStr(s.Section, s.ID)
+		sources = append(sources, map[string]any{
+			"id":                   s.ID,
+			"section":              sec,
+			"name":                 nonEmptyStr(s.Name, s.ID),
+			"alias":                s.Alias,
+			"display_name":         api.FormatSubscriptionDisplayName(s.Name, s.Alias, sec),
+			"url":                  s.URL,
+			"user_agent":           nonEmptyStr(s.UserAgent, "clash.meta"),
+			"info_url":             s.InfoURL,
+			"quota_reset_day":      s.Quota.ResetDay,
+			"node_count":           s.NodeCount,
+			"has_url":              s.URL != "",
+			"has_info_url":         s.InfoURL != "",
+			"cache_present":        s.CachePath != "" || s.Digest != "",
+			"cache_current":        s.Digest != "",
+			"pending_update":       (s.URL != "" && s.Digest == "") || s.LastResult == "pending",
+			"using_previous_cache": s.CachePath != "" && s.LastResult != "" && s.LastResult != "updated" && s.LastResult != "unchanged",
+			"quota":                s.Quota,
+			"last_attempt":         s.LastAttempt,
+			"last_success":         s.LastSuccess,
+			"last_result":          s.LastResult,
+		})
+	}
+	return map[string]any{
+		"managed_by":    "netfleet",
+		"revision":      sha256HexBytes(rawList),
+		"sources":       sources,
+		"subscriptions": list,
+		"dir":           d.plat.SubscriptionsDir(),
+		"site_sync":     d.cloudStatus(ctx),
+	}
+}
+
 func (d *Daemon) subscriptionsSet(ctx context.Context, raw json.RawMessage) (map[string]any, error) {
+	var single struct {
+		Revision string `json:"revision"`
+		Delete   bool   `json:"delete"`
+		Source   *struct {
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			Alias         string `json:"alias"`
+			URL           string `json:"url"`
+			UserAgent     string `json:"user_agent"`
+			InfoURL       string `json:"info_url"`
+			QuotaResetDay *int   `json:"quota_reset_day"`
+		} `json:"source"`
+	}
+	if json.Unmarshal(raw, &single) == nil && single.Source != nil {
+		id := strings.TrimSpace(single.Source.ID)
+		if !validSubSectionID.MatchString(id) {
+			return nil, errors.New("invalid_subscription_id")
+		}
+		if single.Delete {
+			_ = d.subs.Delete(id)
+			_, _ = d.plat.Runner.Run(ctx, d.plat.Gateway.cfg.UCIBin, "delete", "netfleet."+id)
+			_, _ = d.plat.Runner.Run(ctx, d.plat.Gateway.cfg.UCIBin, "commit", "netfleet")
+			return d.subscriptionsGet(ctx), nil
+		}
+		var existing subscriptions.Source
+		for _, cur := range d.subs.List() {
+			if cur.ID == id {
+				existing = cur
+				break
+			}
+		}
+		existing.ID = id
+		existing.Section = nonEmptyStr(existing.Section, id)
+		existing.Name = single.Source.Name
+		existing.Alias = single.Source.Alias
+		if single.Source.URL != "" {
+			existing.URL = single.Source.URL
+		}
+		existing.UserAgent = nonEmptyStr(single.Source.UserAgent, "clash.meta")
+		existing.InfoURL = single.Source.InfoURL
+		existing.Enabled = true
+		existing.CachePath = filepath.Join(d.plat.SubscriptionsDir(), existing.Section+".yaml")
+		if single.Source.QuotaResetDay != nil && *single.Source.QuotaResetDay >= 1 && *single.Source.QuotaResetDay <= 31 {
+			v := *single.Source.QuotaResetDay
+			existing.Quota.ResetDay = &v
+			existing.Quota.ResetDaySource = "manual"
+		} else {
+			existing.Quota.ResetDay = nil
+			existing.Quota.ResetDaySource = ""
+		}
+		populateSubscriptionStats(&existing, existing.CachePath)
+		if err := d.subs.Upsert(existing); err != nil {
+			return nil, err
+		}
+		pkg := nonEmptyStr(d.plat.Gateway.cfg.UCIPackage, "netfleet")
+		uciBin := d.plat.Gateway.cfg.UCIBin
+		_, _ = d.plat.Runner.Run(ctx, uciBin, "set", pkg+"."+id+"=subscription")
+		_, _ = d.plat.Runner.Run(ctx, uciBin, "set", pkg+"."+id+".name="+existing.Name)
+		if existing.Alias != "" {
+			_, _ = d.plat.Runner.Run(ctx, uciBin, "set", pkg+"."+id+".alias="+existing.Alias)
+		} else {
+			_, _ = d.plat.Runner.Run(ctx, uciBin, "delete", pkg+"."+id+".alias")
+		}
+		if existing.URL != "" {
+			_, _ = d.plat.Runner.Run(ctx, uciBin, "set", pkg+"."+id+".url="+existing.URL)
+		}
+		_, _ = d.plat.Runner.Run(ctx, uciBin, "set", pkg+"."+id+".user_agent="+existing.UserAgent)
+		_, _ = d.plat.Runner.Run(ctx, uciBin, "commit", pkg)
+		return d.subscriptionsGet(ctx), nil
+	}
+
 	var items []subscriptions.Source
 	if json.Unmarshal(raw, &items) != nil {
 		var obj struct {

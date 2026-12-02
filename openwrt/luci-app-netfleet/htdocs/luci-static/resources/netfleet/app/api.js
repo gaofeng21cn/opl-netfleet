@@ -3,8 +3,6 @@
 'use strict';
 'require baseclass';
 'require rpc';
-'require fs';
-'require request';
 
 function declare(options) {
 	// LuCI's batch queue waits for requestAnimationFrame, which pauses in background tabs.
@@ -26,13 +24,15 @@ const calls = {
 	dashboardCheck: declare({ object: 'opl-netfleet', method: 'dashboard_check' }),
 	dashboardUpdate: declare({ object: 'opl-netfleet', method: 'dashboard_update', params: [ 'version' ] }),
 	componentsGet: declare({ object: 'opl-netfleet', method: 'components_get' }),
-	componentsRecover: declare({ object: 'opl-netfleet', method: 'components_recover' }),
 	componentsRollback: declare({ object: 'opl-netfleet', method: 'components_rollback' }),
 	componentsCancel: declare({ object: 'opl-netfleet', method: 'components_cancel', params: [ 'id' ] }),
 	componentsCheck: declare({ object: 'opl-netfleet', method: 'components_check' }),
-	componentsPlugin: declare({ object: 'opl-netfleet', method: 'components_plugin', params: [ 'request' ] }),
-	componentsPluginPlan: declare({ object: 'opl-netfleet', method: 'components_plugin_plan', params: [ 'request' ] }),
 	componentsUpdate: declare({ object: 'opl-netfleet', method: 'components_update', params: [ 'component', 'version' ] }),
+	componentsPolicySet: declare({ object: 'opl-netfleet', method: 'components_policy_set', params: [ 'request' ] }),
+	cloudGet: declare({ object: 'opl-netfleet', method: 'cloud_get' }),
+	cloudEnroll: declare({ object: 'opl-netfleet', method: 'cloud_enroll', params: [ 'request' ] }),
+	cloudSync: declare({ object: 'opl-netfleet', method: 'cloud_sync' }),
+	cloudDisconnect: declare({ object: 'opl-netfleet', method: 'cloud_disconnect' }),
 	operationGet: declare({ object: 'opl-netfleet', method: 'operation_get' }),
 	nativeSetupGet: declare({ object: 'opl-netfleet', method: 'native_setup_get' }),
 	nativeSetupApply: declare({ object: 'opl-netfleet', method: 'native_setup_apply', params: [ 'request' ] }),
@@ -102,55 +102,43 @@ function withRpcTimeout(seconds, callback) {
 	});
 }
 
-function transferRead(action, id) {
-	return fs.exec_direct('/usr/libexec/opl-netfleet-transfer', id ? [action, id] : [action], 'json').then(function(response) {
-		if (!response || response.ok !== true) throw new Error(response?.error || 'transfer_failed');
-		return response.result;
-	});
-}
-
-function transferWrite(method, value) {
-	const bytes = new Uint8Array(16);
-	window.crypto.getRandomValues(bytes);
-	const id = Array.from(bytes).map(function(value) { return value.toString(16).padStart(2, '0'); }).join('');
-	const form = new FormData();
-	form.append('sessionid', rpc.getSessionID());
-	form.append('filename', '/tmp/opl-netfleet-upload.' + id + '.json');
-	form.append('filedata', new Blob([JSON.stringify({ request: value })], { type: 'application/json' }), 'request.json');
-	return request.post(L.env.cgi_base + '/cgi-upload', form).then(function(response) {
-		const result = response.json();
-		if (!response.ok || result.error || result.failure) throw new Error('transfer_upload_failed');
-		return executeRequest(method, { upload_id: id });
-	});
-}
-
 return baseclass.extend({
 	componentsCancel: function(id) { return executeRequest('componentsCancel', id); },
 	networkGet: function() { return execute('networkGet'); },
 	networkValidate: function(request) { return withRpcTimeout(60, function() { return executeRequest('networkValidate', request); }); },
 	networkApply: function(request) { return withRpcTimeout(300, function() { return executeRequest('networkApply', request); }); },
 	maintenanceGet: function() { return execute('maintenanceGet'); },
-	profileGet: function(id) { return transferRead('profile-get', id); },
-	profileSave: function(request) { return withRpcTimeout(60, function() { return transferWrite('profileSave', request); }); },
+	profileGet: function(id) { return executeRequest('profileGet', id); },
+	profileSave: function(request) { return withRpcTimeout(60, function() { return executeRequest('profileSave', request); }); },
 	profileDelete: function(request) { return executeRequest('profileDelete', request); },
-	backupExport: function() { return transferRead('backup-export'); },
-	backupRestore: function(request) { return withRpcTimeout(300, function() { return transferWrite('backupRestore', request); }); },
+	backupExport: function() { return execute('backupExport'); },
+	backupRestore: function(request) { return withRpcTimeout(300, function() { return executeRequest('backupRestore', request); }); },
 	coreAction: function(request) { return withRpcTimeout(300, function() { return executeRequest('coreAction', request); }); },
 	diagnosticsGet: function() { return execute('diagnosticsGet'); },
 	dashboardCheck: function() { return withRpcTimeout(60, function() { return execute('dashboardCheck'); }); },
 	dashboardUpdate: function(version) { return withRpcTimeout(180, function() { return executeRequest('dashboardUpdate', version); }); },
 	componentsGet: function() { return execute('componentsGet'); },
-	componentsRecover: function() { return execute('componentsRecover'); },
-	componentsRollback: function() { return execute('componentsRollback'); },
-	componentsCheck: function() { return execute('componentsCheck'); },
-	componentsPlugin: function(request) { return executeRequest('componentsPlugin', request); },
-	componentsPluginPlan: function(request) { return executeRequest('componentsPluginPlan', request); },
+	componentsRollback: function() { return withRpcTimeout(180, function() { return execute('componentsRollback'); }); },
+	componentsCheck: function() { return withRpcTimeout(60, function() { return execute('componentsCheck'); }); },
+	componentsPolicySet: function(request) { return executeRequest('componentsPolicySet', request); },
 	componentsUpdate: function(component, version) {
-		return calls.componentsUpdate(component, version).then(function(response) {
-			if (!response || response.ok !== true) throw new Error(response?.error || 'operation_failed');
-			return response.result;
+		return withRpcTimeout(180, function() {
+			return calls.componentsUpdate(component || '', version || '').then(function(response) {
+				if (!response || response.ok !== true) {
+					const error = new Error(response?.error || 'operation_failed');
+					error.detail = response?.detail || response?.result || null;
+					throw error;
+				}
+				return response.result;
+			}, function(error) {
+				throw annotateRpcError(error);
+			});
 		});
 	},
+	cloudGet: function() { return execute('cloudGet'); },
+	cloudEnroll: function(request) { return withRpcTimeout(30, function() { return executeRequest('cloudEnroll', request); }); },
+	cloudSync: function() { return withRpcTimeout(30, function() { return execute('cloudSync'); }); },
+	cloudDisconnect: function() { return execute('cloudDisconnect'); },
 	operationGet: function() { return execute('operationGet'); },
 	nativeSetupGet: function() { return execute('nativeSetupGet'); },
 	nativeSetupApply: function(request) {

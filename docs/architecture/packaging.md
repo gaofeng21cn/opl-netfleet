@@ -45,9 +45,9 @@ private OPL Instance 是用户私有 desired configuration 的权威。deploymen
 
 ## 更新与恢复
 
-OpenWrt 设备端的软件升级由原生 `apk`（及配置保留机制）完成：`scripts/install-netfleet.sh` 或部署器在升级前先校验签名公钥、源索引 `packages.adb` 与包摘要，预先停止或检查旧服务边界并在离线/受控事务内完成升级；`postinst` 在原先运行状态下轮询等待 `netfleetd` 就绪回读（`ready=true`）后再提交状态。
+OpenWrt 设备端的软件升级由原生 `apk`（及配置保留机制）完成：`openwrt/Makefile` `preinst` 在校验并停用服务、核对数据面干净后清理旧版薄壳符号链接（如 `/usr/share/opl-netfleet/{nikki,system.json,plugins}` 与 `/usr/bin/netfleetd`）；`scripts/install-netfleet.sh`、部署器或设备自治升级引擎在升级前校验 SHA-256、公钥签名与 `apk add --simulate` 依赖拓扑。设备端页面触发的升级由 `netfleetd-worker _commit` 在独立会话中执行包替换并守护 60 秒健康检查，超时未通过即自动回滚上一版缓存 APK 或退出至直连；`postinst` 在原先运行状态下轮询等待 `netfleetd` 就绪回读（`ready=true`）后再提交状态。
 
-自动规则与探针更新（`probes.v1`、`base-v2` MRS 与 Zashboard 静态资产）受同一控制面写锁、摘要校验与即时回退保护：任何下载或解析校验失败均不写入生效目录，继续保留旧基线；任何状态下均不得把代码载体、回退 staging 或临时事务文件混入 `/etc/opl-netfleet/` 用户配置目录。
+自动规则与内置数据同步（`probes.v1`、`EnsureRulesets` 对 27 个锁定 `.mrs` 规则集的校验补齐，以及多站点 `site-sync` 配置下发）受同一控制面写锁与 SHA-256 校验保护：任何下载或解析校验失败均不写入生效目录，继续保留旧基线；任何状态下均不得把临时 staging 或事务状态文件保留在 `/etc/opl-netfleet/` 私有目录。
 
 可恢复更新必须在停止健康服务前取得候选及回退材料；失败恢复包状态、私有输入与运行意图，逐项回读，不能将包工具返回成功当作网络恢复。
 

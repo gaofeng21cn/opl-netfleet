@@ -49,17 +49,36 @@ type ModeMutationRequest struct {
 }
 
 type Event struct {
-	ID      uint64 `json:"id"`
-	At      int64  `json:"at"`
-	Action  string `json:"action"`
-	Kind    string `json:"kind"`
-	Message string `json:"message"`
-	Detail  any    `json:"detail,omitempty"`
+	ID               uint64 `json:"id"`
+	At               int64  `json:"at"`
+	Action           string `json:"action"`
+	Kind             string `json:"kind"`
+	Message          string `json:"message"`
+	Detail           any    `json:"detail,omitempty"`
+	Trigger          string `json:"trigger,omitempty"`
+	Initiator        string `json:"initiator,omitempty"`
+	EgressID         string `json:"egress_id,omitempty"`
+	SelectedEgressID string `json:"selected_egress_id,omitempty"`
+	ProviderID       string `json:"provider_id,omitempty"`
+	RegionID         string `json:"region_id,omitempty"`
+	Leaf             string `json:"leaf,omitempty"`
+	DelayMS          *int   `json:"delay_ms,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+	ToGroup          string `json:"to_group,omitempty"`
+	ChangedCount     *int   `json:"changed_count,omitempty"`
+	FailedCount      *int   `json:"failed_count,omitempty"`
+	OK               *bool  `json:"ok,omitempty"`
+	Error            string `json:"error,omitempty"`
+	FailureDetail    any    `json:"failure_detail,omitempty"`
 }
 
 type EventsSnapshot struct {
-	Events []Event `json:"events"`
-	NextID uint64  `json:"next_id"`
+	Events              []Event                      `json:"events"`
+	NextID              uint64                       `json:"next_id"`
+	StoreValid          bool                         `json:"store_valid"`
+	DisplayNames        map[string]map[string]string `json:"display_names"`
+	CoreLines           []string                     `json:"core_lines"`
+	CoreLinesPersistent bool                         `json:"core_lines_persistent"`
 }
 
 type ConnectionsSnapshot struct {
@@ -90,6 +109,7 @@ type Server struct {
 	events      []Event
 	nextEvent   uint64
 	eventCap    int
+	eventsPath  string
 	mode        string
 	cloudCfg    map[string]any
 	started     time.Time
@@ -150,15 +170,17 @@ func NewServer(opts Options) (*Server, error) {
 		onApply:  opts.OnPolicyApply,
 		onSelect: opts.OnSelect,
 		version:  opts.Version,
-		token:    opts.BearerToken,
-		eventCap: opts.EventCapacity,
-		mode:     opts.Mode,
-		cloudCfg: map[string]any{"configured": false},
-		started:  time.Now(),
+		token:      opts.BearerToken,
+		eventCap:   opts.EventCapacity,
+		eventsPath: filepath.Join(opts.StateDir, "events.json"),
+		mode:       opts.Mode,
+		cloudCfg:   map[string]any{"configured": false},
+		started:    time.Now(),
 	}
 	if s.mode == "" {
 		s.mode = "netfleet"
 	}
+	s.loadEventsLocked()
 	if p, r, err := s.store.Read(); err == nil {
 		s.current = p
 		s.revision = r
@@ -578,12 +600,76 @@ func (s *Server) postCloud(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) emit(kind, msg string, detail any) {
+	s.EmitDecisionEvent(Event{
+		Action:  kind,
+		Kind:    kind,
+		Message: msg,
+		Detail:  detail,
+	})
+}
+
+func (s *Server) EmitDecisionEvent(ev Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextEvent++
-	s.events = append(s.events, Event{ID: s.nextEvent, At: time.Now().UnixMilli(), Action: kind, Kind: kind, Message: msg, Detail: detail})
+	ev.ID = s.nextEvent
+	if ev.At <= 0 {
+		ev.At = time.Now().Unix()
+	}
+	if ev.Kind == "" {
+		ev.Kind = ev.Action
+	}
+	if ev.Action == "" {
+		ev.Action = ev.Kind
+	}
+	s.events = append(s.events, ev)
 	if len(s.events) > s.eventCap {
 		s.events = s.events[len(s.events)-s.eventCap:]
+	}
+	s.persistEventsLocked()
+}
+
+type persistedEvents struct {
+	Events []Event `json:"events"`
+	NextID uint64  `json:"next_id"`
+}
+
+func (s *Server) loadEventsLocked() {
+	if s.eventsPath == "" {
+		return
+	}
+	raw, err := os.ReadFile(s.eventsPath)
+	if err != nil {
+		return
+	}
+	var saved persistedEvents
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return
+	}
+	if len(saved.Events) > s.eventCap {
+		saved.Events = saved.Events[len(saved.Events)-s.eventCap:]
+	}
+	s.events = saved.Events
+	s.nextEvent = saved.NextID
+	for _, ev := range s.events {
+		if ev.ID > s.nextEvent {
+			s.nextEvent = ev.ID
+		}
+	}
+}
+
+func (s *Server) persistEventsLocked() {
+	if s.eventsPath == "" {
+		return
+	}
+	b, err := json.Marshal(persistedEvents{Events: s.events, NextID: s.nextEvent})
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.eventsPath), 0o700)
+	tmp := s.eventsPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		_ = os.Rename(tmp, s.eventsPath)
 	}
 }
 

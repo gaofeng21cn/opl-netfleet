@@ -168,6 +168,20 @@ func TestAPIServerAuthConcurrencyStatusAndHotProbeReload(t *testing.T) {
 	if len(evSnap.Events) != 4 {
 		t.Fatalf("expected bounded 4 events, got %d", len(evSnap.Events))
 	}
+	if evSnap.Events[0].At > 1e11 {
+		t.Fatalf("expected Event.At in Unix seconds, got %d", evSnap.Events[0].At)
+	}
+	if evSnap.DisplayNames["egresses"]["overseas"] == "" {
+		t.Fatalf("expected display_names populated in EventsSnapshot, got %+v", evSnap.DisplayNames)
+	}
+	// Reloading server from the same StateDir preserves persisted event ring buffer.
+	reloaded, err := NewServer(Options{StateDir: dir, EventCapacity: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.EventsSnapshotData(); len(got.Events) != 4 || got.NextID != evSnap.NextID {
+		t.Fatalf("expected persisted events restored across restart, got %+v", got)
+	}
 
 	// Verify HTTP request succeeds over the 0600 Unix socket too.
 	uclient := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

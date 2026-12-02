@@ -75,7 +75,7 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 ### 手动地区操作
 
 `select_region` 接受稳定 `egress` 和 `region` ID，以及可选布尔值 `reconnect`。选中后同时约束该出口下的全部路由单元，并关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用现有 `select` 事务。owner 只接受当前 active manifest 对该出口授权的地区 ID，拒绝组显示名、`auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
-status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest，`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。`manual_region_id` 按出口持久保存并投影，用于区分用户锁定地区与实际耗尽降级路径。恢复自动使用 `select_auto` 接口，遵守[选择合同](selection.md)。
+status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest，`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。`manual_region_id` 按出口持久保存并投影，用于区分用户锁定地区与实际耗尽降级路径。恢复自动使用 `select_auto` 接口（界面在处于 `manual_region` 时直接于“指定地区”旁提供“恢复自动”按钮），遵守[选择合同](selection.md)。
 
 
 ## 浏览器宿主与读取边界
@@ -120,20 +120,13 @@ last_error、next_run_at、upstream_commit 与 pending；浏览器不计算调�
 rules-refresh 是由现有 scheduler 调用、宿主串行的内部写命令。运行和恢复合同见
 [规则数据更新](runtime-and-recovery.md#规则数据更新)。
 
-## 插件批量更新与自动更新接口
+## 设备维护、自更新与云端同步接口
 
-`policy.automation` 包含可选字段 `plugin_auto_update_enabled`（默认 `false`）与
-`plugin_auto_update_interval_seconds`（默认 `86400`，允许 `3600–2592000`）。
-LuCI 在 `config-get` 的 `automation` 同时返回布尔开关和整数周期时显示这两项设置。
-校验、保存和应用均以提交前重新读取的投影为准。缺少任一字段或类型不符时，请求省略这两项设置。
-`components-get` 的 `plugin_packages` 同时包含 `opl-netfleet-plugin-*`、受管配套运行包与
-`luci-app-netfleet`，并投影 `auto_update` 状态（`enabled`、`interval_seconds`、`last_check_at`、
-`last_attempt_at`、`last_result`、`last_error`、`last_updated_packages`、`deferred_packages`、
-`backoff_until`、`next_run_at`）。`components_plugin_plan` 与 `components_plugin` 除单包
-`{ name, action, before_version, version, confirm }` 外，支持批量更新请求
-`{ action: "update", items: [{ name, before_version, version }], confirm, plan }`。
-`components-auto-update` 是由 `scheduler` 在网络健康期调用的内部写命令，安全边界见
-[软件包合同](packaging.md#更新与恢复)。
+OpenWrt 控制面通过统一 ubus `opl-netfleet` 命名空间直接暴露设备维护、自治升级与云端同步接口（不再经由外部 plugin host 或 CGI 传输助手）：
+
+- **网络与维护维护接口**：`network_get` / `network_validate` / `network_apply`、`maintenance_get`、`profile_get` / `profile_save` / `profile_delete`、`backup_export` / `backup_restore`、`core_action`、`diagnostics_get` 与 `dashboard_get`，均经过 `netfleetd` 单一写入队列、schema/revision 校验与 Fail-Open 事务执行；
+- **组件与自治更新接口**：`components_get`、`components_check`、`components_update`、`components_rollback`、`components_policy_set` 与 `operation_get`。策略保存在 `/etc/opl-netfleet/updater.json`（支持 `notify_only` / `auto_patch` / `manual`、维护窗口与检查周期）；升级先通过本地 `/usr/bin/netfleetd` SHA-256、APK 签名及 `apk add --simulate` 预检，再派生与原进程脱离的 `/tmp/opl-netfleet-upgrade/.../netfleetd-worker upgrade _commit` 执行包替换与 60 秒健康守护，超时未恢复立即自动回退上一版缓存 APK 或进入直连兜底。对应 CLI 入口为 `/usr/bin/netfleetd upgrade <check|apply|rollback|status|policy>`；
+- **云端多站点同步接口**：`cloud_get`、`cloud_enroll`、`cloud_sync` 与 `cloud_disconnect`（`components_get.site_sync` 与 `subscriptions_get.site_sync` 同源返回当前连接状态），对应 CLI 入口为 `/usr/bin/netfleetd cloud <status|enroll|sync|disconnect>`。
 
 ## 跨站点控制面
 
@@ -145,4 +138,4 @@ LuCI 在 `config-get` 的 `automation` 同时返回布尔开关和整数周期�
 
 云端通过 `PUT /api/v1/sites/:id/config` 与 `POST /api/v1/sites/:id/actions` 下发期望配置变更（订阅分配、机场主备、出口切区/自动、分流规则、自动化策略、运行模式切换、立即刷新/选优）并在 `POST /api/v1/agent/command-receipt` 收集回执；待执行期或改配后 90 秒窗口内心跳自适应加密至 5 秒，空闲恢复 60 秒。
 
-`site-sync` 默认随平台安装并开启（未配对云端前保持静默空闲、不发起外联），由设备 supervisor（以及运行在 `mihomo`/`openwrt` 模式时由防失联机制拉起的独立轻量保活实例 `opl-netfleet-site-sync`）调度。配对与订阅收编可通过产品主导航的「云端」页面或 `site-sync-enroll` / `site-sync-adopt` / `site-sync-disconnect` 命令执行。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。
+`site-sync` 已内置集成于常驻 `netfleetd` 控制面守护进程并随平台安装启用（未绑定云端前保持静默空闲、不发起外联）。配对、手动心跳同步与解绑可直接通过 LuCI 主导航的「系统与更新 → 云端多站点同步」卡片、`cloud_*` RPC 或 `/usr/bin/netfleetd cloud <status|enroll|sync|disconnect>` 命令执行；多账户订阅来源在 `status` 与 `subscriptions_get` 中统一以 `Name · Alias` 格式化展示并与云端下发结构保持一致。云端网络请求在设备网络变更锁之外运行；全部下发配置与订阅写入均服从设备 owner 的配置 revision、网络变更锁、本地 Fail-Open 编译与保护探针检验，远程切换运行模式到 `mihomo`/`openwrt` 若导致云端 15 秒内不可达且未显式允许离线断开，会自动回滚以防失联。站点专属底层网络、上游 DNS 与 `reboot`/`sysupgrade` 等不可逆固件动作继续由设备本地持有，不向云端开放。

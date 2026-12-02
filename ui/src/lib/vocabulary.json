@@ -6,7 +6,7 @@
     { "id": "providers", "label": "机场" },
     { "id": "regions", "label": "地区" },
     { "id": "config", "label": "配置" },
-    { "id": "components", "label": "插件与更新", "desktop": false },
+    { "id": "components", "label": "系统与更新", "desktop": false },
     { "id": "events", "label": "诊断" }
   ],
   "configSections": [

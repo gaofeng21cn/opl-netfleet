@@ -8,6 +8,7 @@
       "ubus": {
         "opl-netfleet": [
           "components_get",
+          "components_check",
           "operation_get",
           "native_setup_get",
           "dashboard_get",
@@ -23,7 +24,10 @@
           "network_get",
           "network_validate",
           "maintenance_get",
-          "diagnostics_get"
+          "profile_get",
+          "backup_export",
+          "diagnostics_get",
+          "cloud_get"
         ]
       }
     },
@@ -42,7 +46,17 @@
           "select_region",
           "refresh",
           "disable",
-          "network_apply"
+          "network_apply",
+          "profile_save",
+          "profile_delete",
+          "backup_restore",
+          "core_action",
+          "components_update",
+          "components_rollback",
+          "components_policy_set",
+          "cloud_enroll",
+          "cloud_sync",
+          "cloud_disconnect"
         ]
       }
     }

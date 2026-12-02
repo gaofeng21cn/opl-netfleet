@@ -1248,7 +1248,7 @@ exit "$code"
         source = (ROOT / 'openwrt/Makefile').read_text()
         body = source.split(f'define Package/opl-netfleet/{name}\n', 1)[1].split('\nendef', 1)[0]
         body = body.replace('$$', '$')
-        for prefix in ('/etc/', '/usr/libexec/', '/usr/bin/netfleetd', '/tmp/opl-netfleet'):
+        for prefix in ('/etc/', '/usr/libexec/', '/usr/bin/netfleetd', '/usr/share/opl-netfleet', '/tmp/opl-netfleet'):
             body = body.replace(prefix, f'{self.root}{prefix}')
         return subprocess.run(['sh', '-c', body], env={**self.env, **environment},
                               capture_output=True, text=True, check=False)
@@ -1321,6 +1321,32 @@ exit "$code"
         self.update_state(dirty=True)
         self.assertNotEqual(0, self.hook('preinst').returncode)
         self.assertTrue((self.root / 'tmp/opl-netfleet-package-upgrade-state').exists())
+
+    def test_preupgrade_removes_legacy_symlinks_without_touching_regular_files(self):
+        share = self.root / 'usr/share/opl-netfleet'
+        share.mkdir(parents=True, exist_ok=True)
+        (share / 'build.json').write_text('keep\n')
+        target_dir = self.root / 'etc/opl-netfleet/releases/current'
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / 'system.json').write_text('{}\n')
+        for name in ('nikki', 'system.json', 'plugins'):
+            link = share / name
+            if link.exists() or link.is_symlink():
+                link.unlink()
+            link.symlink_to(target_dir / name)
+        real_bin = self.root / 'tmp/netfleetd-target'
+        nb = self.root / 'usr/bin/netfleetd'
+        real_bin.write_text(nb.read_text())
+        real_bin.chmod(0o755)
+        nb.unlink()
+        nb.symlink_to(real_bin)
+        res = self.hook('preinst')
+        self.assertEqual(0, res.returncode, res.stderr)
+        for name in ('nikki', 'system.json', 'plugins'):
+            self.assertFalse((share / name).is_symlink())
+            self.assertFalse((share / name).exists())
+        self.assertFalse(nb.is_symlink())
+        self.assertEqual((share / 'build.json').read_text(), 'keep\n')
 
     def test_native_removal_requires_clean_dataplane(self):
         self.update_state(dirty=True)

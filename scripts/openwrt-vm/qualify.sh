@@ -63,7 +63,7 @@ ports=$(python3 - <<'PY'
 import socket
 
 sockets = []
-for _ in range(4):
+for _ in range(5):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     sockets.append(sock)
@@ -72,6 +72,8 @@ PY
 )
 ssh_port=${ports%% *}
 remaining_ports=${ports#* }
+pkg_ssh_port=${remaining_ports%% *}
+remaining_ports=${remaining_ports#* }
 probe_port=${remaining_ports%% *}
 remaining_ports=${remaining_ports#* }
 feed_port=${remaining_ports%% *}
@@ -103,6 +105,11 @@ cleanup() {
 		kill "$qemu_pid" >/dev/null 2>&1 || true
 		wait "$qemu_pid" >/dev/null 2>&1 || true
 	fi
+	for pid_file in "$work"/lane-*/qemu.pid; do
+		[ -f "$pid_file" ] || continue
+		lpid=$(cat "$pid_file" 2>/dev/null || true)
+		[ -z "$lpid" ] || { kill "$lpid" >/dev/null 2>&1 || true; wait "$lpid" >/dev/null 2>&1 || true; }
+	done
 	if [ -n "$probe_pid" ]; then
 		kill "$probe_pid" >/dev/null 2>&1 || true
 		wait "$probe_pid" >/dev/null 2>&1 || true
@@ -122,7 +129,7 @@ finish() {
 	trap - EXIT INT TERM
 	if [ "$rc" -ne 0 ]; then
 		echo "OpenWrt qualification failed at stage: $stage" >&2
-		for dump in "$work"/*-result.json "$work/official-package-mirror.log" "$qemu_log"; do
+		for dump in "$work"/*-result.json "$work/official-package-mirror.log" "$qemu_log" "$work"/lane-*/qemu.log; do
 			[ ! -s "$dump" ] || { echo "--- $dump" >&2; cat "$dump" >&2; }
 		done
 		if [ "${NETFLEET_VM_DEBUG_KEEP:-0}" = 1 ]; then
@@ -283,34 +290,38 @@ image_elapsed_ms=0
 boot_elapsed_ms=0
 transfer_elapsed_ms=0
 boot_clean_vm() {
+vm_dir=${1:-$work}
+mkdir -p "$vm_dir"
+serial_socket="$vm_dir/serial.sock"
+qemu_log="$vm_dir/qemu.log"
 if [ -n "$qemu_pid" ]; then
 	kill "$qemu_pid" >/dev/null 2>&1 || true
 	wait "$qemu_pid" >/dev/null 2>&1 || true
 	qemu_pid=
 fi
-rm -f "$serial_socket"
+rm -f "$serial_socket" "$vm_dir/qemu.pid"
 stage=qemu_boot
 progress 'Booting a clean guest'
 image_started_ms=$(now_ms)
 set +e
-gzip -dc "$cached" >"$work/openwrt.img"
+gzip -dc "$cached" >"$vm_dir/openwrt.img"
 gzip_status=$?
 set -e
 case "$gzip_status" in
 	0|2) ;;
 	*) echo "OpenWrt image decompression failed" >&2; exit 1 ;;
 esac
-qemu-img info --output=json "$work/openwrt.img" >/dev/null
+qemu-img info --output=json "$vm_dir/openwrt.img" >/dev/null
 # The official root is too small for atomic core replacement. Resize offline;
 # preserve its PARTUUID, which the boot command line uses to locate root.
-partition=$(sgdisk -i 2 "$work/openwrt.img")
+partition=$(sgdisk -i 2 "$vm_dir/openwrt.img")
 root_start=$(printf '%s\n' "$partition" | awk '/^First sector:/ { print $3 }')
 root_sectors=$(printf '%s\n' "$partition" | awk '/^Partition size:/ { print $3 }')
 root_uuid=$(printf '%s\n' "$partition" | awk '/^Partition unique GUID:/ { print $4 }')
 [ -n "$root_start" ] && [ -n "$root_sectors" ] && [ -n "$root_uuid" ] || exit 1
-dd if="$work/openwrt.img" of="$work/root.ext4" bs=512 skip="$root_start" count="$root_sectors" 2>/dev/null
+dd if="$vm_dir/openwrt.img" of="$vm_dir/root.ext4" bs=512 skip="$root_start" count="$root_sectors" 2>/dev/null
 fsck_result=0
-e2fsck -pf "$work/root.ext4" || fsck_result=$?
+e2fsck -pf "$vm_dir/root.ext4" || fsck_result=$?
 [ "$fsck_result" -le 1 ] || exit 1
 root_size=256M
 disk_size=512M
@@ -321,19 +332,19 @@ if [ -n "$release_fixture_sha" ] || [ "$lane_mode" = all ] ||
 	root_size=512M
 	disk_size=768M
 fi
-resize2fs "$work/root.ext4" "$root_size"
-qemu-img resize -f raw "$work/openwrt.img" "$disk_size" >/dev/null
-sgdisk -e -a 1 -d 2 -n "2:$root_start:+$root_size" -u "2:$root_uuid" -t 2:8300 "$work/openwrt.img" >/dev/null
-dd if="$work/root.ext4" of="$work/openwrt.img" bs=512 seek="$root_start" conv=notrunc 2>/dev/null
-rm "$work/root.ext4"
+resize2fs "$vm_dir/root.ext4" "$root_size"
+qemu-img resize -f raw "$vm_dir/openwrt.img" "$disk_size" >/dev/null
+sgdisk -e -a 1 -d 2 -n "2:$root_start:+$root_size" -u "2:$root_uuid" -t 2:8300 "$vm_dir/openwrt.img" >/dev/null
+dd if="$vm_dir/root.ext4" of="$vm_dir/openwrt.img" bs=512 seek="$root_start" conv=notrunc 2>/dev/null
+rm "$vm_dir/root.ext4"
 # Pin the primary console in this disposable image. EFI may otherwise select
 # tty0 while still mirroring kernel messages to the serial port.
-boot_start=$(sgdisk -i 1 "$work/openwrt.img" | awk '/^First sector:/ { print $3 }')
+boot_start=$(sgdisk -i 1 "$vm_dir/openwrt.img" | awk '/^First sector:/ { print $3 }')
 [ -n "$boot_start" ] || exit 1
-efi_disk="$work/openwrt.img@@$((boot_start * 512))"
-rm -f "$work/grub.cfg" "$work/grub-readback.cfg"
-mcopy -o -i "$efi_disk" ::/efi/openwrt/grub.cfg "$work/grub.cfg" </dev/null
-python3 - "$work/grub.cfg" <<'PY'
+efi_disk="$vm_dir/openwrt.img@@$((boot_start * 512))"
+rm -f "$vm_dir/grub.cfg" "$vm_dir/grub-readback.cfg"
+mcopy -o -i "$efi_disk" ::/efi/openwrt/grub.cfg "$vm_dir/grub.cfg" </dev/null
+python3 - "$vm_dir/grub.cfg" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -349,10 +360,12 @@ if lines == 0:
     raise SystemExit('OpenWrt EFI config has no kernel entry')
 path.write_text(text)
 PY
-mcopy -o -i "$efi_disk" "$work/grub.cfg" ::/efi/openwrt/grub.cfg </dev/null
-mcopy -o -i "$efi_disk" ::/efi/openwrt/grub.cfg "$work/grub-readback.cfg" </dev/null
-cmp -s "$work/grub.cfg" "$work/grub-readback.cfg"
-image_elapsed_ms=$((image_elapsed_ms + $(now_ms) - image_started_ms))
+mcopy -o -i "$efi_disk" "$vm_dir/grub.cfg" ::/efi/openwrt/grub.cfg </dev/null
+mcopy -o -i "$efi_disk" ::/efi/openwrt/grub.cfg "$vm_dir/grub-readback.cfg" </dev/null
+cmp -s "$vm_dir/grub.cfg" "$vm_dir/grub-readback.cfg"
+image_delta_ms=$(($(now_ms) - image_started_ms))
+image_elapsed_ms=$((image_elapsed_ms + image_delta_ms))
+printf '%s\n' "$image_delta_ms" >"$vm_dir/image-ms"
 
 [ -f "$firmware" ] || { echo "AArch64 QEMU EFI firmware not found" >&2; exit 1; }
 boot_started_ms=$(now_ms)
@@ -365,7 +378,7 @@ qemu-system-aarch64 \
 	-m "$vm_memory" \
 	-smp 2 \
 	-bios "$firmware" \
-	-drive "file=$work/openwrt.img,format=raw,if=none,id=drive0" \
+	-drive "file=$vm_dir/openwrt.img,format=raw,if=none,id=drive0" \
 	-device virtio-blk-device,drive=drive0 \
 	-netdev "user,id=net0,net=192.168.1.0/24,hostfwd=tcp:127.0.0.1:${ssh_port}-192.168.1.1:22" \
 	-device virtio-net-device,netdev=net0 \
@@ -374,6 +387,7 @@ qemu-system-aarch64 \
 	-monitor none \
 	-no-reboot >"$qemu_log" 2>&1 &
 qemu_pid=$!
+printf '%s\n' "$qemu_pid" >"$vm_dir/qemu.pid"
 
 python3 - "$serial_socket" "$ssh_key.pub" <<'PY'
 from pathlib import Path
@@ -441,7 +455,9 @@ for attempt in $(seq 1 30); do
 	sleep 1
 done
 
-boot_elapsed_ms=$((boot_elapsed_ms + $(now_ms) - boot_started_ms))
+boot_delta_ms=$(($(now_ms) - boot_started_ms))
+boot_elapsed_ms=$((boot_elapsed_ms + boot_delta_ms))
+printf '%s\n' "$boot_delta_ms" >"$vm_dir/boot-ms"
 runner_arch=$(uname -m)
 guest_arch=$(ssh $ssh_common root@127.0.0.1 uname -m)
 if [ -n "$package_mirror" ]; then
@@ -453,10 +469,10 @@ if [ -n "$package_mirror" ]; then
 fi
 stage=transfer
 transfer_started_ms=$(now_ms)
-tar --format=ustar -cf "$work/guest-inputs.tar" \
+tar --format=ustar -cf "$vm_dir/guest-inputs.tar" \
 	-C "$workspace/scripts/openwrt-vm" guest-common.sh guest-native-qualify.sh guest-package-qualify.sh \
 	-C "$work" runtime-source.tar local-probe.crt "$mihomo_name"
-ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf -' <"$work/guest-inputs.tar"
+ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf -' <"$vm_dir/guest-inputs.tar"
 expected_transfer=$(printf '%s\n' \
 	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-common.sh")" \
 	"$(sha256_file "$workspace/scripts/openwrt-vm/guest-native-qualify.sh")" \
@@ -471,7 +487,9 @@ actual_transfer=$(ssh $ssh_common root@127.0.0.1 \
 	exit 1
 }
 ssh $ssh_common root@127.0.0.1 'tar -C /tmp -xf /tmp/runtime-source.tar && rm -f /tmp/runtime-source.tar'
-transfer_elapsed_ms=$((transfer_elapsed_ms + $(now_ms) - transfer_started_ms))
+transfer_delta_ms=$(($(now_ms) - transfer_started_ms))
+transfer_elapsed_ms=$((transfer_elapsed_ms + transfer_delta_ms))
+printf '%s\n' "$transfer_delta_ms" >"$vm_dir/transfer-ms"
 }
 run_guest() {
 	result_name=$1
@@ -502,13 +520,34 @@ run_guest() {
 	progress "Finished $result_name ($(cat "$work/$result_name-ms") ms)"
 }
 
-if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then
-	boot_clean_vm
-	run_guest native native
-fi
-if [ -n "$package_archive" ] && { [ "$lane_mode" = all ] || [ "$lane_mode" = package ]; }; then
-	boot_clean_vm
-	run_guest package package
+if [ "$lane_mode" = all ] && [ -n "$package_archive" ] && [ "${NETFLEET_VM_PARALLEL:-1}" != 0 ]; then
+	(
+		boot_clean_vm "${work:-.}/lane-native"
+		run_guest native native
+	) &
+	native_lane_pid=$!
+	(
+		ssh_port=${pkg_ssh_port:-${ssh_port:-}}
+		boot_clean_vm "${work:-.}/lane-package"
+		run_guest package package
+	) &
+	package_lane_pid=$!
+	lane_rc=0
+	wait "$native_lane_pid" || lane_rc=1
+	wait "$package_lane_pid" || lane_rc=1
+	for ms_file in "${work:-.}"/lane-*/image-ms; do [ ! -f "$ms_file" ] || image_elapsed_ms=$((${image_elapsed_ms:-0} + $(cat "$ms_file"))); done
+	for ms_file in "${work:-.}"/lane-*/boot-ms; do [ ! -f "$ms_file" ] || boot_elapsed_ms=$((${boot_elapsed_ms:-0} + $(cat "$ms_file"))); done
+	for ms_file in "${work:-.}"/lane-*/transfer-ms; do [ ! -f "$ms_file" ] || transfer_elapsed_ms=$((${transfer_elapsed_ms:-0} + $(cat "$ms_file"))); done
+	[ "$lane_rc" -eq 0 ] || exit 1
+else
+	if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then
+		boot_clean_vm
+		run_guest native native
+	fi
+	if [ -n "$package_archive" ] && { [ "$lane_mode" = all ] || [ "$lane_mode" = package ]; }; then
+		boot_clean_vm
+		run_guest package package
+	fi
 fi
 
 stage=receipt

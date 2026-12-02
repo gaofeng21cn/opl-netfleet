@@ -84,16 +84,62 @@ func DefaultDebouncePolicy() DebouncePolicy {
 	}
 }
 
+type ProbeResultKey struct {
+	NodeUID string
+	ProbeID string
+}
+
+type MeasurementEntry struct {
+	ProviderID        string `json:"provider_id"`
+	RegionID          string `json:"region_id"`
+	OK                bool   `json:"ok"`
+	DelayMS           *int   `json:"delay_ms,omitempty"`
+	QuotaState        string `json:"quota_state,omitempty"`
+	MeasurementReason string `json:"measurement_reason,omitempty"`
+}
+
+type MeasurementSummary struct {
+	BestDelayMS   *int               `json:"best_delay_ms"`
+	MeasuredCount int                `json:"measured_count"`
+	SampledAt     int64              `json:"sampled_at"`
+	Exclusions    map[string]int     `json:"exclusions"`
+	Entries       []MeasurementEntry `json:"entries"`
+}
+
+type DelayStats struct {
+	LastBestDelayMS    *int
+	AverageBestDelayMS *int
+	DelaySampleCount   int
+	DelaySampledAt     *int64
+}
+
+type delayAccumulator struct {
+	sum   int64
+	count int
+	last  int
+	at    int64
+}
+
 type HealthTable struct {
 	mu            sync.RWMutex
 	entries       map[string]Sample
 	qualification map[QualificationKey]QualificationResult
+	probeResults  map[ProbeResultKey]QualificationResult
+	provMeasure   map[string]MeasurementSummary
+	regMeasure    map[string]MeasurementSummary
+	provDelay     map[string]*delayAccumulator
+	regDelay      map[string]*delayAccumulator
 }
 
 func NewHealthTable() *HealthTable {
 	return &HealthTable{
 		entries:       map[string]Sample{},
 		qualification: map[QualificationKey]QualificationResult{},
+		probeResults:  map[ProbeResultKey]QualificationResult{},
+		provMeasure:   map[string]MeasurementSummary{},
+		regMeasure:    map[string]MeasurementSummary{},
+		provDelay:     map[string]*delayAccumulator{},
+		regDelay:      map[string]*delayAccumulator{},
 	}
 }
 
@@ -138,6 +184,224 @@ func (t *HealthTable) GetQualification(k QualificationKey) (QualificationResult,
 	defer t.mu.RUnlock()
 	v, ok := t.qualification[k]
 	return v, ok
+}
+
+func (t *HealthTable) PutProbeResult(nodeUID, probeID string, v QualificationResult) {
+	if nodeUID == "" || probeID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.probeResults == nil {
+		t.probeResults = map[ProbeResultKey]QualificationResult{}
+	}
+	if v.At.IsZero() {
+		v.At = time.Now()
+	}
+	t.probeResults[ProbeResultKey{NodeUID: nodeUID, ProbeID: probeID}] = v
+}
+
+func (t *HealthTable) GetProbeResult(nodeUID, probeID string) (QualificationResult, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	v, ok := t.probeResults[ProbeResultKey{NodeUID: nodeUID, ProbeID: probeID}]
+	return v, ok
+}
+
+func (t *HealthTable) ProviderMeasurement(providerID string) (MeasurementSummary, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	m, ok := t.provMeasure[providerID]
+	return m, ok
+}
+
+func (t *HealthTable) RegionMeasurement(regionID string) (MeasurementSummary, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	m, ok := t.regMeasure[regionID]
+	return m, ok
+}
+
+func (t *HealthTable) ProviderDelayStats(providerID string) DelayStats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return readDelayStats(t.provDelay[providerID])
+}
+
+func (t *HealthTable) RegionDelayStats(regionID string) DelayStats {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return readDelayStats(t.regDelay[regionID])
+}
+
+func readDelayStats(acc *delayAccumulator) DelayStats {
+	if acc == nil || acc.count == 0 {
+		return DelayStats{}
+	}
+	last := acc.last
+	avg := int(acc.sum / int64(acc.count))
+	at := acc.at
+	return DelayStats{
+		LastBestDelayMS:    &last,
+		AverageBestDelayMS: &avg,
+		DelaySampleCount:   acc.count,
+		DelaySampledAt:     &at,
+	}
+}
+
+func (t *HealthTable) RecordLayer1Round(nodes []Node, quotaByProv map[string]string, at time.Time) {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	ts := at.Unix()
+
+	type pairKey struct {
+		provider string
+		region   string
+	}
+	type pairAgg struct {
+		best      int
+		hasDelay  bool
+		exhausted bool
+		reason    string
+	}
+	pairs := map[pairKey]*pairAgg{}
+
+	t.mu.RLock()
+	for _, n := range nodes {
+		if n.ProviderID == "" || n.RegionID == "" {
+			continue
+		}
+		k := pairKey{provider: n.ProviderID, region: n.RegionID}
+		pa := pairs[k]
+		if pa == nil {
+			pa = &pairAgg{}
+			pairs[k] = pa
+		}
+		qs := n.QuotaState
+		if qs == "" && quotaByProv != nil {
+			qs = quotaByProv[n.ProviderID]
+		}
+		if qs == "exhausted" {
+			pa.exhausted = true
+			continue
+		}
+		smp, ok := t.entries[n.UID]
+		if ok && smp.State == Available && smp.DelayMS > 0 {
+			if !pa.hasDelay || smp.DelayMS < pa.best {
+				pa.best = smp.DelayMS
+				pa.hasDelay = true
+			}
+		} else if pa.reason == "" {
+			if !ok {
+				pa.reason = "leaf_latency_unrecorded"
+			} else {
+				pa.reason = "leaf_latency_failed"
+			}
+		}
+	}
+	t.mu.RUnlock()
+
+	provEntries := map[string][]MeasurementEntry{}
+	regEntries := map[string][]MeasurementEntry{}
+	for k, pa := range pairs {
+		entry := MeasurementEntry{
+			ProviderID: k.provider,
+			RegionID:   k.region,
+			OK:         pa.hasDelay && !pa.exhausted,
+		}
+		if pa.exhausted {
+			entry.QuotaState = "exhausted"
+			entry.MeasurementReason = "quota_exhausted"
+		} else if pa.hasDelay {
+			d := pa.best
+			entry.DelayMS = &d
+		} else {
+			entry.MeasurementReason = nonEmpty(pa.reason, "delay_unavailable")
+		}
+		provEntries[k.provider] = append(provEntries[k.provider], entry)
+		regEntries[k.region] = append(regEntries[k.region], entry)
+	}
+
+	buildSummary := func(entries []MeasurementEntry) MeasurementSummary {
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].ProviderID != entries[j].ProviderID {
+				return entries[i].ProviderID < entries[j].ProviderID
+			}
+			return entries[i].RegionID < entries[j].RegionID
+		})
+		exclusions := map[string]int{}
+		measured := 0
+		var best *int
+		for _, e := range entries {
+			if e.QuotaState == "exhausted" {
+				exclusions["quota_exhausted"]++
+				continue
+			}
+			if e.OK && e.DelayMS != nil {
+				measured++
+				if best == nil || *e.DelayMS < *best {
+					v := *e.DelayMS
+					best = &v
+				}
+			}
+		}
+		if entries == nil {
+			entries = []MeasurementEntry{}
+		}
+		return MeasurementSummary{
+			BestDelayMS:   best,
+			MeasuredCount: measured,
+			SampledAt:     ts,
+			Exclusions:    exclusions,
+			Entries:       entries,
+		}
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.provMeasure == nil {
+		t.provMeasure = map[string]MeasurementSummary{}
+	}
+	if t.regMeasure == nil {
+		t.regMeasure = map[string]MeasurementSummary{}
+	}
+	if t.provDelay == nil {
+		t.provDelay = map[string]*delayAccumulator{}
+	}
+	if t.regDelay == nil {
+		t.regDelay = map[string]*delayAccumulator{}
+	}
+	for pid, entries := range provEntries {
+		sum := buildSummary(entries)
+		t.provMeasure[pid] = sum
+		if sum.BestDelayMS != nil {
+			acc := t.provDelay[pid]
+			if acc == nil {
+				acc = &delayAccumulator{}
+				t.provDelay[pid] = acc
+			}
+			acc.sum += int64(*sum.BestDelayMS)
+			acc.count++
+			acc.last = *sum.BestDelayMS
+			acc.at = ts
+		}
+	}
+	for rid, entries := range regEntries {
+		sum := buildSummary(entries)
+		t.regMeasure[rid] = sum
+		if sum.BestDelayMS != nil {
+			acc := t.regDelay[rid]
+			if acc == nil {
+				acc = &delayAccumulator{}
+				t.regDelay[rid] = acc
+			}
+			acc.sum += int64(*sum.BestDelayMS)
+			acc.count++
+			acc.last = *sum.BestDelayMS
+			acc.at = ts
+		}
+	}
 }
 
 // CachedQualification evaluates whether an existing qualification entry is still

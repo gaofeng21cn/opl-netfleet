@@ -8,7 +8,7 @@ const PAGES = [
   { id: 'providers', title: '机场' },
   { id: 'regions', title: '地区' },
   { id: 'config', title: '配置' },
-  { id: 'components', title: '插件与更新' },
+  { id: 'components', title: '系统与更新' },
   { id: 'events', title: '诊断' }
 ];
 

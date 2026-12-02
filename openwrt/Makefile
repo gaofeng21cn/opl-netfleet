@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=opl-netfleet
-PKG_VERSION:=0.9.52
+PKG_VERSION:=0.9.53
 PKG_RELEASE:=
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=OPL NetFleet
@@ -103,6 +103,9 @@ if [ "$$backend" = native-mihomo ] && [ -x /usr/bin/netfleetd ]; then
 		exit 1
 	fi
 fi
+for legacy_path in /usr/share/opl-netfleet/nikki /usr/share/opl-netfleet/system.json /usr/share/opl-netfleet/plugins /usr/bin/netfleetd; do
+	[ ! -L "$$legacy_path" ] || rm -f "$$legacy_path"
+done
 exit 0
 endef
 

@@ -362,20 +362,8 @@ function egressAddControls(controller) {
 	]);
 }
 
-function pluginAutoUpdate(config, projection) {
-	const current = projection.automation;
-	if (typeof current?.plugin_auto_update_enabled !== 'boolean' ||
-		!Number.isInteger(current.plugin_auto_update_interval_seconds))
-		return null;
-	return {
-		plugin_auto_update_enabled: config.automation.plugin_auto_update_enabled ?? current.plugin_auto_update_enabled,
-		plugin_auto_update_interval_seconds: config.automation.plugin_auto_update_interval_seconds ?? current.plugin_auto_update_interval_seconds
-	};
-}
-
 function automation(controller) {
 	const value = controller.configDraft.automation;
-	const pluginUpdate = pluginAutoUpdate(controller.configDraft, controller.config);
 	const rules = controller.status.rule_refresh;
 	const ruleNote = !rules ? null : rules.last_ok === false ? "最近更新失败，保留旧数据：" + (rules.last_error || "未确认") : rules.last_success_at ? "最近成功：" + new Date(rules.last_success_at * 1000).toLocaleString() + (rules.next_run_at ? "；下次：" + new Date(rules.next_run_at * 1000).toLocaleString() : "") : "尚未完成首次更新。";
 	return E('section', {}, [
@@ -404,14 +392,11 @@ function automation(controller) {
                 [ [ 86400, '每天' ], [ 604800, '每周' ], [ 2592000, '每 30 天' ] ], function(event) {
                     update(controller, function(next) { next.automation.rule_refresh_interval_seconds = Number(event.target.value); });
                 }, !value.rule_refresh_enabled)) : null,
-            pluginUpdate ? fieldRow('定期自动更新安全插件', '仅自动更新无需内核或核心停机的插件与界面；失败自动回退，核心升级仍需手动确认。', checkbox(pluginUpdate.plugin_auto_update_enabled,
-                pluginUpdate.plugin_auto_update_enabled ? '已开启' : '已关闭', function(event) {
-                    update(controller, function(next) { next.automation.plugin_auto_update_enabled = event.target.checked; });
-                })) : null,
-            pluginUpdate ? fieldRow('插件自动更新周期', '在网络健康且无在途更新时检查已信任软件源并按安全波次更新。', select(pluginUpdate.plugin_auto_update_interval_seconds,
-                [ [ 21600, '6 小时' ], [ 43200, '12 小时' ], [ 86400, '24 小时' ], [ 604800, '7 天' ] ], function(event) {
-                    update(controller, function(next) { next.automation.plugin_auto_update_interval_seconds = Number(event.target.value); });
-                }, !pluginUpdate.plugin_auto_update_enabled)) : null
+            fieldRow('系统更新与云端同步', '路由器软件升级、维护窗口与 OPL NetFleet Cloud 绑定设置独立管理。', E('button', {
+                'type': 'button',
+                'class': 'btn cbi-button',
+                'click': function() { controller.context.navigate('components'); }
+            }, '前往 系统与更新'))
 		].filter(Boolean))
 	]);
 }
@@ -529,6 +514,11 @@ function safety(controller) {
 			E('strong', {}, '优先恢复：' + controller.configDraft.recovery_profile.display_name + ' 原生配置'),
 			E('p', {}, '最终退路：原生配置恢复失败时，停止 ' + controller.configDraft.backend.display_name + ' 并恢复网络直通。')
 		]),
+		E('div', { 'class': 'netfleet-config-rows' }, [
+			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
+				update(controller, function(next) { next.safety.block_proxy_quic = event.target.checked; });
+			}))
+		]),
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('h3', {}, '业务资格探针'),
 			E('p', {}, '探针绑定具体业务服务。资格通过的线路优先使用，业务不符合时按配置回退到海外加速，再退到直连。')
@@ -641,13 +631,6 @@ function request(config, projection = config) {
 		if (leaf_switch_margin_ms != null) egresses[id].leaf_switch_margin_ms = leaf_switch_margin_ms;
 	}
 	const automation = clone(config.automation);
-	const pluginUpdate = pluginAutoUpdate(config, projection);
-	if (pluginUpdate) {
-		Object.assign(automation, pluginUpdate);
-	} else {
-		delete automation.plugin_auto_update_enabled;
-		delete automation.plugin_auto_update_interval_seconds;
-	}
 	return {
 		revision: config.revision,
 		policy_source: { kind: config.policy_source.kind, ref: config.policy_source.ref },
@@ -771,7 +754,7 @@ function changeText(change, controller) {
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
 		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '服务出口', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',
-		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', plugin_auto_update_enabled: '自动更新安全插件', plugin_auto_update_interval_seconds: '插件自动更新周期', region_switch_margin_ms: '地区切换门槛',
+		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', block_proxy_quic: '拦截代理 QUIC', region_switch_margin_ms: '地区切换门槛',
 		leaf_switch_margin_ms: '节点切换门槛', runtime_grace_seconds: '运行失联保护', latency_url: '测速地址',
 		path_probe_url: '代理路径检查地址', guard_probe_url: '最终保护地址'
 	};

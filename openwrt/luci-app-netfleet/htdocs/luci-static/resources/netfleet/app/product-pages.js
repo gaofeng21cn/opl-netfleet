@@ -170,6 +170,7 @@ const productController = {
 		if (this.currentView === 'providers' || this.currentView === 'config') managed.preloadSubscriptions(this).catch(function() {});
 		managed.readOperations(this);
 		if (this.currentView === 'config') this.loadConfig();
+		if (this.currentView === 'components') managed.loadComponents(this);
 		return Promise.resolve();
 	},
 
@@ -274,7 +275,7 @@ const productController = {
 				E('div', { 'class': 'cbi-page-actions' }, buttons));
 			return;
 		}
-		const title = ({ overview: '概览', exits: '出口', providers: '机场', regions: '地区', config: '配置', components: '插件与更新', events: '诊断' })[this.currentView];
+		const title = ({ overview: '概览', exits: '出口', providers: '机场', regions: '地区', config: '配置', components: '系统与更新', events: '诊断' })[this.currentView];
 		const actions = this.status.actions || {};
 		const buttonAttrs = function(attrs, requiresLiveData) {
 			if (self.refreshing || (requiresLiveData && (self.busy || !self.liveDataReady || self.context.readOnly)))
@@ -323,20 +324,15 @@ const productController = {
 			if (content) content.unshift(managed.operationNode(this, 'selection'), managed.operationNode(this, 'subscription'));
 		if (content) content.unshift(managed.operationNode(this, 'mode'), managed.operationNode(this, 'configuration'));
 
-		let sourceName = '设备实时 RPC';
-		let freshness = '刚刚更新';
-		let deviceControl = '可写入';
-		if (!this.liveDataReady) {
-			sourceName = '上次设备读取';
-			freshness = '缓存数据，' + (this.refreshing ? '正在更新（' + ageLabel(this.fetchedAt) + '）' : '刷新失败（' + ageLabel(this.fetchedAt) + '）');
-			deviceControl = '等待读取';
-		}
-		const source = section('数据来源', null, [ metricGrid([
-			[ '数据来源', sourceName ], [ '目标', '当前设备' ],
-			[ '最后读取', this.fetchedAt.toLocaleString() ], [ '新鲜度', freshness ],
-			[ '读取耗时', finite(this.readDurationMs) ? String(this.readDurationMs) + ' ms' : '未提供' ],
-			[ '设备控制', deviceControl ]
-		], 'is-six') ], 'netfleet-source' + (this.liveDataReady ? '' : ' is-stale'));
+		const sourceTime = this.fetchedAt.toLocaleTimeString();
+		const sourceTitle = this.fetchedAt.toLocaleString();
+		const sourceParts = [
+			E('span', { 'class': 'netfleet-source-item' }, this.liveDataReady ? '设备实时 RPC' : '上次设备读取'),
+			E('time', { 'class': 'netfleet-source-item', 'title': sourceTitle, 'datetime': this.fetchedAt.toISOString() }, '更新于 ' + sourceTime),
+			finite(this.readDurationMs) ? E('span', { 'class': 'netfleet-source-item netfleet-num' }, String(this.readDurationMs) + ' ms') : null,
+			E('span', { 'class': 'netfleet-source-item' }, this.liveDataReady ? '可写入' : (this.refreshing ? '正在更新（' + ageLabel(this.fetchedAt) + '）' : '刷新失败（' + ageLabel(this.fetchedAt) + '） · 等待读取'))
+		].filter(Boolean);
+		const source = E('footer', { 'class': 'netfleet-source netfleet-source-bar' + (this.liveDataReady ? '' : ' is-stale'), 'role': 'status' }, sourceParts);
 
 		const dashboard = E('button', {
 			'class': 'netfleet-dashboard-link', 'type': 'button', 'disabled': !dashboardReady(this.status) || null,
@@ -711,6 +707,10 @@ const productController = {
 		render();
 		ui.showModal('指定地区', [ E('div', { 'class': 'netfleet-native netfleet-region-dialog' }, [details,
 			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'), ' ', submit ]) ]) ]);
+	},
+
+	selectAuto: function(egressId) {
+		return managed.runSelection(this, function() { return netfleet.selectAuto(egressId); }, '恢复自动选优');
 	},
 
 	confirmAction: function(action) {

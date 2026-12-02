@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
@@ -80,6 +82,7 @@ type ConfigSafetyEdit struct {
 	LatencyURL                 *string `json:"latency_url,omitempty"`
 	PathProbeURL               *string `json:"path_probe_url,omitempty"`
 	GuardProbeURL              *string `json:"guard_probe_url,omitempty"`
+	BlockProxyQUIC             *bool   `json:"block_proxy_quic,omitempty"`
 }
 
 func (s *Server) SetBaseBundle(b *policy.BaseBundle) {
@@ -126,19 +129,75 @@ func (s *Server) EmitEvent(kind, msg string, detail any) {
 }
 
 func (s *Server) EventsSnapshotData() EventsSnapshot {
+	return s.EventsPayload(nil)
+}
+
+func (s *Server) EventsPayload(coreLines []string) EventsSnapshot {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := append([]Event(nil), s.events...)
-	if out == nil {
-		out = []Event{}
+	events := append([]Event(nil), s.events...)
+	nextID := s.nextEvent
+	cur := s.current
+	subMgr := s.subs
+	s.mu.RUnlock()
+
+	if events == nil {
+		events = []Event{}
 	}
-	return EventsSnapshot{Events: out, NextID: s.nextEvent}
+	if coreLines == nil {
+		coreLines = []string{}
+	}
+	egressNames := map[string]string{}
+	for eid, eg := range cur.Egresses {
+		egressNames[eid] = nonEmptyString(eg.DisplayName, eid)
+	}
+	regionNames := map[string]string{}
+	for rid, reg := range cur.Regions {
+		regionNames[rid] = nonEmptyString(reg.DisplayName, rid)
+	}
+	subByID := map[string]subscriptions.Source{}
+	if subMgr != nil {
+		for _, src := range subMgr.List() {
+			subByID[src.ID] = src
+		}
+	}
+	providerNames := map[string]string{}
+	for pid := range cur.Providers {
+		src := subByID[pid]
+		providerNames[pid] = FormatSubscriptionDisplayName(src.Name, src.Alias, pid)
+	}
+	for pid, src := range subByID {
+		if _, ok := providerNames[pid]; !ok {
+			providerNames[pid] = FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, pid))
+		}
+	}
+
+	return EventsSnapshot{
+		Events:     events,
+		NextID:     nextID,
+		StoreValid: true,
+		DisplayNames: map[string]map[string]string{
+			"egresses":  egressNames,
+			"providers": providerNames,
+			"regions":   regionNames,
+		},
+		CoreLines:           coreLines,
+		CoreLinesPersistent: false,
+	}
+}
+
+func FormatSubscriptionDisplayName(name, alias, fallback string) string {
+	n := strings.TrimSpace(name)
+	a := strings.TrimSpace(alias)
+	if n != "" && a != "" && n != a {
+		return n + " · " + a
+	}
+	return nonEmptyString(n, nonEmptyString(a, fallback))
 }
 
 // BuildStatusSnapshot builds a schema-v3 StatusSnapshot matching ui/src/types.ts and Cloud contracts.
 func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, mode, manifest, base, health, subMgr, rec, mihomo := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo
+	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes
 	s.mu.RUnlock()
 
 	if opts.OperatingMode != "" {
@@ -201,6 +260,52 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	selectedNodes := map[string]bool{}
 	selectedProviders := map[string]bool{}
 	selectedRegions := map[string]bool{}
+	nodeUIDByFull := map[string]string{}
+	if manifest != nil {
+		for _, n := range manifest.Nodes {
+			nodeUIDByFull[compiler.NodeName(n.ProviderID, n.Name)] = n.UID
+		}
+	}
+	var mergedProbes prober.ProbePackage
+	probesByService := map[string][]prober.ProbeSpec{}
+	if probePkg != nil {
+		mergedProbes = prober.MergePackage(*probePkg, p.ServiceProbes)
+		for _, sp := range mergedProbes.Probes {
+			if sp.Enabled != nil && !*sp.Enabled {
+				continue
+			}
+			probesByService[sp.Service] = append(probesByService[sp.Service], sp)
+		}
+	}
+	buildQualResults := func(nodeUID string, specs []prober.ProbeSpec) []map[string]any {
+		out := []map[string]any{}
+		if health == nil || nodeUID == "" || len(specs) == 0 {
+			return out
+		}
+		for _, sp := range specs {
+			res, ok := health.GetProbeResult(nodeUID, sp.ID)
+			if !ok {
+				continue
+			}
+			var delayVal any
+			if res.DelayMS > 0 {
+				delayVal = res.DelayMS
+			}
+			out = append(out, map[string]any{
+				"id":          sp.ID,
+				"label":       nonEmptyString(sp.Label, sp.ID),
+				"service":     sp.Service,
+				"mode":        sp.Mode,
+				"ok":          res.State == prober.Passed,
+				"delay_ms":    delayVal,
+				"status_code": res.StatusCode,
+				"eligibility": res.Eligibility,
+				"country":     res.Country,
+				"reason":      res.Reason,
+			})
+		}
+		return out
+	}
 
 	if manifest != nil {
 		for _, ru := range manifest.RouteUnits {
@@ -227,6 +332,23 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			if rs.DelayMS > 0 {
 				delayPtr = rs.DelayMS
 			}
+			var ruQualResults []map[string]any
+			if nodeUID := nodeUIDByFull[rs.SelectedLeaf]; nodeUID != "" {
+				seenSpecs := map[string]bool{}
+				ruSpecs := []prober.ProbeSpec{}
+				for _, sid := range ru.ServiceIDs {
+					for _, sp := range probesByService[sid] {
+						if !seenSpecs[sp.ID] {
+							seenSpecs[sp.ID] = true
+							ruSpecs = append(ruSpecs, sp)
+						}
+					}
+				}
+				ruQualResults = buildQualResults(nodeUID, ruSpecs)
+			}
+			if ruQualResults == nil {
+				ruQualResults = []map[string]any{}
+			}
 			routeUnitsOut = append(routeUnitsOut, map[string]any{
 				"id":                     ru.ID,
 				"egress_id":              ru.EgressID,
@@ -245,7 +367,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"qualification": map[string]any{
 					"state":     qualState(ru.RequiredProbeIDs, rs.Qualification),
 					"probe_ids": nonNilStringsCopy(ru.RequiredProbeIDs),
-					"results":   []any{},
+					"results":   ruQualResults,
 				},
 			})
 			for _, sid := range ru.ServiceIDs {
@@ -254,6 +376,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		}
 	}
 
+	selCfg := p.EffectiveSelection()
 	egressOrder := sortedEgressIDs(p)
 	egressesOut := make([]map[string]any, 0, len(egressOrder))
 	for _, eid := range egressOrder {
@@ -293,6 +416,14 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		if rep.DelayMS > 0 {
 			repDelay = rep.DelayMS
 		}
+		regMargin := eg.RegionSwitchMarginMS
+		if regMargin <= 0 {
+			regMargin = selCfg.RegionSwitchMarginMS
+		}
+		leafMargin := eg.LeafSwitchMarginMS
+		if leafMargin <= 0 {
+			leafMargin = selCfg.LeafSwitchMarginMS
+		}
 		egressesOut = append(egressesOut, map[string]any{
 			"id":                      eid,
 			"display_name":            eg.DisplayName,
@@ -316,8 +447,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"role":                    nullableString(rep.Role),
 			"delay_ms":                repDelay,
 			"selectable_regions":      selectable,
-			"region_switch_margin_ms": eg.RegionSwitchMarginMS,
-			"leaf_switch_margin_ms":   eg.LeafSwitchMarginMS,
+			"region_switch_margin_ms": regMargin,
+			"leaf_switch_margin_ms":   leafMargin,
 		})
 	}
 
@@ -392,7 +523,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	if subMgr != nil {
 		for _, src := range subMgr.List() {
 			subByID[src.ID] = src
-			display := nonEmptyString(src.Alias, nonEmptyString(src.Name, src.Section))
+			display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, src.ID))
 			subsOut = append(subsOut, map[string]any{
 				"id":            src.ID,
 				"section":       nonEmptyString(src.Section, src.ID),
@@ -416,7 +547,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	for _, pid := range policy.SortedIDs(p.Providers) {
 		pr := p.Providers[pid]
 		src := subByID[pid]
-		display := nonEmptyString(src.Alias, nonEmptyString(src.Name, pid))
+		display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, pid))
 		pa := provStats[pid]
 		var regCount, availReg, nodeCount, availNode int
 		var bestDelay any
@@ -436,7 +567,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		if src.Quota.State != "" {
 			quotaVal = src.Quota
 		}
-		providersOut = append(providersOut, map[string]any{
+		row := map[string]any{
 			"id":                     pid,
 			"display_name":           display,
 			"subscription_section":   nonEmptyString(pr.Section, pid),
@@ -454,7 +585,31 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"node_count_known":       known,
 			"best_delay_ms":          bestDelay,
 			"last_best_delay_ms":     bestDelay,
-		})
+			"delay_sample_count":     0,
+		}
+		if health != nil {
+			if pm, ok := health.ProviderMeasurement(pid); ok {
+				row["measurement"] = pm
+				if pm.BestDelayMS != nil && bestDelay == nil {
+					row["best_delay_ms"] = *pm.BestDelayMS
+					row["last_best_delay_ms"] = *pm.BestDelayMS
+				}
+			}
+			ds := health.ProviderDelayStats(pid)
+			if ds.DelaySampleCount > 0 {
+				row["delay_sample_count"] = ds.DelaySampleCount
+				if ds.LastBestDelayMS != nil {
+					row["last_best_delay_ms"] = *ds.LastBestDelayMS
+				}
+				if ds.AverageBestDelayMS != nil {
+					row["average_best_delay_ms"] = *ds.AverageBestDelayMS
+				}
+				if ds.DelaySampledAt != nil {
+					row["delay_sampled_at"] = *ds.DelaySampledAt
+				}
+			}
+		}
+		providersOut = append(providersOut, row)
 	}
 
 	regionsOut := make([]map[string]any, 0, len(p.Regions))
@@ -484,7 +639,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				}
 			}
 		}
-		regionsOut = append(regionsOut, map[string]any{
+		row := map[string]any{
 			"id":                       rid,
 			"display_name":             reg.DisplayName,
 			"flag":                     reg.Flag,
@@ -499,7 +654,30 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"available_count":          availNode,
 			"node_count_known":         known,
 			"last_best_delay_ms":       bestDelay,
-		})
+			"delay_sample_count":       0,
+		}
+		if health != nil {
+			if rm, ok := health.RegionMeasurement(rid); ok {
+				row["measurement"] = rm
+				if rm.BestDelayMS != nil && bestDelay == nil {
+					row["last_best_delay_ms"] = *rm.BestDelayMS
+				}
+			}
+			ds := health.RegionDelayStats(rid)
+			if ds.DelaySampleCount > 0 {
+				row["delay_sample_count"] = ds.DelaySampleCount
+				if ds.LastBestDelayMS != nil {
+					row["last_best_delay_ms"] = *ds.LastBestDelayMS
+				}
+				if ds.AverageBestDelayMS != nil {
+					row["average_best_delay_ms"] = *ds.AverageBestDelayMS
+				}
+				if ds.DelaySampledAt != nil {
+					row["delay_sampled_at"] = *ds.DelaySampledAt
+				}
+			}
+		}
+		regionsOut = append(regionsOut, row)
 	}
 
 	servicesOut := []map[string]any{}
@@ -515,8 +693,43 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				displayLeaf = compiler.StripNodePrefix(rs.ProviderID, displayLeaf)
 			}
 			targetEgress := svc.DefaultEgress
-			if ov, ok := p.ServiceOverrides[svc.ID]; ok && ov.Egress != "" {
-				targetEgress = ov.Egress
+			targetDirect := targetEgress == "direct"
+			if ov, ok := p.ServiceOverrides[svc.ID]; ok {
+				if ov.Target == "direct" {
+					targetDirect = true
+					targetEgress = "direct"
+				} else if ov.Egress != "" {
+					targetEgress = ov.Egress
+					targetDirect = targetEgress == "direct"
+				}
+			}
+			svcState := nonEmptyString(rs.State, "pending")
+			svcPath := nonEmptyString(rs.DataPath, "unknown")
+			svcQualState := qualState(ru.RequiredProbeIDs, rs.Qualification)
+			svcQualIDs := nonNilStringsCopy(ru.RequiredProbeIDs)
+			var svcQualResults []map[string]any
+			if targetDirect {
+				svcState = "normal"
+				svcPath = "direct"
+				svcQualState = "not_required"
+				svcQualIDs = []string{}
+				svcQualResults = []map[string]any{}
+			} else {
+				if len(probesByService[svc.ID]) > 0 {
+					allIDs := make([]string, 0, len(probesByService[svc.ID]))
+					for _, sp := range probesByService[svc.ID] {
+						allIDs = append(allIDs, sp.ID)
+					}
+					if len(svcQualIDs) == 0 {
+						svcQualIDs = allIDs
+					}
+					if nodeUID := nodeUIDByFull[rs.SelectedLeaf]; nodeUID != "" {
+						svcQualResults = buildQualResults(nodeUID, probesByService[svc.ID])
+					}
+				}
+				if svcQualResults == nil {
+					svcQualResults = []map[string]any{}
+				}
 			}
 			servicesOut = append(servicesOut, map[string]any{
 				"id":                     svc.ID,
@@ -524,9 +737,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"business_group":         svc.BusinessGroup,
 				"egress_id":              targetEgress,
 				"route_unit_id":          nullableString(rs.ID),
-				"probe_ids":              nonNilStringsCopy(ru.RequiredProbeIDs),
-				"state":                  nonEmptyString(rs.State, "pending"),
-				"data_path":              nonEmptyString(rs.DataPath, "unknown"),
+				"probe_ids":              svcQualIDs,
+				"state":                  svcState,
+				"data_path":              svcPath,
 				"selected_egress_id":     nullableString(rs.EgressID),
 				"selected_route_unit_id": nullableString(rs.ID),
 				"selected_group":         nullableString(rs.SelectedGroup),
@@ -535,9 +748,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"region_id":              nullableString(rs.RegionID),
 				"role":                   nullableString(rs.Role),
 				"qualification": map[string]any{
-					"state":     qualState(ru.RequiredProbeIDs, rs.Qualification),
-					"probe_ids": nonNilStringsCopy(ru.RequiredProbeIDs),
-					"results":   []any{},
+					"state":     svcQualState,
+					"probe_ids": svcQualIDs,
+					"results":   svcQualResults,
 				},
 			})
 		}
@@ -561,13 +774,104 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	buildMeta := map[string]any{"version": s.version}
 	maps.Copy(buildMeta, opts.BuildMeta)
 
+	selInterval := p.Automation.SelectionIntervalSeconds
+	if selInterval <= 0 {
+		selInterval = 1800
+	}
+	startupGrace := p.Automation.StartupGraceSeconds
+	if startupGrace <= 0 {
+		startupGrace = 120
+	}
+	runtimeGrace := p.Automation.RuntimeGraceSeconds
+	if runtimeGrace <= 0 {
+		runtimeGrace = 45
+	}
+	subRefreshInterval := p.Automation.SubscriptionRefreshIntervalSeconds
+	if subRefreshInterval <= 0 {
+		subRefreshInterval = 43200
+	}
+	autoMap := map[string]any{
+		"enabled":                               p.Automation.Enabled,
+		"selection_interval_seconds":            selInterval,
+		"startup_grace_seconds":                 startupGrace,
+		"runtime_grace_seconds":                 runtimeGrace,
+		"subscription_refresh_enabled":          p.Automation.SubscriptionRefreshEnabled,
+		"subscription_refresh_interval_seconds": subRefreshInterval,
+		"rule_refresh_enabled":                  p.Automation.RuleRefreshEnabled,
+		"rule_refresh_interval_seconds":         p.Automation.RuleRefreshIntervalSeconds,
+		"poll_interval_seconds":                 p.Automation.PollIntervalSeconds,
+	}
+	selMap := map[string]any{
+		"region_switch_margin_ms":        selCfg.RegionSwitchMarginMS,
+		"leaf_switch_margin_ms":          selCfg.LeafSwitchMarginMS,
+		"max_probe_concurrency":          selCfg.MaxProbeConcurrency,
+		"per_provider_probe_concurrency": selCfg.PerProviderProbeConcurrency,
+		"max_probe_candidates_per_unit":  selCfg.MaxProbeCandidatesPerUnit,
+		"unknown_grace_rounds":           selCfg.UnknownGraceRounds,
+		"probe_slot_count":               selCfg.ProbeSlotCount,
+		"automation":                     autoMap,
+	}
+
+	var maxAttempt, maxSuccess int64
+	updatedCnt, failedCnt := 0, 0
+	for _, entry := range subsOut {
+		if a, _ := entry["last_attempt"].(int64); a > maxAttempt {
+			maxAttempt = a
+		}
+		if su, _ := entry["last_success"].(int64); su > maxSuccess {
+			maxSuccess = su
+		}
+		lr, _ := entry["last_result"].(string)
+		switch lr {
+		case "updated":
+			updatedCnt++
+		case "failed", "update_failed", "upstream_unavailable":
+			failedCnt++
+		}
+	}
+	lastRefreshResult := ""
+	if updatedCnt > 0 && failedCnt > 0 {
+		lastRefreshResult = "partially_updated"
+	} else if failedCnt > 0 && updatedCnt == 0 {
+		lastRefreshResult = "failed"
+	} else if updatedCnt > 0 {
+		lastRefreshResult = "updated"
+	} else if len(subsOut) > 0 && maxSuccess > 0 {
+		lastRefreshResult = "unchanged"
+	}
+	var lastRunPtr, lastSuccPtr, nextRunPtr any
+	if maxAttempt > 0 {
+		lastRunPtr = maxAttempt
+	}
+	if maxSuccess > 0 {
+		lastSuccPtr = maxSuccess
+	}
+	if p.Automation.SubscriptionRefreshEnabled && maxAttempt > 0 {
+		nextRunPtr = maxAttempt + int64(subRefreshInterval)
+	}
+	subRefreshSummary := map[string]any{
+		"enabled":          p.Automation.SubscriptionRefreshEnabled,
+		"interval_seconds": subRefreshInterval,
+		"provider_count":   len(subsOut),
+		"last_run_at":      lastRunPtr,
+		"last_success_at":  lastSuccPtr,
+		"next_run_at":      nextRunPtr,
+		"last_result":      nullableString(lastRefreshResult),
+	}
+
 	return map[string]any{
-		"schema_version":                3,
-		"read_at":                       time.Now().Unix(),
-		"revision":                      rev,
-		"operating_mode":                mode,
-		"build":                         buildMeta,
-		"active":                        active,
+		"schema_version": 3,
+		"read_at":        time.Now().Unix(),
+		"revision":       rev,
+		"operating_mode": mode,
+		"build":          buildMeta,
+		"active":         active,
+		"actions": map[string]any{
+			"enable":  !active,
+			"disable": active,
+			"refresh": true,
+			"select":  true,
+		},
 		"recovery":                      recovery,
 		"policy_enabled":                p.Main.Enabled,
 		"profile":                       p.PolicySource.Ref,
@@ -575,9 +879,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"recovery_profile":              p.RecoveryProfile.Ref,
 		"recovery_profile_display_name": nonEmptyString(opts.RecoveryDisplay, "当前原生配置"),
 		"runtime":                       runtime,
-		"selection":                     p.EffectiveSelection(),
-		"automation":                    p.Automation,
-		"subscription_refresh":          nil,
+		"selection":                     selMap,
+		"automation":                    autoMap,
+		"subscription_refresh":          subRefreshSummary,
 		"subscriptions":                 subsOut,
 		"egresses":                      egressesOut,
 		"route_units":                   routeUnitsOut,
@@ -611,7 +915,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		for _, src := range subMgr.List() {
 			subByID[src.ID] = src
 			sec := nonEmptyString(src.Section, src.ID)
-			display := nonEmptyString(src.Alias, nonEmptyString(src.Name, sec))
+			display := FormatSubscriptionDisplayName(src.Name, src.Alias, sec)
 			regIDs := providerRegionIDs(p, src.ID)
 			if len(regIDs) == 0 {
 				regIDs = allRegionIDs
@@ -630,7 +934,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		pr := p.Providers[pid]
 		src := subByID[pid]
 		sec := nonEmptyString(pr.Section, pid)
-		display := nonEmptyString(src.Alias, nonEmptyString(src.Name, sec))
+		display := FormatSubscriptionDisplayName(src.Name, src.Alias, sec)
 		regIDs := providerRegionIDs(p, pid)
 		if len(regIDs) == 0 {
 			regIDs = allRegionIDs
@@ -672,7 +976,9 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 	servicesOut := []map[string]any{}
 	bgsOut := []map[string]any{}
 	if base != nil {
+		groupServices := map[string][]string{}
 		for _, svc := range base.Services {
+			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
 			servicesOut = append(servicesOut, map[string]any{
 				"id":             svc.ID,
 				"display_name":   svc.DisplayName,
@@ -686,7 +992,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 				"id":            bg.ID,
 				"display_name":  bg.DisplayName,
 				"display_order": bg.DisplayOrder,
-				"service_ids":   []string{},
+				"service_ids":   nonNilStrings(groupServices[bg.ID]),
 			})
 		}
 	}
@@ -809,6 +1115,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"latency_url":                  latencyURL,
 			"path_probe_url":               pathProbeURL,
 			"guard_probe_url":              guardProbeURL,
+			"block_proxy_quic":             p.Main.BlockProxyQUIC,
 		},
 	}
 }
@@ -935,6 +1242,9 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 			lat["url"] = *req.Safety.LatencyURL
 			next.Checks["latency"] = lat
 		}
+		if req.Safety.BlockProxyQUIC != nil {
+			next.Main.BlockProxyQUIC = *req.Safety.BlockProxyQUIC
+		}
 	}
 
 	var services []policy.Service
@@ -946,6 +1256,136 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 	}
 	rev, err := next.Revision()
 	return next, rev, err
+}
+
+// DiffPolicies returns structured changes between two PolicyDocumentV3 versions for config_validate.
+func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map[string]any {
+	changes := []map[string]any{}
+	add := func(scope, id, field string, before, after any) {
+		changes = append(changes, map[string]any{
+			"scope":  scope,
+			"id":     id,
+			"field":  field,
+			"before": before,
+			"after":  after,
+		})
+	}
+	if cur.PolicySource.Ref != next.PolicySource.Ref {
+		add("foundation", "", "policy_source", cur.PolicySource, next.PolicySource)
+	}
+	if cur.RecoveryProfile.Ref != next.RecoveryProfile.Ref {
+		add("foundation", "", "recovery_profile", cur.RecoveryProfile.Ref, next.RecoveryProfile.Ref)
+	}
+	if cur.Main.BlockProxyQUIC != next.Main.BlockProxyQUIC {
+		add("safety", "", "block_proxy_quic", cur.Main.BlockProxyQUIC, next.Main.BlockProxyQUIC)
+	}
+	provKeys := map[string]bool{}
+	for k := range cur.Providers {
+		provKeys[k] = true
+	}
+	for k := range next.Providers {
+		provKeys[k] = true
+	}
+	for _, pid := range policy.SortedIDs(provKeys) {
+		a, okA := cur.Providers[pid]
+		b, okB := next.Providers[pid]
+		if !okA || !okB {
+			add("provider", pid, "item", okA, okB)
+			continue
+		}
+		if a.Enabled != b.Enabled {
+			add("provider", pid, "enabled", a.Enabled, b.Enabled)
+		}
+		if a.Role != b.Role {
+			add("provider", pid, "role", a.Role, b.Role)
+		}
+		if a.Billing != b.Billing {
+			add("provider", pid, "billing", a.Billing, b.Billing)
+		}
+		if !reflect.DeepEqual(providerRegionIDs(cur, pid), providerRegionIDs(next, pid)) {
+			add("provider", pid, "region_ids", providerRegionIDs(cur, pid), providerRegionIDs(next, pid))
+		}
+	}
+	regKeys := map[string]bool{}
+	for k := range cur.Regions {
+		regKeys[k] = true
+	}
+	for k := range next.Regions {
+		regKeys[k] = true
+	}
+	for _, rid := range policy.SortedIDs(regKeys) {
+		a, okA := cur.Regions[rid]
+		b, okB := next.Regions[rid]
+		if !okA || !okB {
+			add("region", rid, "item", okA, okB)
+			continue
+		}
+		if a.DisplayName != b.DisplayName {
+			add("region", rid, "display_name", a.DisplayName, b.DisplayName)
+		}
+		if a.Mode != b.Mode {
+			add("region", rid, "mode", a.Mode, b.Mode)
+		}
+	}
+	egKeys := map[string]bool{}
+	for k := range cur.Egresses {
+		egKeys[k] = true
+	}
+	for k := range next.Egresses {
+		egKeys[k] = true
+	}
+	for _, eid := range policy.SortedIDs(egKeys) {
+		a, okA := cur.Egresses[eid]
+		b, okB := next.Egresses[eid]
+		if !okA || !okB {
+			add("egress", eid, "item", okA, okB)
+			continue
+		}
+		if a.Enabled != b.Enabled {
+			add("egress", eid, "enabled", a.Enabled, b.Enabled)
+		}
+		if a.Mode != b.Mode {
+			add("egress", eid, "mode", a.Mode, b.Mode)
+		}
+		if !reflect.DeepEqual(a.Scope, b.Scope) {
+			add("egress", eid, "scope", a.Scope, b.Scope)
+		}
+		if !reflect.DeepEqual(a.FallbackEgress, b.FallbackEgress) {
+			add("egress", eid, "fallback_egress", a.FallbackEgress, b.FallbackEgress)
+		}
+	}
+	if !reflect.DeepEqual(cur.ServiceOverrides, next.ServiceOverrides) {
+		add("routing", "", "service_overrides", len(cur.ServiceOverrides), len(next.ServiceOverrides))
+	}
+	if !reflect.DeepEqual(cur.RoutingRules, next.RoutingRules) {
+		add("routing", "", "routing_rules", len(cur.RoutingRules), len(next.RoutingRules))
+	}
+	if !reflect.DeepEqual(cur.ServiceProbes, next.ServiceProbes) {
+		add("safety", "", "service_probes", len(cur.ServiceProbes), len(next.ServiceProbes))
+	}
+	if cur.Automation.Enabled != next.Automation.Enabled {
+		add("automation", "", "enabled", cur.Automation.Enabled, next.Automation.Enabled)
+	}
+	if cur.Automation.SelectionIntervalSeconds != next.Automation.SelectionIntervalSeconds {
+		add("automation", "", "selection_interval_seconds", cur.Automation.SelectionIntervalSeconds, next.Automation.SelectionIntervalSeconds)
+	}
+	if cur.Automation.SubscriptionRefreshEnabled != next.Automation.SubscriptionRefreshEnabled {
+		add("automation", "", "subscription_refresh_enabled", cur.Automation.SubscriptionRefreshEnabled, next.Automation.SubscriptionRefreshEnabled)
+	}
+	if cur.Automation.SubscriptionRefreshIntervalSeconds != next.Automation.SubscriptionRefreshIntervalSeconds {
+		add("automation", "", "subscription_refresh_interval_seconds", cur.Automation.SubscriptionRefreshIntervalSeconds, next.Automation.SubscriptionRefreshIntervalSeconds)
+	}
+	curSel, nextSel := cur.EffectiveSelection(), next.EffectiveSelection()
+	if curSel.RegionSwitchMarginMS != nextSel.RegionSwitchMarginMS {
+		add("safety", "", "region_switch_margin_ms", curSel.RegionSwitchMarginMS, nextSel.RegionSwitchMarginMS)
+	}
+	if curSel.LeafSwitchMarginMS != nextSel.LeafSwitchMarginMS {
+		add("safety", "", "leaf_switch_margin_ms", curSel.LeafSwitchMarginMS, nextSel.LeafSwitchMarginMS)
+	}
+	if cur.Automation.RuntimeGraceSeconds != next.Automation.RuntimeGraceSeconds {
+		add("safety", "", "runtime_grace_seconds", cur.Automation.RuntimeGraceSeconds, next.Automation.RuntimeGraceSeconds)
+	}
+	return changes
 }
 
 // ExecuteProbes runs live probes against the merged default + policy service probes.
@@ -980,37 +1420,74 @@ func (s *Server) ExecuteProbes(ctx context.Context, service string, probeIDs []s
 		selected = append(selected, sp)
 	}
 	exec := prober.ProbeExecutor{}
-	results := make([]map[string]any, 0, len(selected))
+	results := make([]map[string]any, len(selected))
 	reqCount, passedCount := 0, 0
 	failedRequired := []string{}
-	for _, sp := range selected {
-		res, _ := exec.Run(ctx, sp)
-		ok := res.State == prober.Passed
+
+	const workers = 4
+	jobs := make(chan int, len(selected))
+	for idx := range selected {
+		jobs <- idx
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	nWorkers := workers
+	if len(selected) < nWorkers {
+		nWorkers = len(selected)
+	}
+	if nWorkers < 1 {
+		nWorkers = 1
+	}
+	for w := 0; w < nWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				sp := selected[idx]
+				res, _ := exec.Run(ctx, sp)
+				if res.State == prober.Unknown && isTransientProbeFailure(res.Reason) {
+					timer := time.NewTimer(300 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+					case <-timer.C:
+						if retryRes, _ := exec.Run(ctx, sp); retryRes.State != "" {
+							res = retryRes
+						}
+					}
+				}
+				var delayPtr any
+				if res.DelayMS > 0 {
+					delayPtr = res.DelayMS
+				}
+				results[idx] = map[string]any{
+					"id":          sp.ID,
+					"label":       sp.Label,
+					"service":     sp.Service,
+					"mode":        sp.Mode,
+					"kind":        sp.Kind,
+					"ok":          res.State == prober.Passed,
+					"delay_ms":    delayPtr,
+					"status_code": res.StatusCode,
+					"eligibility": res.Eligibility,
+					"country":     res.Country,
+					"reason":      res.Reason,
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for idx, sp := range selected {
 		if sp.Mode == "required" {
 			reqCount++
-			if ok {
+			if results[idx]["ok"] == true {
 				passedCount++
 			} else {
 				failedRequired = append(failedRequired, sp.ID)
 			}
 		}
-		var delayPtr any
-		if res.DelayMS > 0 {
-			delayPtr = res.DelayMS
-		}
-		results = append(results, map[string]any{
-			"id":          sp.ID,
-			"label":       sp.Label,
-			"service":     sp.Service,
-			"mode":        sp.Mode,
-			"kind":        sp.Kind,
-			"ok":          ok,
-			"delay_ms":    delayPtr,
-			"status_code": res.StatusCode,
-			"eligibility": res.Eligibility,
-			"country":     res.Country,
-			"reason":      res.Reason,
-		})
 	}
 	return map[string]any{
 		"sampled_at":          time.Now().Unix(),
@@ -1054,6 +1531,15 @@ func nonNilStringsCopy(xs []string) []string {
 		return []string{}
 	}
 	return append([]string(nil), xs...)
+}
+
+func isTransientProbeFailure(reason string) bool {
+	lower := strings.ToLower(reason)
+	return strings.Contains(lower, "eof") ||
+		strings.Contains(lower, "reset") ||
+		strings.Contains(lower, "timeout") ||
+		strings.Contains(lower, "refused") ||
+		strings.Contains(lower, "tls")
 }
 
 func sortedEgressIDs(p policy.PolicyDocumentV3) []string {

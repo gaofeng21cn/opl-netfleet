@@ -1,7 +1,10 @@
 package openwrt
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -581,5 +584,61 @@ func TestHomeUpgradeMigrationUCISyncModesAndDNS(t *testing.T) {
 	pPolicy := dnsMap["proxy-server-nameserver-policy"].(map[string]any)
 	if pPolicy["node1.shared.test"] == nil || pPolicy["node2.shared.test"] == nil {
 		t.Fatalf("compiled subscription DNS was stripped by RenderProfile: %+v", pPolicy)
+	}
+}
+
+func TestEnsureRulesetsSkipsValidAndRepairsMissing(t *testing.T) {
+	stateRoot := t.TempDir()
+	goodData := []byte("MRS-GOOD-DATA")
+	needData := []byte("MRS-FETCHED-DATA")
+	sumHex := func(b []byte) string {
+		s := sha256.Sum256(b)
+		return hex.EncodeToString(s[:])
+	}
+
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.URL.Path == "/need.mrs" {
+			_, _ = w.Write(needData)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	lockDoc := map[string]any{
+		"rulesets": []map[string]any{
+			{"id": "good", "url": srv.URL + "/good.mrs", "size_bytes": len(goodData), "sha256": sumHex(goodData)},
+			{"id": "need", "url": srv.URL + "/need.mrs", "size_bytes": len(needData), "sha256": sumHex(needData)},
+		},
+	}
+	lb, _ := json.Marshal(lockDoc)
+	_ = os.WriteFile(filepath.Join(stateRoot, "rulesets.lock.json"), lb, 0o600)
+
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.NativeRoot = filepath.Join(stateRoot, "native")
+	gwCfg.RunDir = filepath.Join(stateRoot, "native", "run")
+	gwCfg.StateDir = filepath.Join(stateRoot, "native", "state")
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	_ = os.WriteFile(gwCfg.BackendFile, []byte(`{"kind":"native-mihomo"}`), 0o600)
+	plat := NewPlatform(stateRoot, NewGateway(gwCfg))
+	plat.HTTPClient = srv.Client()
+
+	rsDir := plat.RulesetDir()
+	_ = os.MkdirAll(rsDir, 0o700)
+	_ = os.WriteFile(filepath.Join(rsDir, "good.mrs"), goodData, 0o600)
+	_ = os.WriteFile(filepath.Join(rsDir, "need.mrs"), []byte("corrupted"), 0o600)
+
+	if err := plat.EnsureRulesets(context.Background(), map[string]bool{"good": true, "need": true}); err != nil {
+		t.Fatalf("EnsureRulesets failed: %v", err)
+	}
+	if hits != 1 {
+		t.Fatalf("expected exactly 1 download hit (only missing/corrupt need.mrs), got %d", hits)
+	}
+	got, err := os.ReadFile(filepath.Join(rsDir, "need.mrs"))
+	if err != nil || !bytes.Equal(got, needData) {
+		t.Fatalf("repaired file mismatch: err=%v data=%q", err, got)
 	}
 }

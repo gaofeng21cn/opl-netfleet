@@ -33,10 +33,10 @@ Go 控制面常驻核心与共享算法通过标准竞态与契约测试直接�
 在仓库根目录运行 `scripts/check-fast.sh`，并行检查：
 
 - `git diff --check` 空白检查；
-- Python 单元测试全集（`tests/test_*.py`，覆盖包发布/预检/签名 `test_release_tools.py`、部署事务 `test_deploy_openwrt.py`、VM 夹具 `test_openwrt_vm.py`、OpenWrt 原生包 `test_native_openwrt.py`、`test_mvp_layout.py`、`test_macos_build.py` 与镜像测试 `test_official_package_mirror.py`）；
+- Python 单元测试分片并发全集（`tests/test_*.py` 动态分片并发执行：`test_release_tools.py`、`test_deploy_openwrt.py` 与其余测试套件并行）；
 - `core` 目录下的 `go vet ./... && go test -race -count=1 ./...`；
 - `scripts/check-ui.sh`（TypeScript、Vitest 桌面/公共 UI 与构建产物）；
-- `cloud` 目录下的 Cloud 控制面测试。
+- `cloud` 目录下的 Cloud 依赖完整性检查与测试。
 
 `scripts/check-full.sh` 用于执行含部署与扩展校验在内的完整本地回归。只改文档时检查相对链接、引用资产、示例命令是否存在与 `git diff --check`。
 
@@ -65,7 +65,7 @@ receipt 绑定精确 commit/tree、runner/guest 架构、QEMU、accelerator 和�
 这只修改 VM 的官方包源传输，回执记录使用了本地镜像，
 不能作为真实设备的公网链路验收，也不能关闭签名校验。
 
-默认完整 suite 在独立 VM 中同时运行 `--release-lane native`（源码注入 `netfleetd` 与基线验证 TProxy/fail-open/crash_cleanup/RSS 与控制面就绪）与 `--release-lane package`（从签名包仓库实际 `apk add` 安装并验证启停、升级回读与清理），`--release-lane native|package` 也支持单独复现其中一条通道；`--diagnostic` 支持针对 `25.12.5` 执行定向引导排查。这些都是 synthetic platform proof；真实 provider、DNS、TPROXY、硬件和应用验收按
+默认完整 suite 在隔离端口与独立虚机磁盘目录下**并发**启动 `--release-lane native`（源码注入 `netfleetd` 与基线验证 TProxy/fail-open/crash_cleanup/RSS 与控制面就绪）与 `--release-lane package`（从签名包仓库实际 `apk add` 安装并验证启停、升级检查 `updater_check`、升级回读与卸载清理），也支持单独运行其中一条通道或通过 `NETFLEET_VM_PARALLEL=0` 顺序执行；`--diagnostic` 支持针对 `25.12.5` 执行定向引导排查。这些都是 synthetic platform proof；真实 provider、DNS、TPROXY、硬件和应用验收按
 [Canary 推广与复原](../operations/canary-promotion.md)独立完成。
 
 runtime 检查在 guest 内持续采样守护进程内存与运行指标，确认 `yq_required == false`、`netfleetd` 控制面 API 就绪且常驻内存 RSS 保持在目标约束（< 30 MiB）内，不作为路由器吞吐上限结论。
@@ -78,4 +78,4 @@ runtime 检查在 guest 内持续采样守护进程内存与运行指标，确�
 
 ## 发布与签名验证
 
-签名与包验收由 `python3 scripts/verify-netfleet-release.py --directory ... --source-commit ... --source-tree ...` 与对应架构 APK 安装/升级/卸载契约覆盖（`test_release_tools.py`、`test_deploy_openwrt.py`）。发布前须在同一 `HEAD` 上通过 `check-fast.sh`、macOS 构建自检、SDK 打包校验以及 QEMU OpenWrt 双通道（`native` 与 `package`）验收。
+签名与包验收由 `python3 scripts/verify-netfleet-release.py --directory ... --source-commit ... --source-tree ...` 与对应架构 APK 安装/升级/卸载契约覆盖（`test_release_tools.py`、`test_deploy_openwrt.py`）。`scripts/netfleet-package-build.sh` 通过宿主机/容器共享 `mihomo-apk-cache` 按 `mihomo-meta` 源码锁摘要复用已构建的核心 APK，避免重复编译并记录在 `.build-timings.json` 的 `reused_packages` 中；复用包的最终签名、索引与校验仍在每次打包时完整重签与验证。发布前须在同一 `HEAD` 上通过 `check-fast.sh`、macOS 构建自检、SDK 打包校验以及 QEMU OpenWrt 双通道（`native` 与 `package`）验收。

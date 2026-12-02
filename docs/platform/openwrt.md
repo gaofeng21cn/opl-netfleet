@@ -62,7 +62,7 @@ VM 与 SDK 都消费它。SDK 只校验、解压和封装，不编译 Go。核�
 
 ### 设备端组件维护
 
-LuCI 的“插件与更新”及 Control API v1 `/v1/components/*` 入口统一展示已安装组件版本、Mihomo 运行版本、三类纯数据叶子扩展（`probes.v1`、`base-v2`/MRS、Zashboard）及系统软件源状态；软件包自身升级由原生 `apk`（或 `scripts/install-netfleet.sh` / Fleet 部署器）在受控事务内完成，核心与 Zashboard 面板静态资产均受签名与 SHA-256 校验保护，安全与 fail-open 边界见[打包合同](../architecture/packaging.md#更新与恢复)。
+LuCI 的“系统与更新”及 Control API v1 `/v1/components/*` 入口统一展示核心软件版本（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta` 运行与安装版本、内置 Zashboard）、自动更新策略及系统软件源与 OPL NetFleet Cloud 多站点同步状态；软件包自身升级由原生 `apk`、`scripts/install-netfleet.sh` 或设备自治升级事务（`netfleetd upgrade apply` 派生 `netfleetd-worker _commit` 并带 60 秒健康守护与自动回退）完成，`openwrt/Makefile` `preinst` 在停用并确认服务后清理旧版薄壳软链接；核心与规则数据受签名与 SHA-256 校验保护，安全与 fail-open 边界见[打包合同](../architecture/packaging.md#更新与恢复)。
 
 首次安装与升级不改变既有配置或隐式接管网络；已有 Nikki 的设备可复用当前原生 Profile 和有效 subscription cache，空白设备由原生网关维护订阅和配置，用户确认后才创建 `/etc/opl-netfleet/policy.json` 并启用。`postinst` 仅刷新 `rpcd` 并在超时低于 300 秒时同步调整 `rpcd`/`uhttpd` 执行上限、在原运行状态下等待 `netfleetd` `ready=true`。`policy.example.json`、`probes.v1.json`、`policy-sources/base-v2.json` 与 `rulesets.lock.json` 为包拥有的只读基线；用户 `policy.json`、订阅、mixin、生成 Profile 与 `evidence.json` 保留在私有目录，package 升级不覆盖。
 
@@ -240,9 +240,8 @@ LuCI 在机场页和配置的机场区提供同一个订阅管理入口，新增
 配置的基础接入区提供后端迁移：`migration_get` 返回 ready、revision 和缺失条件；
 `migration_apply` 接受 `{revision,confirmed:true,backend:"native-mihomo"}`，执行当前后端
 迁移事务。成功后重读真实 status/config；失败必须显示 owner 返回的 rollback 结果，不把
-请求结束、浏览器超时或旧数据显示为迁移成功。这些结构化管理请求通过 rpcd 的
-`request: Table` 参数进入同一全局 mutation lock；配置文件正文和备份的大体积传输使用
-下文独立的认证 CGI 通道，最终仍交给相同设备 owner。
+请求结果后重读真实 status/config；失败必须显示 owner 返回的 rollback 结果，不把
+请求结束、浏览器超时或旧数据显示为迁移成功。上述管理请求与配置文件/备份传输统一通过 rpcd 进入 `netfleetd` 同一全局 mutation lock 与维护 owner 校验。
 
 ### 独立设备管理接口
 
@@ -261,11 +260,7 @@ WAN/LAN 地址、默认路由或任意 UCI 字段，也不修改 policy。校验
 `backup_export/restore` 共用维护 owner；保存、删除、恢复携带 revision，备份恢复另须
 明确确认。当前被策略来源、恢复配置或运行选择引用的 Profile 拒绝覆盖与删除。
 
-LuCI 通过 `fs.exec_direct` 调用白名单 `opl-netfleet-transfer`，经 `cgi-exec` 下载 Profile
-或备份；上传的完整私有 envelope 经 `cgi-upload` 保存到专用随机文件，再由 RPC 仅提交
-`upload_id`，最终 owner 校验私有文件、读取并删除。浏览器不把大体积正文放入普通 ubus
-请求或响应，也不将下载内容保存到展示缓存。root CLI 和小体积结构化 RPC 输入仍调用
-同一实现，不能绕过 revision、路径、大小和引用校验。
+LuCI 直接通过版本化 ubus `opl-netfleet` RPC 读取与保存 Profile 正文、导出与恢复 JSON 备份，由 `netfleetd` 在单写入队列和路径/大小/MiHomo `-t` 预检下原子落盘；root CLI 与 RPC 调用同一后端实现，不将下载正文或秘钥放入展示缓存。
 
 `core_action` 接受 `{revision,action:"restart"|"reload",confirm:true}`，只执行所选原生
 运行 owner 的维护事务；`diagnostics_get` 返回最多 120 条有界、脱敏的 Mihomo 与核心服务启动、运行
@@ -317,13 +312,9 @@ LuCI 的默认产品界面插件是这些业务接口的公开 caller，除上�
 
 ### 浏览器宿主与读取边界
 
-LuCI 入口是插件页面壳，通过共享 `plugin-host.js` 从安装清单组合导航，加载插件的
-`mount(context)`，并在切页、更新和卸载时关闭旧作用域；`ui/` 保留桌面前端与共享组件
-模型及其 Vitest 单测覆盖。
+LuCI 入口直接按构建版本号加载 `/www/luci-static/resources/netfleet/vX_Y_Z/` 静态资源并在切页与卸载时清理作用域；`ui/` 保留桌面前端与共享组件模型及其 Vitest 单测覆盖。
 
-默认设备的概览、出口、机场、地区、配置、插件与更新、诊断由 `product-ui` 插件
-贡献，页面源码和静态资源随该插件分发。其实现复用原生 LuCI 组件，生产宿主不强制第三方
-采用某个界面框架。Zashboard 在产品工具区提供独立外链；配置页把网络接入和配置文件
+概览、出口、机场、地区、配置、系统与更新、诊断七个原生页面统一由同一产品前端模块实现，复用原生 LuCI 组件与 `E()` 渲染，不再维持运行期动态插件宿主。Zashboard 在产品工具区与系统页提供独立外链；配置页把网络接入和配置文件
 与备份作为独立管理分区，不混入 policy 草稿的应用按钮。首次设置向导复用适用字段组件。
 视觉语言、主题与组件规则由[UI 设计合同](../design/ui.md)负责。
 
@@ -337,9 +328,7 @@ LuCI 入口是插件页面壳，通过共享 `plugin-host.js` 从安装清单组
 `tests/test_mvp_layout.py` 的控件规范守卫机械检查：形状字面值、内联边框色或对表单控件的
 边框重画都会让检查失败。
 
-LuCI 壳与 React 插件宿主每五秒读取插件清单，以发现安装、启停和 revision 变化；离开
-宿主时撤销该读取。清单发现只读安装元数据，不执行业务状态读取、网络探测或插件代码。
-插件页面的业务请求仍由各页面管理，清单刷新不触发默认产品的 status 轮询。
+LuCI 不再运行周期性插件发现轮询；页面按当前路由挂载与用户交互从 ubus `opl-netfleet` 读取所需状态。
 
 实时只读桥接的目标只从本机环境变量取得，只允许固定读取 `status`、`events`、`config_get`、`connections`、`components_get`、`operation_get`、`network_get`、`maintenance_get` 和 `diagnostics_get`，浏览器不持有 SSH 凭据，也不能通过该桥接调用任何 mutation；桥接结果必须显示目标、连接状态、最后读取时间和读取耗时。组件、网络配置、文件清单和核心日志按需独立读取，不并入常规网络快照。网络投影隐藏解析 URL 的凭据和私有路径，不返回认证密码；文件清单不包含正文或备份。`connections` 只在用户打开或刷新“诊断 → 网站诊断”时从 Mihomo 当前 `/connections` 读取最多 50 条活动连接，投影目标 host/IP、目标端口、网络、命中规则、规则载荷和实际代理链；不得返回 source IP、进程、连接 ID、流量计数或其他不必要字段，也不得写入事件 owner、fixture 或浏览器展示缓存。该诊断使用 Mihomo 已执行的真实首条命中结果，不在 NetFleet 或浏览器中重做规则匹配。事件页以 NetFleet 持久化选路事件为主，活动连接只在网站诊断分栏的辅助区显示；瞬时连接快照不能累计或外推为规则组触发频数，除非未来真实 owner 提供可去重、可定义生命周期的持久计数。fixture 仅用于离线、异常和边界场景，可在内存中模拟命令后的投影变化；它必须遵守当前接口形状且不得包含订阅、完整节点清单、设备地址或其他私有 target 数据，不是运行事实，也不能被生产 LuCI 页面读取。
 
@@ -381,22 +370,10 @@ URL 构造，不得进入 NetFleet status、日志、展示缓存或文档。Zas
 
 LuCI 的启用、单次选优、立即更新订阅、关闭和配置应用都必须二次确认，mutation 完成后经 Control API v1 重新读取状态投影。React 的实时设备桥接仅用于开发环境只读预览；前端缓存只能延续显示，不能延续操作授权。所有涉及网络的写操作均串行经过 `netfleetd` 单写入队列，不形成并行 writer。
 
-### 组件与操作进度
+### 组件、自治升级与云端同步
 
-`components_get.extensions` 由 `components.control` 使用内核清单投影插件安装版本、
-代码 revision、服务与页面声明、实例、启用状态、接口 major 和依赖；`runtime` 区分 `service` 与 `process`。
-它不表示运行健康，不触发网络检查或启动引擎；Zashboard 的资源状态
-仍复用同一 `dashboard` 读取，避免重复探测。
-
-RPC 是调用设备 owner 的薄适配器，不维护第二份网络状态。`components_get` 只读已安装组件、
-实际运行核心版本、关键依赖、最近一次 Feed 检查及独立的 `dashboard` 资源状态；`components_check` 与 `components_update`
-分别启动显式版本检查及固定组件、固定版本的后台更新。`components_recover` 显式启动已有中断事务的恢复，复用开机恢复入口和同一全局锁，不创建新更新。更新流程见[软件包合同](../architecture/packaging.md)。
-`dashboard` 不作为 APK 包：`installed_version` 来自有效安装记录或本地资源识别，两者均
-无可靠证据时才返回 `null`；识别规则见[设备独立管理](#规则与运行面)。
-`dashboard_check` 显式查询官方
-Release 并缓存候选，`dashboard_update` 接受用户确认的版本，绑定该候选的官方 HTTPS
-资产与摘要执行有界资源事务。两者都不随组件页读取自动执行，也不重启核心；资源事务
-和恢复合同见[设备独立管理](#规则与运行面)。
+RPC 是调用设备 `netfleetd` owner 的薄适配器，不维护第二份网络状态。`components_get` 只读当前核心包（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta`）安装与运行版本、本地回退可用性、自动更新策略 `/etc/opl-netfleet/updater.json`、Release Feed 状态、`dashboard` 只读信息及内嵌 `site_sync` 状态。`components_check` 显式拉取签名源 `manifest.json`；`components_update` 启动带 SHA-256/签名/`apk --simulate` 校验与 `netfleetd-worker _commit` 60 秒健康回退保护的后台升级事务；`components_rollback` 回退本地缓存的上一版签名 APK；`components_policy_set` 持久化自动更新模式（`notify_only`/`auto_patch`/`manual`）、检查间隔与维护窗口。云端多站点控制面由 `netfleetd` 内置 `site-sync` 承担，通过 `cloud_get`、`cloud_enroll`、`cloud_sync` 与 `cloud_disconnect` 完成配对、心跳及修订同步。更新与安全边界见[软件包合同](../architecture/packaging.md)。
+`dashboard` 不作为独立维护包，跟随核心运行环境投影：Zashboard 资源状态随核心内置目录就绪投影，在页面工具区及“系统与更新”提供外链入口，不修改核心连接凭据，也不在打开概览时额外联网。
 `operation_get` 返回运行模式切换（`mode`）、配置应用（`configuration`）、订阅、选优和组件操作的最新进度：标识、状态、阶段、开始/更新时间、已处理数、
 总数、当前对象显示名、脱敏错误码及恢复结果 `recovery`；选优子操作的 `parent_id`
 由订阅更新执行者传入并绑定本次订阅操作标识，独立选优为 `null`。UI 只合并身份匹配的
@@ -516,17 +493,11 @@ policy 的本地业务规则支持域名后缀和 IPv4/IPv6 CIDR，目标明确�
 由同一个 validator/compiler 生成有序 Mihomo 规则。浏览器不解释规则匹配、不生成运行
 配置。复杂上游格式留给受控 Profile/覆写，不新增通用规则语言。
 
-Zashboard 继续为独立完整页面；“插件与更新”显示实际资源版本，优先使用与当前入口摘要
-一致的安装记录；没有有效记录时，从入口引用的本地脚本识别 Zashboard 自身更新检查所用
-的编译版本，不把依赖库版本或上游最新版本当成安装版本。识别过程有界、只读、不联网，
-也不补写安装事务记录；不能识别的定制资源才返回未知。支持显式检查上游版本与确认更新。
-资源事务由原生 owner 执行，保留旧资源用于失败恢复，
-不重启代理核心、不修改其连接凭据，也不在每次打开概览时查询上游。
+Zashboard 继续为独立完整页面；“系统与更新”按核心当前可用性展示内置 Zashboard 状态，不额外发起独立上游轮询，不重启代理核心、不修改其连接凭据。
 
 ### UI 与验证
 
-网络接入、配置文件与备份入口归配置页；核心维护和启动日志归诊断；Zashboard
-发行管理归插件与更新。不增加并行后台循环，也不把七页导航扩展成每个操作一个页面。
+网络接入、配置文件与备份入口归配置页；核心维护和启动日志归诊断；软件版本、自动更新策略与云端多站点同步归“系统与更新”。不增加并行后台循环，也不把七页导航扩展成每个操作一个页面。
 React 本机参考面消费真实脱敏状态并允许本地草稿，秘密输入和所有设备写入只由经认证
 的 LuCI 完成。新增 RPC 必须同步声明、ACL、包内容和真实调用测试。
 

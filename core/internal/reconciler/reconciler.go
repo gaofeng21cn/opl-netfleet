@@ -53,11 +53,14 @@ type ProxyInfo struct {
 }
 
 type ConnectionInfo struct {
-	ID          string         `json:"id"`
-	Chains      []string       `json:"chains"`
-	Rule        string         `json:"rule"`
-	RulePayload string         `json:"rulePayload"`
-	Metadata    map[string]any `json:"metadata"`
+	ID              string         `json:"id"`
+	Destination     string         `json:"destination"`
+	DestinationPort string         `json:"destination_port"`
+	Network         string         `json:"network"`
+	Chains          []string       `json:"chains"`
+	Rule            string         `json:"rule"`
+	RulePayload     string         `json:"rulePayload"`
+	Metadata        map[string]any `json:"metadata"`
 }
 
 func (c *MihomoClient) httpClient() *http.Client {
@@ -142,21 +145,52 @@ func (c *MihomoClient) GetProxies(ctx context.Context) (map[string]ProxyInfo, er
 }
 
 func (c *MihomoClient) GetConnections(ctx context.Context) ([]ConnectionInfo, error) {
+	conns, _, _, err := c.GetConnectionsSummary(ctx)
+	return conns, err
+}
+
+func (c *MihomoClient) GetConnectionsSummary(ctx context.Context) ([]ConnectionInfo, int64, int64, error) {
 	raw, err := c.Do(ctx, http.MethodGet, "/connections", nil)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	b, err := json.Marshal(raw["connections"])
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	var conns []ConnectionInfo
 	if len(b) > 0 && string(b) != "null" {
 		if err := json.Unmarshal(b, &conns); err != nil {
-			return nil, err
+			return nil, 0, 0, err
 		}
 	}
-	return conns, nil
+	for i := range conns {
+		if conns[i].Metadata != nil {
+			if h, _ := conns[i].Metadata["host"].(string); h != "" {
+				conns[i].Destination = h
+			} else if ip, _ := conns[i].Metadata["destinationIP"].(string); ip != "" {
+				conns[i].Destination = ip
+			}
+			if dp := conns[i].Metadata["destinationPort"]; dp != nil {
+				conns[i].DestinationPort = fmt.Sprint(dp)
+			}
+			if nw, _ := conns[i].Metadata["network"].(string); nw != "" {
+				conns[i].Network = nw
+			}
+		}
+	}
+	toInt64 := func(v any) int64 {
+		switch x := v.(type) {
+		case float64:
+			return int64(x)
+		case int64:
+			return x
+		case int:
+			return int64(x)
+		}
+		return 0
+	}
+	return conns, toInt64(raw["uploadTotal"]), toInt64(raw["downloadTotal"]), nil
 }
 
 func (c *MihomoClient) CloseConnections(ctx context.Context, ids []string) error {
@@ -740,6 +774,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 		})
 	}
+	opts.Health.RecordLayer1Round(nodes, opts.QuotaByProv, opts.Now())
 
 	probeByID := map[string]prober.ProbeSpec{}
 	for _, sp := range opts.Probes.Probes {
@@ -904,6 +939,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 									}
 									return res, nil
 								})
+								opts.Health.PutProbeResult(cand.NodeUID, sp.ID, r)
 							} else {
 								key := prober.QualificationKey{
 									PolicySHA: policySHA, ProviderDigest: provDigest,
@@ -913,6 +949,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 									r.At = opts.Debounce.Now()
 								}
 								opts.Health.PutQualification(key, r)
+								opts.Health.PutProbeResult(cand.NodeUID, sp.ID, r)
 							}
 							switch r.State {
 							case prober.Passed:
@@ -1027,10 +1064,76 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, manualRegion
 		}
 		return a.NodeUID < b.NodeUID
 	})
-	if inUse != nil {
-		return append([]Candidate{*inUse}, rest...)
+
+	// Diversity-first interleaving within each role tier: cycle regions then providers
+	// so truncated probe queues cover all regions and providers before repeating one.
+	diversified := make([]Candidate, 0, len(rest))
+	for tierStart := 0; tierStart < len(rest); {
+		tierRole := roleRank(rest[tierStart].Role)
+		tierEnd := tierStart + 1
+		for tierEnd < len(rest) && roleRank(rest[tierEnd].Role) == tierRole {
+			tierEnd++
+		}
+		tier := rest[tierStart:tierEnd]
+		type provQueue struct {
+			provider string
+			items    []Candidate
+		}
+		type regionQueue struct {
+			region    string
+			bestDelay int
+			providers []*provQueue
+			nextProv  int
+		}
+		regionMap := map[string]*regionQueue{}
+		regionOrder := []*regionQueue{}
+		for _, c := range tier {
+			rq, ok := regionMap[c.RegionID]
+			if !ok {
+				rq = &regionQueue{region: c.RegionID, bestDelay: c.DelayMS}
+				regionMap[c.RegionID] = rq
+				regionOrder = append(regionOrder, rq)
+			}
+			var pq *provQueue
+			for _, existing := range rq.providers {
+				if existing.provider == c.ProviderID {
+					pq = existing
+					break
+				}
+			}
+			if pq == nil {
+				pq = &provQueue{provider: c.ProviderID}
+				rq.providers = append(rq.providers, pq)
+			}
+			pq.items = append(pq.items, c)
+		}
+		for {
+			progressed := false
+			for _, rq := range regionOrder {
+				checked := 0
+				for checked < len(rq.providers) {
+					idx := (rq.nextProv + checked) % len(rq.providers)
+					pq := rq.providers[idx]
+					checked++
+					if len(pq.items) > 0 {
+						diversified = append(diversified, pq.items[0])
+						pq.items = pq.items[1:]
+						rq.nextProv = (idx + 1) % len(rq.providers)
+						progressed = true
+						break
+					}
+				}
+			}
+			if !progressed {
+				break
+			}
+		}
+		tierStart = tierEnd
 	}
-	return rest
+	if inUse != nil {
+		return append([]Candidate{*inUse}, diversified...)
+	}
+	return diversified
 }
 
 func (r *Reconciler) applyRouteResult(ctx context.Context, next RouteState) error {

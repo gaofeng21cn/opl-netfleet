@@ -1,11 +1,17 @@
 package openwrt
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,6 +27,7 @@ type Platform struct {
 	Gateway      *Gateway
 	Runner       CommandRunner
 	MihomoClient *reconciler.MihomoClient
+	HTTPClient   *http.Client
 }
 
 func NewPlatform(stateRoot string, gw *Gateway) *Platform {
@@ -155,38 +162,28 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 		return compiler.Compiled{}, err
 	}
 	// Resolve relative rule-provider ./rulesets/<id>.mrs paths into the active ruleset dir,
-	// staging missing rulesets from local package or state directories if present.
-	if rpMap, ok := compiled.Config["rule-providers"].(map[string]any); ok {
+	// staging missing rulesets from local directories or locked upstream mirrors if present.
+	if rpMap, ok := compiled.Config["rule-providers"].(map[string]any); ok && len(rpMap) > 0 {
 		rsDir := p.RulesetDir()
 		if p.BackendKind() == "nikki-mihomo" {
 			_ = os.MkdirAll(rsDir, 0o755)
 		} else {
 			_ = ensurePrivateDir(rsDir)
 		}
+		needed := map[string]bool{}
 		for k, v := range rpMap {
 			if m, ok := v.(map[string]any); ok {
 				if rel, ok := m["path"].(string); ok && strings.HasPrefix(rel, "./rulesets/") {
 					name := strings.TrimPrefix(rel, "./rulesets/")
-					dst := filepath.Join(rsDir, name)
-					m["path"] = dst
-					if _, serr := os.Stat(dst); serr != nil {
-						for _, srcDir := range []string{
-							"/usr/share/opl-netfleet/rulesets",
-							filepath.Join(p.StateRoot, "rulesets"),
-							filepath.Join(p.StateRoot, "native", "run", "rulesets"),
-						} {
-							if srcDir == rsDir {
-								continue
-							}
-							if b, rerr := os.ReadFile(filepath.Join(srcDir, name)); rerr == nil {
-								_ = atomicWriteFile(dst, b, 0o600)
-								break
-							}
-						}
-					}
+					id := strings.TrimSuffix(name, ".mrs")
+					needed[id] = true
+					m["path"] = filepath.Join(rsDir, name)
 				}
 				rpMap[k] = m
 			}
+		}
+		if err := p.EnsureRulesets(ctx, needed); err != nil {
+			return compiler.Compiled{}, err
 		}
 	}
 	rawJSON, err := marshalJSON(compiled.Config)
@@ -290,4 +287,125 @@ func (p *Platform) Ready(ctx context.Context) (bool, error) {
 func marshalMust(v any) []byte {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	return append(b, '\n')
+}
+
+type rulesetLockSpec struct {
+	ID        string `json:"id"`
+	URL       string `json:"url"`
+	SizeBytes int64  `json:"size_bytes"`
+	SHA256    string `json:"sha256"`
+}
+
+type rulesetLockDocument struct {
+	Rulesets []rulesetLockSpec `json:"rulesets"`
+}
+
+// EnsureRulesets verifies locked .mrs files in RulesetDir, copying valid local copies
+// and downloading missing or mismatched rulesets with strict size and SHA-256 checks.
+func (p *Platform) EnsureRulesets(ctx context.Context, onlyIDs map[string]bool) error {
+	lockPath := filepath.Join(p.StateRoot, "rulesets.lock.json")
+	lockBytes, err := os.ReadFile(lockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var lock rulesetLockDocument
+	if err := json.Unmarshal(lockBytes, &lock); err != nil {
+		return fmt.Errorf("parse rulesets.lock.json: %w", err)
+	}
+	rsDir := p.RulesetDir()
+	mode := os.FileMode(0o600)
+	if p.BackendKind() == "nikki-mihomo" {
+		_ = os.MkdirAll(rsDir, 0o755)
+		mode = 0o644
+	} else {
+		_ = ensurePrivateDir(rsDir)
+	}
+	cacheDir := filepath.Join(p.StateRoot, "rulesets")
+	_ = os.MkdirAll(cacheDir, 0o755)
+
+	searchDirs := []string{
+		"/usr/share/opl-netfleet/rulesets",
+		cacheDir,
+		filepath.Join(p.StateRoot, "native", "run", "rulesets"),
+	}
+	httpCli := p.HTTPClient
+	if httpCli == nil {
+		httpCli = &http.Client{Timeout: 20 * time.Second}
+	}
+
+	var failed []string
+	for _, rs := range lock.Rulesets {
+		if rs.ID == "" || (len(onlyIDs) > 0 && !onlyIDs[rs.ID]) {
+			continue
+		}
+		name := rs.ID + ".mrs"
+		dst := filepath.Join(rsDir, name)
+		if data, rerr := os.ReadFile(dst); rerr == nil && matchesRulesetDigest(data, rs.SizeBytes, rs.SHA256) {
+			continue
+		}
+		staged := false
+		for _, dir := range searchDirs {
+			if dir == rsDir {
+				continue
+			}
+			if data, rerr := os.ReadFile(filepath.Join(dir, name)); rerr == nil && matchesRulesetDigest(data, rs.SizeBytes, rs.SHA256) {
+				if werr := atomicWriteFile(dst, data, mode); werr == nil {
+					staged = true
+					break
+				}
+			}
+		}
+		if staged || rs.URL == "" {
+			if !staged {
+				failed = append(failed, rs.ID)
+			}
+			continue
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, rs.URL, nil)
+		if reqErr != nil {
+			failed = append(failed, rs.ID)
+			continue
+		}
+		resp, doErr := httpCli.Do(req)
+		if doErr != nil {
+			failed = append(failed, rs.ID)
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK || !matchesRulesetDigest(body, rs.SizeBytes, rs.SHA256) {
+			failed = append(failed, rs.ID)
+			continue
+		}
+		if cacheDir != rsDir {
+			_ = atomicWriteFile(filepath.Join(cacheDir, name), body, 0o644)
+		}
+		if werr := atomicWriteFile(dst, body, mode); werr != nil {
+			failed = append(failed, rs.ID)
+		}
+	}
+	if len(failed) > 0 {
+		sort.Strings(failed)
+		return fmt.Errorf("missing or invalid rulesets: %s", strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+func matchesRulesetDigest(data []byte, wantSize int64, wantSHA string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	if wantSize > 0 && int64(len(data)) != wantSize {
+		return false
+	}
+	if wantSHA != "" {
+		sum := sha256.Sum256(data)
+		if !bytes.EqualFold([]byte(hex.EncodeToString(sum[:])), []byte(wantSHA)) {
+			return false
+		}
+	}
+	return true
 }

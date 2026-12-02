@@ -118,3 +118,23 @@ func TestMigrateV2ToV3PreservesHomeCapabilitiesRulesAndProbes(t *testing.T) {
 		t.Fatalf("expected provider quota extra fields preserved, got %+v", migrated.Providers["beta"].Quota)
 	}
 }
+
+func TestSynthesizePolicyExcludesRestrictedAIRegionsSafely(t *testing.T) {
+	doc, recognized, err := SynthesizePolicy("edge", "", []DiscoverInput{{
+		ID:        "p1",
+		Section:   "p1",
+		Role:      "primary",
+		NodeNames: []string{"HK-01", "MO-01", "RU-01", "JP-01"},
+	}}, nil, nil)
+	if err != nil || !recognized {
+		t.Fatalf("SynthesizePolicy failed: recognized=%v err=%v", recognized, err)
+	}
+	ai := doc.Egresses["ai"]
+	if ai.Scope == nil || ai.Scope.Regions == nil {
+		t.Fatalf("expected ai region exclusions, got %+v", ai)
+	}
+	want := strings.Join(ai.Scope.Regions.Exclude, ",")
+	if want != "hong_kong,macau,russia" {
+		t.Fatalf("expected hong_kong,macau,russia excluded on ai egress, got %q", want)
+	}
+}

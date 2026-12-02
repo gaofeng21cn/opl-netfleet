@@ -202,18 +202,25 @@ ssh() {
 
     def test_default_schedule_uses_clean_native_and_package_vms(self):
         source = RUNNER.read_text()
-        schedule = source.split('if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then', 1)[1].split('\nstage=receipt', 1)[0]
-        schedule = 'if [ "$lane_mode" = all ] || [ "$lane_mode" = native ]; then' + schedule
-        for packages in ('', 'candidate'):
-            result = subprocess.run(['sh', '-c',
-                'boot_clean_vm() { echo boot; }; run_guest() { echo "$1"; };\n' + schedule],
-                env={**os.environ, 'lane_mode': 'all', 'package_archive': packages},
-                text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            expected = ['boot', 'native']
-            if packages:
-                expected += ['boot', 'package']
-            self.assertEqual(result.stdout.splitlines(), expected)
+        schedule = source.split('\nif [ "$lane_mode"', 1)[1].split('\nstage=receipt', 1)[0]
+        schedule = 'if [ "$lane_mode"' + schedule
+        for parallel in ('1', '0'):
+            for packages in ('', 'candidate'):
+                with tempfile.TemporaryDirectory() as td:
+                    result = subprocess.run(['sh', '-c',
+                        'boot_clean_vm() { echo boot; }; run_guest() { echo "$1"; };\n' + schedule],
+                        env={**os.environ, 'lane_mode': 'all', 'package_archive': packages,
+                             'NETFLEET_VM_PARALLEL': parallel, 'work': td, 'ssh_port': '2201', 'pkg_ssh_port': '2202'},
+                        text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    expected = ['boot', 'native']
+                    if packages:
+                        expected += ['boot', 'package']
+                    lines = result.stdout.splitlines()
+                    if parallel == '1' and packages:
+                        self.assertEqual(sorted(lines), sorted(expected))
+                    else:
+                        self.assertEqual(lines, expected)
 
     def test_aggregate_receipt_requires_all_lanes_exact_identity_and_true_checks(self):
         program = RUNNER.read_text().rsplit("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]

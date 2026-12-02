@@ -68,7 +68,7 @@ function editSubscription(controller, existing) {
 function loadSubscriptions(controller) {
 	if (controller.subscriptionRead) return controller.subscriptionRead;
 	controller.subscriptionRead = api.subscriptionsGet().then(function(state) {
-		controller.siteSyncStatus = null;
+		controller.siteSyncStatus = state.site_sync || null;
 		controller.subscriptionState = state;
 		return Promise.resolve(controller.loadConfig?.()).then(function() {
 			controller.scheduleRedraw?.();

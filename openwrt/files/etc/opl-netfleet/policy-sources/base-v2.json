@@ -121,6 +121,48 @@
       "behavior": "domain",
       "format": "mrs",
       "path": "./rulesets/geolocation-non-cn.mrs"
+    },
+    "gemini-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/gemini-domain.mrs"
+    },
+    "openai-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/openai-domain.mrs"
+    },
+    "anthropic-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/anthropic-domain.mrs"
+    },
+    "disney-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/disney-domain.mrs"
+    },
+    "steam-cn-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/steam-cn-domain.mrs"
+    },
+    "apple-cn-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/apple-cn-domain.mrs"
+    },
+    "microsoft-cn-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/microsoft-cn-domain.mrs"
     }
   },
   "business_groups": [
@@ -156,7 +198,7 @@
         "DOMAIN-SUFFIX,tailscale.io",
         "SRC-PORT,41641",
         "DST-PORT,41641",
-        "DST-PORT,3478"
+        "AND,((NETWORK,udp),(DST-PORT,3478))"
       ]
     },
     {
@@ -176,9 +218,13 @@
       "default_egress": "ai",
       "rules": [
         "DOMAIN,gemini.google.com",
+        "DOMAIN,aistudio.google.com",
+        "DOMAIN,makersuite.google.com",
+        "DOMAIN,alkalimakersuite-pa.clients6.google.com",
         "DOMAIN,robinfrontend-pa.googleapis.com",
         "DOMAIN,signaler-pa.clients6.google.com",
-        "DOMAIN,generativelanguage.googleapis.com"
+        "DOMAIN,generativelanguage.googleapis.com",
+        "RULE-SET,gemini-domain"
       ]
     },
     {
@@ -187,8 +233,12 @@
       "business_group": "ai",
       "default_egress": "ai",
       "rules": [
-        "DOMAIN,chatgpt.com",
-        "DOMAIN,api.openai.com"
+        "DOMAIN-SUFFIX,chatgpt.com",
+        "DOMAIN-SUFFIX,openai.com",
+        "DOMAIN-SUFFIX,oaistatic.com",
+        "DOMAIN-SUFFIX,oaiusercontent.com",
+        "DOMAIN,api.openai.com",
+        "RULE-SET,openai-domain"
       ]
     },
     {
@@ -197,8 +247,10 @@
       "business_group": "ai",
       "default_egress": "ai",
       "rules": [
-        "DOMAIN,claude.ai",
-        "DOMAIN,api.anthropic.com"
+        "DOMAIN-SUFFIX,claude.ai",
+        "DOMAIN-SUFFIX,anthropic.com",
+        "DOMAIN,api.anthropic.com",
+        "RULE-SET,anthropic-domain"
       ]
     },
     {
@@ -221,7 +273,8 @@
         "DOMAIN,disney.api.edge.bamgrid.com",
         "DOMAIN,disney.playback.edge.bamgrid.com",
         "DOMAIN-SUFFIX,dssott.com",
-        "DOMAIN-SUFFIX,disneystreaming.com"
+        "DOMAIN-SUFFIX,disneystreaming.com",
+        "RULE-SET,disney-domain"
       ]
     },
     {
@@ -286,10 +339,19 @@
       ]
     },
     {
-      "id": "steam",
-      "display_name": "Steam",
+      "id": "steam-cn",
+      "display_name": "Steam 国内直连",
       "business_group": "direct",
       "default_egress": "direct",
+      "rules": [
+        "RULE-SET,steam-cn-domain"
+      ]
+    },
+    {
+      "id": "steam",
+      "display_name": "Steam",
+      "business_group": "overseas",
+      "default_egress": "overseas",
       "rules": [
         "RULE-SET,steam-domain"
       ]
@@ -322,8 +384,17 @@
       ]
     },
     {
+      "id": "microsoft-cn",
+      "display_name": "微软国内直连",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,microsoft-cn-domain"
+      ]
+    },
+    {
       "id": "microsoft",
-      "display_name": "微软服务",
+      "display_name": "微软海外服务",
       "business_group": "overseas",
       "default_egress": "overseas",
       "rules": [
@@ -331,10 +402,19 @@
       ]
     },
     {
-      "id": "apple",
-      "display_name": "苹果服务",
+      "id": "apple-cn",
+      "display_name": "苹果国内直连",
       "business_group": "direct",
       "default_egress": "direct",
+      "rules": [
+        "RULE-SET,apple-cn-domain"
+      ]
+    },
+    {
+      "id": "apple",
+      "display_name": "苹果海外服务",
+      "business_group": "overseas",
+      "default_egress": "overseas",
       "rules": [
         "RULE-SET,apple-domain"
       ]

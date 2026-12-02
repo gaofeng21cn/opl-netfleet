@@ -45,10 +45,24 @@ var rpcdSchema = map[string]any{
 	"network_validate":      map[string]any{"request": map[string]any{}},
 	"network_apply":         map[string]any{"request": map[string]any{}},
 	"maintenance_get":       map[string]any{},
+	"profile_get":           map[string]any{"id": "String"},
+	"profile_save":          map[string]any{"request": map[string]any{}},
+	"profile_delete":        map[string]any{"request": map[string]any{}},
+	"backup_export":         map[string]any{},
+	"backup_restore":        map[string]any{"request": map[string]any{}},
+	"core_action":           map[string]any{"request": map[string]any{}},
 	"diagnostics_get":       map[string]any{},
 	"dashboard_get":         map[string]any{},
 	"components_get":        map[string]any{},
+	"components_check":      map[string]any{},
+	"components_update":     map[string]any{"component": "String", "version": "String"},
+	"components_rollback":   map[string]any{},
+	"components_policy_set": map[string]any{"request": map[string]any{}},
 	"operation_get":         map[string]any{},
+	"cloud_get":             map[string]any{},
+	"cloud_enroll":          map[string]any{"request": map[string]any{}},
+	"cloud_sync":            map[string]any{},
+	"cloud_disconnect":      map[string]any{},
 }
 
 func RPCDListJSON() []byte {
@@ -99,7 +113,8 @@ func RunRPCD(ctx context.Context, socketPath, stateDir, method string, stdin io.
 	}
 
 	// Safe offline readback when netfleetd daemon is stopped (e.g. during upgrade/pre-onboarding).
-	if method == "status" || method == "config_get" || method == "onboarding_get" || method == "components_get" || method == "diagnostics_get" || method == "operation_get" {
+	switch method {
+	case "status", "config_get", "onboarding_get", "components_get", "diagnostics_get", "operation_get", "cloud_get", "network_get", "maintenance_get", "dashboard_get", "subscriptions_get":
 		d, derr := NewDaemon(DaemonOptions{StateDir: stateDir, SocketPath: filepath.Join(os.TempDir(), fmt.Sprintf("nf-off-%d.sock", os.Getpid()))})
 		if derr == nil {
 			defer d.rec.Close()

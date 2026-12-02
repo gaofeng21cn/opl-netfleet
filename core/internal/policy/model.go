@@ -39,8 +39,9 @@ type PolicyDocumentV3 struct {
 type Policy = PolicyDocumentV3
 
 type Main struct {
-	Target  string `json:"target"`
-	Enabled bool   `json:"enabled"`
+	Target         string `json:"target"`
+	Enabled        bool   `json:"enabled"`
+	BlockProxyQUIC bool   `json:"block_proxy_quic,omitempty"`
 }
 type PolicySource struct {
 	Kind string `json:"kind"`

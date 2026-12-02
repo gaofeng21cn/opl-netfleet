@@ -11,8 +11,8 @@
 
 | 事实 | 目标与方法 | 标准化结果 | 明确禁止 |
 | --- | --- | --- | --- |
-| 节点延迟与通道健康 | `prober` 读取配额并排除明确 `exhausted` 订阅，在全局并发上限与单机场令牌桶限流下直接调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果实时流式写入内存节点池；在首个合格样本就绪时触发 `Early Commit`，随后在有界预算内完成剩余探测 | 每个节点元素为 `(provider_id, role, region_id, node_name, delay_ms, sample_state, quota)`；内存池直接按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 投影共享候选池，无磁盘 `pending.json` | 阻塞式 `/providers/proxies/{source}/healthcheck` 整包请求、禁用或改写 Mihomo 内置 `url-test` 矩阵、向明确 `exhausted` 订阅测速、把历史均值或业务探针耗时混入排序 |
-| 服务资格探针（`service_probes`） | 对声明 `required`（或 `advisory`）探针（来自 policy 或 `probes.v1`）的路由单元，经 `K` 个（默认 2 个）独立回环 HTTP listener 槽位（`NetFleet · 验证槽位-1..K`）并发验证：同节点多服务单槽批测、多节点跨槽位安全并行 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因，结果仅保存在控制面内存缓存与有界证据中 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务 |
+| 节点延迟与通道健康 | `prober` 读取配额并排除明确 `exhausted` 订阅，在全局并发上限与单机场令牌桶限流下直接调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果实时流式写入内存节点池；在首个合格样本就绪时触发 `Early Commit`，随后在有界预算内完成剩余探测 | 每个节点元素为 `(provider_id, role, region_id, node_name, delay_ms, sample_state, quota)`；内存池直接按 `provider_regions`（含独立识别 `macau`/`russia`）与 `PSEUDO_PROXY_FILTER` 投影共享候选池，无磁盘 `pending.json` | 阻塞式 `/providers/proxies/{source}/healthcheck` 整包请求、禁用或改写 Mihomo 内置 `url-test` 矩阵、向明确 `exhausted` 订阅测速、把历史均值或业务探针耗时混入排序 |
+| 服务资格探针（`service_probes`） | 对声明 `required`（或 `advisory`）探针（来自 policy 或 `probes.v1`）的路由单元，经 `K` 个（默认 2 个）独立回环 HTTP listener 槽位（`NetFleet · 验证槽位-1..K`）并发验证：同节点多服务单槽批测、多节点跨槽位安全并行 | 每个服务返回 `passed` / `denied` / `unknown`、耗时与脱敏原因（`netflix_originals_only` 与典型地区拒绝统一归为 `denied`，并区分官方 ChatGPT App `ai-openai-web` 为 `advisory` 探针），结果仅保存在控制面内存缓存与有界证据中 | 改动线上业务选择器进行探测、把服务探针耗时混入速度排序、用一项服务的拒绝连带淘汰共享出口的其他服务 |
 | 运行期通道健康 | 无 `required` 探针的共享出口主路由单元（如 `overseas` 海外加速）保留少量轻量原生 `fallback` 容灾链：复用 `path_probe_id` / `guard_probe_id` 的 timeout、interval 与 `max_failed_times` | 数据面在当前优选、主用机场池、备用机场池与直连护栏间保持控制面间隔内的秒级容灾 | 把 protected probe 耗时写入排序、用测速 URL 冒充关键业务健康 |
 | 配额 | 读取当前后端 subscription metadata，不发额外业务请求 | `available`、`exhausted` 或 `unknown`，可带 `remaining_bytes`；手工月重置日仅供 UI 参考，见[订阅对象](domain-model.md#后端与订阅归属) | 把 ping 不通或 `unknown` 判为耗尽、按参考日期清零用量、假定买断一定无限量 |
 
@@ -51,12 +51,14 @@
 
 所有代理路由单元（无论是否带 `required` 探针、无论自动还是手动锁定地区）执行同一套确定性流水线，engine 不按出口名、服务名、地区名或机场名分支：
 
+内置基线 `rulesets.lock.json` 与 `base-v2.json` 锁定 27 个 `MetaCubeX/meta-rules-dat` 二进制 `.mrs` 规则集，启动与热重载由 `EnsureRulesets` 按 `rulesets.lock.json` 执行大小与 SHA-256 校验及缺失补齐；编译产物完全禁用 Mihomo 内置 `url-test`/`provider health-check`，只生成扁平 `select` 出口组、带探针服务独立路由单元及两条确定性安全规则：拆分 `steam`/`apple`/`microsoft` 的 `@cn` 直连域并将 `tailscale-direct` 严格限定为 `AND,((NETWORK,udp),(DST-PORT,3478)),DIRECT`；支持 `policy.main.block_proxy_quic`（默认 `true`），对走代理的站点的 `UDP/443` QUIC 流量注入 `REJECT` 回落 TCP/HTTP2。
+
 1. **限流并发单节点延迟采样与 `Early Commit`**：排除明确 `exhausted` 订阅，在全局与单机场令牌桶限流保护下并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，排除控制面类型（`compatible/direct/reject/global/pass/block`）并按 `provider_regions` 与 `PSEUDO_PROXY_FILTER` 写入共享内存候选池；首批合格节点到达后立即触发选路就绪。
-2. **按出口策略裁剪候选池**：对路由单元所属 `egress` 的 `scope`（`regions`、`providers`、`nodes` 的 `allow`/`exclude`/`manual_only` 取交集，显式排除优先）以及该出口的 `manual_region` 进行过滤。严格分层：先构造 `primary` 层候选，仅当 `primary` 层在所有获准地区均确认无合格节点时，再进入 `reserve` 层。
+2. **按出口策略裁剪候选池**：对路由单元所属 `egress` 的 `scope`（`regions`、`providers`、`nodes` 的 `allow`/`exclude`/`manual_only` 取交集，显式排除优先；默认 `ai` 出口自动发现默认排除 `hong_kong`/`macau`/`russia`）以及该出口的 `manual_region` 进行过滤。严格分层：先构造 `primary` 层候选，仅当 `primary` 层在所有获准地区均确认无合格节点时，再进入 `reserve` 层。
 3. **地区代表与切换门槛**：在当前层中，每个地区以本轮最快节点作为地区代表（完全同速时按已知剩余额度降序、稳定 `provider_id`、`node_name` 升序；跨地区同速再按稳定 `region_id` 升序）。若处于自动模式且当前地区仍有合格代表，新地区必须满足 `current_delay_ms - alternative_delay_ms >= region_switch_margin_ms`（默认 150ms）才切换地区；当前地区无合格代表或处于 `manual_region` 模式时直接比较获准地区。
-4. **同地区逐节点展开**：
-   - 无 `required` 探针的路由单元直接选用获胜地区及对应运行期 `fallback` 链；
-   - 带 `required` 探针的路由单元必须生成有序节点验证队列：**当前在用且通道健康的节点 → 获胜地区内按延迟升序的同地区其余节点（跨主用机场）→ 次优地区节点 → 备用层节点**，单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点，避免单节点被服务拒接就跳离获胜地区。
+4. **多样性优先队列与同地区逐节点展开**：
+   - 无 `required` 探针的路由单元直接选用获胜地区及对应主代理组；
+   - 带 `required` 探针的路由单元采用多样性优先采样构造有序节点验证队列：**当前在用健康节点 → 按 `(region, provider)` 轮询配额交错挑选不同地区/机场的代表候选与获胜地区同地区其余节点 → 次优地区与备用层节点**，单路由单元每轮最多验证 `selection.max_probe_candidates_per_unit`（默认 8）个节点，避免同一机场/地区坏节点集群一次性耗尽探测预算。
 5. **跨槽位隔离批探针与防抖**：
    - 所有服务探针经独立回环监听槽位（`K` 槽位池，默认 `K=2`）发出，探测期间不改动任何线上选择器。
    - 同一 `(provider, node)` 的多个待测服务合并为一个批次单次切换并并发实测，多个候选节点可跨不同空闲槽位安全并发验证；结果保存在内存缓存并投影至脱敏诊断状态。

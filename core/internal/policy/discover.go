@@ -16,6 +16,7 @@ type RegionTemplate struct {
 
 var DefaultRegionTemplates = []RegionTemplate{
 	{ID: "hong_kong", Flag: "🇭🇰", DisplayName: "香港", Order: 10, Regex: `(?i)(?:香港|hong\s*kong|\bhk\b|🇭🇰)`},
+	{ID: "macau", Flag: "🇲🇴", DisplayName: "澳门", Order: 15, Regex: `(?i)(?:澳门|澳門|macau|macao|\bmo\b|🇲🇴)`},
 	{ID: "taiwan", Flag: "🇹🇼", DisplayName: "台湾", Order: 20, Regex: `(?i)(?:台湾|台灣|taiwan|\btw\b|🇹🇼)`},
 	{ID: "japan", Flag: "🇯🇵", DisplayName: "日本", Order: 30, Regex: `(?i)(?:日本|japan|tokyo|osaka|\bjp\b|🇯🇵)`},
 	{ID: "singapore", Flag: "🇸🇬", DisplayName: "新加坡", Order: 40, Regex: `(?i)(?:新加坡|狮城|singapore|\bsg\b|🇸🇬)`},
@@ -23,6 +24,7 @@ var DefaultRegionTemplates = []RegionTemplate{
 	{ID: "korea", Flag: "🇰🇷", DisplayName: "韩国", Order: 60, Regex: `(?i)(?:韩国|韓國|korea|seoul|\bkr\b|🇰🇷)`},
 	{ID: "uk", Flag: "🇬🇧", DisplayName: "英国", Order: 70, Regex: `(?i)(?:英国|英國|united\s*kingdom|london|\buk\b|\bgb\b|🇬🇧)`},
 	{ID: "germany", Flag: "🇩🇪", DisplayName: "德国", Order: 80, Regex: `(?i)(?:德国|德國|germany|frankfurt|\bde\b|🇩🇪)`},
+	{ID: "russia", Flag: "🇷🇺", DisplayName: "俄罗斯", Order: 85, Regex: `(?i)(?:俄罗斯|俄羅斯|russia|moscow|\bru\b|🇷🇺)`},
 }
 
 // DiscoverInput summarizes parsed subscription node names for automatic region/policy synthesis.
@@ -126,15 +128,19 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 		"ai":        {DisplayName: "AI 出口", DisplayOrder: 20, Enabled: true, Mode: "automatic", FallbackEgress: &ov},
 		"streaming": {DisplayName: "流媒体", DisplayOrder: 30, Enabled: true, Mode: "automatic", FallbackEgress: &ov, Scope: &Scope{}},
 	}
-	if _, hasHK := regions["hong_kong"]; hasHK && len(regions) > 1 {
-		eg := egresses["ai"]
-		eg.Scope = &Scope{Regions: &ScopeFilter{Exclude: []string{"hong_kong"}}}
-		egresses["ai"] = eg
-	} else {
-		eg := egresses["ai"]
-		eg.Scope = &Scope{}
-		egresses["ai"] = eg
+	var aiExclude []string
+	for _, rid := range []string{"hong_kong", "macau", "russia"} {
+		if _, exists := regions[rid]; exists && len(regions)-len(aiExclude) > 1 {
+			aiExclude = append(aiExclude, rid)
+		}
 	}
+	eg := egresses["ai"]
+	if len(aiExclude) > 0 {
+		eg.Scope = &Scope{Regions: &ScopeFilter{Exclude: aiExclude}}
+	} else {
+		eg.Scope = &Scope{}
+	}
+	egresses["ai"] = eg
 
 	if recoveryRef == "" {
 		recoveryRef = "file:Original.json"

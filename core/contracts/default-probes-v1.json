@@ -90,6 +90,58 @@
       }
     },
     {
+      "id": "ai-openai-web",
+      "label": "ChatGPT Web",
+      "service": "openai",
+      "enabled": true,
+      "mode": "advisory",
+      "kind": "http",
+      "timeout_ms": 5000,
+      "http_steps": [
+        {
+          "name": "openai-web-home",
+          "method": "GET",
+          "url": "https://chatgpt.com/",
+          "follow_redirects": false,
+          "max_bytes": 32768,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
+          "step_rules": [
+            {
+              "verdict": "denied",
+              "reason": "chatgpt_web_restricted",
+              "stop_on_match": true,
+              "body_contains": "unsupported_country"
+            },
+            {
+              "verdict": "denied",
+              "reason": "chatgpt_web_restricted",
+              "stop_on_match": true,
+              "body_contains": "Just a moment"
+            },
+            {
+              "verdict": "denied",
+              "reason": "chatgpt_web_restricted",
+              "stop_on_match": true,
+              "status_in": [403, 451]
+            },
+            {
+              "verdict": "passed",
+              "reason": "chatgpt_web_supported",
+              "stop_on_match": true,
+              "status_in": [200, 302, 307]
+            }
+          ]
+        }
+      ],
+      "verdict_rules": {
+        "default_verdict": "unknown",
+        "default_reason": "chatgpt_web_inconclusive"
+      }
+    },
+    {
       "id": "ai-claude",
       "label": "Claude API",
       "service": "claude",
@@ -140,6 +192,10 @@
           "url": "https://www.disneyplus.com/home",
           "follow_redirects": false,
           "max_bytes": 524288,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
           "extract": [
             {
               "var": "clientApiKey",
@@ -168,9 +224,11 @@
           "max_bytes": 65536,
           "headers": {
             "Authorization": "Bearer ${clientApiKey}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
           },
-          "body": "{\"operationName\":\"registerDevice\",\"query\":\"mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}\",\"variables\":{\"input\":{\"deviceFamily\":\"browser\",\"applicationRuntime\":\"browser\",\"deviceProfile\":\"browser\",\"deviceLanguage\":\"en\",\"attributes\":{\"operatingSystem\":\"Linux\",\"operatingSystemVersion\":\"0\",\"browserName\":\"NetFleet\",\"browserVersion\":\"1\",\"manufacturer\":\"NetFleet\",\"model\":\"Network probe\",\"brand\":\"NetFleet\",\"osDeviceIds\":[]}}}}",
+          "body": "{\"operationName\":\"registerDevice\",\"query\":\"mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}\",\"variables\":{\"input\":{\"deviceFamily\":\"browser\",\"applicationRuntime\":\"browser\",\"deviceProfile\":\"browser\",\"deviceLanguage\":\"en\",\"attributes\":{\"operatingSystem\":\"Windows\",\"operatingSystemVersion\":\"10\",\"browserName\":\"Chrome\",\"browserVersion\":\"131.0.0.0\",\"manufacturer\":\"Google\",\"model\":\"Chrome\",\"brand\":\"Google\",\"osDeviceIds\":[]}}}}",
           "extract": [
             {
               "var": "country",
@@ -250,35 +308,9 @@
           ]
         },
         {
-          "name": "netflix-title-80027042",
+          "name": "netflix-title-81280792",
           "method": "GET",
-          "url": "https://www.netflix.com/title/80027042",
-          "follow_redirects": true,
-          "max_bytes": 1048576,
-          "headers": {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
-          },
-          "extract": [
-            {
-              "var": "country",
-              "from": "final_url",
-              "kind": "regex",
-              "pattern": "^https://www\\.netflix\\.com/([a-z]{2})(-[a-z]{2})?/title/",
-              "group": 1,
-              "uppercase": true
-            }
-          ],
-          "step_rules": [
-            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
-            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true,
-              "status_in": [451] },
-            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "The Flash", "region_var": "country" }
-          ]
-        },
-        {
-          "name": "netflix-title-70202589",
-          "method": "GET",
-          "url": "https://www.netflix.com/title/70202589",
+          "url": "https://www.netflix.com/title/81280792",
           "follow_redirects": true,
           "max_bytes": 1048576,
           "headers": {
@@ -297,7 +329,32 @@
           "step_rules": [
             { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
             { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "status_in": [451] },
-            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "Sherlock", "region_var": "country" }
+            { "verdict": "passed", "reason": "netflix_supported", "stop_on_match": true, "status_in": [200], "body_contains": "LEGO Ninjago", "region_var": "country" }
+          ]
+        },
+        {
+          "name": "netflix-title-80018499",
+          "method": "GET",
+          "url": "https://www.netflix.com/title/80018499",
+          "follow_redirects": true,
+          "max_bytes": 1048576,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+          },
+          "extract": [
+            {
+              "var": "country",
+              "from": "final_url",
+              "kind": "regex",
+              "pattern": "^https://www\\.netflix\\.com/([a-z]{2})(-[a-z]{2})?/title/",
+              "group": 1,
+              "uppercase": true
+            }
+          ],
+          "step_rules": [
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "body_contains": "NSEZ-403" },
+            { "verdict": "denied", "reason": "netflix_access_restricted", "stop_on_match": true, "status_in": [451] },
+            { "verdict": "denied", "reason": "netflix_originals_only", "stop_on_match": true, "status_in": [200], "body_contains": "Test Patterns", "region_var": "country" }
           ]
         }
       ],

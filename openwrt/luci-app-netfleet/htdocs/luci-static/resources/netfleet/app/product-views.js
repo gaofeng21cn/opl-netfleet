@@ -23,6 +23,15 @@ function finite(value) {
 	return value !== null && value !== undefined && Number.isFinite(Number(value));
 }
 
+function toMillis(value) {
+	if (!finite(value))
+		return 0;
+	const n = Number(value);
+	if (n <= 0)
+		return 0;
+	return n > 1e11 ? n : n * 1000;
+}
+
 function text(value, fallback) {
 	return value !== null && value !== undefined && String(value).trim() ? String(value) : fallback;
 }
@@ -163,7 +172,8 @@ function providerExpiry(provider) {
 }
 
 function sampledAt(value) {
-	return finite(value) && Number(value) > 0 ? new Date(Number(value) * 1000).toLocaleString() : '暂无有效测量';
+	const ms = toMillis(value);
+	return ms > 0 ? new Date(ms).toLocaleString() : '暂无有效测量';
 }
 
 function executionAt(value) {
@@ -422,8 +432,9 @@ function overviewFact(label, value) {
 
 function overviewDecision(status, events, navigate) {
 	const latest = latestDecision(events.events || []);
+	const latestAt = latest ? toMillis(latest.at) : 0;
 	const decision = latest ? [
-		E('time', {}, finite(latest.at) ? new Date(Number(latest.at) * 1000).toLocaleString() : '未提供'),
+		E('time', {}, latestAt > 0 ? new Date(latestAt).toLocaleString() : '未提供'),
 		E('strong', {}, displayEventName(events, 'egresses', latest.egress_id || latest.selected_egress_id)),
 		E('p', {}, eventResult(events, latest)),
 		E('dl', { 'class': 'netfleet-overview-decision-meta' }, [
@@ -532,10 +543,22 @@ function regionChoiceBlocked(controller, egress, region) {
 
 function regionChoiceButton(controller, egress, region) {
 	const blocked = regionChoiceBlocked(controller, egress, region);
-	return E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-region-choice',
+	const chooseBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-region-choice',
 		'disabled': blocked ? true : null, 'title': blocked || '手动保持指定地区，地区内节点继续由核心选择',
 		'click': function() { controller.chooseRegion(egress?.id, region); }
 	}, region ? '改用此地区' : '指定地区');
+	if (!region && egress && egress.user_mode === 'manual_region') {
+		const actionBlocked = !controller || controller.context?.readOnly || !controller.liveDataReady || controller.refreshing || controller.busy;
+		return E('span', { 'class': 'netfleet-inline-actions' }, [
+			chooseBtn,
+			E('button', { 'type': 'button', 'class': 'btn cbi-button',
+				'disabled': actionBlocked ? true : null,
+				'title': actionBlocked ? (blocked || '当前不可操作') : '解除手动地区保持，恢复自动选优',
+				'click': function() { controller.selectAuto(egress.id); }
+			}, '恢复自动')
+		]);
+	}
+	return chooseBtn;
 }
 
 function selectionExplanation(status, egress) {
@@ -565,10 +588,13 @@ function egressPanel(status, egress, controller) {
 		const probes = (qualification.results || []).map(function(item) {
 			const result = item.eligibility === 'unknown' ? '资格未知' : item.eligibility === 'restricted' ? '地区受限'
 				: item.eligibility === 'supported' ? '资格通过 ' + text(item.country, '') : item.ok ? '通过' : '失败';
-			return E('div', {}, (item.label || item.id) + '：' + result + (finite(item.delay_ms) ? ' · ' + item.delay_ms + ' ms' : ''));
+			const cls = item.eligibility === 'supported' || (item.eligibility !== 'restricted' && item.eligibility !== 'unknown' && item.ok)
+				? 'is-ok' : (item.eligibility === 'unknown' ? 'is-muted' : 'is-warning');
+			return E('div', {}, [ E('span', {}, (item.label || item.id) + '：'), E('span', { 'class': cls }, result + (finite(item.delay_ms) ? ' · ' + item.delay_ms + ' ms' : '')) ]);
 		});
+		const qClass = qualification.state === 'passed' ? 'is-ok' : qualification.state === 'denied' ? 'is-warning' : 'is-muted';
 		return E('tr', {}, [ E('td', {}, [ E('strong', {}, service.display_name || service.id), E('small', {}, service.business_group || '') ]),
-			E('td', {}, qualificationName(qualification.state)), E('td', {}, path || (service.data_path === 'direct' ? '直连' : '线路待确认')), E('td', {}, probes) ]);
+			E('td', {}, E('span', { 'class': 'netfleet-pill ' + qClass }, qualificationName(qualification.state))), E('td', {}, path || (service.data_path === 'direct' ? '直连' : '线路待确认')), E('td', {}, probes) ]);
 	});
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
 		E('div', { 'class': 'netfleet-exit-heading' }, [ E('div', {}, [ E('h3', {}, egressName(egress)), E('p', {}, reasonText(status, egress)) ]), regionChoiceButton(controller, egress) ]),
@@ -862,9 +888,7 @@ function providersPage(status, controller) {
 			metricGrid([
 			[ '自动更新', refresh.enabled ? '已启用' : '已关闭' ],
 			[ '更新周期', seconds(refresh.interval_seconds) ],
-			[ '最近全部更新', executionAt(refresh.last_success_at) ],
-			[ '最近尝试', executionAt(refresh.last_run_at) ],
-			[ '下次更新', refresh.enabled ? (refresh.next_run_at ? sampledAt(refresh.next_run_at) : '等待首次更新') : '已关闭' ],
+			[ '最近更新', executionAt(refresh.last_success_at || refresh.last_run_at) ],
 			[ '订阅状态', subscriptionSummary(refresh, subscriptions) ],
 			[ '最近结果', refreshResult(refresh.last_result) ]
 			], 'is-five')
@@ -1033,8 +1057,9 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 				: ({ enable: '启用', refresh: '更新订阅', disable: '关闭' })[event.action] || text(event.action, '未提供');
 		const initiator = ({ luci: 'LuCI', cli: '命令行', deployer: '部署流程', supervisor: '后台调度', unknown: '未提供' })[event.initiator] || text(event.initiator, '未提供');
 		const result = eventResult(events, event);
+		const atMs = toMillis(event.at);
 		return E('tr', {}, [
-			E('td', {}, finite(event.at) ? new Date(Number(event.at) * 1000).toLocaleString() : '未提供'),
+			E('td', { 'class': 'netfleet-num' }, atMs > 0 ? new Date(atMs).toLocaleString() : '未提供'),
 			E('td', {}, action), E('td', {}, initiator),
 			E('td', {}, displayEventName(events, 'egresses', event.egress_id || event.selected_egress_id)),
 			E('td', {}, result), E('td', {}, eventDelay(event)),

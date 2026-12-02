@@ -193,6 +193,20 @@ assert_json "$fixture/package-disable.json" '@.ok' true
 assert_json "$fixture/package-disable.json" '@.result.clean' true
 ! nft list table inet netfleet >/dev/null 2>&1
 
+stage=updater_check
+ubus call opl-netfleet components_get '{}' >"$fixture/components-get.json"
+assert_json "$fixture/components-get.json" '@.ok' true
+assert_json "$fixture/components-get.json" '@.result.feed.configured' true
+ubus call opl-netfleet components_check '{}' >"$fixture/components-check.json"
+assert_json "$fixture/components-check.json" '@.ok' true
+ubus call opl-netfleet components_policy_set '{"request":{"mode":"notify_only","window_start":"03:00","window_end":"05:00","check_interval_seconds":21600}}' >"$fixture/components-policy.json"
+assert_json "$fixture/components-policy.json" '@.ok' true
+assert_json "$fixture/components-policy.json" '@.result.updater.mode' notify_only
+/usr/bin/netfleetd upgrade status >"$fixture/upgrade-cli-status.json"
+assert_json "$fixture/upgrade-cli-status.json" '@.ok' true
+/usr/bin/netfleetd cloud status >"$fixture/cloud-cli-status.json"
+assert_json "$fixture/cloud-cli-status.json" '@.ok' true
+
 stage=installer_reinstall
 mv /etc/apk/repositories.d/distfeeds.list "$fixture/distfeeds.saved"
 installer_status=0
@@ -214,5 +228,5 @@ apk del luci-app-netfleet opl-netfleet >>"$fixture/package-manager.log" 2>&1
 
 stage=complete
 version=$(jsonfilter -i "$candidate/manifest.json" -e '@.package_version')
-printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
+printf '{"ok":true,"source_commit":"%s","source_tree":"%s","manifest_sha256":"%s","package_version":"%s","package_format":"apk","package_arch":"aarch64_generic","build_target_arch":"aarch64_generic","metrics":{"netfleetd_rss_kb":%s},"checks":{"manifest":true,"feed_install":true,"fresh_install_fail_open":true,"installed_bytes":true,"build_identity":true,"luci_static_ui":true,"no_plugin_host_acl":true,"no_yq":true,"rss_under_30mib":true,"rpcd_methods":true,"onboarding_apply":true,"enable_disable":true,"probe_rpc":true,"updater_check":true,"installer_reinstall":true,"uninstall_clean":true}}\n' \
 	"$source_commit" "$source_tree" "$manifest_sha" "$version" "$rss_kb"
