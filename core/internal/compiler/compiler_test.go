@@ -4,10 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"gopkg.in/yaml.v3"
 )
 
@@ -213,6 +215,78 @@ func TestCompileDropsRolePoolsAndSupportsBlockProxyQUIC(t *testing.T) {
 	}
 	if !hasQUICReject {
 		t.Fatalf("expected QUIC REJECT rule when BlockProxyQUIC=true, got rules=%v", c.Manifest.Rules)
+	}
+}
+
+func TestCompileUsesEffectiveBuiltinRequiredProbes(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "openwrt", "files", "etc", "opl-netfleet")
+	base, err := policy.LoadBaseV2(filepath.Join(root, "policy-sources", "base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join(root, "policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Egresses["streaming"] = policy.Egress{DisplayName: "流媒体", Mode: "automatic"}
+	builtin, err := prober.LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	for _, tc := range []struct {
+		name      string
+		overrides []policy.ServiceProbe
+		want      map[string][]string
+	}{
+		{
+			name: "defaults",
+			want: map[string][]string{"gemini": {"ai-gemini"}, "openai": {"ai-openai"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+		},
+		{
+			name:      "disabled",
+			overrides: []policy.ServiceProbe{{ID: "ai-gemini", Service: "gemini", Kind: "builtin", Mode: "required", Enabled: &disabled}},
+			want:      map[string][]string{"openai": {"ai-openai"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+		},
+		{
+			name:      "demoted to advisory",
+			overrides: []policy.ServiceProbe{{ID: "ai-openai", Service: "openai", Kind: "builtin", Mode: "advisory"}},
+			want:      map[string][]string{"gemini": {"ai-gemini"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+		},
+		{
+			name:      "promoted to required",
+			overrides: []policy.ServiceProbe{{ID: "ai-claude", Service: "claude", Kind: "builtin", Mode: "required"}},
+			want:      map[string][]string{"gemini": {"ai-gemini"}, "openai": {"ai-openai"}, "claude": {"ai-claude"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := p
+			p.ServiceProbes = tc.overrides
+			got, err := Compile(CompileOptions{Policy: p, Base: base, BuiltinProbes: &builtin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			forks := map[string][]string{}
+			for _, unit := range got.Manifest.RouteUnits {
+				if unit.EgressID == "streaming" {
+					t.Fatalf("disabled streaming egress produced a route unit: %+v", unit)
+				}
+				for _, id := range unit.ServiceIDs {
+					if id == "disney-plus" || id == "netflix" {
+						t.Fatalf("unexpected route unit for %s: %+v", id, unit)
+					}
+					if len(unit.RequiredProbeIDs) > 0 {
+						if unit.Kind != "select" || len(unit.ServiceIDs) != 1 {
+							t.Fatalf("expected an independent select route unit: %+v", unit)
+						}
+						forks[id] = unit.RequiredProbeIDs
+					}
+				}
+			}
+			if !reflect.DeepEqual(forks, tc.want) {
+				t.Fatalf("forks = %v, want %v", forks, tc.want)
+			}
+		})
 	}
 }
 

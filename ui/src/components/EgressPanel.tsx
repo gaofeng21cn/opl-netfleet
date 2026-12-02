@@ -47,23 +47,26 @@ function probeResultLabel(item: ServiceProbeResult): { text: string; cls: string
   return item.ok ? { text: '通过', cls: 'is-ok' } : { text: '未通过', cls: 'is-warning' };
 }
 
+function servicePathLabel(snapshot: StatusSnapshot, service: ServiceStatus) {
+  if (service.data_path === 'direct') return service.egress_id === 'direct' ? '直连' : '直连降级';
+  const fallback = service.selected_egress_id && service.selected_egress_id !== service.egress_id
+    ? snapshot.egresses.find(item => item.id === service.selected_egress_id)
+    : null;
+  const path = [
+    fallback ? `回退至 ${egressName(fallback)}` : null,
+    service.region_id ? regionName(snapshot, service.region_id) : null,
+    service.provider_id ? providerName(snapshot, service.provider_id) : null,
+    service.selected_leaf,
+  ].filter((item): item is string => Boolean(item));
+  return path.length ? path.join(' · ') : service.state === 'disabled' ? '未启用' : '线路待确认';
+}
+
 function ServiceRows({ services, snapshot, egress }: { services: ServiceStatus[]; snapshot: StatusSnapshot; egress: EgressStatus }) {
   if (!services.length) return <p className="nf-empty">当前出口没有对应的业务服务。</p>;
   return <ul className="nf-egress-services">
     {services.map(service => {
       const qualification = service.qualification;
       const rel = serviceRouteRelation(service, egress);
-      const fallback = service.selected_egress_id && service.selected_egress_id !== service.egress_id
-        ? snapshot.egresses.find(item => item.id === service.selected_egress_id)
-        : null;
-      const path = service.data_path === 'direct'
-        ? [service.egress_id === 'direct' ? '直连' : '直连降级']
-        : [
-          fallback ? `回退至 ${egressName(fallback)}` : null,
-          service.region_id ? regionName(snapshot, service.region_id) : null,
-          service.provider_id ? providerName(snapshot, service.provider_id) : null,
-          service.selected_leaf,
-        ].filter((item): item is string => Boolean(item));
       const results = qualification.results || [];
       return <li key={service.id}>
         <span><strong>{service.display_name || service.id}</strong><small>{businessGroupName(snapshot, service.business_group)}</small></span>
@@ -77,7 +80,7 @@ function ServiceRows({ services, snapshot, egress }: { services: ServiceStatus[]
           {results.length === 0 && <small className="nf-probe-empty">{qualification.state === 'not_required' ? '随出口基准' : '尚无实测记录'}</small>}
         </span>
         <span className="nf-route-col">
-          <span>{path.length ? path.join(' · ') : service.state === 'disabled' ? '未启用' : '线路待确认'}</span>
+          <span>{servicePathLabel(snapshot, service)}</span>
           <span className={`nf-qual-pill ${rel.cls}`}>{rel.label}</span>
           {rel.forked && service.delay_ms != null ? <small>{delay(service.delay_ms)}</small> : null}
         </span>
@@ -99,9 +102,10 @@ export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion,
   const attached = Boolean((active ?? snapshot.active) && snapshot.runtime.netfleet_present !== false);
   const measured = attached && snapshot.runtime.controller_available !== false;
   const services = snapshot.services.filter(service => service.egress_id === egress.id);
-  const relations = services.map(service => serviceRouteRelation(service, egress));
-  const forkedCount = relations.filter(rel => rel.forked).length;
-  const degradedCount = relations.filter(rel => rel.degraded).length;
+  const relations = services.map(service => ({ service, rel: serviceRouteRelation(service, egress) }));
+  const diverged = measured ? relations.filter(item => item.rel.forked || item.rel.degraded) : [];
+  const forkedCount = relations.filter(item => item.rel.forked).length;
+  const degradedCount = relations.filter(item => item.rel.degraded).length;
   const selection = egress.user_mode === 'manual_region'
     ? `手动保持 ${regionName(snapshot, egress.manual_region_id || egress.region_id)}`
     : egress.mode === 'automatic' ? '自动选优' : '手动选择';
@@ -131,6 +135,14 @@ export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion,
       <div><dt>延迟</dt><dd>{measured ? delay(egress.delay_ms) : '未测量'}</dd></div>
       <div><dt>回退链路</dt><dd>{fallback}</dd></div>
     </dl>
+    {compact && diverged.length > 0 && <ul className="nf-exit-divergences" aria-label="独立分叉与回退服务">
+      {diverged.map(({ service, rel }) => <li key={service.id}>
+        <strong>{service.display_name || service.id}</strong>
+        <span className={`nf-qual-pill ${rel.cls}`}>{rel.label}</span>
+        <span>{servicePathLabel(snapshot, service)}</span>
+        {service.delay_ms != null ? <small>{delay(service.delay_ms)}</small> : null}
+      </li>)}
+    </ul>}
     <details className="nf-egress-details" open={!compact}>
       <summary>{detailSummary}</summary>
       <ServiceRows services={services} snapshot={snapshot} egress={egress} />

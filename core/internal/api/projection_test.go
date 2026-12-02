@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -126,6 +127,101 @@ func TestProjectionMatchesUIStatusAndConfigContracts(t *testing.T) {
 	}
 	if !hasServices {
 		t.Fatalf("expected business_groups service_ids populated, got %+v", bgs)
+	}
+}
+
+func TestConfigProjectionAndMutationForBuiltinProbes(t *testing.T) {
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes, err := prober.LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range probes.Probes {
+		switch probes.Probes[i].ID {
+		case "ai-openai":
+			probes.Probes[i].Enabled = nil
+		case "ai-claude":
+			probes.Probes[i].Label = ""
+			disabled := false
+			probes.Probes[i].Enabled = &disabled
+		}
+	}
+	srv, err := NewServer(Options{StateDir: t.TempDir(), BaseBundle: &base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := samplePolicy()
+	rev, err := p.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetPolicyState(p, rev)
+	srv.SetProbes(nil)
+	if _, ok := srv.BuildDeviceConfigSnapshot(ProjectionOptions{})["builtin_service_probes"]; ok {
+		t.Fatal("expected no builtin_service_probes without a package")
+	}
+	srv.SetProbes(&probes)
+
+	cfg := srv.BuildDeviceConfigSnapshot(ProjectionOptions{})
+	builtin, ok := cfg["builtin_service_probes"].([]map[string]any)
+	if !ok || len(builtin) != len(probes.Probes) {
+		t.Fatalf("unexpected builtin_service_probes: %+v", cfg["builtin_service_probes"])
+	}
+	if got := cfg["service_probes"].([]policy.ServiceProbe); len(got) != 0 {
+		t.Fatalf("expected empty policy overrides, got %+v", got)
+	}
+	byID := map[string]map[string]any{}
+	for _, sp := range builtin {
+		byID[sp["id"].(string)] = sp
+	}
+	wantOpenAI := map[string]any{
+		"id": "ai-openai", "label": "OpenAI API", "service": "openai", "kind": "http",
+		"default_enabled": true, "default_mode": "required", "timeout_ms": 5000, "target": "https://api.openai.com/v1/models",
+	}
+	if !reflect.DeepEqual(byID["ai-openai"], wantOpenAI) {
+		t.Fatalf("unexpected HTTP defaults: %+v", byID["ai-openai"])
+	}
+	for id, target := range map[string]string{
+		"gmail-imap": "imap.gmail.com:993", "disney-region": "Disney+ 地区资格", "netflix-region": "Netflix 地区资格",
+	} {
+		if got := byID[id]["target"]; got != target {
+			t.Errorf("target for %s = %v, want %s", id, got, target)
+		}
+	}
+	if claude := byID["ai-claude"]; claude["label"] != "ai-claude" || claude["default_enabled"] != false || claude["default_mode"] != "advisory" {
+		t.Fatalf("unexpected Claude defaults: %+v", claude)
+	}
+
+	next, nextRev, err := srv.MergeConfigMutation(json.RawMessage(`{"revision":"` + rev + `","service_probes":[{"id":"ai-openai","service":"openai","kind":"builtin","mode":"advisory","enabled":false,"timeout_ms":6400,"label":"OpenAI 探测"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.ServiceProbes) != 1 || nextRev == rev {
+		t.Fatalf("expected saved override and new revision, got %+v", next.ServiceProbes)
+	}
+	override := next.ServiceProbes[0]
+	if override.Kind != "builtin" || override.Mode != "advisory" || override.Enabled == nil || *override.Enabled ||
+		override.TimeoutMS != 6400 || override.Label != "OpenAI 探测" {
+		t.Fatalf("unexpected saved override: %+v", override)
+	}
+	srv.SetPolicyState(next, nextRev)
+	updated := srv.BuildDeviceConfigSnapshot(ProjectionOptions{})
+	if !reflect.DeepEqual(updated["service_probes"], next.ServiceProbes) || !reflect.DeepEqual(updated["builtin_service_probes"], builtin) {
+		t.Fatal("config snapshot did not preserve policy overrides and builtin defaults independently")
+	}
+
+	edited, _, err := srv.MergeConfigMutation(json.RawMessage(`{"service_probes":[{"id":"ai-openai","service":"openai","kind":"builtin","mode":"required","enabled":false,"timeout_ms":6400,"label":"OpenAI 探测"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diffs := DiffPolicies(next, edited, &base)
+	if len(diffs) != 1 || diffs[0]["id"] != "ai-openai" || diffs[0]["field"] != "service_probes" ||
+		!reflect.DeepEqual(diffs[0]["before"], []string{"advisory", "enabled=false", "6400 ms", "OpenAI 探测"}) ||
+		!reflect.DeepEqual(diffs[0]["after"], []string{"required", "enabled=false", "6400 ms", "OpenAI 探测"}) {
+		t.Fatalf("expected readable builtin override diff with the same number of probes, got %+v", diffs)
 	}
 }
 

@@ -826,19 +826,20 @@ func (r *Reconciler) Resume(ctx context.Context, compiled compiler.Compiled, con
 }
 
 type RoundOptions struct {
-	Policy       policy.PolicyDocumentV3
-	Manifest     compiler.Manifest
-	Probes       prober.ProbePackage
-	Health       *prober.HealthTable
-	SlotPool     *prober.SlotPool
-	Executor     prober.ProbeExecutor
-	Debounce     prober.DebouncePolicy
-	LatencyURL   string
-	ManualRegion string
-	Layer1Client *http.Client
-	QuotaByProv  map[string]string
-	MaxDelayWait time.Duration
-	Now          func() time.Time
+	Policy               policy.PolicyDocumentV3
+	Manifest             compiler.Manifest
+	Probes               prober.ProbePackage
+	Health               *prober.HealthTable
+	SlotPool             *prober.SlotPool
+	Executor             prober.ProbeExecutor
+	Debounce             prober.DebouncePolicy
+	LatencyURL           string
+	ManualRegion         string
+	Layer1Client         *http.Client
+	QuotaByProv          map[string]string
+	RemainingBytesByProv map[string]int64
+	MaxDelayWait         time.Duration
+	Now                  func() time.Time
 }
 
 // RunSelectionRound runs Layer 1 delay checks (with early commit), Layer 2 batch
@@ -1007,7 +1008,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			sample, hasSample := opts.Health.Get(mn.UID)
 			avail := hasSample && sample.State == prober.Available
-			candidates = append(candidates, Candidate{
+			candidate := Candidate{
 				ProviderID:    mn.ProviderID,
 				RegionID:      mn.RegionID,
 				NodeUID:       mn.UID,
@@ -1016,7 +1017,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				DelayMS:       sample.DelayMS,
 				Available:     avail,
 				Qualification: prober.Unknown,
-			})
+			}
+			if rem, ok := opts.RemainingBytesByProv[mn.ProviderID]; ok && opts.QuotaByProv[mn.ProviderID] != "exhausted" {
+				candidate.RemainingBytes = &rem
+			}
+			candidates = append(candidates, candidate)
 		}
 		return candidates
 	}
@@ -1098,9 +1103,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		if limit <= 0 {
 			limit = 8
 		}
-		if len(ordered) > limit {
-			ordered = ordered[:limit]
-		}
+		ordered = truncateProbeCandidates(ordered, prevLeaf, limit)
 
 		specs := make([]prober.ProbeSpec, 0, len(ru.RequiredProbeIDs))
 		for _, pid := range ru.RequiredProbeIDs {
@@ -1267,6 +1270,28 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		}
 	}
 	return r.SetRuntimeState(ctx, true, true, false)
+}
+
+func truncateProbeCandidates(ordered []Candidate, currentLeaf string, limit int) []Candidate {
+	if limit <= 0 || len(ordered) <= limit {
+		return ordered
+	}
+	head := append([]Candidate(nil), ordered[:limit]...)
+	if currentLeaf == "" {
+		return head
+	}
+	for _, c := range head {
+		if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
+			return head
+		}
+	}
+	for _, c := range ordered[limit:] {
+		if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
+			head[limit-1] = c
+			break
+		}
+	}
+	return head
 }
 
 func orderCandidatesForProbing(candidates []Candidate, currentLeaf, baselineLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {

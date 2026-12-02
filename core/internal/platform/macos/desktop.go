@@ -836,6 +836,7 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 		ExistingSlots:    existingSlots,
 		Policy:           p,
 		Base:             *a.base,
+		BuiltinProbes:    a.probes,
 		Sources:          sources,
 		OutputDir:        a.core.RuntimeDir,
 		MixedPort:        st.Ports.Mixed,
@@ -931,20 +932,25 @@ func (a *DesktopApp) runSelectionLocked(ctx context.Context) error {
 	}
 	probes = prober.MergePackage(probes, p.ServiceProbes)
 	quota := map[string]string{}
+	remainingBytes := map[string]int64{}
 	for _, s := range a.subs.List() {
 		if s.Quota.State != "" {
 			quota[s.ID] = s.Quota.State
 		}
+		if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
+			remainingBytes[s.ID] = *s.Quota.RemainingBytes
+		}
 	}
 	return a.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
-		Policy:      p,
-		Manifest:    *a.manifest,
-		Probes:      probes,
-		Health:      a.health,
-		SlotPool:    a.slotPool,
-		LatencyURL:  latURL,
-		QuotaByProv: quota,
-		Debounce:    prober.DefaultDebouncePolicy(),
+		Policy:               p,
+		Manifest:             *a.manifest,
+		Probes:               probes,
+		Health:               a.health,
+		SlotPool:             a.slotPool,
+		LatencyURL:           latURL,
+		QuotaByProv:          quota,
+		RemainingBytesByProv: remainingBytes,
+		Debounce:             prober.DefaultDebouncePolicy(),
 	})
 }
 

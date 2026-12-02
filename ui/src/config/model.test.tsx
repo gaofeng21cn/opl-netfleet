@@ -221,5 +221,18 @@ describe('本地配置参考模型', () => {
     expect(html).toContain('smtp.gmail.com:465');
     nextDraft.serviceProbes[0].port = 99999;
     expect(validateConfigDraft(nextDraft)).toContain('TLS 探针 gmail-smtp 需要有效主机名和端口。');
+
+    const layeredDraft = structuredClone(baseDraft);
+    layeredDraft.builtinServiceProbes = [{
+      id: 'ai-gemini', label: 'Gemini API', service: 'gemini', kind: 'http',
+      default_enabled: true, default_mode: 'required', target: 'https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe',
+    }];
+    layeredDraft.serviceProbes = [{ id: 'ai-gemini', label: 'Gemini API', service: 'gemini', enabled: false, mode: 'advisory', kind: 'builtin' }];
+    expect(validateConfigDraft(layeredDraft)).toEqual([]);
+    const layeredHtml = renderToStaticMarkup(<SafetySection status={status} draft={layeredDraft} onChange={() => undefined} />);
+    expect(layeredHtml).toContain('内置业务探针');
+    expect(layeredHtml).toContain('已覆写');
+    expect(layeredHtml).toContain('恢复默认');
+    expect(layeredHtml).toContain('自定义业务探针');
   });
 });

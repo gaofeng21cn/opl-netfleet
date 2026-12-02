@@ -15,11 +15,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 )
 
 func TestLoadDefaultProbesV1(t *testing.T) {
@@ -29,6 +32,94 @@ func TestLoadDefaultProbesV1(t *testing.T) {
 	}
 	if len(pkg.Probes) < 6 {
 		t.Fatalf("expected >= 6 default probes, got %d", len(pkg.Probes))
+	}
+}
+
+func TestMergePackagePatchesBuiltinProbeSettings(t *testing.T) {
+	base, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	for _, tc := range []policy.ServiceProbe{
+		{ID: "ai-gemini", Kind: "builtin", Enabled: &disabled},
+		{ID: "ai-openai", Kind: "builtin", Mode: "advisory", TimeoutMS: 14000},
+		{ID: "ai-claude", Kind: "builtin", Mode: "required"},
+		{ID: "disney-region", Kind: "builtin", Label: "Disney+ 资格", TimeoutMS: 15000},
+		{ID: "gmail-imap", Kind: "builtin", Label: "Gmail IMAP 覆写", TimeoutMS: 16000},
+		{ID: "disney-region", Kind: "disney_region", Mode: "advisory"},
+		{ID: "netflix-region", Kind: "netflix_region", Mode: "advisory"},
+		{ID: "ai-gemini", Kind: "http", Mode: "advisory"},
+		{ID: "gmail-imap", Kind: "tls", Mode: "advisory"},
+	} {
+		t.Run(tc.ID+"/"+tc.Kind, func(t *testing.T) {
+			want := append([]ProbeSpec(nil), base.Probes...)
+			found := false
+			for i, sp := range want {
+				if sp.ID != tc.ID {
+					continue
+				}
+				found = true
+				if tc.Enabled != nil {
+					sp.Enabled = tc.Enabled
+				}
+				if tc.Mode != "" {
+					sp.Mode = tc.Mode
+				}
+				if tc.TimeoutMS != 0 {
+					sp.TimeoutMS = tc.TimeoutMS
+				}
+				if tc.Label != "" {
+					sp.Label = tc.Label
+				}
+				want[i] = sp
+				break
+			}
+			if !found {
+				t.Fatalf("fixture is missing probe %s", tc.ID)
+			}
+			got := MergePackage(base, []policy.ServiceProbe{tc})
+			if err := ValidatePackage(got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Probes, want) {
+				t.Fatalf("override %+v changed probe definitions or failed to apply settings", tc)
+			}
+		})
+	}
+	unknown := policy.ServiceProbe{ID: "unknown-builtin", Kind: "builtin", Service: "gemini", Mode: "required"}
+	got := MergePackage(base, []policy.ServiceProbe{unknown})
+	if err := ValidatePackage(got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, base) {
+		t.Fatal("unknown builtin override changed the package")
+	}
+}
+
+func TestMergePackageReplacesProbeWithCustomTarget(t *testing.T) {
+	base, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := MergePackage(base, []policy.ServiceProbe{
+		{ID: "disney-region", Kind: "http", Service: "openai", Mode: "required", URL: "https://example.invalid/probe"},
+		{ID: "gmail-imap", Kind: "tls", Service: "gemini", Mode: "required", Host: "example.invalid", Port: 443},
+	})
+	if err := ValidatePackage(got); err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range got.Probes {
+		switch sp.ID {
+		case "disney-region":
+			if sp.Service != "openai" || len(sp.HTTPSteps) != 1 || sp.HTTPSteps[0].URL != "https://example.invalid/probe" {
+				t.Fatalf("expected complete HTTP replacement, got %+v", sp)
+			}
+		case "gmail-imap":
+			if sp.Service != "gemini" || sp.TLSStep == nil || sp.TLSStep.Host != "example.invalid" || sp.TLSStep.Port != 443 {
+				t.Fatalf("expected complete TLS replacement, got %+v", sp)
+			}
+		}
 	}
 }
 

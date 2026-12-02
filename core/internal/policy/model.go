@@ -406,7 +406,7 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 		if s.Mode != "required" && s.Mode != "advisory" {
 			return fmt.Errorf("service probe %q mode invalid", s.ID)
 		}
-		if s.Kind != "http" && s.Kind != "tls" && s.Kind != "disney_region" && s.Kind != "netflix_region" {
+		if s.Kind != "http" && s.Kind != "tls" && s.Kind != "disney_region" && s.Kind != "netflix_region" && s.Kind != "builtin" {
 			return fmt.Errorf("service probe %q kind invalid", s.ID)
 		}
 		if len(known) > 0 && !known[s.Service] {

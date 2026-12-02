@@ -655,23 +655,36 @@ function selectionToolbar(status, controller) {
 	]);
 }
 
+function servicePathLabel(status, service) {
+	if (service.data_path === 'direct') return service.egress_id === 'direct' ? '直连' : '直连降级';
+	const fallbackTarget = service.selected_egress_id && service.selected_egress_id !== service.egress_id
+		? egressName(byId(status.egresses, service.selected_egress_id) || { id: service.selected_egress_id }) : null;
+	const parts = [
+		fallbackTarget ? '回退至 ' + fallbackTarget : null,
+		service.region_id && regionName(status, service.region_id),
+		service.provider_id && providerName(status, service.provider_id),
+		service.selected_leaf
+	].filter(Boolean);
+	return parts.length ? parts.join(' · ') : (service.state === 'disabled' ? '未启用' : '线路待确认');
+}
+
 function egressPanel(status, egress, controller) {
 	const summaryInfo = egressServiceSummary(status, egress);
 	const services = summaryInfo.services;
+	const divergedNodes = [];
+	const liveMeasured = status.active !== false && (!status.runtime || status.runtime.controller_available !== false);
 	const rows = services.map(function(service) {
 		const qualification = service.qualification || {};
 		const rel = serviceRouteRelation(service, egress);
-		const fallbackTarget = service.selected_egress_id && service.selected_egress_id !== service.egress_id
-			? egressName(byId(status.egresses, service.selected_egress_id) || { id: service.selected_egress_id }) : null;
-		const pathParts = service.data_path === 'direct'
-			? [ service.egress_id === 'direct' ? '直连' : '直连降级' ]
-			: [
-				fallbackTarget ? '回退至 ' + fallbackTarget : null,
-				service.region_id && regionName(status, service.region_id),
-				service.provider_id && providerName(status, service.provider_id),
-				service.selected_leaf
-			].filter(Boolean);
-		const pathLabel = pathParts.length ? pathParts.join(' · ') : (service.state === 'disabled' ? '未启用' : '线路待确认');
+		const pathLabel = servicePathLabel(status, service);
+		if (liveMeasured && (rel.forked || rel.degraded)) {
+			divergedNodes.push(E('li', {}, [
+				E('strong', {}, service.display_name || service.id),
+				E('span', { 'class': 'netfleet-pill ' + rel.cls }, rel.label),
+				E('span', { 'class': 'netfleet-divergence-path' }, pathLabel),
+				finite(service.delay_ms) ? E('span', { 'class': 'netfleet-num netfleet-muted' }, delay(service.delay_ms)) : null
+			].filter(Boolean)));
+		}
 		const probes = (qualification.results || []).map(function(item) {
 			const result = item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted' ? '地区受限'
 				: item.eligibility === 'supported' ? (text(item.country, '') ? '支持 · ' + item.country : '支持') : item.ok ? '通过' : '未通过';
@@ -713,11 +726,12 @@ function egressPanel(status, egress, controller) {
 			E('dl', {}, [ E('dt', {}, '出口状态'), E('dd', { 'class': healthClass }, [ E('span', {}, pathHealthLabel(egress, status)), summaryInfo.degradedCount > 0 && egress.state === 'normal' ? E('small', {}, summaryInfo.degradedCount + ' 项服务已回退') : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, [ E('span', {}, modeName(egress)), modeNote ? E('small', {}, modeNote) : '' ]) ])
 		]),
+		divergedNodes.length ? E('ul', { 'class': 'netfleet-exit-divergences', 'aria-label': '独立分叉与回退服务' }, divergedNodes) : null,
 		E('details', { 'class': 'netfleet-exit-details' }, [ E('summary', {}, detailSummary),
 			E('p', {}, '回退链路：' + runtimeFallback(status, egress).join(' → ')),
 			E('div', { 'class': 'netfleet-config-table' }, [ simpleTable([ '业务服务', '资格状态', '实际路径', '探针详情' ], rows, '当前出口没有业务服务', 'netfleet-business-table') ])
 		])
-	]);
+	].filter(Boolean));
 }
 
 function overviewPage(status, events, navigate) {

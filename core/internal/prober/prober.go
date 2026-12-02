@@ -771,24 +771,24 @@ func MergePackage(base ProbePackage, overrides []policy.ServiceProbe) ProbePacka
 		byID[x.ID] = i
 	}
 	for _, x := range overrides {
-		if (x.Kind == "disney_region" || x.Kind == "netflix_region") && byID[x.ID] >= 0 {
-			if idx, ok := byID[x.ID]; ok {
-				spec := out.Probes[idx]
-				if x.Enabled != nil {
-					spec.Enabled = x.Enabled
-				}
-				if x.Mode != "" {
-					spec.Mode = x.Mode
-				}
-				if x.TimeoutMS > 0 {
-					spec.TimeoutMS = x.TimeoutMS
-				}
-				if x.Label != "" {
-					spec.Label = x.Label
-				}
-				out.Probes[idx] = spec
-				continue
+		if idx, ok := byID[x.ID]; ok && (x.Kind == "builtin" || x.Kind == "disney_region" || x.Kind == "netflix_region" || (x.URL == "" && x.Host == "")) {
+			spec := &out.Probes[idx]
+			if x.Enabled != nil {
+				spec.Enabled = x.Enabled
 			}
+			if x.Mode != "" {
+				spec.Mode = x.Mode
+			}
+			if x.TimeoutMS > 0 {
+				spec.TimeoutMS = x.TimeoutMS
+			}
+			if x.Label != "" {
+				spec.Label = x.Label
+			}
+			continue
+		}
+		if x.Kind == "builtin" {
+			continue
 		}
 		q := ProbeSpec{ID: x.ID, Label: x.Label, Service: x.Service, Enabled: x.Enabled, Mode: x.Mode, Kind: x.Kind, TimeoutMS: x.TimeoutMS}
 		if x.URL != "" {

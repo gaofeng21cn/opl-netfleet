@@ -134,5 +134,78 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     assert.match(rendered, /随出口基准/);
     assert.match(rendered, /OpenAI API：支持 · TW · 68 ms/);
     assert.match(rendered, /含 1 项分叉服务/);
+    const divergenceList = (panel.children || []).find(node => node?.attrs?.class === 'netfleet-exit-divergences');
+    assert.ok(divergenceList, 'expected compact divergence strip directly inside LuCI egress panel');
+    const divText = textOf(divergenceList);
+    assert.match(divText, /Gemini独立分叉JP 日本 · Kuromis · Japan 0185 ms/);
+  `], { stdio: 'pipe' });
+});
+
+it('layers built-in and custom service probes cleanly in LuCI config safety section', () => {
+  const configUrl = new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/config.js', import.meta.url).href;
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { readFile } from 'node:fs/promises';
+    import vm from 'node:vm';
+
+    const source = await readFile(new URL(${JSON.stringify(configUrl)}), 'utf8');
+    const fnText = source
+      .replace(/^\\/\\*.*?\\*\\/\\s*/s, '')
+      .replace(/'use strict';\\s*'require baseclass';\\s*'require ui';\\s*'require netfleet\\.management as management';/, '');
+    const E = (tag, attrs = {}, children = []) => ({
+      tag, attrs, children: Array.isArray(children) ? children : [children],
+    });
+    const textOf = node => {
+      if (node == null || node === false) return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join('');
+      return textOf(node.children);
+    };
+    const sandbox = {
+      E,
+      baseclass: { extend: obj => obj },
+      ui: { addNotification() {} },
+      management: { network() { return E('div'); }, files() { return E('div'); } },
+      Set, Map, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON,
+    };
+    const cfg = vm.runInNewContext('(function(){' + fnText + '})()', sandbox);
+    const controller = {
+      configSection: 'safety',
+      liveDataReady: true,
+      busy: false,
+      context: { readOnly: false },
+      status: { runtime: {} },
+      redraw() {},
+      config: {
+        revision: 'rev-1',
+        policy_source: { kind: 'bundle', ref: 'bundle:base-v2' },
+        recovery_profile: { ref: 'file:Original.json', display_name: '原生配置' },
+        backend: { id: 'native-mihomo', display_name: 'NetFleet + Mihomo' },
+        providers: [],
+        regions: [],
+        egresses: [],
+        services: [{ id: 'gemini', display_name: 'Gemini' }, { id: 'overseas-default', display_name: '其余海外' }],
+        service_overrides: {},
+        routing_rules: [],
+        builtin_service_probes: [{
+          id: 'ai-gemini', label: 'Gemini API', service: 'gemini', kind: 'http',
+          default_enabled: true, default_mode: 'required', target: 'https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe',
+        }],
+        service_probes: [
+          { id: 'ai-gemini', label: 'Gemini API', service: 'gemini', enabled: false, mode: 'advisory', kind: 'builtin' },
+          { id: 'gflabtoken', label: 'OPL Gateway', service: 'overseas-default', enabled: true, mode: 'advisory', kind: 'http', url: 'https://gateway.medopl.com/health', expected_status: 200 },
+        ],
+        automation: { enabled: true },
+        safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 120, healthcheck_interval_seconds: 300, latency_url: 'https://www.gstatic.com/generate_204', path_probe_url: 'https://www.cloudflare.com/robots.txt', guard_probe_url: 'https://www.cloudflare.com/robots.txt', block_proxy_quic: true },
+      },
+    };
+    controller.configDraft = JSON.parse(JSON.stringify(controller.config));
+    const pageText = textOf(cfg.render(controller));
+    assert.match(pageText, /内置业务探针/);
+    assert.match(pageText, /已覆写/);
+    assert.match(pageText, /恢复默认/);
+    assert.match(pageText, /自定义业务探针/);
+    assert.match(pageText, /OPL Gateway/);
+    assert.match(cfg.changeText({ scope: 'safety', id: 'ai-gemini', field: 'service_probes', before: null, after: ['advisory'] }, controller), /^Gemini API：/);
   `], { stdio: 'pipe' });
 });

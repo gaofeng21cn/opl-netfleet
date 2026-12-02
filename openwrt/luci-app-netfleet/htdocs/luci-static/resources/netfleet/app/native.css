@@ -1844,6 +1844,10 @@
 .netfleet-native .netfleet-exit-current { grid-template-columns: minmax(200px, 2fr) repeat(3, minmax(100px, 1fr)); }
 .netfleet-native .netfleet-exit-current dl { padding: 12px 18px; }
 .netfleet-native .netfleet-exit-current small { display: block; font-size: 13px; font-weight: 400; color: var(--nf-muted); margin-top: 4px; }
+.netfleet-native .netfleet-exit-divergences { list-style: none; margin: 0; padding: 10px 18px; border-top: 1px solid var(--nf-border-subtle); display: grid; gap: 6px; background: var(--nf-surface); }
+.netfleet-native .netfleet-exit-divergences li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; line-height: 1.45; }
+.netfleet-native .netfleet-exit-divergences .netfleet-divergence-path { color: var(--nf-text); overflow-wrap: anywhere; }
+.netfleet-native .netfleet-probe-layer { margin-bottom: 18px; }
 .netfleet-native .netfleet-exit-details { padding: 10px 18px; border-top: 1px solid var(--nf-border); }
 .netfleet-native .netfleet-exit-details summary { cursor: pointer; color: var(--nf-muted); }
 .netfleet-native .netfleet-exit-details p { overflow-wrap: anywhere; }
@@ -1901,6 +1905,7 @@
 	.netfleet-native .netfleet-exit-current dl { padding: 12px 14px; }
 	.netfleet-native .netfleet-exit-current dt { font-size: 13px; }
 	.netfleet-native .netfleet-exit-current dl:last-child { grid-column: 1 / -1; }
+	.netfleet-native .netfleet-exit-divergences { padding: 10px 14px; }
 	.netfleet-native :is(.netfleet-section-heading, .netfleet-mode-footer, .netfleet-event-pagination) { flex-wrap: wrap; gap: 10px; }
 	.netfleet-native .netfleet-section-heading > .netfleet-inline-actions { flex-wrap: wrap; }
 	.netfleet-native .netfleet-table-tools { gap: 8px; }
