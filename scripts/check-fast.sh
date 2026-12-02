@@ -34,7 +34,7 @@ if has_go == "1":
     lanes.append(("go", ["sh", "-eu", "-c", "go vet ./... && go test -race -count=1 ./..."], os.path.join(root, "core")))
 if has_bun == "1":
     lanes.append(("ui", [os.path.join(root, "scripts", "check-ui.sh")], root))
-    lanes.append(("cloud", ["bun", "run", "test"], os.path.join(root, "cloud")))
+    lanes.append(("cloud", [os.path.join(root, "scripts", "check-cloud.sh")], root))
 
 def run_lane(item: tuple[str, list[str], str]) -> tuple[str, int, str]:
     name, cmd, cwd = item
