@@ -13,6 +13,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     # Mihomo URLTest uses HEAD; curl business probes use GET.
     def do_HEAD(self):
+        # Mihomo unified-delay measures a reused TLS HEAD and treats sub-1ms (0ms) as probe failure.
+        time.sleep(0.005)
         self.send_response(200 if urlsplit(self.path).path == '/robots.txt' else 204)
         self.end_headers()
 
