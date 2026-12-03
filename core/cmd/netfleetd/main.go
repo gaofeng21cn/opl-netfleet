@@ -101,6 +101,10 @@ func main() {
 	token := fs.String("token", "", "loopback bearer token")
 	_ = mihomoBin
 	_ = fs.Parse(os.Args[1:])
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unknown command %q; did you mean \"netfleetd action %s\"?\n", fs.Arg(0), fs.Arg(0))
+		os.Exit(2)
+	}
 	if err := runDaemon(*socket, *httpAddr, *stateDir, *mihomoAPI, *mihomoSecret, *probesFile, *bundleFile, *token); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

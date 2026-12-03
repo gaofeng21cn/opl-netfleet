@@ -1,0 +1,206 @@
+package compiler
+
+import "strings"
+
+var goldenOverseasRuleSets = []string{
+	"geolocation-non-cn",
+	"google-domain",
+	"gemini-domain",
+	"openai-domain",
+	"anthropic-domain",
+	"youtube-domain",
+	"github-domain",
+	"telegram-domain",
+	"social-domain",
+	"netflix-domain",
+	"disney-domain",
+	"ai-domain",
+}
+
+// ApplyMihomoDefaults fills standard performance, sniffer, and encrypted DNS
+// defaults into a rendered Mihomo config without overriding explicit settings.
+func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
+	if cfg == nil {
+		return
+	}
+	for k, v := range map[string]any{
+		"tcp-concurrent":      true,
+		"unified-delay":       true,
+		"find-process-mode":   "off",
+		"keep-alive-idle":     15,
+		"keep-alive-interval": 15,
+	} {
+		if _, exists := cfg[k]; !exists {
+			cfg[k] = v
+		}
+	}
+
+	if snifferMap, ok := cfg["sniffer"].(map[string]any); !ok || len(snifferMap) == 0 {
+		cfg["sniffer"] = map[string]any{
+			"enable":            true,
+			"force-dns-mapping": true,
+			"parse-pure-ip":     true,
+			"skip-domain":       []any{"+.lan", "+.local", "Mijia Cloud", "+.push.apple.com"},
+			"sniff": map[string]any{
+				"HTTP": map[string]any{"ports": []any{"80", "8080"}, "override-destination": false},
+				"TLS":  map[string]any{"ports": []any{"443", "8443"}, "override-destination": true},
+				"QUIC": map[string]any{"ports": []any{"443", "8443"}, "override-destination": false},
+			},
+		}
+	} else {
+		normalizeSnifferPorts(snifferMap)
+	}
+
+	dnsMap, ok := cfg["dns"].(map[string]any)
+	if !ok || dnsMap == nil {
+		return
+	}
+	if algo, _ := dnsMap["cache-algorithm"].(string); strings.TrimSpace(algo) == "" {
+		dnsMap["cache-algorithm"] = "arc"
+	}
+	if injectDNSResolvers {
+		if sliceEmpty(dnsMap["default-nameserver"]) {
+			dnsMap["default-nameserver"] = []any{"223.5.5.5", "119.29.29.29"}
+		}
+		if sliceEmpty(dnsMap["nameserver"]) {
+			dnsMap["nameserver"] = []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
+		}
+		if !onlyLoopbackResolvers(dnsMap["nameserver"]) {
+			if overseasGroup := findOverseasGroup(cfg["proxy-groups"]); overseasGroup != "" {
+				nsPolicy := toAnyMap(dnsMap["nameserver-policy"])
+				if !hasRuleSetPolicy(nsPolicy) {
+					if present := presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets); len(present) > 0 {
+						if nsPolicy == nil {
+							nsPolicy = map[string]any{}
+						}
+						nsPolicy["rule-set:"+strings.Join(present, ",")] = []any{
+							"https://1.1.1.1/dns-query#" + overseasGroup,
+							"https://8.8.8.8/dns-query#" + overseasGroup,
+						}
+						dnsMap["nameserver-policy"] = nsPolicy
+					}
+				}
+			}
+		}
+	}
+	cfg["dns"] = dnsMap
+}
+
+func normalizeSnifferPorts(snifferMap map[string]any) {
+	sniff, ok := snifferMap["sniff"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, rawProto := range sniff {
+		pm, ok := rawProto.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, hasPorts := pm["ports"]; !hasPorts {
+			if portVal, hasPort := pm["port"]; hasPort {
+				pm["ports"] = portVal
+				delete(pm, "port")
+			}
+		}
+	}
+}
+
+func sliceEmpty(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch s := v.(type) {
+	case []any:
+		return len(s) == 0
+	case []string:
+		return len(s) == 0
+	default:
+		return false
+	}
+}
+
+func onlyLoopbackResolvers(v any) bool {
+	items := resolverStrings(v)
+	if len(items) == 0 {
+		return false
+	}
+	for _, item := range items {
+		s := strings.ToLower(strings.TrimSpace(item))
+		if !strings.HasPrefix(s, "127.0.0.1") && !strings.HasPrefix(s, "udp://127.0.0.1") && !strings.HasPrefix(s, "[::1]") && !strings.HasPrefix(s, "::1") {
+			return false
+		}
+	}
+	return true
+}
+
+func resolverStrings(v any) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if str, ok := item.(string); ok && strings.TrimSpace(str) != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func toAnyMap(v any) map[string]any {
+	switch m := v.(type) {
+	case map[string]any:
+		return m
+	case map[string][]string:
+		out := make(map[string]any, len(m))
+		for k, val := range m {
+			out[k] = val
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func hasRuleSetPolicy(nsPolicy map[string]any) bool {
+	for k := range nsPolicy {
+		if strings.HasPrefix(k, "rule-set:") {
+			return true
+		}
+	}
+	return false
+}
+
+func findOverseasGroup(raw any) string {
+	groups, ok := raw.([]any)
+	if !ok {
+		return ""
+	}
+	for _, item := range groups {
+		gm, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := gm["name"].(string); name == "海外加速" {
+			return name
+		}
+	}
+	return ""
+}
+
+func presentRuleSets(raw any, wanted []string) []string {
+	rps, ok := raw.(map[string]any)
+	if !ok || len(rps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(wanted))
+	for _, id := range wanted {
+		if _, exists := rps[id]; exists {
+			out = append(out, id)
+		}
+	}
+	return out
+}
