@@ -105,7 +105,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认按三大直观类别建立标准出口组合：**总兜底 `overseas`（海外加速，常开）** + **6 个按需开启的特殊规则分组**（`gemini` `Gemini` 默认开、`openai` `OpenAI` 默认开、`claude` `Claude` 预备默认关、`gmail` `Gmail` 默认开、`disney` `Disney+` 默认开、`netflix` `Netflix` 预备默认关），全部特殊规则分组默认声明 `fallback_egress: "overseas"`；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当任意特殊规则分组设置 `enabled: false` 时，编译器不为其生成独立策略组与路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），绝不静默落入 `DIRECT` 且不把休眠探针带入 `overseas`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。当前三类业务分组与标准服务归属如下：
 
-- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、`youtube`、`google-drive`、`telegram`、`social`、`ai-other`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `gflabtoken` `advisory`）。
+- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、`youtube`、`google-drive`、`telegram`、`social`、`ai-other`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
 - **特殊规则（`special`，按分组独立开启、1:1 扁平选路）**：
   - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务，必填 `ai-gemini`；
   - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot 域名）与 `apple-intelligence` 服务，必填 `ai-openai` + 观测 `ai-openai-web`；
