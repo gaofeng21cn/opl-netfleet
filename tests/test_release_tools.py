@@ -31,7 +31,6 @@ def write_release(directory: Path, commit: str, tree: str, version: str = '0.4.5
     packages = {
         'opl-netfleet': f'opl-netfleet-{version}-r1.apk',
         'opl-netfleet-kernel': f'opl-netfleet-kernel-{version}-r1.apk',
-        'opl-netfleet-plugin-models': f'opl-netfleet-plugin-models-{version}-r1.apk',
         'luci-app-netfleet': f'luci-app-netfleet-{version}-r1.apk',
     }
     artifacts = []
@@ -418,7 +417,10 @@ class ReleaseToolsTests(unittest.TestCase):
                                                 '--apk', str(apk_tool), '--sign-key', str(release / 'opl-netfleet-apk.pem'),
                                                 '--output', str(feed)], text=True, capture_output=True)
                         self.assertEqual(built.returncode, 0, built.stderr)
-                        self.assertEqual(len(list(feed.glob('*.apk'))), 5)
+                        self.assertEqual(
+                            {path.name for path in feed.glob('*.apk')},
+                            {item['name'] for item in manifest['artifacts']} | {core.name},
+                        )
                         self.assertIn(core.name, (feed / 'packages.adb').read_text())
 
     def test_release_verifier_accepts_exact_source_and_public_readback(self):
@@ -429,6 +431,7 @@ class ReleaseToolsTests(unittest.TestCase):
             readback = Path(second)
             write_release(built, commit, tree)
             write_release(readback, commit, tree)
+            expected_files = len(list(built.iterdir()))
             result = subprocess.run(
                 [
                     str(VERIFIER),
@@ -445,7 +448,7 @@ class ReleaseToolsTests(unittest.TestCase):
         receipt = json.loads(result.stdout)
         self.assertTrue(receipt['ok'])
         self.assertTrue(receipt['matches_expected_directory'])
-        self.assertEqual(9, receipt['file_count'])
+        self.assertEqual(expected_files, receipt['file_count'])
 
     def test_release_verifier_rejects_source_identity_drift(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1432,10 +1435,14 @@ class DeliveryPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'cycle.json').write_text('{}\n')
-            (root / '._cycle.json').write_text('temporary\n')
+            expected = module.fixture_inventory(root)
+            (root / '._cycle.json').write_text('metadata\n')
+            (root / '.DS_Store').write_text('metadata\n')
+            self.assertEqual(module.fixture_inventory(root), expected)
+            (root / 'cycle.json.tmp').touch()
             with self.assertRaisesRegex(ValueError, 'temporary'):
                 module.fixture_inventory(root)
-            (root / '._cycle.json').unlink()
+            (root / 'cycle.json.tmp').unlink()
             (root / 'link').symlink_to(root / 'cycle.json')
             with self.assertRaisesRegex(ValueError, 'symlink'):
                 module.fixture_inventory(root)

@@ -15,8 +15,6 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 FORBIDDEN_FIXTURE_NAMES = (
-    re.compile(r"^\._.*"),
-    re.compile(r"^\.DS_Store$"),
     re.compile(r"^(?:__pycache__|\.git|\.pytest_cache)$"),
     re.compile(r".*(?:~|\.sw[po]|\.tmp|\.part)$"),
 )
@@ -41,7 +39,10 @@ def resolve_identity(ref: str) -> tuple[str, str]:
 
 
 def dirty_paths() -> list[str]:
-    return [line for line in git("status", "--porcelain=v1", "--untracked-files=all").splitlines() if line]
+    return git(
+        "status", "--porcelain=v1", "--untracked-files=all", "--", ".",
+        ":(exclude,glob)**/.DS_Store", ":(exclude,glob)**/._*",
+    ).splitlines()
 
 
 def is_test_only_path(path: str) -> bool:
@@ -99,6 +100,8 @@ def fixture_inventory(directory: Path) -> dict[str, object]:
     total_bytes = 0
     for path in sorted(directory.rglob("*")):
         name = path.name
+        if name == ".DS_Store" or name.startswith("._"):
+            continue
         if any(pattern.fullmatch(name) for pattern in FORBIDDEN_FIXTURE_NAMES):
             raise ValueError(f"fixture contains a temporary or editor file: {path.relative_to(directory)}")
         if path.is_symlink():

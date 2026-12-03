@@ -16,7 +16,6 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 PACKAGE_NAMES = {"opl-netfleet", "opl-netfleet-kernel", "luci-app-netfleet"}
 BUNDLE_PACKAGE_NAMES = {"opl-netfleet", "luci-app-netfleet"}
-PLUGIN_PACKAGE = re.compile(r"^opl-netfleet-plugin-[a-z][a-z0-9-]*$")
 LEGACY_PACKAGE_VERSIONS = {"0.2.0", "0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.4.0"}
 BOOTSTRAP_MINIMUM_VERSION = (0, 4, 5)
 
@@ -125,12 +124,7 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
             fail("release artifact entry is invalid")
         package = item.get("package")
         name = item.get("name")
-        valid_pkg = (
-            package in BUNDLE_PACKAGE_NAMES
-            if (is_release_bundle or is_direct_binary)
-            else (package in PACKAGE_NAMES or PLUGIN_PACKAGE.fullmatch(package))
-        )
-        if not isinstance(package, str) or not valid_pkg or package in seen:
+        if not isinstance(package, str) or package not in required_packages or package in seen:
             fail("release artifact package identity is invalid")
         if not isinstance(name, str) or Path(name).name != name or not name.endswith(f".{package_format}"):
             fail("release artifact filename is invalid")

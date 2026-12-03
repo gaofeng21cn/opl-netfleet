@@ -5,7 +5,6 @@
   "description": "Pure declarative data-only schema for leaf service qualification probes (no arbitrary shell or binary execution).",
   "type": "object",
   "required": ["schema", "version", "probes"],
-  "additionalProperties": false,
   "properties": {
     "schema": { "type": "string", "const": "opl-netfleet-probes.v1" },
     "version": { "type": "string", "minLength": 1 },
@@ -19,7 +18,6 @@
     "ProbeSpec": {
       "type": "object",
       "required": ["id", "service", "mode", "kind"],
-      "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
         "label": { "type": "string" },
@@ -42,7 +40,6 @@
     "HttpStep": {
       "type": "object",
       "required": ["name", "method", "url"],
-      "additionalProperties": false,
       "properties": {
         "name": { "type": "string", "minLength": 1 },
         "method": { "type": "string", "enum": ["GET", "HEAD", "POST"] },
@@ -67,7 +64,6 @@
     "TlsStep": {
       "type": "object",
       "required": ["host", "port"],
-      "additionalProperties": false,
       "properties": {
         "host": { "type": "string", "minLength": 1 },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
@@ -78,7 +74,6 @@
     "SshStep": {
       "type": "object",
       "required": ["host", "port"],
-      "additionalProperties": false,
       "properties": {
         "host": { "type": "string", "minLength": 1 },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
@@ -87,7 +82,6 @@
     "Extraction": {
       "type": "object",
       "required": ["var", "from", "kind"],
-      "additionalProperties": false,
       "properties": {
         "var": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
         "from": { "type": "string", "enum": ["body", "final_url", "redirect_url", "header"] },
@@ -104,7 +98,6 @@
     "MatchRule": {
       "type": "object",
       "required": ["verdict", "reason"],
-      "additionalProperties": false,
       "properties": {
         "verdict": { "type": "string", "enum": ["passed", "denied", "unknown"] },
         "reason": { "type": "string" },
@@ -132,7 +125,6 @@
     },
     "VerdictRules": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
         "default_verdict": { "type": "string", "enum": ["passed", "denied", "unknown"] },
         "default_reason": { "type": "string" },

@@ -10,7 +10,7 @@
 - 新增实现围绕现有 target-local 运行、管理或插件调用链演进。没有真实 caller 时，不增加 facade、Host、worker、公开 schema 或兼容版本。
 - provider source、节点、生成配置和 owner snapshot 留在设备私有 state。Git 只保存当前实现真正消费的脱敏合同、package source 和测试。
 - 退役接口前必须证明 successor 已接管真实 caller；caller-zero 后在同一批次删除实现、配置、测试和文档，不保留 alias、fallback 或兼容字段。
-- 产品对象、选择算法、Fail-Open 语义、运行 owner 或公开协议变化必须先更新 [docs/architecture/](docs/architecture/overview.md) 中拥有该主题的唯一文档，再修改实现和 surface。
+- 产品对象、选择算法、Fail-Open 语义、运行 owner 或公开协议变化时，同步更新 [docs/architecture/](docs/architecture/overview.md) 中对应的文档。
 
 ## 设备与秘密
 

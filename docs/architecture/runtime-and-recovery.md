@@ -107,13 +107,13 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 ## Activation 与无中断热重载
 
 重新编译时按槽位名称复用有效的探针监听端口与凭据。OpenWrt 以当前有效配置中的
-监听器校准探针槽位。热重载通过控制器回读后才发布新 manifest 和探针池。失败时恢复
+监听器校准探针槽位。新配置由控制器成功加载后发布新 manifest 和探针池。配置应用失败时恢复
 旧运行配置、编译 Profile、manifest 和同批 provider 文件，再按有效配置重建探针池。
 
 `netfleetd` 是唯一控制面及写队列 owner。所有接入（`onboarding`）、配置保存应用、订阅管理、首次设置、迁移、启停（`enable`/`disable`）、热重载、选路与恢复均经 Control API v1（`/v1/*`）或 `netfleetd action` CLI 进入同一互斥写锁，不建立第二个状态 writer 或锁外改配路径。
 
 - onboarding 预览与状态查询完全只读；apply 在同一写锁内绑定后端 Profile、订阅缓存与 policy revision，安装软件包本身不触发隐式接管；
-- 运行中的配置变更、规则/探针热更新或订阅内容变化均走无中断热重载流程：先保存旧运行身份、artifact 与当前选中节点，在内存中编译校验新配置，经 Mihomo `PUT /configs?force=true` 原地重载并紧接着从内存健康表/已选节点恢复各 `route_unit` selector，全程不执行先 `disable` 再 `compile`，不撤销 TProxy/TUN 接管；若重载或保护探针失败，立即原位恢复旧配置与选择，不因为局部变更轻率制造断网或泄漏窗口；
+- 运行中的配置变更、规则/探针热更新或订阅内容变化均走无中断热重载流程：先保存旧运行身份、artifact 与当前选中节点，在内存中编译校验新配置，经 Mihomo `PUT /configs?force=true` 原地重载并紧接着尽力恢复新配置中仍可用的 `route_unit` selector 旧选择，全程不执行先 `disable` 再 `compile`，不撤销 TProxy/TUN 接管；配置应用或保护探针失败时恢复旧配置与选择。恢复旧选择或其回读失败时记录 warning，继续使用已生效的新配置；
 - 独立 `compile` 与跨后端切换仍在非 active 状态或明确迁移事务下生成 staged artifact；`enable` 在切到 NetFleet Profile 并验证核心就绪后立刻完成首批候选选择与保护探针回读，失败先建立出口护栏、再恢复 `RecoveryProfileRef`，原生后端也失败时才执行清理进入 passthrough。
 
 - onboarding preview 完全只读；apply 在同一锁内重新绑定所选后端当前 Profile、subscription cache

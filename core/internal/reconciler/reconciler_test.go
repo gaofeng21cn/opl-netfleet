@@ -138,6 +138,65 @@ func TestOrderCandidatesForProbingCoversRegionsAndProvidersBeforeRepeat(t *testi
 	}
 }
 
+func TestHotReloadKeepsAppliedConfigWhenSelectorRestoreFails(t *testing.T) {
+	for _, failure := range []string{"select", "readback", "mismatch", "config"} {
+		t.Run(failure, func(t *testing.T) {
+			var loads atomic.Int32
+			controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case req.Method == http.MethodPut && req.URL.Path == "/configs":
+					if loads.Add(1) == 1 && failure == "config" {
+						http.Error(w, "reload failed", http.StatusBadRequest)
+					}
+				case req.Method == http.MethodPut && req.URL.Path == "/proxies/Overseas":
+					if failure == "select" {
+						http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					}
+				case req.Method == http.MethodGet && req.URL.Path == "/proxies":
+					if failure == "readback" {
+						http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = w.Write([]byte(`{"proxies":{"Overseas":{"now":"DIRECT"}}}`))
+				default:
+					t.Errorf("unexpected controller request: %s %s", req.Method, req.URL.Path)
+					http.NotFound(w, req)
+				}
+			}))
+			defer controller.Close()
+			r := New(nil, &MihomoClient{BaseURL: controller.URL, Client: controller.Client()}, "")
+			defer r.Close()
+			r.state.Routes = []RouteState{{SelectedGroup: "Overseas", SelectedLeaf: "Japan"}}
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			previous := []byte("mode: rule\n")
+			if err := os.WriteFile(configPath, previous, 0600); err != nil {
+				t.Fatal(err)
+			}
+			next := compiler.Compiled{
+				YAML: []byte("mode: global\n"),
+				Manifest: compiler.Manifest{RouteUnits: []compiler.RouteUnit{
+					{Group: "Overseas", Members: []string{"DIRECT", "Japan"}},
+				}},
+			}
+
+			err := r.HotReload(context.Background(), configPath, next, configPath, "", nil)
+			want, wantLoads := next.YAML, int32(1)
+			if failure == "config" {
+				want, wantLoads = previous, 2
+			} else if err == nil && !r.Snapshot().RuntimeOK {
+				t.Fatal("successful reload did not mark the runtime ready")
+			}
+			if (err != nil) != (failure == "config") {
+				t.Fatalf("reload error = %v", err)
+			}
+			data, err := os.ReadFile(configPath)
+			if err != nil || string(data) != string(want) || loads.Load() != wantLoads {
+				t.Fatalf("config = %q, reload attempts = %d, read error = %v", data, loads.Load(), err)
+			}
+		})
+	}
+}
+
 func TestHydrateFromLiveRestoresActiveRoutes(t *testing.T) {
 	ctx := context.Background()
 	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

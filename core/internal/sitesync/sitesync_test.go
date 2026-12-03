@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,32 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
+
+func TestValidateSubscriptionsKeepsValidRowsInPartialResponse(t *testing.T) {
+	rows := make([]map[string]any, 0, 20)
+	for i := range 17 {
+		id := fmt.Sprintf("source-%d", i)
+		rows = append(rows, map[string]any{"id": id, "name": id, "url": "https://example.invalid/sub"})
+	}
+	rows = append(rows,
+		map[string]any{"id": "info", "name": "Info", "url": "https://example.invalid/sub", "info_url": "http://example.invalid/quota"},
+		map[string]any{"id": "alias", "name": "Alias", "url": "https://example.invalid/sub", "alias": "bad\nline"},
+		map[string]any{"id": "agent", "name": "Agent", "url": "https://example.invalid/sub", "user_agent": strings.Repeat("x", 65)},
+	)
+	for _, count := range []int{17, len(rows)} {
+		raw, err := json.Marshal(map[string]any{"revision": 3, "authoritative": true, "subscriptions": rows[:count]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, authoritative, err := ValidateSubscriptionsResponse(raw, 3, nil, true, false)
+		if err != nil || len(got) != 17 || authoritative != (count == 17) {
+			t.Fatalf("rows=%d: kept=%d authoritative=%v err=%v", count, len(got), authoritative, err)
+		}
+		if got[0].Section != "source_0" || got[16].Section != "source_16" {
+			t.Fatalf("unexpected local section mappings: %v, %v", got[0].Section, got[16].Section)
+		}
+	}
+}
 
 type fakeAdapter struct {
 	mu             sync.Mutex

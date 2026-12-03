@@ -2,6 +2,7 @@ package sitesync
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/url"
 	"regexp"
@@ -194,12 +195,12 @@ func ValidateSubscriptionsResponse(raw []byte, desiredRevision int, sections map
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, false, errInvalid("subscription_response_rejected")
 	}
-	if payload.Revision != desiredRevision || len(payload.Subscriptions) == 0 || len(payload.Subscriptions) > 16 {
+	if payload.Revision != desiredRevision || len(payload.Subscriptions) == 0 {
 		return nil, false, errInvalid("subscription_response_rejected")
 	}
 	mapped := make(map[string]bool, len(payload.Subscriptions))
 	out := make([]CloudSubscription, 0, len(payload.Subscriptions))
-	for _, entryRaw := range payload.Subscriptions {
+	for i, entryRaw := range payload.Subscriptions {
 		var item struct {
 			ID            string `json:"id"`
 			Name          string `json:"name"`
@@ -211,39 +212,42 @@ func ValidateSubscriptionsResponse(raw []byte, desiredRevision int, sections map
 			Role          string `json:"role"`
 		}
 		if err := json.Unmarshal(entryRaw, &item); err != nil {
-			return nil, false, errInvalid("subscription_response_rejected")
+			slog.Warn("skipping malformed Cloud subscription", "index", i)
+			continue
 		}
 		if !ValidSourceID(item.ID) {
-			return nil, false, errInvalid("subscription_response_rejected")
+			slog.Warn("skipping Cloud subscription with invalid ID", "index", i)
+			continue
 		}
-		sec := ""
-		if sections != nil {
-			sec = sections[item.ID]
-		}
+		sec := sections[item.ID]
 		if sec == "" && autoSections {
 			sec = strings.ReplaceAll(item.ID, "-", "_")
 		}
-		if !ValidLocalSourceID(sec) || strings.Contains(sec, "-") || mapped[sec] {
+		if mapped[sec] {
 			return nil, false, errInvalid("subscription_response_rejected")
 		}
-		if !ValidDisplayText(item.Name, 120) || !ValidHTTPSURL(item.URL, allowLoopbackHTTP) {
-			return nil, false, errInvalid("subscription_response_rejected")
-		}
-		if item.Alias != "" && (hasControl(item.Alias) || len(item.Alias) > 120) {
-			return nil, false, errInvalid("subscription_response_rejected")
-		}
-		if item.UserAgent != "" && (hasControl(item.UserAgent) || len(item.UserAgent) > 64) {
-			return nil, false, errInvalid("subscription_response_rejected")
-		}
-		if item.InfoURL != "" && !ValidHTTPSURL(item.InfoURL, allowLoopbackHTTP) {
-			return nil, false, errInvalid("subscription_response_rejected")
-		}
-		if item.QuotaResetDay != nil && (*item.QuotaResetDay < 1 || *item.QuotaResetDay > 31) {
-			return nil, false, errInvalid("subscription_response_rejected")
-		}
-		role := item.Role
-		if role != "" && role != "primary" && role != "reserve" {
-			return nil, false, errInvalid("subscription_response_rejected")
+		switch {
+		case !ValidLocalSourceID(sec) || strings.Contains(sec, "-"):
+			slog.Warn("skipping Cloud subscription with invalid section", "index", i)
+			continue
+		case !ValidDisplayText(item.Name, 120) || !ValidHTTPSURL(item.URL, allowLoopbackHTTP):
+			slog.Warn("skipping Cloud subscription with invalid name or URL", "index", i)
+			continue
+		case item.Alias != "" && (hasControl(item.Alias) || len(item.Alias) > 120):
+			slog.Warn("skipping Cloud subscription with invalid alias", "index", i)
+			continue
+		case item.UserAgent != "" && (hasControl(item.UserAgent) || len(item.UserAgent) > 64):
+			slog.Warn("skipping Cloud subscription with invalid user agent", "index", i)
+			continue
+		case item.InfoURL != "" && !ValidHTTPSURL(item.InfoURL, allowLoopbackHTTP):
+			slog.Warn("skipping Cloud subscription with invalid info URL", "index", i)
+			continue
+		case item.QuotaResetDay != nil && (*item.QuotaResetDay < 1 || *item.QuotaResetDay > 31):
+			slog.Warn("skipping Cloud subscription with invalid quota reset day", "index", i)
+			continue
+		case item.Role != "" && item.Role != "primary" && item.Role != "reserve":
+			slog.Warn("skipping Cloud subscription with invalid role", "index", i)
+			continue
 		}
 		mapped[sec] = true
 		out = append(out, CloudSubscription{
@@ -255,8 +259,12 @@ func ValidateSubscriptionsResponse(raw []byte, desiredRevision int, sections map
 			UserAgent:     item.UserAgent,
 			InfoURL:       item.InfoURL,
 			QuotaResetDay: item.QuotaResetDay,
-			Role:          role,
+			Role:          item.Role,
 		})
 	}
-	return out, payload.Authoritative, nil
+	if len(out) == 0 {
+		return nil, false, errInvalid("subscription_response_rejected")
+	}
+	// Apply valid updates without replacing the local set from a partial response.
+	return out, payload.Authoritative && len(out) == len(payload.Subscriptions), nil
 }

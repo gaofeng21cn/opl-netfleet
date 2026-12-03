@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -656,7 +657,7 @@ func (r *Reconciler) applyLocked(ctx context.Context, compiled compiler.Compiled
 }
 
 // HotReload performs a non-disruptive Level 3 reload using PUT /configs?force=true,
-// preserving existing route selections and rolling back in place if validation or reload fails.
+// with best-effort restoration of existing route selections after a successful reload.
 func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextCompiled compiler.Compiled, nextConfigPath, mihomoBin string, closeGroups []string) error {
 	return r.Submit(ctx, func(ctx context.Context) error {
 		var prevBytes []byte
@@ -716,32 +717,31 @@ func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextC
 			if err := r.mihomo.PutConfig(ctx, nextConfigPath); err != nil {
 				return rollbackInPlace(err)
 			}
-			// Restore previous valid leaf selections where authorized in the new topology.
+			// Restore previous selections that still exist in the new topology.
+			restored := map[string]string{}
 			for _, u := range nextCompiled.Manifest.RouteUnits {
-				targetGroup := u.Group
-				choice, ok := choiceByGroup[targetGroup]
+				choice, ok := choiceByGroup[u.Group]
 				if !ok {
-					choice = choiceByGroup[u.Name+" \u00b7 \u4f18\u9009"]
+					choice = choiceByGroup[u.Name+" · 优选"]
 				}
-				if choice != "" && containsString(u.Members, choice) {
-					if err := r.mihomo.Select(ctx, targetGroup, choice); err != nil {
-						return rollbackInPlace(fmt.Errorf("restore selector %s: %w", targetGroup, err))
-					}
+				if choice == "" || !containsString(u.Members, choice) {
+					continue
 				}
+				if err := r.mihomo.Select(ctx, u.Group, choice); err != nil {
+					slog.Warn("reload could not restore selector", "group", u.Group, "error", err)
+					continue
+				}
+				restored[u.Group] = choice
 			}
-			proxies, err := r.mihomo.GetProxies(ctx)
-			if err != nil {
-				return rollbackInPlace(fmt.Errorf("reload readback failed: %w", err))
-			}
-			for _, u := range nextCompiled.Manifest.RouteUnits {
-				targetGroup := u.Group
-				choice, ok := choiceByGroup[targetGroup]
-				if !ok {
-					choice = choiceByGroup[u.Name+" \u00b7 \u4f18\u9009"]
-				}
-				if choice != "" && containsString(u.Members, choice) {
-					if proxies[targetGroup].Now != choice {
-						return rollbackInPlace(fmt.Errorf("reload readback mismatch for %s: got %q want %q", targetGroup, proxies[targetGroup].Now, choice))
+			if len(restored) > 0 {
+				proxies, err := r.mihomo.GetProxies(ctx)
+				if err != nil {
+					slog.Warn("reload could not read selector state", "error", err)
+				} else {
+					for group, choice := range restored {
+						if proxies[group].Now != choice {
+							slog.Warn("reload selector choice has not converged", "group", group)
+						}
 					}
 				}
 			}
