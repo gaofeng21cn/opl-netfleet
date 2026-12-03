@@ -3106,7 +3106,7 @@ export function FleetPolicyView({
         <form className="fleet-probe-add" onSubmit={addCustomProbe}>
           <input
             aria-label="新探针 ID"
-            placeholder="新探针 ID（如 gflabtoken）"
+            placeholder="新探针 ID（如 opl-gateway）"
             value={newProbeId}
             autoCapitalize="none"
             autoCorrect="off"

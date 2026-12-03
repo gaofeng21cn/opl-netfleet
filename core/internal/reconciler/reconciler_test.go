@@ -325,7 +325,7 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 			{UID: "u-jp", ProviderID: "p1", Name: "Japan 01", RegionID: "jp", Role: "primary"},
 		},
 		RouteUnits: []compiler.RouteUnit{
-			{ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select", AdvisoryProbeIDs: []string{"gflabtoken"}, ServiceIDs: []string{"overseas-default"}, Members: members},
+			{ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select", AdvisoryProbeIDs: []string{"opl-gateway"}, ServiceIDs: []string{"overseas-default"}, Members: members},
 			{ID: "ru-openai", EgressID: "openai", Name: "OpenAI", Group: "OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}, Members: members},
 			{ID: "ru-gemini", EgressID: "gemini", Name: "Gemini", Group: "Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, Members: members},
 		},
@@ -335,7 +335,7 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 		Version: "1.0.0",
 		Probes: []prober.ProbeSpec{
 			{
-				ID: "gflabtoken", Service: "overseas-default", Mode: "advisory", Kind: "http", TimeoutMS: 2000,
+				ID: "opl-gateway", Service: "overseas-default", Mode: "advisory", Kind: "http", TimeoutMS: 2000,
 				HTTPSteps: []prober.HTTPStep{{
 					Name: "adv", Method: "GET", URL: probeSrv.URL + "/advisory-fail",
 					StepRules: []prober.MatchRule{
@@ -403,7 +403,7 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 		t.Fatalf("expected Mihomo 海外加速 group reconciled from Early Commit to Taiwan 01, got %q (history=%v)", got, selectHistory["海外加速"])
 	}
 	mu.Unlock()
-	if adv, ok := health.GetProbeResult("u-tw", "gflabtoken"); !ok || adv.State != prober.Denied {
+	if adv, ok := health.GetProbeResult("u-tw", "opl-gateway"); !ok || adv.State != prober.Denied {
 		t.Fatalf("expected advisory probe executed on chosen overseas node without blocking, got ok=%v res=%+v", ok, adv)
 	}
 	if routes["ru-openai"].SelectedLeaf != "[p1] Taiwan 01" || routes["ru-openai"].Qualification != prober.Passed {

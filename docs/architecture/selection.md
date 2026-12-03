@@ -66,7 +66,7 @@
      - `passed`：在 `selection_interval_seconds` 内有效；当前在用节点到期复测时优先复测自身。
      - `denied`（明确地区受限页、403/1060、`reject_body_contains`）：立即淘汰该节点并进入 300s 冷却。
      - `unknown`（超时、瞬时传输错、5xx、核心重载中）：不直接清空候选或触发回退/降级；对当前在用且通道仍健康的节点间隔 2s 重试 1 次，仍为 `unknown` 时在 `selection.unknown_grace_rounds`（默认 1 轮）内保活当前线路并标注“资格未知，等待复测”，连续超出宽限轮次后再切换其他候选；对非在用候选进入 30s 短退避。
-   - `advisory` 探针（如 `ai-openai-web`、`gflabtoken`）仅记录诊断与投影展示，不淘汰候选。
+   - `advisory` 探针（如 `ai-openai-web`、`opl-gateway`）仅记录诊断与投影展示，不淘汰候选。
 6. **三层回退提交与低频恢复**：
    - 验证通过后将出口分组选择器（`ru.Group`）直接写入目标节点并回读确认；
    - 若带 `required` 探针的特殊规则分组在自身全部主备候选均**确认耗尽**（非 `unknown` 未采样），则直接把 `ru.Group` 切至所属 `fallback_egress`（默认 `overseas` 海外加速），UI 明确标注“已回退至海外加速”；

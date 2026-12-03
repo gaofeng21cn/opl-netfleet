@@ -194,7 +194,7 @@ it('layers built-in and custom service probes cleanly in LuCI config safety sect
         }],
         service_probes: [
           { id: 'ai-gemini', label: 'Gemini API', service: 'gemini', enabled: false, mode: 'advisory', kind: 'builtin' },
-          { id: 'gflabtoken', label: 'OPL Gateway', service: 'overseas-default', enabled: true, mode: 'advisory', kind: 'http', url: 'https://gateway.medopl.com/health', expected_status: 200 },
+          { id: 'opl-gateway', label: 'OPL Gateway', service: 'overseas-default', enabled: true, mode: 'advisory', kind: 'http', url: 'https://gateway.medopl.com/health', expected_status: 200 },
         ],
         automation: { enabled: true },
         safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 120, healthcheck_interval_seconds: 300, latency_url: 'https://www.gstatic.com/generate_204', path_probe_url: 'https://www.cloudflare.com/robots.txt', guard_probe_url: 'https://www.cloudflare.com/robots.txt', block_proxy_quic: true, tailscale_bypass: true },
