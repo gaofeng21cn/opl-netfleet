@@ -1244,3 +1244,183 @@ func TestCompileAndReloadPreservesSlotsRollsBackAndReconcilesLiveListeners(t *te
 	}
 	assertPool()
 }
+
+func TestGatewayAttachInstallsAndCleansIPv4LANThrowRoutes(t *testing.T) {
+	sockDir, err := os.MkdirTemp("", "nf-gw-throw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	root := t.TempDir()
+	stateRoot := filepath.Join(root, "etc", "opl-netfleet")
+	runDir := filepath.Join(sockDir, "run")
+	stateDir := filepath.Join(stateRoot, "native", "state")
+	nikkiAssets := filepath.Join(root, "usr", "share", "opl-netfleet", "nikki")
+	_ = os.MkdirAll(stateDir, 0o700)
+	_ = os.MkdirAll(runDir, 0o700)
+	_ = os.MkdirAll(nikkiAssets, 0o755)
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+
+	cgroupRoot := filepath.Join(root, "sys", "fs", "cgroup")
+	procRoot := filepath.Join(root, "proc")
+	const fakePID = 4242
+	_ = os.MkdirAll(cgroupRoot, 0o755)
+	_ = os.WriteFile(filepath.Join(cgroupRoot, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(procRoot, strconv.Itoa(fakePID)), 0o755)
+
+	fakeMihomoBin := filepath.Join(root, "mihomo")
+	configPath := filepath.Join(runDir, "config.yaml")
+	_ = os.WriteFile(filepath.Join(procRoot, strconv.Itoa(fakePID), "cmdline"),
+		[]byte(strings.Join([]string{fakeMihomoBin, "-d", runDir, "-f", configPath}, "\x00")+"\x00"), 0o644)
+	_ = os.WriteFile(filepath.Join(procRoot, strconv.Itoa(fakePID), "cgroup"),
+		[]byte("0::/services/opl-netfleet-core\n"), 0o644)
+
+	controllerSock := filepath.Join(runDir, "controller.sock")
+	unixLn, err := net.Listen("unix", controllerSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unixLn.Close()
+	unixSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"v1.19.30"}`))
+	})}
+	go func() { _ = unixSrv.Serve(unixLn) }()
+	defer unixSrv.Close()
+
+	var mainDevRoutesMu sync.Mutex
+	mainDevRoutes := "198.51.100.0/24 proto kernel scope link src 198.51.100.1\n198.51.100.55 proto static scope link\ndefault dev br-lan scope link\n"
+	nftActive := false
+	v4RuleActive := false
+	v4LocalActive := false
+	v4Throws := map[string]bool{}
+
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		cmd := name + " " + strings.Join(args, " ")
+		switch {
+		case cmd == "ubus call service list {\"name\":\"opl-netfleet-core\"}":
+			return []byte(`{"opl-netfleet-core":{"instances":{"core":{"running":true,"pid":4242}}}}`), nil
+		case cmd == "uci -q get netfleet.proxy.ipv4_proxy":
+			return []byte("1\n"), nil
+		case cmd == "uci -q get netfleet.proxy.ipv6_proxy":
+			return []byte("0\n"), nil
+		case cmd == "uci -q get netfleet.proxy.lan_inbound_interface":
+			return []byte("lan\n"), nil
+		case cmd == `ubus call network.interface status {"interface":"lan"}`:
+			return []byte(`{"up":true,"l3_device":"br-lan","device":"br-lan"}`), nil
+		case cmd == "ip -4 route show table main dev br-lan":
+			mainDevRoutesMu.Lock()
+			out := mainDevRoutes
+			mainDevRoutesMu.Unlock()
+			return []byte(out), nil
+		case cmd == "utpl -S "+filepath.Join(nikkiAssets, "hijack.ut"):
+			return []byte("table inet netfleet { }\n"), nil
+		case strings.HasPrefix(cmd, "nft -c -f "):
+			return nil, nil
+		case strings.HasPrefix(cmd, "nft -f "):
+			nftActive = true
+			return nil, nil
+		case cmd == "nft delete table inet netfleet":
+			nftActive = false
+			return nil, nil
+		case cmd == "nft -j list tables":
+			if nftActive {
+				return []byte(`{"nftables":[{"table":{"family":"inet","name":"netfleet"}}]}`), nil
+			}
+			return []byte(`{"nftables":[]}`), nil
+		case cmd == "ip -4 route add local default dev lo table 11900":
+			v4LocalActive = true
+			return nil, nil
+		case cmd == "ip -4 route del local default dev lo table 11900":
+			v4LocalActive = false
+			return nil, nil
+		case strings.HasPrefix(cmd, "ip -4 route add throw ") && strings.HasSuffix(cmd, " table 11900"):
+			cidr := strings.TrimSuffix(strings.TrimPrefix(cmd, "ip -4 route add throw "), " table 11900")
+			v4Throws[cidr] = true
+			return nil, nil
+		case strings.HasPrefix(cmd, "ip -4 route del throw ") && strings.HasSuffix(cmd, " table 11900"):
+			cidr := strings.TrimSuffix(strings.TrimPrefix(cmd, "ip -4 route del throw "), " table 11900")
+			delete(v4Throws, cidr)
+			return nil, nil
+		case cmd == "ip -4 route show table 11900":
+			var lines []string
+			if v4LocalActive {
+				lines = append(lines, "local default dev lo scope host")
+			}
+			for cidr := range v4Throws {
+				// iproute2 omits /32 suffix when printing single-host routes.
+				lines = append(lines, "throw "+strings.TrimSuffix(cidr, "/32"))
+			}
+			if len(lines) == 0 {
+				return []byte("Error: ipv4: FIB table does not exist.\n"), errors.New("exit status 2")
+			}
+			return []byte(strings.Join(lines, "\n") + "\n"), nil
+		case cmd == "ip -4 rule add pref 11900 fwmark 0x40000000/0x40000000 table 11900":
+			v4RuleActive = true
+			return nil, nil
+		case cmd == "ip -4 rule del pref 11900 fwmark 0x40000000/0x40000000 table 11900":
+			v4RuleActive = false
+			return nil, nil
+		case cmd == "ip -4 rule show":
+			if v4RuleActive {
+				return []byte("0:\tfrom all lookup local\n11900:\tfrom all fwmark 0x40000000/0x40000000 lookup 11900\n"), nil
+			}
+			return []byte("0:\tfrom all lookup local\n"), nil
+		}
+		return nil, nil
+	}}
+
+	gw := NewGateway(GatewayConfig{
+		StateRoot:   stateRoot,
+		NativeRoot:  filepath.Join(stateRoot, "native"),
+		RunDir:      runDir,
+		StateDir:    stateDir,
+		NikkiAssets: nikkiAssets,
+		BackendFile: filepath.Join(stateRoot, "backend.json"),
+		MihomoBin:   fakeMihomoBin,
+		CgroupRoot:  cgroupRoot,
+		ProcRoot:    procRoot,
+		Runner:      runner,
+	})
+
+	ctx := context.Background()
+	st, err := gw.Attach(ctx)
+	if err != nil {
+		t.Fatalf("Attach() failed: %v", err)
+	}
+	if st["ready"] != true || st["attached"] != true {
+		t.Fatalf("expected attached ready state, got %+v", st)
+	}
+	wantThrows := []string{"198.51.100.0/24", "198.51.100.55/32"}
+	for _, cidr := range wantThrows {
+		if !v4Throws[cidr] {
+			t.Fatalf("expected throw route for %s to be installed, got %v", cidr, v4Throws)
+		}
+	}
+
+	own := gw.readOwnership()
+	if own == nil || !slices.Equal(own.ThrowRoutes, wantThrows) {
+		t.Fatalf("expected ownership throw_routes=%v, got %+v", wantThrows, own)
+	}
+
+	// Simulate an externally added LAN subnet so Watch/Status triggers re-attach self-healing.
+	mainDevRoutesMu.Lock()
+	mainDevRoutes += "203.0.113.0/24 proto kernel scope link src 203.0.113.1\n"
+	mainDevRoutesMu.Unlock()
+	if st := gw.Status(ctx); st["attached"] != false {
+		t.Fatalf("expected attached=false when new LAN subnet lacks throw route, got %+v", st)
+	}
+	if _, err := gw.Reconcile(ctx); err != nil {
+		t.Fatalf("Reconcile() failed: %v", err)
+	}
+	if !v4Throws["203.0.113.0/24"] {
+		t.Fatalf("expected Reconcile to install throw route for new LAN subnet, got %v", v4Throws)
+	}
+
+	if err := gw.Cleanup(ctx); err != nil {
+		t.Fatalf("Cleanup() failed: %v", err)
+	}
+	if len(v4Throws) != 0 || v4LocalActive || v4RuleActive || nftActive {
+		t.Fatalf("expected full cleanup, remaining throws=%v local=%v rule=%v nft=%v", v4Throws, v4LocalActive, v4RuleActive, nftActive)
+	}
+}
