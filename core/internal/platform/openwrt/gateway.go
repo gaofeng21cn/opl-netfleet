@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"gopkg.in/yaml.v3"
 )
@@ -313,6 +314,7 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 	if g.uciGet(ctx, "proxy", "tcp_mode", "tproxy") != "tproxy" || g.uciGet(ctx, "proxy", "udp_mode", "tproxy") != "tproxy" {
 		return nil, errors.New("tproxy_mode_required")
 	}
+	compiler.ApplyMihomoDefaults(merged, true)
 	dnsMap, _ := merged["dns"].(map[string]any)
 	dnsEnable, _ := dnsMap["enable"].(bool)
 	dnsListen, _ := dnsMap["listen"].(string)

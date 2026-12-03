@@ -34,17 +34,30 @@ func TestSelectBestPrimaryMarginsAndQuotaTieBreak(t *testing.T) {
 	if !dec.Changed || dec.Candidate.NodeUID != "n2" {
 		t.Fatalf("expected n2 via quota tie-break, got %+v", dec)
 	}
-	// Current in jp at 120ms vs sg at 50ms (diff 70 < 150 margin): retain current.
-	cur := dec.Candidate
-	dec2 := SelectBest(cands, &cur, "", 150, 150)
-	if dec2.Changed || dec2.Candidate.NodeUID != "n2" {
-		t.Fatalf("expected region switch margin retention, got %+v", dec2)
+	// Adaptive low/mid hysteresis: 120ms vs 90ms (diff 30 < max(35, 36)=36) retains current;
+	// 158ms vs 75ms (diff 83 >= max(35, 47)=47) switches even when cap=150;
+	// high-latency 600ms caps at configured 150ms (diff 120 retains, diff 180 switches).
+	cands2 := []Candidate{
+		{ProviderID: "p1", RegionID: "au", NodeUID: "au1", Role: "primary", DelayMS: 158, Available: true},
+		{ProviderID: "p1", RegionID: "hk", NodeUID: "hk1", Role: "primary", DelayMS: 75, Available: true},
+		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1", Role: "primary", DelayMS: 90, Available: true},
 	}
-	// With diff >= 150ms (current 220 vs sg 50), switch to sg.
-	cur.DelayMS = 220
-	dec3 := SelectBest(cands, &cur, "", 150, 150)
-	if !dec3.Changed || dec3.Candidate.NodeUID != "n3" {
-		t.Fatalf("expected region switch to n3, got %+v", dec3)
+	curLow := Candidate{ProviderID: "p2", RegionID: "tw", NodeUID: "tw1", Role: "primary", DelayMS: 120, Available: true}
+	if decRetain := SelectBest([]Candidate{curLow, cands2[2]}, &curLow, "", 150, 150); decRetain.Changed || decRetain.Candidate.NodeUID != "tw1" {
+		t.Fatalf("expected adaptive margin retention (120 vs 90), got %+v", decRetain)
+	}
+	decMidSwitch := SelectBest(cands2[:2], &cands2[0], "", 150, 150)
+	if !decMidSwitch.Changed || decMidSwitch.Candidate.NodeUID != "hk1" {
+		t.Fatalf("expected adaptive switch from 158ms au to 75ms hk, got %+v", decMidSwitch)
+	}
+	curHigh := Candidate{ProviderID: "p1", RegionID: "us", NodeUID: "us1", Role: "primary", DelayMS: 600, Available: true}
+	nearHigh := Candidate{ProviderID: "p1", RegionID: "eu", NodeUID: "eu1", Role: "primary", DelayMS: 480, Available: true}
+	if decCapRetain := SelectBest([]Candidate{curHigh, nearHigh}, &curHigh, "", 150, 150); decCapRetain.Changed {
+		t.Fatalf("expected configured 150ms cap retention (600 vs 480), got %+v", decCapRetain)
+	}
+	farHigh := Candidate{ProviderID: "p1", RegionID: "sg", NodeUID: "sg1", Role: "primary", DelayMS: 420, Available: true}
+	if decCapSwitch := SelectBest([]Candidate{curHigh, farHigh}, &curHigh, "", 150, 150); !decCapSwitch.Changed || decCapSwitch.Candidate.NodeUID != "sg1" {
+		t.Fatalf("expected configured 150ms cap switch (600 vs 420), got %+v", decCapSwitch)
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"gopkg.in/yaml.v3"
 )
@@ -286,6 +287,7 @@ func ProjectProfile(profile map[string]any, st DesktopState, runtimeDir, network
 		"auto-route":            true,
 		"auto-detect-interface": true,
 		"dns-hijack":            []string{"any:53"},
+		"route-exclude-address": []string{"100.64.0.0/10"},
 	}
 
 	dnsMap := map[string]any{}
@@ -294,15 +296,20 @@ func ProjectProfile(profile map[string]any, st DesktopState, runtimeDir, network
 	}
 	dnsMap["enable"] = true
 	dnsMap["listen"] = fmt.Sprintf("127.0.0.1:%d", st.Ports.DNS)
-	if ns, ok := dnsMap["nameserver"].([]any); !ok || len(ns) == 0 {
-		if nsStr, ok2 := dnsMap["nameserver"].([]string); !ok2 || len(nsStr) == 0 {
-			dnsMap["nameserver"] = []string{"system"}
-		}
-	}
 	if _, ok := dnsMap["enhanced-mode"].(string); !ok {
 		dnsMap["enhanced-mode"] = "redir-host"
 	}
 	cfg["dns"] = dnsMap
+	compiler.ApplyMihomoDefaults(cfg, st.Profile == "file:OPL-NetFleet.json")
+	if st.Profile != "file:OPL-NetFleet.json" {
+		if dm, ok := cfg["dns"].(map[string]any); ok {
+			if ns, ok := dm["nameserver"].([]any); !ok || len(ns) == 0 {
+				if nsStr, ok2 := dm["nameserver"].([]string); !ok2 || len(nsStr) == 0 {
+					dm["nameserver"] = []string{"system"}
+				}
+			}
+		}
+	}
 
 	baseParent := filepath.Dir(runtimeDir)
 	for _, field := range []string{"proxy-providers", "rule-providers"} {

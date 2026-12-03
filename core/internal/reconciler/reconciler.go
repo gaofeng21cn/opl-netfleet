@@ -334,13 +334,30 @@ func SelectBest(candidates []Candidate, current *Candidate, manualRegion string,
 		return SelectionDecision{Candidate: best, Changed: true, Reason: "primary tier available"}
 	}
 	if manualRegion != "" || current.RegionID == "" || best.RegionID == current.RegionID {
-		if current.DelayMS-best.DelayMS < leafMargin {
+		if current.DelayMS-best.DelayMS < effectiveSwitchMargin(current.DelayMS, leafMargin) {
 			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
 		}
-	} else if current.DelayMS-best.DelayMS < regionMargin {
+	} else if current.DelayMS-best.DelayMS < effectiveSwitchMargin(current.DelayMS, regionMargin) {
 		return SelectionDecision{Candidate: *current, Changed: false, Reason: "region switch margin not met"}
 	}
 	return SelectionDecision{Candidate: best, Changed: true, Reason: "candidate exceeds switch margin"}
+}
+
+func effectiveSwitchMargin(currentDelayMS, configuredMargin int) int {
+	if configuredMargin <= 0 {
+		return 0
+	}
+	if currentDelayMS <= 0 {
+		return configuredMargin
+	}
+	adaptive := currentDelayMS * 30 / 100
+	if adaptive < 35 {
+		adaptive = 35
+	}
+	if adaptive < configuredMargin {
+		return adaptive
+	}
+	return configuredMargin
 }
 
 func roleRank(v string) int {
@@ -1483,9 +1500,9 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, baselineLeaf
 			return roleRank(cand.Role) < roleRank(cur.Role)
 		}
 		if manualRegion != "" || cur.RegionID == "" || cand.RegionID == cur.RegionID {
-			return cur.DelayMS-cand.DelayMS >= leafMargin
+			return cur.DelayMS-cand.DelayMS >= effectiveSwitchMargin(cur.DelayMS, leafMargin)
 		}
-		return cur.DelayMS-cand.DelayMS >= regionMargin
+		return cur.DelayMS-cand.DelayMS >= effectiveSwitchMargin(cur.DelayMS, regionMargin)
 	}
 
 	better := make([]Candidate, 0, len(diversified))

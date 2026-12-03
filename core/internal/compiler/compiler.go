@@ -868,44 +868,48 @@ func resolveEffectiveEgressGroup(p policy.PolicyDocumentV3, egressID string, gro
 
 func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) ([]any, map[string]any) {
 	rules := []any{}
-	local := []any{}
+	localDirect := []any{}
+	localProxy := []any{}
 	for _, r := range p.RoutingRules {
 		target := "DIRECT"
-		if r.Target != "direct" {
+		isDirect := r.Target == "direct"
+		if !isDirect {
 			target = resolveEffectiveEgressGroup(p, r.Egress, groups)
+			isDirect = target == "DIRECT"
 		}
+		var compiledRule string
 		if r.Kind == "domain_suffix" {
-			local = append(local, "DOMAIN-SUFFIX,"+policy.NormalizeDomainSuffix(r.Value)+","+target)
-			continue
+			compiledRule = "DOMAIN-SUFFIX," + policy.NormalizeDomainSuffix(r.Value) + "," + target
+		} else {
+			cidr, _ := policy.NormalizeCIDR(r.Value)
+			kind := "IP-CIDR"
+			if strings.Contains(cidr, ":") {
+				kind = "IP-CIDR6"
+			}
+			compiledRule = kind + "," + cidr + "," + target + ",no-resolve"
 		}
-		cidr, _ := policy.NormalizeCIDR(r.Value)
-		kind := "IP-CIDR"
-		if strings.Contains(cidr, ":") {
-			kind = "IP-CIDR6"
+		if isDirect {
+			localDirect = append(localDirect, compiledRule)
+		} else {
+			localProxy = append(localProxy, compiledRule)
 		}
-		local = append(local, kind+","+cidr+","+target+",no-resolve")
 	}
 	providers := map[string]any{}
 	for id, v := range b.RuleProviders {
 		providers[id] = v
 	}
-	inserted := false
-	quicEmitted := false
-	for _, svc := range b.Services {
-		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
-			continue
-		}
-		if !inserted && svc.ID != "tailscale-direct" {
-			rules = append(rules, local...)
-			inserted = true
-		}
-		if p.Main.BlockProxyQUIC && !quicEmitted && svc.ID != "tailscale-direct" && svc.ID != "private-direct" {
-			quicEmitted = true
+	emitBlock := func() {
+		rules = append(rules, localDirect...)
+		if p.Main.BlockProxyQUIC {
 			for _, pair := range []struct{ svcID, rpID string }{
 				{"youtube", "youtube-domain"},
 				{"disney-plus", "disney-domain"},
 				{"netflix", "netflix-domain"},
 				{"google-general", "google-domain"},
+				{"gemini", "gemini-domain"},
+				{"openai", "openai-domain"},
+				{"claude", "anthropic-domain"},
+				{"ai-other", "ai-domain"},
 			} {
 				svcObj := policy.Service{ID: pair.svcID, DefaultEgress: "overseas"}
 				for _, bs := range b.Services {
@@ -925,6 +929,17 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 				}
 			}
 		}
+		rules = append(rules, localProxy...)
+	}
+	emitted := false
+	for _, svc := range b.Services {
+		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
+			continue
+		}
+		if !emitted && svc.ID != "tailscale-direct" && svc.ID != "private-direct" {
+			emitBlock()
+			emitted = true
+		}
 		target := serviceGroups[svc.ID]
 		if target == "" {
 			target = resolveEffectiveEgressGroup(p, serviceTarget(p, svc), groups)
@@ -933,8 +948,8 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 			rules = append(rules, appendRuleTarget(rule, target))
 		}
 	}
-	if !inserted {
-		rules = append(rules, local...)
+	if !emitted {
+		emitBlock()
 	}
 	if len(rules) == 0 || !strings.HasPrefix(rules[len(rules)-1].(string), "MATCH,") {
 		target := groups["overseas"]

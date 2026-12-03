@@ -73,6 +73,18 @@ func RPCDListJSON() []byte {
 	return b
 }
 
+func rpcClientTimeout(method string) time.Duration {
+	switch method {
+	case "status", "cloud_status", "cloud_get", "events", "connections",
+		"diagnostics_get", "config_get", "subscriptions_get", "components_get",
+		"operation_get", "network_get", "maintenance_get", "dashboard_get",
+		"onboarding_get", "native_setup_get", "profile_get":
+		return 15 * time.Second
+	default:
+		return 240 * time.Second
+	}
+}
+
 // RunRPCD executes one OpenWrt rpcd call against the live netfleetd daemon socket,
 // falling back to offline status/config projection if netfleetd is stopped.
 func RunRPCD(ctx context.Context, socketPath, stateDir, method string, stdin io.Reader) ([]byte, error) {
@@ -100,7 +112,7 @@ func RunRPCD(ctx context.Context, socketPath, stateDir, method string, stdin io.
 	}
 
 	reqBody, _ := json.Marshal(map[string]any{"method": method, "params": payload})
-	cli := UnixHTTPClient(socketPath, 240*time.Second)
+	cli := UnixHTTPClient(socketPath, rpcClientTimeout(method))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/openwrt/rpc", bytes.NewReader(reqBody))
 	if err != nil {
 		return mustMarshal(map[string]any{"ok": false, "error": err.Error()}), nil
@@ -237,7 +249,7 @@ func RunAction(ctx context.Context, socketPath, stateDir, action string, args []
 		}
 
 		reqBody, _ := json.Marshal(map[string]any{"method": action, "params": json.RawMessage(`{}`)})
-		cli := UnixHTTPClient(socketPath, 240*time.Second)
+		cli := UnixHTTPClient(socketPath, rpcClientTimeout(action))
 		if req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/v1/openwrt/rpc", bytes.NewReader(reqBody)); rerr == nil {
 			req.Header.Set("Content-Type", "application/json")
 			if resp, derr := cli.Do(req); derr == nil {

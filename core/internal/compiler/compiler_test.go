@@ -288,6 +288,10 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"RULE-SET,steam-domain,DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,disney-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,openai-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,anthropic-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,ai-domain)),REJECT",
 		"DOMAIN-SUFFIX,ts.net,DIRECT",
 		"AND,((NETWORK,udp),(SRC-PORT,40000)),DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,40000)),DIRECT",
@@ -297,7 +301,14 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 			t.Errorf("missing compiled rule %q", rule)
 		}
 	}
-	// Verify first-match ordering: apple-intelligence precedes apple; github precedes microsoft.
+	// Verify ordering: direct custom rules precede QUIC REJECT, which precedes proxy custom rules;
+	// apple-intelligence precedes apple; github precedes microsoft.
+	idxDirect := slices.Index(compiled.Manifest.Rules, "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve")
+	idxQUIC := slices.Index(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT")
+	idxCustomProxy := slices.Index(compiled.Manifest.Rules, "DOMAIN-SUFFIX,custom.example,海外加速")
+	if idxDirect < 0 || idxQUIC < 0 || idxCustomProxy < 0 || !(idxDirect < idxQUIC && idxQUIC < idxCustomProxy) {
+		t.Fatalf("expected direct (%d) < QUIC REJECT (%d) < custom proxy (%d)", idxDirect, idxQUIC, idxCustomProxy)
+	}
 	idxAI := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-intelligence-domain,OpenAI")
 	idxApple := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-domain,DIRECT")
 	idxGH := slices.Index(compiled.Manifest.Rules, "RULE-SET,github-domain,海外加速")
