@@ -255,6 +255,8 @@
 .nf-event-table td.nf-col-wide { white-space: normal; overflow-wrap: anywhere; }
 .nf-table-name { font-weight: 650; }
 .nf-table-wrap td small { margin-left: 8px; color: var(--nf-accent); font-size: 9px; }
+.nf-provider-table td { vertical-align: top; padding-block: 11px; }
+.nf-provider-table td.nf-col-status { max-width: 190px; white-space: normal; overflow-wrap: break-word; }
 .nf-provider-table td > small { display: block; margin: 3px 0 0; color: var(--nf-muted); font-size: 10px; }
 .nf-provider-table td:first-child > small { display: inline; margin-left: 8px; color: var(--nf-accent); }
 .nf-table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 14px; }

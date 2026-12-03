@@ -254,19 +254,25 @@ function executionAt(value) {
 	return finite(value) && Number(value) > 0 ? sampledAt(value) : '尚未执行';
 }
 
-function refreshResult(value) {
-	return ({
-		updated: '更新完成并已重载',
-		cache_updated: '订阅正常',
-		partially_updated: '部分机场更新成功',
-		unchanged: '订阅无变化',
-		failed: '更新失败，继续使用旧版本',
-		update_failed: '更新失败，继续使用旧缓存',
-		upstream_unavailable: '上游不可用，未更新',
-		active_precondition_failed: '运行状态不满足安全更新条件',
-		rollback_restored: '更新失败，已恢复更新前运行状态',
-		rollback_failed: '更新与回滚均失败'
-	})[value] || (value ? text(value, '未提供') : '尚未执行');
+const REFRESH_RESULT_LABELS = {
+	updated: '更新完成并已重载',
+	cache_updated: '订阅正常',
+	partially_updated: '部分机场更新成功',
+	unchanged: '订阅无变化',
+	failed: '更新失败，继续使用旧版本',
+	update_failed: '更新失败，继续使用旧缓存',
+	upstream_unavailable: '上游不可用，未更新',
+	active_precondition_failed: '运行状态不满足安全更新条件',
+	rollback_restored: '更新失败，已恢复更新前运行状态',
+	rollback_failed: '更新与回滚均失败'
+};
+
+function refreshResult(value, hasCache) {
+	if (!value || !String(value).trim())
+		return '尚未执行';
+	if (Object.prototype.hasOwnProperty.call(REFRESH_RESULT_LABELS, value))
+		return REFRESH_RESULT_LABELS[value];
+	return hasCache ? REFRESH_RESULT_LABELS.update_failed : REFRESH_RESULT_LABELS.failed;
 }
 
 function simpleTable(headers, rows, emptyText, extraClass) {
@@ -885,10 +891,12 @@ function subscriptionForProvider(subscriptions, provider) {
 }
 
 function subscriptionFailed(entry) {
-	return !entry || entry.cache_present !== true || [
-		'failed', 'update_failed', 'upstream_unavailable', 'active_precondition_failed',
-		'rollback_restored', 'rollback_failed'
-	].indexOf(entry.last_result) >= 0;
+	if (!entry || entry.cache_present !== true)
+		return true;
+	const result = entry.last_result;
+	if (!result || result === 'updated' || result === 'cache_updated' || result === 'unchanged' || result === 'pending')
+		return false;
+	return true;
 }
 
 function subscriptionState(entry) {
@@ -899,7 +907,7 @@ function subscriptionState(entry) {
 	if (entry.cache_present !== true)
 		return '没有可用缓存';
 	return entry.last_result === 'updated' ? '订阅正常' :
-		(entry.last_result ? refreshResult(entry.last_result) : '订阅可用');
+		(entry.last_result ? refreshResult(entry.last_result, true) : '订阅可用');
 }
 
 function subscriptionSummary(refresh, subscriptions) {
@@ -1045,7 +1053,7 @@ function providersPage(status, controller) {
 				[ '有效测量', finite(provider.delay_sample_count) ? provider.delay_sample_count + ' 次' : '统计暂不可读' ],
 				[ '最后测量', sampledAt(provider.delay_sampled_at) ]
 			]), E('h4', {}, '订阅与用量'), facts([
-				[ '订阅状态', subscriptionState(subscription) ], [ '剩余流量', E('div', {}, [ quota(provider), quotaMeter(provider) ]) ],
+				[ '订阅状态', E('span', { 'class': subscriptionFailed(subscription) ? 'is-warning' : '' }, subscriptionState(subscription)) ], [ '剩余流量', E('div', {}, [ quota(provider), quotaMeter(provider) ]) ],
 				[ '到期时间', providerExpiry(provider) ]
 			].concat(provider.billing === 'subscription' && managed.quotaResetLabel((provider.quota || {}).reset_day) ? [
 				[ '流量重置', managed.quotaResetLabel(provider.quota.reset_day) ]
@@ -1070,18 +1078,18 @@ function providersPage(status, controller) {
 		const toggle = E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'aria-expanded': 'false', 'aria-controls': 'netfleet-provider-inspector',
 			'click': function() { open(provider, toggle, row, true); } }, providerName(status, provider.id));
 		row = E('tr', { 'class': provider.selected ? 'cbi-rowstyle-1' : '' }, [
-			E('td', {}, [ toggle, provider.selected ? E('small', {}, '当前使用') : '' ]),
-			E('td', {}, (provider.role === 'reserve' ? '备用' : '主用') + ' · ' + (({ subscription: '订阅制', buyout: '买断制' })[provider.billing] || text(provider.billing, '未知'))),
-			E('td', {}, availabilityMeasured ? [
+			E('td', { 'class': 'nf-col-name' }, [ toggle, provider.selected ? E('small', {}, '当前使用') : '' ]),
+			E('td', { 'class': 'nf-col-nowrap' }, (provider.role === 'reserve' ? '备用' : '主用') + ' · ' + (({ subscription: '订阅制', buyout: '买断制' })[provider.billing] || text(provider.billing, '未知'))),
+			E('td', { 'class': 'nf-col-resources' }, availabilityMeasured ? [
 				E('span', {}, countPair(provider.available_region_count, provider.region_count) + ' 地区'),
 				E('small', {}, providerNodes(provider, subscription))
 			] : status.active ? '暂不可读' : '未接管'),
 			measurementCell(provider.measurement, status)
 		].concat([
-			E('td', { 'class': subscriptionFailed(subscription) ? 'is-warning' : '' }, subscriptionState(subscription)),
-			E('td', {}, [ quota(provider), quotaMeter(provider), provider.billing === 'subscription' && provider.quota && managed.quotaResetLabel(provider.quota.reset_day) ?
+			E('td', { 'class': 'nf-col-status' + (subscriptionFailed(subscription) ? ' is-warning' : '') }, subscriptionState(subscription)),
+			E('td', { 'class': 'nf-col-quota' }, [ quota(provider), quotaMeter(provider), provider.billing === 'subscription' && provider.quota && managed.quotaResetLabel(provider.quota.reset_day) ?
 				E('small', { 'title': '手动设置，仅供套餐参考；实际结算以机场为准' }, managed.quotaResetLabel(provider.quota.reset_day)) : '' ]),
-			E('td', {}, providerExpiry(provider))
+			E('td', { 'class': 'nf-col-nowrap' }, providerExpiry(provider))
 		]));
 		rows.push(row);
 		if (state.detail === provider.id) open(provider, toggle, row, false);
@@ -1096,8 +1104,10 @@ function providersPage(status, controller) {
 	return [
 		controller.siteSyncStatus && controller.siteSyncStatus.connected === true &&
 			controller.siteSyncStatus.managed_subscriptions_mode === 'cloud'
-			? E('div', { 'class': 'cbi-section' }, E('p', { 'class': 'is-warning' },
-				'提示：当前站点订阅已由 OPL NetFleet Cloud 统一托管，建议在云端控制台修改授权、主备角色与规则配置。'))
+			? E('div', { 'class': 'netfleet-cloud-notice', 'role': 'note' }, [
+				E('strong', {}, '云端统一托管'),
+				E('span', {}, '当前站点订阅已由 OPL NetFleet Cloud 统一托管，建议在云端控制台修改授权、主备角色与规则配置。')
+			])
 			: null,
 		E('div', { 'class': 'cbi-section netfleet-subscription-summary' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [

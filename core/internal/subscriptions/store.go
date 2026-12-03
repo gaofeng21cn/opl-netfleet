@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +20,8 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 )
+
+var redactURLPattern = regexp.MustCompile(`https?://[^\s"']+`)
 
 type Source struct {
 	ID                  string                     `json:"id"`
@@ -38,6 +43,49 @@ type Source struct {
 	ConsecutiveFailures int                        `json:"consecutive_failures,omitempty"`
 	NextRetryAt         int64                      `json:"next_retry_at,omitempty"`
 	Extra               map[string]json.RawMessage `json:"-"`
+}
+
+func (s Source) HasCache() bool {
+	if strings.TrimSpace(s.Digest) != "" {
+		return true
+	}
+	if strings.TrimSpace(s.CachePath) == "" {
+		return false
+	}
+	st, err := os.Stat(s.CachePath)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+// NormalizeLastResult maps any non-canonical or legacy raw error text in LastResult
+// to a stable status code without leaking subscription URLs or tokens.
+func NormalizeLastResult(lastResult string, hasCache bool) string {
+	v := strings.TrimSpace(lastResult)
+	switch v {
+	case "", "pending", "updated", "cache_updated", "partially_updated", "unchanged",
+		"failed", "update_failed", "upstream_unavailable",
+		"active_precondition_failed", "rollback_restored", "rollback_failed":
+		return v
+	default:
+		if hasCache {
+			return "update_failed"
+		}
+		return "failed"
+	}
+}
+
+func sanitizeFetchError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.Err != nil {
+		err = uerr.Err
+	}
+	msg := strings.TrimSpace(redactURLPattern.ReplaceAllString(err.Error(), "<redacted-url>"))
+	if msg == "" {
+		return "subscription_fetch_failed"
+	}
+	return msg
 }
 
 type Quota struct {
@@ -83,7 +131,14 @@ func (m *Manager) Load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &m.Snapshot)
+	if err := json.Unmarshal(b, &m.Snapshot); err != nil {
+		return err
+	}
+	for i := range m.Snapshot.Sources {
+		s := &m.Snapshot.Sources[i]
+		s.LastResult = NormalizeLastResult(s.LastResult, s.HasCache())
+	}
+	return nil
 }
 
 func (m *Manager) Save() error {
@@ -132,6 +187,7 @@ func (m *Manager) Upsert(src Source) error {
 			if src.NodeCount == 0 {
 				src.NodeCount = x.NodeCount
 			}
+			src.LastResult = NormalizeLastResult(src.LastResult, src.HasCache())
 			m.Snapshot.Sources[i] = src
 			return m.saveLocked()
 		}
@@ -142,6 +198,7 @@ func (m *Manager) Upsert(src Source) error {
 	if src.Quota.State == "" {
 		src.Quota.State = "unknown"
 	}
+	src.LastResult = NormalizeLastResult(src.LastResult, src.HasCache())
 	m.Snapshot.Sources = append(m.Snapshot.Sources, src)
 	return m.saveLocked()
 }
@@ -204,8 +261,12 @@ func (m *Manager) Refresh(ctx context.Context, ids []string, force bool) ([]Refr
 		if err != nil {
 			s.ConsecutiveFailures++
 			s.NextRetryAt = now + backoff(s.ConsecutiveFailures)
-			s.LastResult = err.Error()
-			result.Error = err.Error()
+			if s.HasCache() {
+				s.LastResult = "update_failed"
+			} else {
+				s.LastResult = "failed"
+			}
+			result.Error = sanitizeFetchError(err)
 			results = append(results, result)
 			continue
 		}
@@ -233,8 +294,12 @@ func (m *Manager) Refresh(ctx context.Context, ids []string, force bool) ([]Refr
 		if err := atomicFile(s.CachePath, body); err != nil {
 			s.ConsecutiveFailures++
 			s.NextRetryAt = now + backoff(s.ConsecutiveFailures)
-			s.LastResult = err.Error()
-			result.Error = err.Error()
+			if s.HasCache() {
+				s.LastResult = "update_failed"
+			} else {
+				s.LastResult = "failed"
+			}
+			result.Error = sanitizeFetchError(err)
 			results = append(results, result)
 			continue
 		}

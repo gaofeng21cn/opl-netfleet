@@ -67,11 +67,14 @@ func TestRefreshLifecycleLKGAndBackoff(t *testing.T) {
 		t.Fatalf("unchanged refresh unexpected: %+v err=%v", res, err)
 	}
 
-	// Failure preserves LKG cache file and sets 300s backoff.
+	// Failure preserves LKG cache file, sets LastResult="update_failed", and sets 300s backoff.
 	failMode.Store(true)
 	res, err = mgr.Refresh(context.Background(), nil, false)
 	if err != nil || res[0].Error == "" {
 		t.Fatalf("expected error on failing refresh: %+v err=%v", res, err)
+	}
+	if got := mgr.List()[0].LastResult; got != "update_failed" {
+		t.Fatalf("last_result=%q want update_failed", got)
 	}
 	if b, err := os.ReadFile(cachePath); err != nil || string(b) != payload.Load().(string) {
 		t.Fatalf("LKG cache corrupted: err=%v body=%q", err, b)
@@ -93,7 +96,68 @@ func TestRefreshLifecycleLKGAndBackoff(t *testing.T) {
 	if err != nil || res[0].Error != "" || !res[0].Changed {
 		t.Fatalf("forced recovery refresh failed: %+v err=%v", res, err)
 	}
-	if s := mgr.List()[0]; s.ConsecutiveFailures != 0 || s.NextRetryAt != 0 {
+	if s := mgr.List()[0]; s.ConsecutiveFailures != 0 || s.NextRetryAt != 0 || s.LastResult != "updated" {
 		t.Fatalf("expected cleared backoff, got %+v", s)
 	}
+}
+
+func TestRefreshNeverLeaksSubscriptionURLOrTokenAndHealsLegacyState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	mgr := NewManager(dir)
+	mgr.Client = srv.Client()
+
+	secretToken := "secret-sub-token-987654"
+	subURL := srv.URL + "/api/v1/client/subscribe?token=" + secretToken
+	if err := mgr.Upsert(Source{ID: "fresh", Section: "fresh", URL: subURL, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := mgr.Refresh(context.Background(), nil, true)
+	if err != nil || len(res) != 1 || res[0].Error == "" {
+		t.Fatalf("expected transport EOF failure: res=%+v err=%v", res, err)
+	}
+	if got := mgr.List()[0].LastResult; got != "failed" {
+		t.Fatalf("uncached failing source last_result=%q want failed", got)
+	}
+	for _, leaked := range []string{secretToken, srv.URL, "subscribe?token="} {
+		if contains := (res[0].Error != "" && stringContains(res[0].Error, leaked)); contains {
+			t.Fatalf("RefreshResult.Error leaked %q in %q", leaked, res[0].Error)
+		}
+	}
+
+	// Simulate legacy persisted subscriptions.json containing a raw net/http url.Error in last_result.
+	legacyJSON := `{"sources":[{"id":"cached","section":"cached","url":"https://sub.example.com/api/v1/client/subscribe?token=legacy-secret","enabled":true,"digest":"deadbeef","last_result":"Get \"https://sub.example.com/api/v1/client/subscribe?token=legacy-secret\": EOF"},{"id":"empty","section":"empty","url":"https://sub.example.com/s?token=legacy-secret-2","enabled":true,"last_result":"Get \"https://sub.example.com/s?token=legacy-secret-2\": EOF"}],"updated_at":1700000000}`
+	if err := os.WriteFile(mgr.StatePath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := NewManager(dir)
+	if err := reloaded.Load(); err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.List()
+	if len(got) != 2 || got[0].LastResult != "update_failed" || got[1].LastResult != "failed" {
+		t.Fatalf("legacy LastResult not healed on Load: %+v", got)
+	}
+}
+
+func stringContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

@@ -1,7 +1,18 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { fixtureScenarios } from '../data/fixtures';
-import { RegionTable } from './Tables';
+import { ProviderTable, RegionTable } from './Tables';
+
+it('sanitizes raw subscription errors in ProviderTable and counts failed sources accurately', () => {
+  const snapshot = structuredClone(fixtureScenarios.healthy.status);
+  snapshot.subscriptions![1].last_result = 'Get "https://sub.example.com/api/v1/client/subscribe?token=secret-token-xyz": EOF';
+  const html = renderToStaticMarkup(<ProviderTable snapshot={snapshot} full />);
+  expect(html).not.toContain('secret-token-xyz');
+  expect(html).not.toContain('sub.example.com');
+  expect(html).toContain('更新失败，继续使用旧缓存');
+  expect(html).toContain('2 / 3 正常');
+  expect(html).toContain('nf-col-status is-warning');
+});
 
 it('keeps the failed latest round separate from historical latency', () => {
   const snapshot = structuredClone(fixtureScenarios.healthy.status);

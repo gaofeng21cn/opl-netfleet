@@ -89,6 +89,11 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       .replace(/'use strict';\\s*'require baseclass';\\s*'require ui';\\s*'require netfleet\\.managed as managed';/, '');
     const E = (tag, attrs = {}, children = []) => ({
       tag, attrs, children: Array.isArray(children) ? children : [children],
+      classList: { add() {}, remove() {} },
+      replaceChildren(...vals) { this.children = vals; },
+      addEventListener() {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      focus() {},
     });
     const textOf = node => {
       if (node == null || node === false) return '';
@@ -100,7 +105,7 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       E,
       baseclass: { extend: obj => obj },
       ui: {},
-      managed: { displayVersion: v => v || '' },
+      managed: { displayVersion: v => v || '', quotaResetLabel: d => d ? ('每月 ' + d + ' 日重置') : '' },
       Set, Map, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON,
     };
     const views = vm.runInNewContext('(function(){' + fnText + '})()', sandbox);
@@ -144,6 +149,32 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     assert.match(overview, /已关闭并入海外加速：Claude/);
     assert.doesNotMatch(overview, /分叉/);
     assert.equal(views.route(status, { ...status.egresses[1], selected_leaf: '🇹🇼 Taiwan 01' }).join(' · '), 'TW 台湾 · Kuromis · 🇨🇳 Taiwan 01');
+
+    const provCtrl = {
+      siteSyncStatus: { connected: true, managed_subscriptions_mode: 'cloud' },
+      manageSubscriptions() {},
+      context: { navigate() {} },
+    };
+    const provStatus = {
+      active: true,
+      runtime: { netfleet_present: true, controller_available: true },
+      subscription_refresh: { enabled: true, interval_seconds: 86400, provider_count: 2, last_result: 'partially_updated' },
+      subscriptions: [
+        { section: 's1', cache_present: true, last_result: 'updated', node_count: 42 },
+        { section: 's2', cache_present: true, last_result: 'Get "https://sub.example.com/api/v1/client/subscribe?token=secret-token-xyz": EOF', node_count: 34 },
+      ],
+      providers: [
+        { id: 'p1', display_name: 'Alpha', subscription_section: 's1', role: 'primary', billing: 'subscription', selected: true, available_region_count: 10, region_count: 10, available_node_count: 40, node_count: 42, node_count_known: true, quota: { state: 'available', remaining_bytes: 53687091200, total_bytes: 107374182400, expires_at: '2027-06-01T00:00:00Z' } },
+        { id: 'p2', display_name: 'Beta', subscription_section: 's2', role: 'primary', billing: 'buyout', selected: false, available_region_count: 8, region_count: 8, available_node_count: 29, node_count: 34, node_count_known: true, quota: { state: 'available', remaining_bytes: 8589934592, total_bytes: 21474836480 } },
+      ],
+      regions: [],
+    };
+    const provRendered = textOf(views.providersPage(provStatus, provCtrl));
+    assert.equal(provRendered.includes('secret-token-xyz'), false);
+    assert.equal(provRendered.includes('sub.example.com'), false);
+    assert.equal(provRendered.includes('更新失败，继续使用旧缓存'), true);
+    assert.equal(provRendered.includes('1 / 2 正常'), true);
+    assert.equal(provRendered.includes('云端统一托管'), true);
   `], { stdio: 'pipe' });
 });
 

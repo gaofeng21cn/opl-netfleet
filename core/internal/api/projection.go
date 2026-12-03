@@ -629,6 +629,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		for _, src := range subMgr.List() {
 			subByID[src.ID] = src
 			display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, src.ID))
+			cachePresent := src.CachePath != "" || src.Digest != ""
+			normResult := subscriptions.NormalizeLastResult(src.LastResult, src.HasCache() || cachePresent)
 			subsOut = append(subsOut, map[string]any{
 				"id":            src.ID,
 				"section":       nonEmptyString(src.Section, src.ID),
@@ -636,14 +638,14 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"name":          nonEmptyString(src.Name, src.ID),
 				"alias":         nullableString(src.Alias),
 				"display_name":  display,
-				"cache_present": src.CachePath != "" || src.Digest != "",
+				"cache_present": cachePresent,
 				"cache_current": src.Digest != "",
 				"cache_sha256":  nullableString(src.Digest),
 				"node_count":    src.NodeCount,
 				"quota":         src.Quota,
 				"last_attempt":  src.LastAttempt,
 				"last_success":  src.LastSuccess,
-				"last_result":   nullableString(src.LastResult),
+				"last_result":   nullableString(normResult),
 			})
 		}
 	}

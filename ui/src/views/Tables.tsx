@@ -54,21 +54,28 @@ const duration = (value?: number | null) => value == null ? '未提供'
   : value % 86400 === 0 ? `${value / 86400} 天`
     : value % 3600 === 0 ? `${value / 3600} 小时`
       : value % 60 === 0 ? `${value / 60} 分钟` : `${value} 秒`;
-const refreshResult = (value?: string | null) => ({
+const REFRESH_RESULT_LABELS: Record<string, string> = {
   updated: '更新完成并已重载', cache_updated: '订阅正常', partially_updated: '部分机场更新成功',
   unchanged: '订阅无变化', update_failed: '更新失败，继续使用旧缓存',
   failed: '更新失败，继续使用旧版本',
   upstream_unavailable: '上游不可用，未更新', active_precondition_failed: '运行状态不满足安全更新条件',
   rollback_restored: '更新失败，已恢复更新前运行状态', rollback_failed: '更新与回滚均失败',
-}[value || ''] || (value || '尚未执行'));
+};
 
-const failedRefreshResults = new Set([
-  'failed', 'update_failed', 'upstream_unavailable', 'active_precondition_failed', 'rollback_restored', 'rollback_failed',
-]);
+const refreshResult = (value?: string | null, hasCache = false) => {
+  if (!value || !value.trim()) return '尚未执行';
+  if (Object.prototype.hasOwnProperty.call(REFRESH_RESULT_LABELS, value)) return REFRESH_RESULT_LABELS[value];
+  return hasCache ? REFRESH_RESULT_LABELS.update_failed : REFRESH_RESULT_LABELS.failed;
+};
 
-const subscriptionResult = (value?: string | null) => value === 'updated'
+const healthySubscriptionResults = new Set(['', 'updated', 'cache_updated', 'unchanged', 'pending']);
+const isSubscriptionFailed = (entry?: SubscriptionStatus) => (
+  !entry || !entry.cache_present || !healthySubscriptionResults.has(entry.last_result || '')
+);
+
+const subscriptionResult = (value?: string | null, hasCache = true) => value === 'updated'
   ? '订阅正常'
-  : refreshResult(value);
+  : refreshResult(value, hasCache);
 
 const subscriptions = (snapshot: StatusSnapshot) => snapshot.subscriptions || [];
 const subscriptionFor = (snapshot: StatusSnapshot, provider: Provider) => {
@@ -79,10 +86,10 @@ const subscriptionState = (entry?: SubscriptionStatus) => {
   if (!entry) return '订阅信息暂不可读';
   if (entry.pending_update || entry.last_result === 'pending') return entry.cache_present ? '待更新，沿用上次缓存' : '等待首次更新';
   if (!entry.cache_present) return '没有可用缓存';
-  return entry.last_result ? subscriptionResult(entry.last_result) : '订阅可用';
+  return entry.last_result ? subscriptionResult(entry.last_result, true) : '订阅可用';
 };
 const subscriptionStateClass = (entry?: SubscriptionStatus) => (
-  !entry || !entry.cache_present || failedRefreshResults.has(entry.last_result || '') ? 'is-warning' : ''
+  isSubscriptionFailed(entry) ? 'is-warning' : ''
 );
 const cacheVersion = (entry?: SubscriptionStatus) => {
   if (!entry?.cache_present) return '无可用缓存';
@@ -98,7 +105,7 @@ const providerNodes = (provider: Provider, entry?: SubscriptionStatus) => {
 const subscriptionSummary = (snapshot: StatusSnapshot) => {
   const entries = subscriptions(snapshot);
   if (!entries.length) return '暂无订阅';
-  const healthy = entries.filter((entry) => entry.cache_present && !failedRefreshResults.has(entry.last_result || '')).length;
+  const healthy = entries.filter((entry) => !isSubscriptionFailed(entry)).length;
   return `${healthy} / ${snapshot.subscription_refresh?.provider_count ?? entries.length} 正常`;
 };
 
@@ -169,12 +176,13 @@ export function ProviderTable({ snapshot, full = false, onManageSubscriptions, s
             const section = provider.subscription_section || '';
             const resetDay = section in resetDayDrafts ? resetDayDrafts[section] : provider.quota?.reset_day;
             const expanded = expandedProviderId === provider.id;
+            const statusCls = subscriptionStateClass(subscription);
             return <tr key={provider.id} className={expanded ? 'is-inspected' : provider.selected ? 'is-selected' : ''}>
-                <td><button className="nf-name-link" type="button" aria-expanded={expanded} aria-controls={focused ? 'nf-provider-inspector' : undefined} onClick={e => { opener.current = e.currentTarget; setExpandedProviderId(provider.id); }}>{providerName(snapshot, provider.id)}</button>{provider.selected && <small>当前使用</small>}</td>
+                <td className="nf-col-name"><button className="nf-name-link" type="button" aria-expanded={expanded} aria-controls={focused ? 'nf-provider-inspector' : undefined} onClick={e => { opener.current = e.currentTarget; setExpandedProviderId(provider.id); }}>{providerName(snapshot, provider.id)}</button>{provider.selected && <small>当前使用</small>}</td>
                 <td className="nf-col-role">{role(provider.role)} · {billing(provider.billing)}</td>
                 <td><span>{availabilityMeasured ? `${countPair(provider.available_region_count, provider.region_count)} 地区` : snapshot.active ? '暂不可读' : '未接管'}</span>{availabilityMeasured && <small>{providerNodes(provider, subscription)}</small>}</td>
                 <MeasurementCell value={provider.measurement} snapshot={snapshot} />
-                <td className={subscriptionStateClass(subscription)}>{subscriptionState(subscription)}</td>
+                <td className={`nf-col-status${statusCls ? ` ${statusCls}` : ''}`}>{subscriptionState(subscription)}</td>
                 <td>{quota(provider.quota)}<QuotaMeter provider={provider} />{provider.billing === 'subscription' && quotaResetLabel(resetDay) && <small title="手动设置，仅供套餐参考；实际结算以机场为准">{quotaResetLabel(resetDay)}{section in resetDayDrafts && '（本地草稿）'}</small>}</td>
                 <td className="nf-col-expiry">{providerExpiry(provider)}</td>
               </tr>;

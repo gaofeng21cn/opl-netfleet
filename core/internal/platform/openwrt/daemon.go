@@ -1111,6 +1111,8 @@ func (d *Daemon) subscriptionsGet(ctx context.Context) map[string]any {
 	sources := make([]map[string]any, 0, len(list))
 	for _, s := range list {
 		sec := nonEmptyStr(s.Section, s.ID)
+		cachePresent := s.CachePath != "" || s.Digest != ""
+		normResult := subscriptions.NormalizeLastResult(s.LastResult, s.HasCache() || cachePresent)
 		sources = append(sources, map[string]any{
 			"id":                   s.ID,
 			"section":              sec,
@@ -1124,14 +1126,14 @@ func (d *Daemon) subscriptionsGet(ctx context.Context) map[string]any {
 			"node_count":           s.NodeCount,
 			"has_url":              s.URL != "",
 			"has_info_url":         s.InfoURL != "",
-			"cache_present":        s.CachePath != "" || s.Digest != "",
+			"cache_present":        cachePresent,
 			"cache_current":        s.Digest != "",
-			"pending_update":       (s.URL != "" && s.Digest == "") || s.LastResult == "pending",
-			"using_previous_cache": s.CachePath != "" && s.LastResult != "" && s.LastResult != "updated" && s.LastResult != "unchanged",
+			"pending_update":       (s.URL != "" && s.Digest == "") || normResult == "pending",
+			"using_previous_cache": s.CachePath != "" && normResult != "" && normResult != "updated" && normResult != "unchanged",
 			"quota":                s.Quota,
 			"last_attempt":         s.LastAttempt,
 			"last_success":         s.LastSuccess,
-			"last_result":          s.LastResult,
+			"last_result":          normResult,
 		})
 	}
 	return map[string]any{
