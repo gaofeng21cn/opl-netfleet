@@ -184,7 +184,7 @@ func (m *Manager) Refresh(ctx context.Context, ids []string, force bool) ([]Refr
 		// Never leak ambient proxy variables into subscription refreshes.
 		client = &http.Client{
 			Timeout:   30 * time.Second,
-			Transport: &http.Transport{Proxy: nil},
+			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
 		}
 	}
 	results := make([]RefreshResult, 0, len(wanted))

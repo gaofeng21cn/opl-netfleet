@@ -593,3 +593,31 @@ func TestSSHProbe(t *testing.T) {
 		t.Fatalf("EOF should yield unknown, got %+v err=%v", res, err)
 	}
 }
+
+func TestBuildHTTPClientDisablesKeepAlivesForProxy(t *testing.T) {
+	origTr := &http.Transport{}
+	cliWithOrig := ProbeExecutor{
+		Client:   &http.Client{Transport: origTr},
+		ProxyURL: "http://127.0.0.1:18080",
+	}.buildHTTPClient(true)
+
+	tr, ok := cliWithOrig.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", cliWithOrig.Transport)
+	}
+	if !tr.DisableKeepAlives {
+		t.Fatalf("expected proxied Transport DisableKeepAlives=true")
+	}
+	if tr.Proxy == nil {
+		t.Fatalf("expected proxied Transport Proxy to be configured")
+	}
+	if origTr.DisableKeepAlives || origTr.Proxy != nil {
+		t.Fatalf("original Transport was mutated: DisableKeepAlives=%v proxySet=%v", origTr.DisableKeepAlives, origTr.Proxy != nil)
+	}
+
+	cliDefault := ProbeExecutor{ProxyURL: "http://127.0.0.1:18080"}.buildHTTPClient(true)
+	trDefault, ok := cliDefault.Transport.(*http.Transport)
+	if !ok || trDefault == nil || !trDefault.DisableKeepAlives {
+		t.Fatalf("expected default-cloned proxied Transport DisableKeepAlives=true, got %#v", cliDefault.Transport)
+	}
+}

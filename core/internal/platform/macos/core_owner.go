@@ -79,7 +79,7 @@ func (c *CoreOwner) Controller(ctx context.Context, endpoint string) (map[string
 	}
 	cli := c.HTTPClient
 	if cli == nil {
-		cli = &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Second}
+		cli = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 2 * time.Second}
 	}
 	resp, err := cli.Do(req)
 	if err != nil {

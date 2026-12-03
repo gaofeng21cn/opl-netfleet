@@ -109,7 +109,7 @@ func (p *Platform) ControllerClient(ctx context.Context) (*reconciler.MihomoClie
 	return &reconciler.MihomoClient{
 		BaseURL: hostPort,
 		Secret:  secret,
-		Client:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second},
+		Client:  &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 5 * time.Second},
 	}, nil
 }
 
