@@ -948,7 +948,8 @@ func UnixHTTPClient(sockPath string, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		Transport: &http.Transport{
-			Proxy: nil,
+			Proxy:             nil,
+			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "unix", sockPath)
 			},

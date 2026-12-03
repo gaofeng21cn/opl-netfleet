@@ -480,7 +480,7 @@ func (t *HealthTable) EvaluateCandidate(ctx context.Context, k QualificationKey,
 
 func RunLayer1(ctx context.Context, client *http.Client, controllerURL string, nodes []Node, cfg Layer1Config, table *HealthTable, onSample func(Sample)) error {
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{Proxy: nil}}
+		client = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	}
 	if table == nil {
 		table = NewHealthTable()
@@ -919,6 +919,7 @@ func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
 				base = http.DefaultTransport.(*http.Transport).Clone()
 			}
 			base.Proxy = http.ProxyURL(pu)
+			base.DisableKeepAlives = true
 			client.Transport = base
 		}
 	}

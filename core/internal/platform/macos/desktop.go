@@ -1165,7 +1165,7 @@ func (a *DesktopApp) prepareSubscription(ctx context.Context, input map[string]a
 func (a *DesktopApp) downloadAndCacheSubscription(ctx context.Context, id string, rec SubscriptionRecord) (compiler.Subscription, error) {
 	cli := a.opts.HTTPClient
 	if cli == nil {
-		cli = &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 45 * time.Second}
+		cli = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, Timeout: 45 * time.Second}
 	}
 	ua := rec.UserAgent
 	if ua == "" {

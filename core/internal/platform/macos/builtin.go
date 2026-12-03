@@ -357,7 +357,7 @@ func (p *PanelManager) ApplyUpdate(ctx context.Context, runtimeDir string) (map[
 func (p *PanelManager) fetchBounded(ctx context.Context, rawURL, accept string, maxBytes int64, timeout time.Duration) ([]byte, error) {
 	c := p.Client
 	if c == nil {
-		c = &http.Client{Transport: &http.Transport{Proxy: nil}}
+		c = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
