@@ -211,6 +211,84 @@ export const IconEye = ({ open }: { open: boolean }) => (
   </SvgIcon>
 );
 
+export const IconGlobe = () => (
+  <SvgIcon>
+    <circle cx="8" cy="8" r="5.6" />
+    <path d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4z" />
+  </SvgIcon>
+);
+
+export const IconPin = ({ pinned }: { pinned?: boolean }) => (
+  <SvgIcon className={pinned ? "pin-icon is-pinned" : "pin-icon"}>
+    <path
+      d="M9.8 2.6l3.6 3.6-1.3 1.3-1.1-.3-2.5 2.5.4 1.8-1.1 1.1-2.4-2.4-2.7 2.7-.6-.6 2.7-2.7-2.4-2.4 1.1-1.1 1.8.4 2.5-2.5-.3-1.1 1.3-1.3z"
+      fill={pinned ? "currentColor" : "none"}
+    />
+  </SvgIcon>
+);
+
+export function ServiceRuleGlyph({
+  egressId,
+  name,
+}: {
+  egressId: string;
+  name?: string;
+}) {
+  const id = egressId.toLowerCase();
+  if (id === "overseas") return <IconGlobe />;
+  if (id === "gemini") {
+    return (
+      <svg className="rule-glyph" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+        <path d="M8 1.5c.4 3.4 3.1 6.1 6.5 6.5-3.4.4-6.1 3.1-6.5 6.5-.4-3.4-3.1-6.1-6.5-6.5 3.4-.4 6.1-3.1 6.5-6.5z" />
+      </svg>
+    );
+  }
+  if (id === "openai") {
+    return (
+      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+        <circle cx="8" cy="8" r="2.2" />
+        <path d="M8 2.2v2.1M8 11.7v2.1M2.9 5.1l1.8 1.1M11.3 9.8l1.8 1.1M13.1 5.1l-1.8 1.1M4.7 9.8l-1.8 1.1" strokeLinecap="round" />
+        <circle cx="8" cy="8" r="5.6" strokeDasharray="3.2 2.2" />
+      </svg>
+    );
+  }
+  if (id === "claude") {
+    return (
+      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+        <path d="M8 2.2v11.6M2.2 8h11.6M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2" />
+      </svg>
+    );
+  }
+  if (id === "gmail") {
+    return (
+      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2" y="3.5" width="12" height="9" rx="1.6" />
+        <path d="M2.6 4.4L8 8.6l5.4-4.2" />
+      </svg>
+    );
+  }
+  if (id === "disney" || id === "disney-plus") {
+    return (
+      <span className="rule-glyph-monogram" aria-hidden="true">
+        D+
+      </span>
+    );
+  }
+  if (id === "netflix") {
+    return (
+      <span className="rule-glyph-monogram" aria-hidden="true">
+        N
+      </span>
+    );
+  }
+  const letter = (name || egressId || "?").trim().slice(0, 1).toUpperCase();
+  return (
+    <span className="rule-glyph-monogram" aria-hidden="true">
+      {letter}
+    </span>
+  );
+}
+
 export function ThroughputSparkline({
   points,
   label,

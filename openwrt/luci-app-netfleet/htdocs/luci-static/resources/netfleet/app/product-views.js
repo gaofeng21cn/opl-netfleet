@@ -120,6 +120,12 @@ function businessGroupName(status, id) {
 	return text(group && group.display_name, text(id, ''));
 }
 
+function sanitizeFlagText(value) {
+	if (value === null || value === undefined)
+		return '';
+	return String(value).replace(/🇹🇼/g, '🇨🇳');
+}
+
 function egressName(egress) {
 	return text(egress && egress.display_name, text(egress && egress.id, '未提供'));
 }
@@ -130,7 +136,7 @@ function route(status, egress) {
 		fallback ? '回退至 ' + egressName(fallback) : null,
 		egress.region_id && regionName(status, egress.region_id),
 		egress.provider_id && providerName(status, egress.provider_id),
-		egress.selected_leaf
+		egress.selected_leaf && sanitizeFlagText(egress.selected_leaf)
 	].filter(Boolean);
 	return parts.length ? parts : [ '线路待确认' ];
 }
@@ -479,25 +485,114 @@ function overviewLink(label, target, navigate) {
 	}, label);
 }
 
+function directTrunkBar(status, expandable) {
+	const directServices = (status.services || []).filter(function(item) { return item.egress_id === 'direct'; });
+	const tags = directServices.length
+		? directServices.slice(0, 5).map(function(item) { return item.display_name || item.id; })
+		: [ '国内域名 / IP', 'Tailscale 直连例外', 'Apple / Microsoft / 游戏等直连生态' ];
+	const extraCount = directServices.length > 5 ? directServices.length - 5 : 0;
+	const tagNodes = tags.map(function(label) {
+		return E('span', { 'class': 'netfleet-trunk-tag' }, label);
+	});
+	if (extraCount > 0)
+		tagNodes.push(E('span', { 'class': 'netfleet-trunk-tag is-muted' }, '+' + String(extraCount) + ' 项'));
+	const head = E('div', { 'class': 'netfleet-direct-trunk' }, [
+		E('div', { 'class': 'netfleet-trunk-title' }, [
+			E('strong', {}, '固定直连'),
+			E('span', { 'class': 'netfleet-trunk-badge is-neutral' }, '主干 1 · 不经代理')
+		]),
+		E('div', { 'class': 'netfleet-trunk-tags' }, tagNodes),
+		E('span', { 'class': 'netfleet-pill is-ok' }, '正常直通')
+	]);
+	if (!expandable || !directServices.length)
+		return head;
+	return E('details', { 'class': 'netfleet-direct-trunk-details' }, [
+		E('summary', {}, head),
+		E('div', { 'class': 'netfleet-direct-trunk-list' }, directServices.map(function(item) {
+			return E('span', { 'class': 'netfleet-trunk-tag' }, item.display_name || item.id);
+		}))
+	]);
+}
+
 function overviewExitSummary(status, navigate) {
-	const egresses = (status.egresses || []).filter(function(item) { return item.enabled; });
-	const disabled = (status.egresses || []).filter(function(item) { return !item.enabled; });
-	const rows = egresses.map(function(egress) {
+	const allEgresses = status.egresses || [];
+	const enabled = allEgresses.filter(function(item) { return item.enabled; });
+	const overseas = enabled.find(function(item) { return item.id === 'overseas'; }) || enabled[0] || null;
+	const specialAll = allEgresses.filter(function(item) { return !overseas || item.id !== overseas.id; });
+	const specialEnabled = specialAll.filter(function(item) { return item.enabled; });
+	const disabled = allEgresses.filter(function(item) { return !item.enabled; });
+
+	const children = [
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			E('div', {}, [
+				E('h3', {}, '出口态势'),
+				E('div', { 'class': 'cbi-section-descr' }, '固定直连与海外加速两大主干；特殊规则为从海外加速按需剥离的独立分流子集')
+			]),
+			overviewLink('查看详情', 'exits', navigate)
+		]),
+		directTrunkBar(status, false)
+	];
+
+	if (!overseas) {
+		children.push(E('p', { 'class': 'netfleet-overview-empty' }, '当前没有已启用出口'));
+		return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, children);
+	}
+
+	const overseasQual = egressQualification(status, overseas);
+	const overseasQualText = overseasQual ? qualificationName(overseasQual.state) : '无需探针';
+	const overseasHead = E('div', { 'class': 'netfleet-overseas-trunk-head' }, [
+		E('div', { 'class': 'netfleet-trunk-title' }, [
+			E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(overseas)),
+			E('span', { 'class': 'netfleet-trunk-badge is-accent' }, '主干 2 · 默认总兜底')
+		]),
+		E('div', { 'class': 'netfleet-trunk-meta' }, [
+			E('span', {}, currentRegion(status, overseas)),
+			E('span', {}, currentProvider(status, overseas)),
+			E('span', { 'class': 'netfleet-num' }, delay(overseas.delay_ms)),
+			E('span', { 'class': overseas.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(overseas, status) + ' · ' + overseasQualText),
+			E('span', { 'class': 'netfleet-muted' }, modeName(overseas))
+		])
+	]);
+
+	const specialRows = specialEnabled.map(function(egress) {
 		const qual = egressQualification(status, egress);
 		const qualText = qual ? qualificationName(qual.state) : '无需探针';
+		const sameAsTrunk = Boolean(
+			overseas.region_id && egress.region_id === overseas.region_id &&
+			overseas.provider_id && egress.provider_id === overseas.provider_id &&
+			egress.data_path !== 'fallback' && egress.data_path !== 'direct'
+		);
 		return E('tr', {}, [
 			E('td', {}, E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(egress))),
-			E('td', {}, currentRegion(status, egress)), E('td', {}, currentProvider(status, egress)), E('td', {}, delay(egress.delay_ms)),
-			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status) + ' · ' + qualText), E('td', {}, modeName(egress))
+			E('td', {}, currentRegion(status, egress)),
+			E('td', {}, sameAsTrunk
+				? [ currentProvider(status, egress), ' ', E('span', { 'class': 'netfleet-pill is-muted' }, '与主干同路') ]
+				: currentProvider(status, egress)),
+			E('td', {}, delay(egress.delay_ms)),
+			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status) + ' · ' + qualText),
+			E('td', {}, modeName(egress))
 		]);
 	});
-	const children = [
-		E('div', { 'class': 'netfleet-section-heading' }, [ E('div', {}, [ E('h3', {}, '出口态势'), E('div', { 'class': 'cbi-section-descr' }, '各已启用出口当前路径、资格与延迟（1:1 对应策略组）') ]), overviewLink('查看详情', 'exits', navigate) ]),
-		simpleTable([ '出口', '当前地区', '当前机场', '当前延迟', '状态与资格', '模式' ], rows, '当前没有已启用出口', 'netfleet-overview-exit-table')
+
+	const subsetChildren = [
+		E('div', { 'class': 'netfleet-special-subset-head' }, [
+			E('strong', {}, '↳ 特殊规则子集'),
+			E('span', { 'class': 'netfleet-muted' }, '从海外加速按需剥离 · 已启用 ' + String(specialEnabled.length) + ' / ' + String(specialAll.length))
+		])
 	];
-	if (disabled.length) {
-		children.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、')));
+	if (specialRows.length) {
+		subsetChildren.push(simpleTable([ '特殊规则', '当前地区', '当前机场', '当前延迟', '状态与资格', '模式' ], specialRows, '未启用独立特殊规则', 'netfleet-overview-exit-table netfleet-special-table'));
+	} else {
+		subsetChildren.push(E('p', { 'class': 'netfleet-muted netfleet-special-empty' }, '当前未开启独立特殊规则，全部海外流量均由上方「海外加速」统一承接。'));
 	}
+	if (disabled.length) {
+		subsetChildren.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、')));
+	}
+
+	children.push(E('div', { 'class': 'netfleet-overseas-trunk' }, [
+		overseasHead,
+		E('div', { 'class': 'netfleet-special-subset' }, subsetChildren)
+	]));
 	return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, children);
 }
 
@@ -661,7 +756,7 @@ function servicePathLabel(status, service) {
 		fallbackTarget ? '回退至 ' + fallbackTarget : null,
 		service.region_id && regionName(status, service.region_id),
 		service.provider_id && providerName(status, service.provider_id),
-		service.selected_leaf
+		service.selected_leaf && sanitizeFlagText(service.selected_leaf)
 	].filter(Boolean);
 	return parts.length ? parts.join(' · ') : (service.state === 'disabled' ? '未启用' : '线路待确认');
 }
@@ -733,11 +828,30 @@ function seconds(value) {
 }
 
 function exitsPage(status, controller) {
-	const content = [];
-	(status.egresses || []).filter(function(item) { return item.enabled; }).forEach(function(egress) { content.push(egressPanel(status, egress, controller)); });
-	const disabled = (status.egresses || []).filter(function(item) { return !item.enabled; });
-	if (disabled.length) {
-		content.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、') + '（流量直接归入海外加速，组内探针自动休眠）'));
+	const content = [ directTrunkBar(status, true) ];
+	const allEgresses = status.egresses || [];
+	const enabled = allEgresses.filter(function(item) { return item.enabled; });
+	const overseas = enabled.find(function(item) { return item.id === 'overseas'; }) || null;
+	const specialEnabled = enabled.filter(function(item) { return !overseas || item.id !== overseas.id; });
+	const specialTotal = allEgresses.filter(function(item) { return item.id !== 'overseas'; }).length;
+	const disabled = allEgresses.filter(function(item) { return !item.enabled; });
+	if (overseas) {
+		const primary = egressPanel(status, overseas, controller);
+		primary.classList.add('is-trunk-primary');
+		content.push(primary);
+	}
+	if (specialEnabled.length || disabled.length) {
+		const subsetNodes = [
+			E('div', { 'class': 'netfleet-exits-subset-head' }, [
+				E('strong', {}, '↳ 特殊规则子集（从海外加速按需剥离 · 已启用 ' + String(specialEnabled.length) + ' / ' + String(specialTotal) + '）'),
+				E('span', { 'class': 'netfleet-muted' }, '未启用独立分流或候选耗尽时，流量自动归入/回退至上方「海外加速」')
+			])
+		];
+		specialEnabled.forEach(function(egress) { subsetNodes.push(egressPanel(status, egress, controller)); });
+		if (disabled.length) {
+			subsetNodes.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、') + '（流量直接归入海外加速，组内探针自动休眠）'));
+		}
+		content.push(E('div', { 'class': 'netfleet-exits-subset' }, subsetNodes));
 	}
 	const automation = status.selection && status.selection.automation || {};
 	content.push(section('运行口径', '全部读取自当前设备策略，不参与前端决策。', [ metricGrid([
@@ -1091,7 +1205,7 @@ function eventResult(events, event) {
 	if (event.action === 'disable' && event.reason === 'native_restored') return '已恢复原生配置';
 	if (event.action === 'disable' && event.reason === 'native_restore_failed_passthrough') return '已恢复网络直通';
 	if (event.to_group === 'DIRECT') return '直连';
-	return [displayEventName(events, 'regions', event.region_id), displayEventName(events, 'providers', event.provider_id), event.leaf]
+	return [displayEventName(events, 'regions', event.region_id), displayEventName(events, 'providers', event.provider_id), sanitizeFlagText(event.leaf)]
 		.filter(function(item) { return item && item !== '全局'; }).join(' / ') || '未记录选路结果';
 }
 

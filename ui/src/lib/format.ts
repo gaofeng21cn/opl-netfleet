@@ -2,6 +2,9 @@ import type { DataSourceInfo, DecisionEvent, EgressStatus, EventsSnapshot, Nulla
 
 const REGIONAL_INDICATOR_PAIR = /^([\u{1F1E6}-\u{1F1FF}])([\u{1F1E6}-\u{1F1FF}])\s*/u;
 
+export const sanitizeFlagText = (value?: string | null): string =>
+  value ? value.replace(/🇹🇼/g, '🇨🇳') : '';
+
 export const providerName = (snapshot: StatusSnapshot, id?: string | null) =>
   snapshot.providers.find((item) => item.id === id)?.display_name || id || '未提供';
 
@@ -111,7 +114,7 @@ export function egressRoute(snapshot: StatusSnapshot, egress: EgressStatus): str
   return [selected?.display_name || selected?.id || egress.display_name || egress.id,
     egress.region_id ? regionName(snapshot, egress.region_id) : null,
     egress.provider_id ? providerName(snapshot, egress.provider_id) : null,
-    egress.selected_leaf || null].filter((item): item is string => Boolean(item));
+    egress.selected_leaf ? sanitizeFlagText(egress.selected_leaf) : null].filter((item): item is string => Boolean(item));
 }
 
 export function egressModeName(egress: EgressStatus): string {
@@ -175,7 +178,7 @@ export function eventResult(snapshot: EventsSnapshot, event: DecisionEvent): str
   if (event.action === 'disable' && event.reason === 'native_restored') return '已恢复原生配置';
   if (event.action === 'disable' && event.reason === 'native_restore_failed_passthrough') return '已恢复网络直通';
   if (event.to_group === 'DIRECT') return '直连';
-  return [displayEventName(snapshot, 'regions', event.region_id), displayEventName(snapshot, 'providers', event.provider_id), event.leaf]
+  return [displayEventName(snapshot, 'regions', event.region_id), displayEventName(snapshot, 'providers', event.provider_id), sanitizeFlagText(event.leaf)]
     .filter((item) => item && item !== '全局').join(' / ') || '未记录选路结果';
 }
 

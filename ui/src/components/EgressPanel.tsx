@@ -1,4 +1,4 @@
-import { businessGroupName, delay, egressName, egressStateName, providerName, qualificationName, regionName } from '../lib/format';
+import { businessGroupName, delay, egressName, egressStateName, providerName, qualificationName, regionName, sanitizeFlagText } from '../lib/format';
 import type { EgressStatus, ServiceProbeResult, ServiceStatus, StatusSnapshot } from '../types';
 
 function routeDescription(snapshot: StatusSnapshot, egress: EgressStatus) {
@@ -10,7 +10,7 @@ function routeDescription(snapshot: StatusSnapshot, egress: EgressStatus) {
     fallback ? `回退至 ${egressName(fallback)}` : null,
     egress.region_id ? regionName(snapshot, egress.region_id) : null,
     egress.provider_id ? providerName(snapshot, egress.provider_id) : null,
-    egress.selected_leaf,
+    egress.selected_leaf ? sanitizeFlagText(egress.selected_leaf) : null,
   ].filter((item): item is string => Boolean(item));
   return segments.length ? segments.join(' · ') : '线路待确认';
 }
@@ -56,7 +56,7 @@ function servicePathLabel(snapshot: StatusSnapshot, service: ServiceStatus) {
     fallback ? `回退至 ${egressName(fallback)}` : null,
     service.region_id ? regionName(snapshot, service.region_id) : null,
     service.provider_id ? providerName(snapshot, service.provider_id) : null,
-    service.selected_leaf,
+    service.selected_leaf ? sanitizeFlagText(service.selected_leaf) : null,
   ].filter((item): item is string => Boolean(item));
   return path.length ? path.join(' · ') : service.state === 'disabled' ? '未启用' : '线路待确认';
 }

@@ -4,6 +4,7 @@ import {
   formatEgressDataPath,
   formatReceiptTime,
   formatRegionName,
+  sanitizeNodeName,
   formatSiteOptionLabel,
   formatSourceDisplay,
   formatUserAgent,
@@ -173,7 +174,7 @@ export function InspectorDrawer({
             </div>
             <div>
               <dt>当前选中节点</dt>
-              <dd>{cap.node_name || cap.node || "—"}</dd>
+              <dd>{sanitizeNodeName(cap.node_name || cap.node) || "—"}</dd>
             </div>
             <div>
               <dt>实测延迟</dt>

@@ -42,6 +42,7 @@ import {
   routingRuleEgress,
   isRevisionSynced,
   rttTier,
+  sanitizeNodeName,
   shouldShowSiteId,
   siteHealthLabel,
   siteMedianRtt,
@@ -61,14 +62,17 @@ import {
   IconCheck,
   IconEdit,
   IconEye,
+  IconGlobe,
   IconGrid,
   IconKey,
+  IconPin,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconTable,
   IconTrash,
   PulseStrip,
+  ServiceRuleGlyph,
   QuotaProgressSvg,
   RttBarChart,
   ThroughputAreaChart,
@@ -184,6 +188,200 @@ export function LoginView({
   );
 }
 
+const PINNED_RULES_STORAGE_KEY = "opl-netfleet-pinned-rules-v1";
+
+function loadPinnedRules(): Record<string, string[]> {
+  try {
+    const raw = window.localStorage.getItem(PINNED_RULES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, string[]> = {};
+    for (const [siteId, list] of Object.entries(parsed)) {
+      if (Array.isArray(list)) {
+        out[siteId] = list.filter((x): x is string => typeof x === "string").slice(0, 2);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function SiteEgressCluster({
+  site,
+  pinnedIds,
+  onTogglePin,
+  onInspect,
+}: {
+  site: Site;
+  pinnedIds: string[];
+  onTogglePin: (siteId: string, egressId: string) => void;
+  onInspect: (target: InspectorTarget) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const latest = site.snapshot?.latest;
+  const enabled = heartbeatEnabledEgresses(latest);
+  const disabled = heartbeatDisabledEgresses(latest);
+  if (!enabled.length) return <span className="muted">—</span>;
+
+  const overseas = enabled.find((c) => c.id === "overseas") ?? enabled[0];
+  const specialEnabled = enabled.filter((c) => c.id !== overseas.id);
+  const pinnedSet = new Set(pinnedIds);
+  const pinnedSpecial = specialEnabled.filter((c) => pinnedSet.has(c.id));
+  const totalSpecialCount = specialEnabled.length + disabled.length;
+
+  const statusTone = (cap: (typeof enabled)[number]) => {
+    if (cap.state === "fallback_degraded" || cap.state === "direct_degraded" || cap.state === "unavailable") {
+      return "is-warn";
+    }
+    if (cap.state === "normal") return "is-ok";
+    return "is-muted";
+  };
+
+  return (
+    <div className="egress-cluster">
+      <button
+        type="button"
+        className="exit-trunk-chip"
+        title={`${overseas.name || overseas.id}（默认总兜底主干）${overseas.node_name ? ` · ${sanitizeNodeName(overseas.node_name)}` : ""}`}
+        onClick={() => onInspect({ kind: "exit", siteId: site.id, egressId: overseas.id })}
+      >
+        <IconGlobe />
+        <strong>{overseas.name || overseas.id}</strong>
+        {(overseas.region_name || overseas.region) && (
+          <span> · {formatRegionName(overseas.region_name, overseas.region)}</span>
+        )}
+        {overseas.node_name && (
+          <span className="muted exit-trunk-node"> · {sanitizeNodeName(overseas.node_name)}</span>
+        )}
+      </button>
+
+      {pinnedSpecial.map((cap) => (
+        <button
+          key={cap.id}
+          type="button"
+          className="exit-pinned-chip"
+          title={`${cap.name || cap.id}（已置顶）${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
+          onClick={() => onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })}
+        >
+          <IconPin pinned />
+          <strong>{cap.name || cap.id}</strong>
+          {(cap.region_name || cap.region) && (
+            <span> · {formatRegionName(cap.region_name, cap.region)}</span>
+          )}
+          {cap.node_name && (
+            <span className="muted exit-trunk-node"> · {sanitizeNodeName(cap.node_name)}</span>
+          )}
+        </button>
+      ))}
+
+      {(specialEnabled.length > 0 || disabled.length > 0) && (
+        <div
+          className="rule-cluster-wrap"
+          onMouseEnter={() => setOpen(true)}
+          onMouseLeave={() => setOpen(false)}
+          onFocus={() => setOpen(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setOpen(false);
+            }
+          }}
+        >
+          <div
+            className="rule-icon-cluster"
+            role="group"
+            aria-label={`${site.name} 已加载特殊规则（${specialEnabled.length} / ${totalSpecialCount}）`}
+          >
+            {specialEnabled.map((cap) => (
+              <button
+                key={cap.id}
+                type="button"
+                className={pinnedSet.has(cap.id) ? "rule-icon-btn is-pinned" : "rule-icon-btn"}
+                aria-label={`${cap.name || cap.id}：${formatRegionName(cap.region_name, cap.region)}${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
+                onClick={() => onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })}
+              >
+                <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
+                <span className={`rule-status-dot ${statusTone(cap)}`} aria-hidden="true" />
+              </button>
+            ))}
+            {specialEnabled.length === 0 && (
+              <span className="mono-xs muted" style={{ padding: "0 4px" }}>
+                0/{totalSpecialCount} 特例
+              </span>
+            )}
+          </div>
+
+          {open && (
+            <div className="rule-popover" role="dialog" aria-label={`${site.name} 特殊规则路由详情`}>
+              <div className="rule-popover-head">
+                <strong>{site.name} · 已加载特殊规则子集</strong>
+                <span className="mono-xs muted tabular">
+                  {specialEnabled.length} / {totalSpecialCount}
+                </span>
+              </div>
+              {specialEnabled.length > 0 ? (
+                <ul className="rule-popover-list">
+                  {specialEnabled.map((cap) => {
+                    const isPinned = pinnedSet.has(cap.id);
+                    const regionLabel = cap.region_name || cap.region
+                      ? formatRegionName(cap.region_name, cap.region)
+                      : formatRouteState(cap.state);
+                    const nodeLabel = sanitizeNodeName(cap.node_name || cap.node);
+                    return (
+                      <li key={cap.id} className="rule-popover-row">
+                        <button
+                          type="button"
+                          className="rule-popover-main"
+                          onClick={() => {
+                            setOpen(false);
+                            onInspect({ kind: "exit", siteId: site.id, egressId: cap.id });
+                          }}
+                        >
+                          <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
+                          <span className="rule-popover-name">{cap.name || cap.id}</span>
+                          <span className="rule-popover-route">
+                            → {regionLabel}
+                            {nodeLabel ? ` · ${nodeLabel}` : ""}
+                          </span>
+                          {cap.rtt_ms != null && (
+                            <span className="rule-popover-rtt tabular">{cap.rtt_ms} ms</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className={isPinned ? "rule-pin-btn is-pinned" : "rule-pin-btn"}
+                          title={isPinned ? "取消置顶" : "置顶到站点行（单站最多 2 项）"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onTogglePin(site.id, cap.id);
+                          }}
+                        >
+                          <IconPin pinned={isPinned} />
+                          <span>{isPinned ? "已置顶" : "置顶"}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="mono-xs muted" style={{ margin: 0 }}>
+                  当前未开启独立特殊规则，全部海外流量均走「海外加速」。
+                </p>
+              )}
+              {disabled.length > 0 && (
+                <div className="rule-popover-foot">
+                  未加载（默认走海外加速）：{disabled.map((d) => d.display_name || d.id).join("、")}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function OverviewView({
   sites,
   sources,
@@ -210,6 +408,24 @@ export function OverviewView({
   const [filter, setFilter] = useState<SiteFilter>("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("table");
+  const [pinnedRules, setPinnedRules] = useState<Record<string, string[]>>(() => loadPinnedRules());
+
+  function togglePinRule(siteId: string, egressId: string) {
+    setPinnedRules((prev) => {
+      const current = prev[siteId] ?? [];
+      const exists = current.includes(egressId);
+      const nextList = exists
+        ? current.filter((id) => id !== egressId)
+        : [...current, egressId].slice(-2);
+      const next = { ...prev, [siteId]: nextList };
+      try {
+        window.localStorage.setItem(PINNED_RULES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors.
+      }
+      return next;
+    });
+  }
 
   const stats = useMemo(() => {
     let onlineCount = 0;
@@ -577,36 +793,12 @@ export function OverviewView({
                         </div>
                       </td>
                       <td data-label="出口与节点">
-                        {heartbeatEnabledEgresses(latest).length ? (
-                          <div className="exit-chip-list">
-                            {heartbeatEnabledEgresses(latest).slice(0, 3).map((cap) => (
-                              <button
-                                key={cap.id}
-                                type="button"
-                                className="exit-chip-btn"
-                                title={cap.node_name || cap.provider_name || cap.id}
-                                onClick={() =>
-                                  onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
-                                }
-                              >
-                                <strong>{cap.name || cap.id}</strong>
-                                {(cap.region_name || cap.region) && (
-                                  <span> · {formatRegionName(cap.region_name, cap.region)}</span>
-                                )}
-                                {cap.node_name && (
-                                  <span className="muted"> · {cap.node_name}</span>
-                                )}
-                              </button>
-                            ))}
-                            {heartbeatEnabledEgresses(latest).length > 3 && (
-                              <span className="mono-xs muted">
-                                +{heartbeatEnabledEgresses(latest).length - 3}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
+                        <SiteEgressCluster
+                          site={site}
+                          pinnedIds={pinnedRules[site.id] ?? []}
+                          onTogglePin={togglePinRule}
+                          onInspect={onInspect}
+                        />
                       </td>
                       <td data-label="延迟">
                         {median != null ? (
@@ -701,25 +893,12 @@ export function OverviewView({
                     </span>
                   </div>
 
-                  {heartbeatEnabledEgresses(latest).length ? (
-                    <div className="exit-chip-list">
-                      {heartbeatEnabledEgresses(latest).slice(0, 2).map((cap) => (
-                        <button
-                          key={cap.id}
-                          type="button"
-                          className="exit-chip-btn"
-                          onClick={() =>
-                            onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
-                          }
-                        >
-                          <strong>{cap.name || cap.id}</strong>
-                          {(cap.region_name || cap.region) && (
-                            <span> · {formatRegionName(cap.region_name, cap.region)}</span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
+                  <SiteEgressCluster
+                    site={site}
+                    pinnedIds={pinnedRules[site.id] ?? []}
+                    onTogglePin={togglePinRule}
+                    onInspect={onInspect}
+                  />
 
                   <dl className="site-card-metrics tabular">
                     <div>
@@ -1449,17 +1628,30 @@ export function SiteDetailView({
         >
           {tab === "exits" && (
             <div className="detail-stack">
+              <div className="direct-trunk-strip" role="region" aria-label="固定直连主干">
+                <div className="direct-trunk-left">
+                  <strong>固定直连</strong>
+                  <span className="trunk-pill-badge is-neutral">主干 1 · 不经代理</span>
+                </div>
+                <div className="trunk-tag-list">
+                  <span className="exit-chip">国内域名 / IP</span>
+                  <span className="exit-chip">Tailscale 直连例外</span>
+                  <span className="exit-chip">Apple / Microsoft / 游戏直连生态</span>
+                </div>
+                <span className="status-pill is-online">正常直通</span>
+              </div>
+
               <div className="subpanel">
                 <div className="subpanel-head">
                   <div>
                     <div className="subpanel-title-row">
-                      <h3 id="exits-table-heading">已启用出口分组（1:1 扁平路由）</h3>
+                      <h3 id="exits-table-heading">海外加速主干与已剥离特殊规则子集</h3>
                       <span className="count-badge tabular">
                         {heartbeatEnabledEgresses(latest).length}
                       </span>
                     </div>
                     <p className="muted">
-                      每个已启用出口直接对应 1 个真实代理选择器与 1 条节点链路；点击右侧下拉框可临时调整选区。
+                      海外加速为默认总兜底主干，下方特殊规则为按需剥离的独立子集；点击右侧下拉框可临时锁区。
                     </p>
                   </div>
                 </div>
@@ -1487,6 +1679,7 @@ export function SiteDetailView({
                       </thead>
                       <tbody>
                         {heartbeatEnabledEgresses(latest).map((cap) => {
+                          const isTrunk = cap.id === "overseas";
                           const tier = rttTier(cap.rtt_ms);
                           const currentSel = draftExits[cap.id] ?? { mode: "automatic" };
                           const selectVal =
@@ -1502,7 +1695,7 @@ export function SiteDetailView({
                           );
                           const egQual = effectiveEgressQualification(cap, latest);
                           return (
-                            <tr key={cap.id}>
+                            <tr key={cap.id} className={isTrunk ? "egress-row-trunk" : undefined}>
                               <th scope="row" className="sticky-col">
                                 <button
                                   type="button"
@@ -1516,10 +1709,15 @@ export function SiteDetailView({
                                   }
                                 >
                                   <span className="row-title-text">
-                                    {cap.name || cap.id}
+                                    {isTrunk ? cap.name || cap.id : `↳ ${cap.name || cap.id}`}
+                                    {isTrunk && (
+                                      <span className="trunk-pill-badge is-accent" style={{ marginLeft: "6px" }}>
+                                        主干 2 · 默认总兜底
+                                      </span>
+                                    )}
                                   </span>
                                   <span className="mono-xs muted">
-                                    {formatEgressDataPath(cap, latest)}
+                                    {isTrunk ? formatEgressDataPath(cap, latest) : `特殊规则子集 · ${formatEgressDataPath(cap, latest)}`}
                                   </span>
                                 </button>
                               </th>
@@ -1542,7 +1740,7 @@ export function SiteDetailView({
                               </td>
                               <td data-label="真实选中节点">
                                 <span className="node-name-cell">
-                                  {cap.node_name || cap.node || "—"}
+                                  {sanitizeNodeName(cap.node_name || cap.node) || "—"}
                                 </span>
                               </td>
                               <td data-label="实测延迟" className="nowrap-cell">
@@ -2866,138 +3064,17 @@ export function FleetPolicyView({
         </div>
       )}
 
-      <section className="panel" aria-labelledby="fleet-special-heading">
-        <div className="panel-toolbar">
-          <div className="panel-title-group">
-            <h2 id="fleet-special-heading">特殊规则分组（1:1 扁平独立选优）</h2>
-            <span className="count-badge tabular">
-              {egressEntries.filter(([id, eg]) => id !== "overseas" && eg.enabled).length} / {egressEntries.filter(([id]) => id !== "overseas").length} 已激活
-            </span>
-          </div>
-          <span className="mono-xs muted">
-            每个已开启分组对应路由器/Mihomo 中唯一 1 个策略组；关闭即隐藏、探针自动休眠并合并至「海外加速」
-          </span>
-        </div>
-        <div className="fleet-egress-grid">
-          {egressEntries
-            .filter(([id]) => id !== "overseas")
-            .map(([id, egress]) => {
-              const excluded = new Set(egress.exclude_regions ?? []);
-              const groupProbes = BUILTIN_PROBE_CATALOG.filter((item) => item.egressGroup === id);
-              return (
-                <article
-                  key={id}
-                  className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
-                >
-                  <div className="fleet-egress-head">
-                    <div>
-                      <h3>{egress.display_name}</h3>
-                      <span className="mono-xs muted">
-                        {egress.enabled
-                          ? `已激活 · 全部候选耗尽时回退至 ${draft.egresses[egress.fallback_egress || "overseas"]?.display_name || "海外加速"}`
-                          : "已关闭 · 流量自动并入「海外加速」，组内探针保持休眠"}
-                      </span>
-                    </div>
-                    <label className="fleet-switch-label">
-                      <input
-                        type="checkbox"
-                        className="native-switch"
-                        checked={egress.enabled}
-                        disabled={busy}
-                        aria-label={`启用 ${egress.display_name}`}
-                        onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
-                        {...({ switch: "" } as Record<string, string>)}
-                      />
-                      <span>{egress.enabled ? "已开启" : "已关闭"}</span>
-                    </label>
-                  </div>
-
-                  <div className="fleet-region-scope">
-                    <span className="field-hint">
-                      排除国家/地区（未选表示全地区参与，按实测解锁与延迟选优）
-                    </span>
-                    <div className="preset-pills" role="group" aria-label={`${egress.display_name} 地区范围`}>
-                      {COMMON_FLEET_REGIONS.map((reg) => {
-                        const active = excluded.has(reg.id);
-                        return (
-                          <button
-                            key={reg.id}
-                            type="button"
-                            disabled={!egress.enabled || busy}
-                            className={active ? "preset-pill is-active" : "preset-pill"}
-                            aria-pressed={active}
-                            onClick={() =>
-                              updateEgress(id, {
-                                exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id),
-                              })
-                            }
-                          >
-                            排除 {reg.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {groupProbes.length > 0 && (
-                    <div className="fleet-inline-probes">
-                      {groupProbes.map((item) => {
-                        const entry = draft.service_probes.find((p) => p.id === item.id);
-                        const enabled = entry ? entry.enabled : item.defaultEnabled;
-                        const mode = entry ? entry.mode : item.defaultMode;
-                        return (
-                          <div key={item.id} className="fleet-inline-probe-row">
-                            <div className="fleet-inline-probe-meta">
-                              <strong>{item.label}</strong>
-                              <div className="mono-xs muted">{item.summary}</div>
-                            </div>
-                            <div className="fleet-inline-probe-controls">
-                              {!egress.enabled && (
-                                <span className="rev-pill is-pending">休眠中</span>
-                              )}
-                              <select
-                                className="compact-select"
-                                aria-label={`${item.label} 运行方式`}
-                                value={mode}
-                                disabled={busy}
-                                onChange={(event) =>
-                                  toggleProbe(item, enabled, event.target.value as "required" | "advisory")
-                                }
-                              >
-                                <option value="required">必填门禁</option>
-                                <option value="advisory">仅监测</option>
-                              </select>
-                              <label className="fleet-switch-label">
-                                <input
-                                  type="checkbox"
-                                  className="native-switch"
-                                  checked={enabled}
-                                  disabled={busy}
-                                  aria-label={`启用 ${item.label}`}
-                                  onChange={(event) => toggleProbe(item, event.target.checked, mode)}
-                                  {...({ switch: "" } as Record<string, string>)}
-                                />
-                              </label>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-        </div>
-      </section>
-
       <section className="panel" aria-labelledby="fleet-overseas-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="fleet-overseas-heading">海外加速（常开总兜底）与自定义探针</h2>
-            <span className="count-badge tabular">{customProbes.length} 条自定义</span>
+            <h2 id="fleet-overseas-heading">海外加速与特殊规则子集</h2>
+            <span className="trunk-pill-badge is-accent">主干 2 · 默认总兜底</span>
+            <span className="count-badge tabular">
+              {egressEntries.filter(([id, eg]) => id !== "overseas" && eg.enabled).length} / {egressEntries.filter(([id]) => id !== "overseas").length} 项特例已剥离
+            </span>
           </div>
           <span className="mono-xs muted">
-            承接 GitHub、YouTube、Telegram、普通 Google、其他 AI、全部已关闭特殊分组及兜底流量，默认无门禁只追最低延迟
+            除固定直连外，所有海外流量默认走「海外加速」；下方特殊规则按需剥离独立选优，关闭即并回海外加速
           </span>
         </div>
 
@@ -3005,7 +3082,7 @@ export function FleetPolicyView({
           {draft.egresses.overseas && (
             <div className="fleet-region-scope" style={{ borderTop: "none", paddingTop: 0 }}>
               <span className="field-hint">
-                海外加速排除国家/地区（默认全地区可用）
+                海外加速主干排除国家/地区（默认全地区可用，无门禁只追最低延迟）
               </span>
               <div className="preset-pills" role="group" aria-label="海外加速 地区范围">
                 {COMMON_FLEET_REGIONS.map((reg) => {
@@ -3031,7 +3108,132 @@ export function FleetPolicyView({
               </div>
             </div>
           )}
+        </div>
 
+        <div className="fleet-special-nested" aria-labelledby="fleet-special-heading">
+          <div className="fleet-special-nested-head">
+            <h3 id="fleet-special-heading">↳ 特殊规则子集（从海外加速按需剥离 · 1:1 扁平选优）</h3>
+            <span className="mono-xs muted">
+              开启后对应独立策略组与探针门禁；关闭即隐藏、探针自动休眠并合并至上方「海外加速」
+            </span>
+          </div>
+          <div className="fleet-egress-grid">
+            {egressEntries
+              .filter(([id]) => id !== "overseas")
+              .map(([id, egress]) => {
+                const excluded = new Set(egress.exclude_regions ?? []);
+                const groupProbes = BUILTIN_PROBE_CATALOG.filter((item) => item.egressGroup === id);
+                return (
+                  <article
+                    key={id}
+                    className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
+                  >
+                    <div className="fleet-egress-head">
+                      <div>
+                        <h3>{egress.display_name}</h3>
+                        <span className="mono-xs muted">
+                          {egress.enabled
+                            ? `已剥离 · 候选耗尽时回退至 ${draft.egresses[egress.fallback_egress || "overseas"]?.display_name || "海外加速"}`
+                            : "已关闭 · 流量自动并入上方「海外加速」，探针休眠"}
+                        </span>
+                      </div>
+                      <label className="fleet-switch-label">
+                        <input
+                          type="checkbox"
+                          className="native-switch"
+                          checked={egress.enabled}
+                          disabled={busy}
+                          aria-label={`启用 ${egress.display_name}`}
+                          onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
+                          {...({ switch: "" } as Record<string, string>)}
+                        />
+                        <span>{egress.enabled ? "已开启" : "已关闭"}</span>
+                      </label>
+                    </div>
+
+                    <div className="fleet-region-scope">
+                      <span className="field-hint">
+                        排除国家/地区（未选表示全地区参与，按实测解锁与延迟选优）
+                      </span>
+                      <div className="preset-pills" role="group" aria-label={`${egress.display_name} 地区范围`}>
+                        {COMMON_FLEET_REGIONS.map((reg) => {
+                          const active = excluded.has(reg.id);
+                          return (
+                            <button
+                              key={reg.id}
+                              type="button"
+                              disabled={!egress.enabled || busy}
+                              className={active ? "preset-pill is-active" : "preset-pill"}
+                              aria-pressed={active}
+                              onClick={() =>
+                                updateEgress(id, {
+                                  exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id),
+                                })
+                              }
+                            >
+                              排除 {reg.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {groupProbes.length > 0 && (
+                      <div className="fleet-inline-probes">
+                        {groupProbes.map((item) => {
+                          const entry = draft.service_probes.find((p) => p.id === item.id);
+                          const enabled = entry ? entry.enabled : item.defaultEnabled;
+                          const mode = entry ? entry.mode : item.defaultMode;
+                          return (
+                            <div key={item.id} className="fleet-inline-probe-row">
+                              <div className="fleet-inline-probe-meta">
+                                <strong>{item.label}</strong>
+                                <div className="mono-xs muted">{item.summary}</div>
+                              </div>
+                              <div className="fleet-inline-probe-controls">
+                                {!egress.enabled && (
+                                  <span className="rev-pill is-pending">休眠中</span>
+                                )}
+                                <select
+                                  className="compact-select"
+                                  aria-label={`${item.label} 运行方式`}
+                                  value={mode}
+                                  disabled={busy}
+                                  onChange={(event) =>
+                                    toggleProbe(item, enabled, event.target.value as "required" | "advisory")
+                                  }
+                                >
+                                  <option value="required">必填门禁</option>
+                                  <option value="advisory">仅监测</option>
+                                </select>
+                                <label className="fleet-switch-label">
+                                  <input
+                                    type="checkbox"
+                                    className="native-switch"
+                                    checked={enabled}
+                                    disabled={busy}
+                                    aria-label={`启用 ${item.label}`}
+                                    onChange={(event) => toggleProbe(item, event.target.checked, mode)}
+                                    {...({ switch: "" } as Record<string, string>)}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+          </div>
+        </div>
+
+        <div className="fleet-form-section" style={{ borderTop: "1px solid var(--border)" }}>
+          <div className="panel-title-group">
+            <strong>自定义观测探针</strong>
+            <span className="count-badge tabular">{customProbes.length} 条自定义</span>
+          </div>
           {customProbes.length > 0 && (
             <div tabIndex={0} role="region" aria-label="自定义观测探针" className="table-wrapper">
               <table className="data-table is-compact">
@@ -3208,6 +3410,7 @@ export function FleetPolicyView({
           <div className="panel-toolbar">
             <div className="panel-title-group">
               <h2 id="fleet-direct-heading">固定直连与全局网络能力</h2>
+              <span className="trunk-pill-badge is-neutral">主干 1 · 不经代理</span>
             </div>
             <span className="mono-xs muted">直连生态绝不消耗机场流量、不参与测速</span>
           </div>

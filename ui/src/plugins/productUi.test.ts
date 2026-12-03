@@ -137,8 +137,13 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     const divergenceList = (panel.children || []).find(node => node?.attrs?.class === 'netfleet-exit-divergences');
     assert.equal(divergenceList, undefined, '1:1 flat egressPanel must not emit divergence strip');
     const overview = textOf(views.overviewExitSummary(status, () => {}));
+    assert.match(overview, /固定直连/);
+    assert.match(overview, /主干 2 · 默认总兜底/);
+    assert.match(overview, /特殊规则子集/);
+    assert.match(overview, /与主干同路/);
     assert.match(overview, /已关闭并入海外加速：Claude/);
     assert.doesNotMatch(overview, /分叉/);
+    assert.equal(views.route(status, { ...status.egresses[1], selected_leaf: '🇹🇼 Taiwan 01' }).join(' · '), 'TW 台湾 · Kuromis · 🇨🇳 Taiwan 01');
   `], { stdio: 'pipe' });
 });
 
