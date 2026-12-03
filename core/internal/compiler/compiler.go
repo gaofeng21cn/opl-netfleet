@@ -936,7 +936,7 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
 			continue
 		}
-		if !emitted && svc.ID != "tailscale-direct" && svc.ID != "private-direct" {
+		if !emitted && svc.ID != "tailscale-direct" {
 			emitBlock()
 			emitted = true
 		}

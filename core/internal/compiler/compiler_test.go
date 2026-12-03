@@ -232,6 +232,7 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	p.RoutingRules = []policy.RoutingRule{
 		{Kind: "domain_suffix", Value: "custom.example", Egress: "netflix"},
 		{Kind: "ip_cidr", Value: "192.0.2.0/24", Target: "direct"},
+		{Kind: "ip_cidr", Value: "198.19.0.1/32", Egress: "overseas"},
 	}
 	p.ServiceOverrides = map[string]policy.ServiceOverride{"youtube": {Egress: "claude"}}
 	builtin, err := prober.LoadDefaultPackage()
@@ -301,13 +302,18 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 			t.Errorf("missing compiled rule %q", rule)
 		}
 	}
-	// Verify ordering: direct custom rules precede QUIC REJECT, which precedes proxy custom rules;
+	// Verify ordering: direct custom rules precede QUIC REJECT, which precedes proxy custom rules,
+	// and all custom rules precede private-ip DIRECT so explicit CIDR proxy overrides still match;
 	// apple-intelligence precedes apple; github precedes microsoft.
 	idxDirect := slices.Index(compiled.Manifest.Rules, "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve")
 	idxQUIC := slices.Index(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT")
 	idxCustomProxy := slices.Index(compiled.Manifest.Rules, "DOMAIN-SUFFIX,custom.example,海外加速")
-	if idxDirect < 0 || idxQUIC < 0 || idxCustomProxy < 0 || !(idxDirect < idxQUIC && idxQUIC < idxCustomProxy) {
-		t.Fatalf("expected direct (%d) < QUIC REJECT (%d) < custom proxy (%d)", idxDirect, idxQUIC, idxCustomProxy)
+	idxCustomCIDRProxy := slices.Index(compiled.Manifest.Rules, "IP-CIDR,198.19.0.1/32,海外加速,no-resolve")
+	idxPrivateIP := slices.Index(compiled.Manifest.Rules, "RULE-SET,private-ip,DIRECT,no-resolve")
+	if idxDirect < 0 || idxQUIC < 0 || idxCustomProxy < 0 || idxCustomCIDRProxy < 0 || idxPrivateIP < 0 ||
+		!(idxDirect < idxQUIC && idxQUIC < idxCustomProxy && idxCustomProxy < idxCustomCIDRProxy && idxCustomCIDRProxy < idxPrivateIP) {
+		t.Fatalf("expected direct (%d) < QUIC REJECT (%d) < custom proxy (%d) < custom cidr proxy (%d) < private-ip (%d)",
+			idxDirect, idxQUIC, idxCustomProxy, idxCustomCIDRProxy, idxPrivateIP)
 	}
 	idxAI := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-intelligence-domain,OpenAI")
 	idxApple := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-domain,DIRECT")

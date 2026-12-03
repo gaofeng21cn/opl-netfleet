@@ -11,6 +11,7 @@ import select
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
@@ -72,7 +73,7 @@ ssh() {
         snippet = (ROOT / 'scripts/openwrt-vm/probe-server.py').read_text()
         handler = next(node for node in ast.parse(snippet).body
                        if isinstance(node, ast.ClassDef) and node.name == 'Handler')
-        scope = dict(http=http, json=json, urlsplit=urlsplit, parse_qs=parse_qs)
+        scope = dict(http=http, json=json, time=time, urlsplit=urlsplit, parse_qs=parse_qs)
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<vm-probe-handler>', 'exec'), scope)
         with http.server.ThreadingHTTPServer(('127.0.0.1', 0), scope['Handler']) as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
