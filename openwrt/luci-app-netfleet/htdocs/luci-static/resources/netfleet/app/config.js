@@ -576,6 +576,9 @@ function safety(controller) {
 			E('p', {}, '最终退路：原生配置恢复失败时，停止 ' + controller.configDraft.backend.display_name + ' 并恢复网络直通。')
 		]),
 		E('div', { 'class': 'netfleet-config-rows' }, [
+			fieldRow('Tailscale 直连例外', '默认开启。放行 Tailscale 控制与中继域名、STUN（UDP/3478）及 WireGuard UDP 41641 源/目的端口，并在 OpenWrt 内核绕过 TPROXY。', checkbox(value.tailscale_bypass !== false, value.tailscale_bypass !== false ? '已开启' : '已关闭', function(event) {
+				update(controller, function(next) { next.safety.tailscale_bypass = event.target.checked; });
+			}, false, 'Tailscale 直连例外')),
 			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.block_proxy_quic = event.target.checked; });
 			}, false, '拦截代理 QUIC（UDP/443）'))
@@ -832,7 +835,7 @@ function changeText(change, controller) {
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
 		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '服务出口', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',
-		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', block_proxy_quic: '拦截代理 QUIC', region_switch_margin_ms: '地区切换门槛',
+		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', tailscale_bypass: 'Tailscale 直连例外', block_proxy_quic: '拦截代理 QUIC', region_switch_margin_ms: '地区切换门槛',
 		leaf_switch_margin_ms: '节点切换门槛', runtime_grace_seconds: '运行失联保护', latency_url: '测速地址',
 		path_probe_url: '代理路径检查地址', guard_probe_url: '最终保护地址'
 	};

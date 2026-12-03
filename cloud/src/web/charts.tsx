@@ -75,6 +75,15 @@ export const IconSubscriptions = () => (
   </SvgIcon>
 );
 
+export const IconPolicy = () => (
+  <SvgIcon>
+    <path d="M3 4.2h10M3 8h10M3 11.8h10" />
+    <circle cx="5.5" cy="4.2" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="6.8" cy="11.8" r="1.4" fill="currentColor" stroke="none" />
+  </SvgIcon>
+);
+
 export const IconSearch = () => (
   <SvgIcon>
     <circle cx="7" cy="7" r="4.5" />

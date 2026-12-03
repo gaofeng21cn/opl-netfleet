@@ -796,6 +796,7 @@ export function CommandPaletteDialog({
   onNavigateOverview,
   onNavigateSite,
   onNavigateSubscriptions,
+  onNavigatePolicy,
   onConnectDevice,
   onAddSubscription,
   onCycleTheme,
@@ -809,6 +810,7 @@ export function CommandPaletteDialog({
   onNavigateOverview: () => void;
   onNavigateSite: (id: string) => void;
   onNavigateSubscriptions: () => void;
+  onNavigatePolicy: () => void;
   onConnectDevice: () => void;
   onAddSubscription: () => void;
   onCycleTheme: () => void;
@@ -833,6 +835,13 @@ export function CommandPaletteDialog({
         title: "站点总览",
         meta: "全部站点运行状态、出口延迟与实时吞吐",
         run: onNavigateOverview,
+      },
+      {
+        id: "nav-policy",
+        group: "页面导航",
+        title: "统一策略",
+        meta: "全网站点出口分组、探针矩阵、Tailscale 例外与分流规则",
+        run: onNavigatePolicy,
       },
       {
         id: "nav-subs",
@@ -901,6 +910,7 @@ export function CommandPaletteDialog({
     onNavigateOverview,
     onNavigateSite,
     onNavigateSubscriptions,
+    onNavigatePolicy,
     onConnectDevice,
     onAddSubscription,
     onCycleTheme,

@@ -6,10 +6,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/dlclark/regexp2"
 	"net"
 	"sort"
 	"strings"
+
+	"github.com/dlclark/regexp2"
 )
 
 // PolicyDocumentV3 is the persisted schema_version 3 policy. Extra keeps
@@ -39,10 +40,14 @@ type PolicyDocumentV3 struct {
 type Policy = PolicyDocumentV3
 
 type Main struct {
-	Target         string `json:"target"`
-	Enabled        bool   `json:"enabled"`
-	BlockProxyQUIC bool   `json:"block_proxy_quic,omitempty"`
+	Target          string `json:"target"`
+	Enabled         bool   `json:"enabled"`
+	BlockProxyQUIC  bool   `json:"block_proxy_quic,omitempty"`
+	TailscaleBypass *bool  `json:"tailscale_bypass,omitempty"`
 }
+
+func (m Main) TailscaleBypassEnabled() bool { return m.TailscaleBypass == nil || *m.TailscaleBypass }
+
 type PolicySource struct {
 	Kind string `json:"kind"`
 	Ref  string `json:"ref"`
@@ -357,6 +362,13 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 			}
 			if v.Scope != nil && v.Scope.Regions != nil && !v.Scope.Regions.Allows(v.ManualRegion, true) {
 				return fmt.Errorf("egress %q manual_region conflicts with scope", id)
+			}
+		}
+	}
+	for id, override := range p.ServiceOverrides {
+		if override.Egress != "" {
+			if _, ok := p.Egresses[override.Egress]; !ok {
+				return fmt.Errorf("service_overrides.%s unknown egress %q", id, override.Egress)
 			}
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,58 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 		return f.fn(name, args...)
 	}
 	return nil, nil
+}
+
+func TestSyncTailscaleBypassUCI(t *testing.T) {
+	var bypass, dscp string
+	cgroups := "'services/dnsmasq' 'services/netbird'"
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		switch cmd := name + " " + strings.Join(args, " "); cmd {
+		case "uci -q get netfleet.proxy.tailscale_bypass":
+			return []byte(bypass), nil
+		case "uci show netfleet":
+			return []byte("netfleet.@router_access_control[0]=router_access_control\n" +
+				"netfleet.@router_access_control[0].proxy='0'\n" +
+				"netfleet.@router_access_control[0].cgroup=" + cgroups + "\n"), nil
+		case "uci -q get netfleet.proxy.bypass_dscp":
+			return []byte(dscp), nil
+		case "uci set netfleet.proxy.tailscale_bypass=1":
+			bypass = "1"
+		case "uci set netfleet.proxy.tailscale_bypass=0":
+			bypass = "0"
+		case "uci add_list netfleet.proxy.bypass_dscp=4":
+			dscp += " 4"
+		case "uci add_list netfleet.@router_access_control[0].cgroup=services/tailscale":
+			cgroups += " 'services/tailscale'"
+		case "uci commit netfleet":
+		default:
+			t.Errorf("unexpected UCI call %q", cmd)
+		}
+		return nil, nil
+	}}
+	root := t.TempDir()
+	d := &Daemon{plat: NewPlatform(root, NewGateway(GatewayConfig{StateRoot: root, Runner: runner}))}
+	for _, step := range []struct {
+		enabled, changed bool
+	}{{true, true}, {true, false}, {false, true}, {false, false}} {
+		changed, err := d.syncTailscaleBypassUCI(context.Background(), step.enabled)
+		if err != nil || changed != step.changed {
+			t.Fatalf("sync enabled=%v: changed=%v err=%v", step.enabled, changed, err)
+		}
+	}
+	if bypass != "0" || !slices.Equal(strings.Fields(dscp), []string{"4"}) ||
+		strings.Count(cgroups, "'services/tailscale'") != 1 {
+		t.Fatalf("unexpected UCI state: bypass=%q DSCP=%q cgroups=%q", bypass, dscp, cgroups)
+	}
+	commits := 0
+	for _, call := range runner.calls {
+		if call == "uci commit netfleet" {
+			commits++
+		}
+	}
+	if commits != 2 {
+		t.Fatalf("expected one commit per change, got %d", commits)
+	}
 }
 
 func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
@@ -147,6 +200,9 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 	fakeMihomo := httptest.NewServer(mihomoHandler)
 	defer fakeMihomo.Close()
 
+	tailscaleBypass := "1"
+	var rejectNftReload bool
+	var nftReloads int
 	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
 		cmd := name + " " + strings.Join(args, " ")
 		switch {
@@ -154,6 +210,11 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			return []byte("1\n"), nil
 		case strings.Contains(cmd, "uci -q get netfleet.config.profile"):
 			return []byte("file:OPL-NetFleet.json\n"), nil
+		case cmd == "uci -q get netfleet.proxy.tailscale_bypass":
+			return []byte(tailscaleBypass), nil
+		case strings.HasPrefix(cmd, "uci set netfleet.proxy.tailscale_bypass="):
+			tailscaleBypass = strings.TrimPrefix(cmd, "uci set netfleet.proxy.tailscale_bypass=")
+			return nil, nil
 		case strings.Contains(cmd, "uci -q get netfleet.proxy.tcp_mode"):
 			return []byte("tproxy\n"), nil
 		case strings.Contains(cmd, "uci -q get netfleet.proxy.udp_mode"):
@@ -172,7 +233,16 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			return []byte(`{"allow-lan":true,"tproxy-port":7892,"dns":{"enable":true,"listen":"[::]:1053"}}`), nil
 		case strings.Contains(cmd, "utpl -S"):
 			return []byte("table inet netfleet { }\n"), nil
+		case strings.HasPrefix(cmd, "nft -c -f ") && rejectNftReload:
+			return nil, errors.New("fixture rejected rules")
 		case strings.Contains(cmd, "nft -f"):
+			rules, err := os.ReadFile(args[1])
+			if err != nil {
+				return nil, err
+			}
+			if bytes.HasPrefix(rules, []byte("delete table inet netfleet\n")) {
+				nftReloads++
+			}
 			nftActive = true
 			return nil, nil
 		case strings.Contains(cmd, "nft delete table inet netfleet"):
@@ -331,6 +401,84 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 		if !found {
 			t.Fatal("overseas egress missing after restart")
 		}
+
+		t.Run("fleet policy preserves local state and rolls back on nft failure", func(t *testing.T) {
+			ctx := context.Background()
+			p, rev, err := restarted.store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			eg := p.Egresses["overseas"]
+			eg.ManualRegion = "japan"
+			eg.RegionSwitchMarginMS, eg.LeafSwitchMarginMS = 140, 120
+			eg.Scope = &policy.Scope{
+				Providers: &policy.ScopeFilter{Allow: []string{"alpha"}},
+				Nodes:     map[string]policy.ScopeFilter{"alpha": {Exclude: []string{"unused"}}},
+			}
+			p.Egresses["overseas"] = eg
+			p.Automation.RuleRefreshEnabled = true
+			p.Automation.RuleRefreshIntervalSeconds = 604800
+			p.RoutingRules = []policy.RoutingRule{{Kind: "domain_suffix", Value: "old.example", Target: "direct"}}
+			rev, err = restarted.store.Write(p, rev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted.apiSrv.SetPolicyState(p, rev)
+			overseas := "overseas"
+			fp := sitesync.FleetPolicy{
+				Revision: 3,
+				Egresses: map[string]sitesync.FleetPolicyEgress{
+					"overseas":  {Enabled: true, DisplayName: "海外加速", Mode: "automatic", AllowRegions: []string{"japan"}},
+					"streaming": {DisplayName: "流媒体", Mode: "automatic", FallbackEgress: &overseas},
+				},
+				Safety:        sitesync.FleetPolicySafety{BlockProxyQUIC: true},
+				RoutingRules:  []policy.RoutingRule{},
+				ServiceProbes: []sitesync.FleetPolicyProbe{{ID: "disney-region", Service: "disney-plus", Kind: "builtin", Mode: "required"}},
+				Automation:    policy.Automation{Enabled: true, SelectionIntervalSeconds: 7200},
+			}
+			adapter := &daemonCloudAdapter{d: restarted}
+			previousLive, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejectNftReload = true
+			err = adapter.ApplyFleetPolicy(ctx, fp)
+			rejectNftReload = false
+			if err == nil {
+				t.Fatal("expected nft validation failure")
+			}
+			live, err := os.ReadFile(configPath)
+			if err != nil || !bytes.Equal(live, previousLive) {
+				t.Fatalf("live config was not restored: %v", err)
+			}
+			_, restoredRev, err := restarted.store.Read()
+			if err != nil || restoredRev != rev || restarted.apiSrv.Revision() != rev || tailscaleBypass != "1" || !nftActive {
+				t.Fatalf("policy or gateway was not restored: rev=%s api=%s bypass=%s nft=%v err=%v",
+					restoredRev, restarted.apiSrv.Revision(), tailscaleBypass, nftActive, err)
+			}
+			if err := adapter.ApplyFleetPolicy(ctx, fp); err != nil {
+				t.Fatal(err)
+			}
+			next, nextRev, err := restarted.store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := next.Egresses["overseas"]
+			if got.ManualRegion != eg.ManualRegion || got.RegionSwitchMarginMS != eg.RegionSwitchMarginMS ||
+				got.LeafSwitchMarginMS != eg.LeafSwitchMarginMS || !reflect.DeepEqual(got.Scope.Providers, eg.Scope.Providers) ||
+				!reflect.DeepEqual(got.Scope.Nodes, eg.Scope.Nodes) || !reflect.DeepEqual(next.Providers, p.Providers) ||
+				next.RecoveryProfile != p.RecoveryProfile || !next.Automation.RuleRefreshEnabled ||
+				next.Automation.RuleRefreshIntervalSeconds != p.Automation.RuleRefreshIntervalSeconds {
+				t.Fatalf("local policy fields changed: %+v", next)
+			}
+			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || len(next.RoutingRules) != 0 ||
+				len(next.ServiceProbes) != 1 || *next.ServiceProbes[0].Enabled ||
+				next.Automation.SelectionIntervalSeconds != 7200 || nextRev != restarted.apiSrv.Revision() ||
+				tailscaleBypass != "0" || nftReloads != 1 || !nftActive || !routesActive ||
+				!slices.Contains(restarted.manifest.Rules, "DOMAIN-SUFFIX,disneyplus.com,海外加速") {
+				t.Fatalf("fleet policy did not reach the active runtime: rev=%s bypass=%s refreshes=%d", nextRev, tailscaleBypass, nftReloads)
+			}
+		})
 
 		dis, err := restarted.disableAction(context.Background())
 		if err != nil || dis["disabled"] != true || dis["clean"] != true || coreRunning || nftActive || routesActive {

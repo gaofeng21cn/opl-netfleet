@@ -225,7 +225,9 @@ func testScenarioCSlotIsolation(t *testing.T) {
 		case "/disney-home":
 			_, _ = w.Write([]byte(`<html><script id="app-config">{"sdk":{"bootstrapConfiguration":{"clientApiKey":"k-123"}}}</script></html>`))
 		case "/disney-graphql":
-			_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+			_, _ = w.Write([]byte(`{"data":{"registerDevice":{"grant":{"assertion":"device-assertion"}}},"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+		case "/disney-token":
+			_, _ = w.Write([]byte(`{"access_token":"fixture-token"}`))
 		}
 	}))
 	defer allowTarget.Close()
@@ -281,6 +283,7 @@ func testScenarioCSlotIsolation(t *testing.T) {
 		case "disney-region":
 			sp.HTTPSteps[0].URL = probeTarget.URL + "/disney-home"
 			sp.HTTPSteps[1].URL = probeTarget.URL + "/disney-graphql"
+			sp.HTTPSteps[2].URL = probeTarget.URL + "/disney-token"
 			disSpec = sp
 		}
 	}

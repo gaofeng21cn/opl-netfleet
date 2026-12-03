@@ -83,6 +83,7 @@ type ConfigSafetyEdit struct {
 	PathProbeURL               *string `json:"path_probe_url,omitempty"`
 	GuardProbeURL              *string `json:"guard_probe_url,omitempty"`
 	BlockProxyQUIC             *bool   `json:"block_proxy_quic,omitempty"`
+	TailscaleBypass            *bool   `json:"tailscale_bypass,omitempty"`
 }
 
 func (s *Server) SetBaseBundle(b *policy.BaseBundle) {
@@ -1109,6 +1110,10 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		}
 		if eg.Scope != nil {
 			row["scope"] = eg.Scope
+			if regions := eg.Scope.Regions; regions != nil {
+				row["allow_regions"] = nonNilStrings(regions.Allow)
+				row["exclude_regions"] = nonNilStrings(regions.Exclude)
+			}
 		}
 		if eg.RegionSwitchMarginMS > 0 {
 			row["region_switch_margin_ms"] = eg.RegionSwitchMarginMS
@@ -1215,6 +1220,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"path_probe_url":               pathProbeURL,
 			"guard_probe_url":              guardProbeURL,
 			"block_proxy_quic":             p.Main.BlockProxyQUIC,
+			"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
 		},
 	}
 	if probePkg != nil && len(probePkg.Probes) > 0 {
@@ -1374,6 +1380,9 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		if req.Safety.BlockProxyQUIC != nil {
 			next.Main.BlockProxyQUIC = *req.Safety.BlockProxyQUIC
 		}
+		if req.Safety.TailscaleBypass != nil {
+			next.Main.TailscaleBypass = req.Safety.TailscaleBypass
+		}
 	}
 
 	var services []policy.Service
@@ -1407,6 +1416,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if cur.Main.BlockProxyQUIC != next.Main.BlockProxyQUIC {
 		add("safety", "", "block_proxy_quic", cur.Main.BlockProxyQUIC, next.Main.BlockProxyQUIC)
+	}
+	if before, after := cur.Main.TailscaleBypassEnabled(), next.Main.TailscaleBypassEnabled(); before != after {
+		add("safety", "", "tailscale_bypass", before, after)
 	}
 	provKeys := map[string]bool{}
 	for k := range cur.Providers {

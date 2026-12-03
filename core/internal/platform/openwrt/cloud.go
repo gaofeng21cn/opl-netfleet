@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -382,6 +383,86 @@ func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesyn
 		}
 	}
 	a.d.apiSrv.EmitEvent("cloud.policy_applied", "已应用来自 NetFleet Cloud 的策略变更", nil)
+	return nil
+}
+
+func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.FleetPolicy) error {
+	d := a.d
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	cur, curRev, err := d.store.Read()
+	if err != nil {
+		return fmt.Errorf("read current policy: %w", err)
+	}
+	next := cur
+	next.Egresses = make(map[string]policy.Egress, len(fp.Egresses))
+	for id, incoming := range fp.Egresses {
+		eg := cur.Egresses[id]
+		eg.DisplayName = incoming.DisplayName
+		eg.DisplayOrder = 0
+		if incoming.DisplayOrder != nil {
+			eg.DisplayOrder = *incoming.DisplayOrder
+		}
+		eg.Enabled, eg.Mode, eg.FallbackEgress = incoming.Enabled, incoming.Mode, incoming.FallbackEgress
+		var scope policy.Scope
+		var regions policy.ScopeFilter
+		if eg.Scope != nil {
+			scope = *eg.Scope
+			if scope.Regions != nil {
+				regions = *scope.Regions
+			}
+		}
+		regions.Allow, regions.Exclude = incoming.AllowRegions, incoming.ExcludeRegions
+		scope.Regions = &regions
+		eg.Scope = &scope
+		if !eg.Enabled || !regions.Allows(eg.ManualRegion, true) {
+			eg.ManualRegion = ""
+		}
+		next.Egresses[id] = eg
+	}
+
+	next.ServiceProbes = make([]policy.ServiceProbe, 0, len(fp.ServiceProbes))
+	for _, sp := range fp.ServiceProbes {
+		next.ServiceProbes = append(next.ServiceProbes, policy.ServiceProbe{
+			ID: sp.ID, Label: sp.Label, Service: sp.Service, Enabled: &sp.Enabled,
+			Mode: sp.Mode, Kind: sp.Kind, TimeoutMS: sp.TimeoutMS,
+			URL: sp.URL, Method: sp.Method, ExpectedStatus: sp.ExpectedStatus,
+			ExpectedBodyContains: sp.ExpectedBodyContains, RejectBodyContains: sp.RejectBodyContains,
+			Host: sp.Host, Port: sp.Port, SNI: sp.SNI, VerifyCert: sp.VerifyCert,
+		})
+	}
+	next.RoutingRules = append([]policy.RoutingRule{}, fp.RoutingRules...)
+	next.Main.BlockProxyQUIC = fp.Safety.BlockProxyQUIC
+	next.Main.TailscaleBypass = &fp.Safety.TailscaleBypass
+	next.Automation.Enabled = fp.Automation.Enabled
+	next.Automation.SelectionIntervalSeconds = fp.Automation.SelectionIntervalSeconds
+	next.Automation.SubscriptionRefreshEnabled = fp.Automation.SubscriptionRefreshEnabled
+	next.Automation.SubscriptionRefreshIntervalSeconds = fp.Automation.SubscriptionRefreshIntervalSeconds
+
+	var services []policy.Service
+	if d.base != nil {
+		services = d.base.Services
+	}
+	if err := next.ValidateWithServices(services); err != nil {
+		return err
+	}
+	rev, err := d.store.Write(next, curRev)
+	if err != nil {
+		return err
+	}
+	d.apiSrv.SetPolicyState(next, rev)
+	if d.base != nil && d.isRuntimeActive(ctx) {
+		if err := d.compileAndReloadLocked(ctx, next, true); err != nil {
+			restored, restoreErr := d.store.Write(cur, rev)
+			if restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("restore fleet policy: %w", restoreErr))
+			}
+			d.apiSrv.SetPolicyState(cur, restored)
+			return err
+		}
+	}
+	d.apiSrv.EmitEvent("cloud.fleet_policy_applied", "已应用 NetFleet Cloud 统一策略", map[string]any{"revision": fp.Revision})
 	return nil
 }
 

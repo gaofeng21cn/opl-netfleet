@@ -196,16 +196,19 @@ it('layers built-in and custom service probes cleanly in LuCI config safety sect
           { id: 'gflabtoken', label: 'OPL Gateway', service: 'overseas-default', enabled: true, mode: 'advisory', kind: 'http', url: 'https://gateway.medopl.com/health', expected_status: 200 },
         ],
         automation: { enabled: true },
-        safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 120, healthcheck_interval_seconds: 300, latency_url: 'https://www.gstatic.com/generate_204', path_probe_url: 'https://www.cloudflare.com/robots.txt', guard_probe_url: 'https://www.cloudflare.com/robots.txt', block_proxy_quic: true },
+        safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 120, healthcheck_interval_seconds: 300, latency_url: 'https://www.gstatic.com/generate_204', path_probe_url: 'https://www.cloudflare.com/robots.txt', guard_probe_url: 'https://www.cloudflare.com/robots.txt', block_proxy_quic: true, tailscale_bypass: true },
       },
     };
     controller.configDraft = JSON.parse(JSON.stringify(controller.config));
     const pageText = textOf(cfg.render(controller));
+    assert.match(pageText, /Tailscale 直连例外/);
+    assert.match(pageText, /拦截代理 QUIC/);
     assert.match(pageText, /内置业务探针/);
     assert.match(pageText, /已覆写/);
     assert.match(pageText, /恢复默认/);
     assert.match(pageText, /自定义业务探针/);
     assert.match(pageText, /OPL Gateway/);
     assert.match(cfg.changeText({ scope: 'safety', id: 'ai-gemini', field: 'service_probes', before: null, after: ['advisory'] }, controller), /^Gemini API：/);
+    assert.match(cfg.changeText({ scope: 'safety', id: '', field: 'tailscale_bypass', before: true, after: false }, controller), /Tailscale 直连例外/);
   `], { stdio: 'pipe' });
 });

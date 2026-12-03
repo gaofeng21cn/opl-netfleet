@@ -1,6 +1,10 @@
 import type {
   AvailableRegion,
   CommandReceipt,
+  FleetPolicy,
+  FleetPolicyEgress,
+  FleetPolicyInput,
+  FleetPolicyProbe,
   Heartbeat,
   HeartbeatEgress,
   RemoteCommand,
@@ -9,6 +13,8 @@ import type {
   Snapshot,
   Trend,
 } from "../contracts.js";
+
+export type { FleetPolicy, FleetPolicyEgress, FleetPolicyInput, FleetPolicyProbe };
 
 export type AuthUser = {
   email: string;
@@ -87,6 +93,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_automation: "自动化周期须在合法区间（选优 300–86400 秒，订阅刷新 3600–604800 秒）。",
   invalid_exit_selection: "出口切换参数无效，请选择自动选优或可用地区。",
   invalid_operating_mode: "运行模式参数无效。",
+  invalid_fleet_policy: "统一策略配置无效，请确保「海外加速」开启且分流规则、探针与自动化参数合法。",
+  fleet_policy_apply_failed: "站点应用统一策略失败，已回滚以保持原本地网络可用。",
   invalid_action: "未知远程操作指令或参数不合法。",
   mode_switch_cloud_unreachable_rolled_back: "切换模式后 15 秒内无法连接云端控制面，已自动回滚至原运行模式以防失联。",
   service_unavailable: "云端控制面暂时不可用，请稍后重试。",
@@ -577,4 +585,196 @@ export function hasUnadoptedLocalSubscriptions(site: Site): boolean {
     site.grants.length === 0 ||
     site.snapshot?.latest.managed_subscriptions_mode !== "cloud"
   );
+}
+
+export type BuiltinProbeCatalogItem = {
+  id: string;
+  label: string;
+  service: string;
+  egressGroup: "overseas" | "ai" | "streaming";
+  defaultEnabled: boolean;
+  defaultMode: "required" | "advisory";
+  summary: string;
+};
+
+export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
+  {
+    id: "ai-gemini",
+    label: "Gemini API",
+    service: "gemini",
+    egressGroup: "ai",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "校验 Gemini API 地区资格与连通性（400 API_KEY_INVALID）",
+  },
+  {
+    id: "ai-openai",
+    label: "OpenAI API",
+    service: "openai",
+    egressGroup: "ai",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "校验 OpenAI API 入口与地区可用性（401 且非封锁地区）",
+  },
+  {
+    id: "ai-openai-web",
+    label: "ChatGPT Web",
+    service: "openai",
+    egressGroup: "ai",
+    defaultEnabled: true,
+    defaultMode: "advisory",
+    summary: "监测 chatgpt.com 网页与 Cloudflare 风控状态",
+  },
+  {
+    id: "ai-claude",
+    label: "Claude API",
+    service: "claude",
+    egressGroup: "ai",
+    defaultEnabled: true,
+    defaultMode: "advisory",
+    summary: "监测 Anthropic Claude API 访问状态",
+  },
+  {
+    id: "gmail-imap",
+    label: "Gmail IMAP",
+    service: "gmail",
+    egressGroup: "overseas",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "imap.gmail.com:993 TLS 握手与证书实测",
+  },
+  {
+    id: "gmail-smtp",
+    label: "Gmail SMTP",
+    service: "gmail",
+    egressGroup: "overseas",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "smtp.gmail.com:465 TLS 握手与证书实测",
+  },
+  {
+    id: "disney-region",
+    label: "Disney+ 播放解锁",
+    service: "disney-plus",
+    egressGroup: "streaming",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "三步校验（首页 → 设备注册 → BAMGrid OAuth 换票防假阳性）",
+  },
+  {
+    id: "netflix-region",
+    label: "Netflix 地区解锁",
+    service: "netflix",
+    egressGroup: "streaming",
+    defaultEnabled: true,
+    defaultMode: "required",
+    summary: "片库作品可用性与全片/自制剧判定",
+  },
+];
+
+export const COMMON_FLEET_REGIONS = [
+  { id: "hong_kong", label: "香港" },
+  { id: "macau", label: "澳门" },
+  { id: "taiwan", label: "台湾" },
+  { id: "singapore", label: "新加坡" },
+  { id: "japan", label: "日本" },
+  { id: "south_korea", label: "韩国" },
+  { id: "united_states", label: "美国" },
+  { id: "united_kingdom", label: "英国" },
+  { id: "germany", label: "德国" },
+  { id: "russia", label: "俄罗斯" },
+];
+
+export function createRecommendedFleetPolicy(): FleetPolicyInput {
+  return {
+    egresses: {
+      overseas: {
+        display_name: "海外加速",
+        display_order: 10,
+        enabled: true,
+        mode: "automatic",
+      },
+      ai: {
+        display_name: "AI 出口",
+        display_order: 20,
+        enabled: true,
+        mode: "automatic",
+        fallback_egress: "overseas",
+        exclude_regions: ["hong_kong", "macau", "russia"],
+      },
+      streaming: {
+        display_name: "流媒体",
+        display_order: 30,
+        enabled: true,
+        mode: "automatic",
+        fallback_egress: "overseas",
+      },
+    },
+    service_probes: BUILTIN_PROBE_CATALOG.map((item) => ({
+      id: item.id,
+      label: item.label,
+      service: item.service,
+      enabled: item.id !== "netflix-region",
+      mode: item.defaultMode,
+      kind: "builtin" as const,
+    })),
+    safety: {
+      block_proxy_quic: true,
+      tailscale_bypass: true,
+    },
+    routing_rules: [],
+    automation: {
+      enabled: true,
+      selection_interval_seconds: 1800,
+      subscription_refresh_enabled: true,
+      subscription_refresh_interval_seconds: 86400,
+    },
+  };
+}
+
+export function importFleetPolicyFromSite(site: Site): FleetPolicyInput {
+  const recommended = createRecommendedFleetPolicy();
+  const summary = site.snapshot?.latest.policy_summary;
+  if (!summary) return recommended;
+
+  const egresses: Record<string, FleetPolicyEgress> = { ...recommended.egresses };
+  for (const item of summary.egresses) {
+    egresses[item.id] = {
+      display_name: item.display_name,
+      display_order: item.id === "overseas" ? 10 : item.id === "ai" ? 20 : item.id === "streaming" ? 30 : 40,
+      enabled: item.id === "overseas" ? true : item.enabled,
+      mode: item.mode,
+      ...(item.fallback_egress ? { fallback_egress: item.fallback_egress } : {}),
+      ...(item.allow_regions?.length ? { allow_regions: [...item.allow_regions] } : {}),
+      ...(item.exclude_regions?.length
+        ? { exclude_regions: [...item.exclude_regions] }
+        : item.id === "ai"
+          ? { exclude_regions: ["hong_kong", "macau", "russia"] }
+          : {}),
+    };
+  }
+  const byId = new Map<string, FleetPolicyProbe>();
+  for (const b of recommended.service_probes) byId.set(b.id, { ...b });
+  for (const sp of summary.service_probes ?? []) byId.set(sp.id, { ...sp });
+
+  return {
+    egresses,
+    service_probes: [...byId.values()],
+    safety: {
+      block_proxy_quic: summary.safety?.block_proxy_quic ?? true,
+      tailscale_bypass: summary.safety?.tailscale_bypass ?? true,
+    },
+    routing_rules: summary.routing_rules.map((r) => ({ ...r })),
+    automation: {
+      enabled: summary.automation.enabled,
+      selection_interval_seconds: summary.automation.selection_interval_seconds,
+      subscription_refresh_enabled: summary.automation.subscription_refresh_enabled,
+      subscription_refresh_interval_seconds: summary.automation.subscription_refresh_interval_seconds,
+    },
+  };
+}
+
+export function isPolicySynced(site: Site, fleetPolicy: FleetPolicy | null): boolean {
+  if (!fleetPolicy || fleetPolicy.revision <= 0) return true;
+  return site.snapshot?.latest.applied_policy_revision === fleetPolicy.revision;
 }

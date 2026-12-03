@@ -820,13 +820,40 @@ func stableRouteID(eid string, probes []string) string {
 	return "ru-" + hex.EncodeToString(h.Sum(nil)[:6])
 }
 
+func resolveEffectiveEgressGroup(p policy.PolicyDocumentV3, egressID string, groups map[string]string) string {
+	if egressID == "" || egressID == "direct" {
+		return "DIRECT"
+	}
+	visited := map[string]bool{}
+	for cur := egressID; cur != "" && !visited[cur]; {
+		if group := groups[cur]; group != "" {
+			return group
+		}
+		visited[cur] = true
+		fallback := p.Egresses[cur].FallbackEgress
+		if fallback == nil {
+			break
+		}
+		cur = *fallback
+	}
+	if group := groups["overseas"]; group != "" {
+		return group
+	}
+	for _, id := range policy.SortedIDs(groups) {
+		if group := groups[id]; group != "" {
+			return group
+		}
+	}
+	return "DIRECT"
+}
+
 func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) ([]any, map[string]any) {
 	rules := []any{}
 	local := []any{}
 	for _, r := range p.RoutingRules {
-		target := groups[r.Egress]
-		if target == "" || r.Target == "direct" {
-			target = "DIRECT"
+		target := "DIRECT"
+		if r.Target != "direct" {
+			target = resolveEffectiveEgressGroup(p, r.Egress, groups)
 		}
 		if r.Kind == "domain_suffix" {
 			local = append(local, "DOMAIN-SUFFIX,"+policy.NormalizeDomainSuffix(r.Value)+","+target)
@@ -845,31 +872,22 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 	}
 	inserted := false
 	quicEmitted := false
-	quicServices := map[string]string{
-		"youtube":        "youtube-domain",
-		"netflix":        "netflix-domain",
-		"disney-plus":    "disney-domain",
-		"google-general": "google-domain",
-	}
 	for _, svc := range b.Services {
+		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
+			continue
+		}
 		if !inserted && svc.ID != "tailscale-direct" {
 			rules = append(rules, local...)
 			inserted = true
 		}
 		if p.Main.BlockProxyQUIC && !quicEmitted && svc.ID != "tailscale-direct" && svc.ID != "private-direct" {
 			quicEmitted = true
-			if serviceTarget(p, policy.Service{ID: "youtube", DefaultEgress: "overseas"}) != "direct" {
-				rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,googlevideo.com)),REJECT")
-			}
 			for _, pair := range []struct{ svcID, rpID string }{
 				{"youtube", "youtube-domain"},
 				{"disney-plus", "disney-domain"},
 				{"netflix", "netflix-domain"},
 				{"google-general", "google-domain"},
 			} {
-				if _, ok := providers[pair.rpID]; !ok {
-					continue
-				}
 				svcObj := policy.Service{ID: pair.svcID, DefaultEgress: "overseas"}
 				for _, bs := range b.Services {
 					if bs.ID == pair.svcID {
@@ -877,18 +895,20 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 						break
 					}
 				}
-				if serviceTarget(p, svcObj) != "direct" {
+				if resolveEffectiveEgressGroup(p, serviceTarget(p, svcObj), groups) == "DIRECT" {
+					continue
+				}
+				if pair.svcID == "youtube" {
+					rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,googlevideo.com)),REJECT")
+				}
+				if _, ok := providers[pair.rpID]; ok {
 					rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,"+pair.rpID+")),REJECT")
 				}
 			}
-			_ = quicServices
 		}
 		target := serviceGroups[svc.ID]
 		if target == "" {
-			target = groups[serviceTarget(p, svc)]
-		}
-		if target == "" {
-			target = "DIRECT"
+			target = resolveEffectiveEgressGroup(p, serviceTarget(p, svc), groups)
 		}
 		for _, rule := range svc.Rules {
 			rules = append(rules, appendRuleTarget(rule, target))

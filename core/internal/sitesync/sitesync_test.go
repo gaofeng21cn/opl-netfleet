@@ -14,25 +14,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
 type fakeAdapter struct {
-	mu            sync.Mutex
-	mode          string
-	recovery      any
-	subs          []subscriptions.Source
-	synced        [][]CloudSubscription
-	syncedAuth    []bool
-	syncErr       error
-	selectCalls   []string
-	policyPatches []CloudPolicyPatch
-	refreshed     int
-	ranSelection  int
-	modeHistory   []string
-	setModeErr    error
-	traffic       *reconciler.TrafficTotals
+	mu             sync.Mutex
+	mode           string
+	recovery       any
+	subs           []subscriptions.Source
+	synced         [][]CloudSubscription
+	syncedAuth     []bool
+	syncErr        error
+	selectCalls    []string
+	policyPatches  []CloudPolicyPatch
+	fleetPolicies  []FleetPolicy
+	fleetPolicyErr error
+	refreshed      int
+	ranSelection   int
+	modeHistory    []string
+	setModeErr     error
+	traffic        *reconciler.TrafficTotals
 }
 
 func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
@@ -115,6 +118,7 @@ func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
 }
 
 func (f *fakeAdapter) ConfigSnapshot(_ context.Context) map[string]any {
+	fallback := "overseas"
 	return map[string]any{
 		"revision": strings.Repeat("a", 64),
 		"providers": []map[string]any{{
@@ -126,10 +130,19 @@ func (f *fakeAdapter) ConfigSnapshot(_ context.Context) map[string]any {
 			"billing":      "subscription",
 		}},
 		"egresses": []map[string]any{{
-			"id":           "overseas",
-			"display_name": "海外加速",
-			"enabled":      true,
-			"mode":         "automatic",
+			"id":              "overseas",
+			"display_name":    "海外加速",
+			"enabled":         true,
+			"mode":            "automatic",
+			"allow_regions":   []string{"jp", "sg"},
+			"exclude_regions": []string{"hk"},
+		}, {
+			"id": "streaming", "display_name": "流媒体", "mode": "automatic",
+			"fallback_egress": &fallback,
+		}},
+		"safety": map[string]any{"block_proxy_quic": true, "tailscale_bypass": false},
+		"service_probes": []policy.ServiceProbe{{
+			ID: "disney-region", Service: "disney-plus", Kind: "builtin", Mode: "advisory", TimeoutMS: 9000,
 		}},
 		"routing_rules": []map[string]any{{
 			"kind":   "domain_suffix",
@@ -142,6 +155,115 @@ func (f *fakeAdapter) ConfigSnapshot(_ context.Context) map[string]any {
 			"subscription_refresh_enabled":          true,
 			"subscription_refresh_interval_seconds": 43200,
 		},
+	}
+}
+
+func TestFleetPolicySyncRetriesRejectedAndFailedRevisions(t *testing.T) {
+	ctx := context.Background()
+	token := strings.Repeat("x", 43)
+	adapter := &fakeAdapter{}
+	var desired, fetched int
+	var heartbeats []HeartbeatPayload
+	var paths []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			var hb HeartbeatPayload
+			if err := json.NewDecoder(r.Body).Decode(&hb); err != nil {
+				t.Error(err)
+			}
+			heartbeats = append(heartbeats, hb)
+			_ = json.NewEncoder(w).Encode(heartbeatResponse{OK: true, DesiredRevision: 2, DesiredPolicyRevision: desired})
+		case "/api/v1/agent/policy":
+			_ = json.NewEncoder(w).Encode(agentPolicyResponse{Revision: fetched, Policy: &FleetPolicy{
+				Revision: fetched, RoutingRules: []policy.RoutingRule{}, ServiceProbes: []FleetPolicyProbe{},
+				Egresses: map[string]FleetPolicyEgress{"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	mgr := NewManager(Options{StateDir: t.TempDir(), Adapter: adapter, AllowLoopbackHTTP: true})
+	if _, err := mgr.Bind(ctx, BindRequest{Origin: server.URL, SiteID: "lab", DeviceToken: token}); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.AtomicWriteJSON(mgr.appliedPath, AppliedState{Origin: server.URL, SiteID: "lab", Revision: 2, PolicyRevision: 6}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                    string
+		fetched, applied, calls int
+		applyErr                error
+	}{
+		{"revision mismatch", 8, 6, 0, nil},
+		{"local apply failure", 7, 6, 0, errors.New("hot reload rejected")},
+		{"retry succeeds", 7, 7, 1, nil},
+		{"already applied", 7, 7, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			desired, fetched = 7, tc.fetched
+			mu.Unlock()
+			adapter.fleetPolicyErr = tc.applyErr
+			result, err := mgr.SyncOnce(ctx)
+			status := mgr.Status(ctx)
+			if tc.applied == 6 {
+				if err == nil || result.OK || result.Error != "fleet_policy_apply_failed" || status.LastError == nil || *status.LastError != result.Error {
+					t.Fatalf("expected failed fleet policy receipt, got %+v %+v %v", result, status, err)
+				}
+			} else if err != nil || !result.OK {
+				t.Fatalf("sync failed: %+v %v", result, err)
+			}
+			onDisk := mgr.loadApplied()
+			if onDisk == nil || onDisk.Revision != 2 || onDisk.PolicyRevision != tc.applied ||
+				status.AppliedPolicyRevision != tc.applied || status.DesiredPolicyRevision == nil ||
+				*status.DesiredPolicyRevision != 7 || len(adapter.fleetPolicies) != tc.calls {
+				t.Fatalf("unexpected revision or calls: %+v %+v %+v", onDisk, status, adapter.fleetPolicies)
+			}
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	const heartbeat = "POST /api/v1/agent/heartbeat"
+	const fetch = "GET /api/v1/agent/policy"
+	if !slices.Equal(paths, []string{heartbeat, fetch, heartbeat, fetch, heartbeat, fetch, heartbeat}) ||
+		heartbeats[0].AppliedPolicyRevision != 6 || heartbeats[3].AppliedPolicyRevision != 7 ||
+		adapter.fleetPolicies[0].RoutingRules == nil {
+		t.Fatalf("unexpected fleet sync sequence: %v", paths)
+	}
+	summary := heartbeats[0].PolicySummary
+	if summary == nil || summary.Safety == nil || !summary.Safety.BlockProxyQUIC || summary.Safety.TailscaleBypass ||
+		len(summary.ServiceProbes) != 1 || !summary.ServiceProbes[0].Enabled || summary.ServiceProbes[0].TimeoutMS != 9000 ||
+		!slices.Equal(summary.Egresses[0].AllowRegions, []string{"jp", "sg"}) ||
+		!slices.Equal(summary.Egresses[0].ExcludeRegions, []string{"hk"}) || summary.Egresses[1].FallbackEgress != "overseas" {
+		t.Fatalf("unexpected heartbeat policy summary: %+v", summary)
+	}
+}
+
+func TestFleetPolicyProbeConversionPreservesDisabledState(t *testing.T) {
+	disabled := false
+	projected := projectFleetProbes([]policy.ServiceProbe{{
+		ID: "disney-region", Service: "disney-plus", Enabled: &disabled, Mode: "required", Kind: "builtin",
+	}})
+	if len(projected) != 1 || projected[0].Enabled {
+		t.Fatalf("disabled fleet probe state was not projected: %+v", projected)
+	}
+	encoded, err := json.Marshal(projected[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded FleetPolicyProbe
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.Enabled {
+		t.Fatalf("disabled fleet probe state did not round-trip: %+v err=%v", decoded, err)
 	}
 }
 
@@ -181,6 +303,16 @@ func (f *fakeAdapter) ApplyCloudPolicy(_ context.Context, patch CloudPolicyPatch
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.policyPatches = append(f.policyPatches, patch)
+	return nil
+}
+
+func (f *fakeAdapter) ApplyFleetPolicy(_ context.Context, fp FleetPolicy) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fleetPolicyErr != nil {
+		return f.fleetPolicyErr
+	}
+	f.fleetPolicies = append(f.fleetPolicies, fp)
 	return nil
 }
 

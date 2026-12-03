@@ -24,11 +24,53 @@ type Config struct {
 	ManagedSubscriptionsMode string            `json:"managed_subscriptions_mode,omitempty"`
 }
 
-// AppliedState tracks the last Cloud subscription revision applied atomically.
+// AppliedState tracks the last applied Cloud subscription and fleet policy revisions.
 type AppliedState struct {
-	Origin   string `json:"origin"`
-	SiteID   string `json:"site_id"`
-	Revision int    `json:"revision"`
+	Origin         string `json:"origin"`
+	SiteID         string `json:"site_id"`
+	Revision       int    `json:"revision"`
+	PolicyRevision int    `json:"policy_revision,omitempty"`
+}
+
+type FleetPolicyEgress struct {
+	DisplayName    string   `json:"display_name"`
+	DisplayOrder   *int     `json:"display_order,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	Mode           string   `json:"mode"`
+	FallbackEgress *string  `json:"fallback_egress,omitempty"`
+	AllowRegions   []string `json:"allow_regions,omitempty"`
+	ExcludeRegions []string `json:"exclude_regions,omitempty"`
+}
+type FleetPolicyProbe struct {
+	ID                   string `json:"id"`
+	Label                string `json:"label,omitempty"`
+	Service              string `json:"service"`
+	Enabled              bool   `json:"enabled"`
+	Mode                 string `json:"mode"`
+	Kind                 string `json:"kind"`
+	TimeoutMS            int    `json:"timeout_ms,omitempty"`
+	URL                  string `json:"url,omitempty"`
+	Method               string `json:"method,omitempty"`
+	ExpectedStatus       any    `json:"expected_status,omitempty"`
+	ExpectedBodyContains string `json:"expected_body_contains,omitempty"`
+	RejectBodyContains   string `json:"reject_body_contains,omitempty"`
+	Host                 string `json:"host,omitempty"`
+	Port                 int    `json:"port,omitempty"`
+	SNI                  string `json:"sni,omitempty"`
+	VerifyCert           *bool  `json:"verify_cert,omitempty"`
+}
+type FleetPolicySafety struct {
+	BlockProxyQUIC  bool `json:"block_proxy_quic"`
+	TailscaleBypass bool `json:"tailscale_bypass"`
+}
+type FleetPolicy struct {
+	Revision      int                          `json:"revision"`
+	UpdatedAt     string                       `json:"updated_at,omitempty"`
+	Egresses      map[string]FleetPolicyEgress `json:"egresses"`
+	ServiceProbes []FleetPolicyProbe           `json:"service_probes"`
+	Safety        FleetPolicySafety            `json:"safety"`
+	RoutingRules  []policy.RoutingRule         `json:"routing_rules"`
+	Automation    policy.Automation            `json:"automation"`
 }
 
 // CommandReceipt records the execution outcome of a remote Cloud command.
@@ -125,6 +167,8 @@ type StatusSnapshot struct {
 	Hostname                 string           `json:"hostname,omitempty"`
 	AutoSections             bool             `json:"auto_sections,omitempty"`
 	AppliedRevision          int              `json:"applied_revision"`
+	AppliedPolicyRevision    int              `json:"applied_policy_revision"`
+	DesiredPolicyRevision    *int             `json:"desired_policy_revision,omitempty"`
 	DesiredRevision          *int             `json:"desired_revision,omitempty"`
 	ManagedSubscriptionsMode string           `json:"managed_subscriptions_mode,omitempty"`
 	LocalSubscriptionCount   int              `json:"local_subscription_count"`
@@ -137,9 +181,9 @@ type StatusSnapshot struct {
 
 // CloudPolicyPatch captures policy updates dispatched from NetFleet Cloud.
 type CloudPolicyPatch struct {
-	ProviderRoles map[string]string   `json:"provider_roles,omitempty"`
+	ProviderRoles map[string]string    `json:"provider_roles,omitempty"`
 	RoutingRules  []policy.RoutingRule `json:"routing_rules,omitempty"`
-	Automation    map[string]any      `json:"automation,omitempty"`
+	Automation    map[string]any       `json:"automation,omitempty"`
 }
 
 // DeviceAdapter connects sitesync to the host platform runtime.
@@ -152,6 +196,7 @@ type DeviceAdapter interface {
 	SyncSubscriptions(ctx context.Context, sources []CloudSubscription, authoritative bool) error
 	SelectExit(ctx context.Context, egressID, mode, regionID string) error
 	ApplyCloudPolicy(ctx context.Context, patch CloudPolicyPatch) error
+	ApplyFleetPolicy(ctx context.Context, fp FleetPolicy) error
 	RefreshSubscriptions(ctx context.Context) error
 	RunSelection(ctx context.Context) error
 	SetMode(ctx context.Context, targetMode string) error
@@ -172,12 +217,13 @@ type TrafficSample struct {
 }
 
 type receiptDisk struct {
-	OK              bool           `json:"ok"`
-	State           string         `json:"state,omitempty"`
-	Error           string         `json:"error,omitempty"`
-	DesiredRevision *int           `json:"desired_revision,omitempty"`
-	Traffic         *TrafficSample `json:"traffic,omitempty"`
-	AttemptedAt     int64          `json:"attempted_at"`
+	OK                    bool           `json:"ok"`
+	State                 string         `json:"state,omitempty"`
+	Error                 string         `json:"error,omitempty"`
+	DesiredRevision       *int           `json:"desired_revision,omitempty"`
+	DesiredPolicyRevision *int           `json:"desired_policy_revision,omitempty"`
+	Traffic               *TrafficSample `json:"traffic,omitempty"`
+	AttemptedAt           int64          `json:"attempted_at"`
 }
 
 type pollHintDisk struct {
@@ -189,6 +235,7 @@ type pollHintDisk struct {
 type HeartbeatPayload struct {
 	SiteID                   string                   `json:"site_id"`
 	AppliedRevision          int                      `json:"applied_revision"`
+	AppliedPolicyRevision    int                      `json:"applied_policy_revision,omitempty"`
 	Mode                     string                   `json:"mode"`
 	RouteUnits               []HeartbeatRouteUnit     `json:"route_units"`
 	Services                 []HeartbeatService       `json:"services"`
@@ -337,6 +384,8 @@ type PolicySummaryEgress struct {
 	Mode           string   `json:"mode"`
 	RegionIDs      []string `json:"region_ids"`
 	FallbackEgress string   `json:"fallback_egress,omitempty"`
+	AllowRegions   []string `json:"allow_regions,omitempty"`
+	ExcludeRegions []string `json:"exclude_regions,omitempty"`
 }
 
 type PolicySummaryService struct {
@@ -378,21 +427,29 @@ type PolicySummary struct {
 	BusinessGroups []PolicySummaryBusinessGroup `json:"business_groups"`
 	RoutingRules   []PolicySummaryRoutingRule   `json:"routing_rules"`
 	Automation     PolicySummaryAutomation      `json:"automation"`
+	Safety         *FleetPolicySafety           `json:"safety,omitempty"`
+	ServiceProbes  []FleetPolicyProbe           `json:"service_probes,omitempty"`
 }
 
 type heartbeatResponse struct {
-	OK                  bool            `json:"ok"`
-	DesiredRevision     int             `json:"desired_revision"`
-	ConfigRevision      int             `json:"config_revision"`
-	ServerTime          string          `json:"server_time"`
-	PollIntervalSeconds int             `json:"poll_interval_seconds"`
-	PendingCommands     []RemoteCommand `json:"pending_commands"`
-	Error               string          `json:"error"`
+	OK                    bool            `json:"ok"`
+	DesiredRevision       int             `json:"desired_revision"`
+	DesiredPolicyRevision int             `json:"desired_policy_revision"`
+	ConfigRevision        int             `json:"config_revision"`
+	ServerTime            string          `json:"server_time"`
+	PollIntervalSeconds   int             `json:"poll_interval_seconds"`
+	PendingCommands       []RemoteCommand `json:"pending_commands"`
+	Error                 string          `json:"error"`
+}
+
+type agentPolicyResponse struct {
+	Revision int          `json:"revision"`
+	Policy   *FleetPolicy `json:"policy"`
 }
 
 type agentSubscriptionsPayload struct {
-	Revision      int                 `json:"revision"`
-	Authoritative bool                `json:"authoritative"`
-	Subscriptions []json.RawMessage   `json:"subscriptions"`
-	Error         string              `json:"error,omitempty"`
+	Revision      int               `json:"revision"`
+	Authoritative bool              `json:"authoritative"`
+	Subscriptions []json.RawMessage `json:"subscriptions"`
+	Error         string            `json:"error,omitempty"`
 }

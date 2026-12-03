@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,6 +216,94 @@ func TestCompileDropsRolePoolsAndSupportsBlockProxyQUIC(t *testing.T) {
 	}
 	if !hasQUICReject {
 		t.Fatalf("expected QUIC REJECT rule when BlockProxyQUIC=true, got rules=%v", c.Manifest.Rules)
+	}
+}
+
+func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	streaming := p.Egresses["streaming"]
+	streaming.Enabled = false
+	p.Egresses["streaming"] = streaming
+	p.Main.BlockProxyQUIC = true
+	p.RoutingRules = []policy.RoutingRule{
+		{Kind: "domain_suffix", Value: "custom.example", Egress: "streaming"},
+		{Kind: "ip_cidr", Value: "192.0.2.0/24", Target: "direct"},
+	}
+	p.ServiceOverrides = map[string]policy.ServiceOverride{"netflix": {Egress: "streaming"}}
+	builtin, err := prober.LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compiled, err := Compile(CompileOptions{Policy: p, Base: base, BuiltinProbes: &builtin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := compiled.Manifest.Groups["流媒体"]; ok {
+		t.Fatal("disabled streaming egress generated a selector")
+	}
+	for _, unit := range compiled.Manifest.RouteUnits {
+		if unit.EgressID == "streaming" || slices.Contains(unit.ServiceIDs, "disney-plus") || slices.Contains(unit.ServiceIDs, "netflix") {
+			t.Fatalf("disabled streaming spawned a route unit: %+v", unit)
+		}
+	}
+	for _, rule := range []string{
+		"DOMAIN-SUFFIX,custom.example,海外加速",
+		"RULE-SET,disney-domain,海外加速",
+		"RULE-SET,netflix-domain,海外加速",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,disney-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
+		"DOMAIN-SUFFIX,ts.net,DIRECT",
+		"IP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
+	} {
+		if !slices.Contains(compiled.Manifest.Rules, rule) {
+			t.Errorf("missing compiled rule %q", rule)
+		}
+	}
+
+	disabled := false
+	p.Main.TailscaleBypass = &disabled
+	compiled, err = Compile(CompileOptions{Policy: p, Base: base, OutputDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range compiled.Manifest.Rules {
+		if strings.Contains(rule, "tailscale.com") || strings.Contains(rule, "ts.net") {
+			t.Fatalf("tailscale-direct rules remained with bypass disabled: %s", rule)
+		}
+	}
+}
+
+func TestResolveEffectiveEgressGroup(t *testing.T) {
+	next, final := "next", "final"
+	p := policy.PolicyDocumentV3{Egresses: map[string]policy.Egress{
+		"first": {FallbackEgress: &next}, "next": {FallbackEgress: &final},
+	}}
+	groups := map[string]string{"final": "Final", "overseas": "Overseas", "alpha": "Alpha"}
+	if got := resolveEffectiveEgressGroup(p, "first", groups); got != "Final" {
+		t.Errorf("fallback chain resolved to %q", got)
+	}
+	first := "first"
+	p.Egresses["next"] = policy.Egress{FallbackEgress: &first}
+	if got := resolveEffectiveEgressGroup(p, "first", groups); got != "Overseas" {
+		t.Errorf("cyclic fallback resolved to %q", got)
+	}
+	delete(groups, "overseas")
+	if got := resolveEffectiveEgressGroup(p, "first", groups); got != "Alpha" {
+		t.Errorf("sorted fallback resolved to %q", got)
+	}
+	if got := resolveEffectiveEgressGroup(p, "first", nil); got != "DIRECT" {
+		t.Errorf("empty group fallback resolved to %q", got)
+	}
+	if got := resolveEffectiveEgressGroup(p, "direct", groups); got != "DIRECT" {
+		t.Errorf("explicit direct resolved to %q", got)
 	}
 }
 

@@ -46,6 +46,8 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       ...(draft.safety.healthcheckIntervalSeconds !== undefined ? { healthcheck_interval_seconds: draft.safety.healthcheckIntervalSeconds } : {}),
       latency_url: draft.safety.latencyUrl, path_probe_url: draft.safety.pathProbeUrl,
       guard_probe_url: draft.safety.guardProbeUrl,
+      block_proxy_quic: draft.safety.blockProxyQuic,
+      tailscale_bypass: draft.safety.tailscaleBypass,
     },
   };
 }

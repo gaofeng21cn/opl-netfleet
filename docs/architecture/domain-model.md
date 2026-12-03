@@ -101,13 +101,13 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 正常编译策略的唯一输入。Schema v3 接受互斥的 `{"kind":"bundle","ref":"bundle:<stable-id>"}` 与 Profile 输入 `{"kind":"profile","ref":"subscription:...|file:..."}`。内置 `bundle:base-v2` 是随包安装的机场无关服务原生目录，声明 `rule-providers`、`business_groups` 与有序 `services`（每项服务包含 `id`、`display_name`、`business_group`、`default_egress` 与 `rules`），不包含机场节点、订阅或秘密；`kind=profile` 只读所选后端的原始 Profile。两种输入共用同一个 compiler，manifest 分别绑定 kind、ref 和 digest。
 
-内置 `base-v2` 在海外分流前先通过 `tailscale-direct` 服务将 Tailscale 控制/中继域名、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
+内置 `base-v2` 支持 `main.tailscale_bypass`（默认 `true`）双层直连例外：在海外分流前通过 `tailscale-direct` 服务将 Tailscale 控制/中继域名（`tailscale.com`、`tailscale.io`、`ts.net`）、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`；同时 OpenWrt nftables TPROXY 层免劫持 `udp sport 41641`、`udp dport { 3478, 41641 }`、`100.64.0.0/10`、`cgroup services/tailscale` 与 `DSCP 4`。若 `main.tailscale_bypass` 显式设为 `false`，则跳过 `tailscale-direct` 规则与 UDP 端口绕过（仍保留 RFC 6598 私网段保护）。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
 
-新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认生成 `overseas`（海外加速）、`ai`（AI 出口，`fallback_egress: "overseas"`）和 `streaming`（流媒体，`fallback_egress: "overseas"`）三个出口策略，共享已发现地区；任意出口回退链全部确认耗尽后统一自动直连。业务归属与默认必填探针按服务独立绑定：
+新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认生成 `overseas`（海外加速）、`ai`（AI 出口，`fallback_egress: "overseas"`）和 `streaming`（流媒体，`fallback_egress: "overseas"`）三个出口策略，共享已发现地区；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当 `ai` 或 `streaming` 等可选出口设置 `enabled: false` 时，编译器不为其生成独立路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），严禁静默落入 `DIRECT`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。业务归属与默认必填探针按服务独立绑定：
 
 - **常规外网（`overseas`）**：`youtube`、`google-drive`、`telegram`、`social`、`microsoft`、`nintendo`、`google-general` 与 `overseas-default` 共享 1 个无必填探针的 `overseas` 主路由单元；`gmail` 独立绑定 `gmail-imap` 与 `gmail-smtp`（耗尽时回退至 `overseas` 主路由单元），不影响共享常规外网主线。
 - **AI（`ai`）**：`gemini` 绑定 `ai-gemini`，`openai` 绑定 `ai-openai`，`claude` 可选绑定 `ai-claude`（默认 `advisory` 或按实测启用），`ai-other`（`ai-domain` 兜底）跟随 `ai` 主路由单元；`ai` 默认声明 `fallback_egress: "overseas"`。
-- **流媒体（`streaming`）**：`disney-plus` 绑定 `disney-region`，`netflix` 绑定独立可复现判据 `netflix-region`（不借用 Disney+）；`streaming` 默认声明 `fallback_egress: "overseas"`。
+- **流媒体（`streaming`）**：`disney-plus`（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`）绑定 `disney-region`，`netflix` 绑定独立可复现判据 `netflix-region`（不借用 Disney+）；`streaming` 默认声明 `fallback_egress: "overseas"`。`streaming` 关闭时这两项服务自动并入 `overseas`，对应探针休眠；探针也可按需求单独开关。
 - **国内直连（`direct`）**：`domestic-media`、`steam`、`xbox`、`playstation`、`apple`、`cn-direct`、`private-direct` 与 `tailscale-direct` 固定直连，不参与海外测速，避免游戏下载与系统更新消耗代理流量。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
@@ -139,7 +139,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 target-local 配置只保留下列 owner 分区：
 
 - `schema_version`：固定为 `3`；
-- `main`：`target`、`enabled`；
+- `main`：`target`、`enabled`、`block_proxy_quic`（默认 `true`）、`tailscale_bypass`（默认 `true`）；
 - `policy_source`：优先使用 `kind=bundle` 与 `ref: "bundle:base-v2"`；也可使用 `kind=profile` 及所选后端 Profile `ref`；
 - `recovery_profile`：独立的所选后端 Profile `ref`；
 - `providers`：稳定 ID、所选后端 subscription section、`subscription|buyout` 计费类型、enabled，以及必需的 `primary|reserve` 故障层级；
