@@ -306,6 +306,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	egressUnits := map[string][]string{}
 	routeUnitsOut := make([]map[string]any, 0)
 	unitByID := map[string]compiler.RouteUnit{}
+	unitQualMap := map[string]map[string]any{}
 	serviceToUnit := map[string]reconciler.RouteState{}
 	selectedNodes := map[string]bool{}
 	selectedProviders := map[string]bool{}
@@ -435,6 +436,13 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			if ruQualResults == nil {
 				ruQualResults = []map[string]any{}
 			}
+			qualObj := map[string]any{
+				"state":      qualState(ru.RequiredProbeIDs, rs.Qualification),
+				"probe_ids":  nonNilStringsCopy(ru.RequiredProbeIDs),
+				"results":    ruQualResults,
+				"sampled_at": ruQualSampledAt,
+			}
+			unitQualMap[ru.ID] = qualObj
 			routeUnitsOut = append(routeUnitsOut, map[string]any{
 				"id":                     ru.ID,
 				"egress_id":              ru.EgressID,
@@ -450,12 +458,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"role":                   nullableString(role),
 				"fallback_route_unit_id": nullableString(ru.FallbackRouteUnitID),
 				"delay_ms":               delayPtr,
-				"qualification": map[string]any{
-					"state":      qualState(ru.RequiredProbeIDs, rs.Qualification),
-					"probe_ids":  nonNilStringsCopy(ru.RequiredProbeIDs),
-					"results":    ruQualResults,
-					"sampled_at": ruQualSampledAt,
-				},
+				"qualification":          qualObj,
 			})
 			for _, sid := range ru.ServiceIDs {
 				serviceToUnit[sid] = rs
@@ -516,6 +519,15 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		if leafMargin <= 0 {
 			leafMargin = selCfg.LeafSwitchMarginMS
 		}
+		egQual := unitQualMap[defaultUID]
+		if egQual == nil || !eg.Enabled {
+			egQual = map[string]any{
+				"state":      "not_required",
+				"probe_ids":  []string{},
+				"results":    []map[string]any{},
+				"sampled_at": nil,
+			}
+		}
 		egressesOut = append(egressesOut, map[string]any{
 			"id":                      eid,
 			"display_name":            eg.DisplayName,
@@ -541,6 +553,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"selectable_regions":      selectable,
 			"region_switch_margin_ms": regMargin,
 			"leaf_switch_margin_ms":   leafMargin,
+			"qualification":           egQual,
 		})
 	}
 
@@ -775,16 +788,15 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	servicesOut := []map[string]any{}
 	businessGroupsOut := []map[string]any{}
 	if base != nil {
+		enabledEgressSet := make(map[string]bool, len(p.Egresses))
+		for eid, eg := range p.Egresses {
+			if eg.Enabled {
+				enabledEgressSet[eid] = true
+			}
+		}
 		groupServices := map[string][]string{}
 		for _, svc := range base.Services {
-			rs := serviceToUnit[svc.ID]
-			ru := unitByID[rs.ID]
 			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			svcSelectedEgress, fullLeaf, svcProvID, svcRegID, svcRole, svcDelayMS := effectiveRouteView(rs, ru)
-			displayLeaf := fullLeaf
-			if svcProvID != "" {
-				displayLeaf = compiler.StripNodePrefix(svcProvID, displayLeaf)
-			}
 			targetEgress := svc.DefaultEgress
 			targetDirect := targetEgress == "direct"
 			if ov, ok := p.ServiceOverrides[svc.ID]; ok {
@@ -796,6 +808,38 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 					targetDirect = targetEgress == "direct"
 				}
 			}
+
+			rs := serviceToUnit[svc.ID]
+			ru := unitByID[rs.ID]
+			foldedTo := ""
+			if !targetDirect && !enabledEgressSet[targetEgress] {
+				foldedTo = compiler.ResolveEffectiveEgressID(p, targetEgress, enabledEgressSet)
+				if foldedTo != "" {
+					effUID := selectDefaultRouteUnitID(foldedTo, egressUnits[foldedTo], unitByID, routeByID)
+					if effUnit, ok := unitByID[effUID]; ok {
+						ru = effUnit
+						rs = routeByID[effUID]
+						if rs.ID == "" {
+							rs = reconciler.RouteState{ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name, DataPath: "unknown", State: "pending"}
+						}
+					} else {
+						rs = reconciler.RouteState{EgressID: foldedTo, DataPath: "unknown", State: "pending"}
+						ru = compiler.RouteUnit{EgressID: foldedTo}
+					}
+				}
+			} else if !targetDirect && rs.ID == "" {
+				effUID := selectDefaultRouteUnitID(targetEgress, egressUnits[targetEgress], unitByID, routeByID)
+				if effUnit, ok := unitByID[effUID]; ok {
+					ru = effUnit
+					rs = routeByID[effUID]
+				}
+			}
+
+			svcSelectedEgress, fullLeaf, svcProvID, svcRegID, svcRole, svcDelayMS := effectiveRouteView(rs, ru)
+			displayLeaf := fullLeaf
+			if svcProvID != "" {
+				displayLeaf = compiler.StripNodePrefix(svcProvID, displayLeaf)
+			}
 			svcState := nonEmptyString(rs.State, "pending")
 			svcPath := nonEmptyString(rs.DataPath, "unknown")
 			svcQualState := qualState(ru.RequiredProbeIDs, rs.Qualification)
@@ -806,9 +850,19 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			}
 			var svcQualResults []map[string]any
 			var svcQualSampledAt any
-			if targetDirect {
-				svcState = "normal"
+			if targetDirect || (!enabledEgressSet[targetEgress] && foldedTo == "") {
+				if targetDirect {
+					svcState = "normal"
+				} else {
+					svcState = "direct_degraded"
+				}
 				svcPath = "direct"
+				svcDelayPtr = nil
+				svcQualState = "not_required"
+				svcQualIDs = []string{}
+				svcQualResults = []map[string]any{}
+			} else if foldedTo != "" {
+				// Disabled group folded into an active egress: route follows target egress while probes stay dormant.
 				svcQualState = "not_required"
 				svcQualIDs = []string{}
 				svcQualResults = []map[string]any{}
@@ -834,6 +888,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"display_name":           svc.DisplayName,
 				"business_group":         svc.BusinessGroup,
 				"egress_id":              targetEgress,
+				"folded_to_egress_id":    nullableString(foldedTo),
 				"route_unit_id":          nullableString(rs.ID),
 				"probe_ids":              svcQualIDs,
 				"state":                  svcState,

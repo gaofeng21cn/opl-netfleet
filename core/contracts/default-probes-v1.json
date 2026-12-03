@@ -146,7 +146,7 @@
       "label": "Claude API",
       "service": "claude",
       "enabled": true,
-      "mode": "advisory",
+      "mode": "required",
       "kind": "http",
       "timeout_ms": 5000,
       "http_steps": [

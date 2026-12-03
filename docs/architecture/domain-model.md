@@ -18,24 +18,24 @@
 
 NetFleet 由静态编译的跨平台 Go 控制面常驻进程 `netfleetd` 与极薄平台适配层构成，提供跨机场、跨地区的策略、订阅、配置、诊断和运行管理。OpenWrt 与 macOS 共用同一套 `policy`、`compiler`、`prober`、`reconciler`、`subscriptions` 与 `api` 实现；平台后端与网关只负责各自系统原语，不以核心自身能力冒充完成了接管与恢复。当前后端选择、迁移和平台范围见[平台实现](../platform/README.md)。
 
-## 四层收敛模型与使用逻辑
+## 扁平三类分组模型与使用逻辑
 
-Mihomo 退化为纯哑数据面，只负责规则执行、订阅节点加载、无探针主干的原生 `fallback` 与连接转发；`netfleetd` 控制面按**四层收敛模型**（服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针）组织跨 provider/地区资源与原子编译、热重载、选路及故障恢复事务。平台适配层与 UI 不另写一套流量分类、测速或选择算法。
+Mihomo 退化为纯哑数据面，只负责规则执行、订阅节点加载与连接转发；`netfleetd` 控制面按**所见即所得的三类分组与 1:1 扁平选路模型**（固定直连 / 特殊规则分组 / 海外加速 → 1:1 出口策略组 → 共享节点池与批探针）组织跨 provider/地区资源与原子编译、热重载、选路及故障恢复事务。平台适配层与 UI 不另写一套流量分类、测速或选择算法。
 
 | 模型层级 | 核心对象 | 唯一职责 |
 | --- | --- | --- |
-| 第一层 | 服务目录与规则（Services） | 决定流量归属哪个具体服务（Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube、国内媒体等），以及该服务隶属的业务分组、目标出口与启用探针（`probes.v1`） |
-| 第二层 | 出口策略（Egress Policy） | 纯资源范围与策略模板：定义允许/排除的地区、订阅、节点范围、主备角色消费、人工锁定地区（`manual_region`）、切换门槛与出口回退关系（`fallback_egress`）；回退链无环且末端统一为直连 |
-| 第三层 | 去重路由单元（Route Unit） | 编译期按 `(egress_id, sorted(required_probe_ids))` 去重生成的扁平 `select` 流量入口；共享同一签名的服务共用一个选择器，仅必填资格不同的服务独立成单元 |
-| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | `prober` 令牌桶限流并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果流式写入内存节点池支持 `Early Commit`，按 `provider_regions` 投影候选，经固定 `K` 个（默认 2 个）独立回环槽位并发执行 `(provider, node)` 批探针并锁定最优合格节点 |
+| 第一层 | 业务归类与服务规则（Services） | 按三大直观分组（`direct` 固定直连、`special` 特殊规则、`overseas` 海外加速）声明流量归属（如 Gemini、OpenAI、Claude、Gmail、Disney+、Netflix、GitHub、Apple、Microsoft、Steam/Xbox/PS/Switch 等），绑定默认出口及所需 `probes.v1` 探针 |
+| 第二层 | 出口分组策略（Egress Policy） | 纯资源范围与策略模板：定义启用开关、允许/排除地区、订阅/节点范围、主备角色、人工锁定地区（`manual_region`）、切换门槛与回退出口（`fallback_egress`）；回退链无环且末端统一为 `DIRECT` |
+| 第三层 | 1:1 扁平路由单元（Route Unit） | 编译期**严格按 1 个已启用 `egress` = 1 个扁平 Mihomo `select` 策略组（直接命名为 `eg.DisplayName`，废除 `· 优选` 嵌套与组内暗箱分叉）= 1 个 `RouteUnit`** 生成，聚合该出口直接归属服务的全部 `required` 探针作为整组准入门槛 |
+| 第四层 | 共享节点池与批探针（Node Pool & Probe Gate） | `prober` 令牌桶限流并发调用 Mihomo 单节点 `GET /proxies/{name}/delay`，结果流式写入内存节点池支持无探针主干 `Early Commit`，经固定 `K` 个（默认 2 个）独立回环槽位并发执行 `(provider, node)` 批探针筛选同时满足该组所有必填探针的节点，并将最终最优节点直接写入该组唯一 `select` 选择器 |
 
-`egress` 是 policy 中的可组合出口策略单元，与提供代码和服务的功能插件分别建模。`main.enabled` 是全局启用许可；每个 `egress` 独立声明 `enabled`、`manual|automatic`、资源范围 `scope`、可选 `fallback_egress` 与切换门槛；可选 `display_order` 只控制 Profile/status 的显示顺序，同值时按稳定 ID 排序，不能影响选路。**业务分组（Business Group）**只用于用户理解与界面分类（常规外网、AI、流媒体、国内直连），不参与选路，不复制选择器。
+`egress` 是 policy 中的可组合出口策略单元，与提供代码和服务的功能插件分别建模。`main.enabled` 是全局启用许可；每个 `egress` 独立声明 `enabled`、`manual|automatic`、资源范围 `scope`、可选 `fallback_egress` 与切换门槛；可选 `display_order` 只控制 Profile/status 的显示顺序，同值时按稳定 ID 排序，不能影响选路。**三类业务分组（Business Group：`overseas`、`special`、`direct`）**只用于用户认知分类，不单独创建冗余选择器。
 
-出口策略与路由单元解耦：同一出口下的多服务共用该出口的资源范围、主备层级与人工锁定地区约束（例如锁定 `流媒体` 为日本时，Netflix 与 Disney+ 均只在日本内选优），但两项服务各自按自己的 `required` 探针在获准范围内独立选定节点。普通海外代理服务不再提供手工 `DIRECT` 选项。容灾采用清晰的三层回退链：**特殊出口（带必填探针）→ `fallback_egress`（默认 `overseas` 海外加速主干，承担多区选优、多机场整合与 Mihomo 原生多层 `fallback`）→ `DIRECT`（直连降级）**。没有显式 `fallback_egress` 的必填探针路由单元先回退到同一出口的无探针主路由单元；全链只有在候选均已确认不可用时才自动切至 `DIRECT`（不计为代理健康或选优成功），候选未采完样或探针为 `unknown` 时不得判为耗尽。该行为完全由策略数据决定，engine 不按出口名、服务名、地区名或机场名分支。全局关闭时允许全部 `egress` 关闭并保留配置；全局允许启用时至少要有一个 `egress` 开启。Fail-Open、activation 和 backend 由共享功能服务提供；接管、退出和恢复所需的服务依赖必须完整，插件替换或卸载先完成资源交接。
+出口策略与可见代理组严格 **1:1 对齐、彻底所见即所得**：UI 与 Zashboard 展示的每个已启用出口只对应唯一 1 个选路器与唯一 1 条当前真实节点链路；不再存在组内隐藏分叉，同一出口下的全部服务共用同一条选定节点。若业务需要不同选路或独立解锁（例如需要同时验证又不想互相等价替换），即配置为显式可开关的独立 `egress`（如 `gemini`、`openai`、`claude`、`gmail`、`disney`、`netflix`）：开启即显示为一行并独占 1 个扁平策略组，关闭即从主列表隐退、所属探针自动休眠、流量沿 `fallback_egress` 自动并入 `overseas`（海外加速）。容灾采用清晰的三层回退链：**特殊规则出口 → `fallback_egress`（默认 `overseas` 海外加速总兜底）→ `DIRECT`（全机场确认断网时的直连降级）**。只有在候选均已确认不可用时才自动切至上级回退出口或 `DIRECT`（不计为代理健康或选优成功），候选未采完样或探针为 `unknown` 时不得判为耗尽。该行为完全由策略数据决定，engine 不按出口名、服务名、地区名或机场名分支。全局关闭时允许全部 `egress` 关闭并保留配置；全局允许启用时至少要保留 `overseas`（海外加速）开启。Fail-Open、activation 和 backend 由共享功能服务提供；接管、退出和恢复所需的服务依赖必须完整，插件替换或卸载先完成资源交接。
 
 `policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的服务目录、规则与外部 Profile 输入；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取服务原生的机场无关 JSON 基线（`bundle:base-v2`），`kind=profile` 仍可只读引用完整所选后端 Profile 并通过 `legacy_bindings` 适配外部策略组；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
 
-每轮选路由常驻 `prober` 触发：按全局并发与单订阅令牌桶速率调用 Mihomo `GET /proxies/{name}/delay` 并将新鲜可用样本实时流式写入内存态共享节点池（允许首个合格样本到达后 `Early Commit`，再在有界预算内继续采样）；所有路由单元共用同一内存池，按 `(provider, node)` 合并待测服务探针并通过固定 `K` 个（默认 2 个）独立探测监听器槽位并发实测后原子写入 selector。所有写入、热重载（`PUT /configs?force=true`）、protected probes、服务探针与失败恢复均串行经过 `netfleetd` 单写入锁与 `reconciler`。内部调度周期直接运行在 `netfleetd` 内存事件循环内，负责到期选优、回退链低频恢复与进程失联检测。
+每轮选路由常驻 `prober` 触发：按全局并发与单订阅令牌桶速率调用 Mihomo `GET /proxies/{name}/delay` 并将新鲜可用样本实时流式写入内存态共享节点池（允许无必填探针出口在首个合格样本到达后 `Early Commit`，再在有界预算内继续采样）；所有路由单元共用同一内存池，按 `(provider, node)` 合并待测服务探针并通过固定 `K` 个（默认 2 个）独立探测监听器槽位并发实测后直接原子写入 `ru.Group` selector。所有写入、热重载（`PUT /configs?force=true`）、protected probes、服务探针与失败恢复均串行经过 `netfleetd` 单写入锁与 `reconciler`。内部调度周期直接运行在 `netfleetd` 内存事件循环内，负责到期选优、回退链低频恢复与进程失联检测。
 
 模块与策略只通过 policy 组合：全局开关不改变 `egress` 配置；`egress` 开关不改变 provider/region 资源；`manual|automatic` 决定是否参与周期地区选优，不改变资源事实；provider `role` 只决定主用/备用层级；`region_switch_margin_ms` 与 `leaf_switch_margin_ms` 可由 `egress` 覆盖全局默认。不再存在 `capabilities`、`prefer_region_from`、`proxy_only` 与 `qualified` 双轨字段。
 
@@ -68,7 +68,7 @@ Mihomo 退化为纯哑数据面，只负责规则执行、订阅节点加载、�
 | Mihomo | 纯哑数据面：节点连接、单节点 `/delay` 执行通道、无探针主干原生 `fallback` 与规则转发 |
 | prober | `core/internal/prober` 持有内存健康表，按令牌桶限流并发触发 `GET /proxies/{name}/delay` 与 `K` 槽位隔离服务探针批测，不持久化中间锁文件 |
 | quota adapter | 只读所选后端的 subscription metadata，输出 `available|exhausted|unknown` 和可选剩余量 |
-| compiler / policy | `core/internal/policy` 与 `core/internal/compiler` 执行强类型校验与无副作用编译，按 `(egress_id, sorted(required_probe_ids))` 去重生成扁平 `select` 路由单元，仅在必要前缀处叠加 `override.additional-prefix`；组名模板固定 |
+| compiler / policy | `core/internal/policy` 与 `core/internal/compiler` 执行强类型校验与无副作用编译，为每个已启用出口严格生成 1 个扁平 `select` 路由单元，仅在必要前缀处叠加 `override.additional-prefix`；组名直接使用出口 `display_name` |
 | 平台能力提供者 | OpenWrt 适配层（`platform/openwrt`）复用 procd/UCI/Nikki GPLv3 网关模板及薄 `rpcd` socket 转发；macOS 适配层（`platform/macos`）持有本机路径、钥匙串与 helper IPC，不复制算法 |
 | API 与配置写队列 | `core/internal/api` 提供 Control API v1（`/v1/*`），将配置编辑、v2→v3 迁移、网络接入、备份恢复、Zashboard 管理与云同步请求统一路由到 `reconciler` 单写入队列 |
 | NetFleet UI / Cloud | 仅消费 Control API v1 投影与受限写动作的只读展示面与外部控制端，不持有第二份算法或可写配置源 |
@@ -89,7 +89,7 @@ RecoveryProfileRef
     -> selected backend Recovery Profile (cleanup only if recovery fails)
 ```
 
-解耦规则如下：Policy Source 只提供服务目录、规则或外部 Profile 输入；Recovery Profile 只负责原生恢复；`legacy_bindings` 仅在外部 `kind=profile` 模式下把外部策略组单向映射到 `egress`；`egress` 只负责开关、资源范围、手动选区、切换门槛和耗尽终点；`route_unit` 由 `compiler` 按 `(egress_id, sorted(required_probe_ids))` 自动去重生成；region/provider 是全部出口复用的网络资源；provider 只引用所选后端的 subscription section；`prober` 负责限流并发节点采样与独立槽位批探针；`reconciler` 统一协调启停、热重载（`PUT /configs?force=true`）与故障恢复。所有配置、订阅、编译、激活、选择和恢复事务共用 `netfleetd` 单写入锁。UI/Cloud/transport 只通过 Control API v1 投影和转发命令。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置。
+解耦规则如下：Policy Source 只提供服务目录、规则或外部 Profile 输入；Recovery Profile 只负责原生恢复；`legacy_bindings` 仅在外部 `kind=profile` 模式下把外部策略组单向映射到 `egress`；`egress` 只负责开关、资源范围、手动选区、切换门槛和回退链；`route_unit` 由 `compiler` 按 **1 个已启用 `egress` = 1 个扁平路由单元**自动生成；region/provider 是全部出口复用的网络资源；provider 只引用所选后端的 subscription section；`prober` 负责限流并发节点采样与独立槽位批探针；`reconciler` 统一协调启停、热重载（`PUT /configs?force=true`）与故障恢复。所有配置、订阅、编译、激活、选择和恢复事务共用 `netfleetd` 单写入锁。UI/Cloud/transport 只通过 Control API v1 投影和转发命令。非 owner 模块不得维护第二份可刷新的订阅事实、私自改写 DNS/nft/路由或从 runtime snapshot 反向修改配置。
 
 ### 格式与解析边界
 
@@ -103,12 +103,17 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 内置 `base-v2` 支持 `main.tailscale_bypass`（默认 `true`）双层直连例外：在海外分流前通过 `tailscale-direct` 服务将 Tailscale 控制/中继域名（`tailscale.com`、`tailscale.io`、`ts.net`）、STUN 目标端口 `3478` 以及默认 WireGuard UDP 源/目标端口 `41641` 交给 `DIRECT`；同时 OpenWrt nftables TPROXY 层免劫持 `udp sport 41641`、`udp dport { 3478, 41641 }`、`100.64.0.0/10`、`cgroup services/tailscale` 与 `DSCP 4`。若 `main.tailscale_bypass` 显式设为 `false`，则跳过 `tailscale-direct` 规则与 UDP 端口绕过（仍保留 RFC 6598 私网段保护）。这只防止网络覆盖层的控制和 NAT 打洞流量绕道机场，不承诺对称 NAT 下一定建立直连；设备若修改 Tailscale 监听端口，目标私有配置必须同步声明对应的直连例外。
 
-新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认生成 `overseas`（海外加速）、`ai`（AI 出口，`fallback_egress: "overseas"`）和 `streaming`（流媒体，`fallback_egress: "overseas"`）三个出口策略，共享已发现地区；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当 `ai` 或 `streaming` 等可选出口设置 `enabled: false` 时，编译器不为其生成独立路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），严禁静默落入 `DIRECT`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。业务归属与默认必填探针按服务独立绑定：
+新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认按三大直观类别建立标准出口组合：**总兜底 `overseas`（海外加速，常开）** + **6 个按需开启的特殊规则分组**（`gemini` `Gemini` 默认开、`openai` `OpenAI` 默认开、`claude` `Claude` 预备默认关、`gmail` `Gmail` 默认开、`disney` `Disney+` 默认开、`netflix` `Netflix` 预备默认关），全部特殊规则分组默认声明 `fallback_egress: "overseas"`；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当任意特殊规则分组设置 `enabled: false` 时，编译器不为其生成独立策略组与路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），绝不静默落入 `DIRECT` 且不把休眠探针带入 `overseas`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。当前三类业务分组与标准服务归属如下：
 
-- **常规外网（`overseas`）**：`youtube`、`google-drive`、`telegram`、`social`、`microsoft`、`nintendo`、`google-general` 与 `overseas-default` 共享 1 个无必填探针的 `overseas` 主路由单元；`gmail` 独立绑定 `gmail-imap` 与 `gmail-smtp`（耗尽时回退至 `overseas` 主路由单元），不影响共享常规外网主线。
-- **AI（`ai`）**：`gemini` 绑定 `ai-gemini`，`openai` 绑定 `ai-openai`，`claude` 可选绑定 `ai-claude`（默认 `advisory` 或按实测启用），`ai-other`（`ai-domain` 兜底）跟随 `ai` 主路由单元；`ai` 默认声明 `fallback_egress: "overseas"`。
-- **流媒体（`streaming`）**：`disney-plus`（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`）绑定 `disney-region`，`netflix` 绑定独立可复现判据 `netflix-region`（不借用 Disney+）；`streaming` 默认声明 `fallback_egress: "overseas"`。`streaming` 关闭时这两项服务自动并入 `overseas`，对应探针休眠；探针也可按需求单独开关。
-- **国内直连（`direct`）**：`domestic-media`、`steam`、`xbox`、`playstation`、`apple`、`cn-direct`、`private-direct` 与 `tailscale-direct` 固定直连，不参与海外测速，避免游戏下载与系统更新消耗代理流量。
+- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、`youtube`、`google-drive`、`telegram`、`social`、`ai-other`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `gflabtoken` `advisory`）。
+- **特殊规则（`special`，按分组独立开启、1:1 扁平选路）**：
+  - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务，必填 `ai-gemini`；
+  - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot 域名）与 `apple-intelligence` 服务，必填 `ai-openai` + 观测 `ai-openai-web`；
+  - `claude`（默认关闭预备，启用时默认排除香港/澳门/俄罗斯）：承接 `claude` 服务，启用后必填 `ai-claude`；
+  - `gmail`（默认开启，全地区）：承接 `gmail` 服务，必填 `gmail-imap` + `gmail-smtp`（双探针 AND 门禁）；
+  - `disney`（默认开启，全地区）：承接 `disney-plus` 服务（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`），必填 `disney-region` 三步播放解锁探针；
+  - `netflix`（默认关闭预备，全地区）：承接 `netflix` 服务，启用后必填 `netflix-region`。
+- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 固定直连；**`apple`（不含 Apple Intelligence）、`microsoft`（不含 GitHub 与 Copilot）、`steam`、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 
@@ -124,7 +129,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 `egress` 是通用的纯资源范围与策略模板对象，声明稳定 ID、`display_name`、纯展示 `display_order`、`enabled`、`mode`（`automatic|manual`）、资源范围 `scope`（地区、订阅与节点允许/排除）、可选 `fallback_egress`（指向另一个已启用出口，构成无环回退链，末端固定为直连）和可选切换门槛覆盖；engine 只按配置遍历回退链，不按 ID 分支。只有出口资源范围或策略语义不同且现有出口无法表达时，才增加 `egress` 配置；增加配置不需要新增代码模块。
 
-`route_unit` 不是用户手写配置，而是编译器按 `(egress_id, sorted(required_probe_ids))` 自动去重生成的运行期流量入口：同一出口下不带 `required` 探针的服务全部归并到 1 个主路由单元，带独立 `required` 探针的服务各自生成 1 个轻量路由单元。所有路由单元共用同一个节点池与选路事务。必填探针路由单元在自身候选全部确认耗尽后先回退至所属出口的 `fallback_egress`（未声明时回退至同一出口的无探针主路由单元），整条回退链均确认耗尽后才切至 `DIRECT`。
+`route_unit` 不是用户手写配置，而是编译器严格按 **1 个已启用 `egress` = 1 个扁平 `select` 策略组（直接名为 `eg.DisplayName`）= 1 个 `RouteUnit`（`stableRouteID(eid, nil)`）** 自动生成，不再因必填探针不同而在同一出口内隐藏分叉，也不生成 `· 优选` 外壳组。直接归属该出口的服务所启用的全部 `required` 探针取并集构成该出口的准入门槛（AND 门禁）；被关闭的特殊分组虽然把流量折叠进 `overseas`，但**不把自身探针带入 `overseas`**。所有路由单元共用同一个节点池与选路事务，候选全部确认耗尽后按所属出口的 `fallback_egress` 逐级回退并最终落入 `DIRECT`。
 
 ### LegacyBindings（仅外部 Profile 模式）
 

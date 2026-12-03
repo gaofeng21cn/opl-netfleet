@@ -719,12 +719,9 @@ func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextC
 			// Restore previous valid leaf selections where authorized in the new topology.
 			for _, u := range nextCompiled.Manifest.RouteUnits {
 				targetGroup := u.Group
-				if u.Kind == "fallback" {
-					targetGroup = u.Name + " · 优选"
-				}
 				choice, ok := choiceByGroup[targetGroup]
 				if !ok {
-					choice = choiceByGroup[u.Group]
+					choice = choiceByGroup[u.Name+" \u00b7 \u4f18\u9009"]
 				}
 				if choice != "" && containsString(u.Members, choice) {
 					if err := r.mihomo.Select(ctx, targetGroup, choice); err != nil {
@@ -738,12 +735,9 @@ func (r *Reconciler) HotReload(ctx context.Context, prevConfigPath string, nextC
 			}
 			for _, u := range nextCompiled.Manifest.RouteUnits {
 				targetGroup := u.Group
-				if u.Kind == "fallback" {
-					targetGroup = u.Name + " · 优选"
-				}
 				choice, ok := choiceByGroup[targetGroup]
 				if !ok {
-					choice = choiceByGroup[u.Group]
+					choice = choiceByGroup[u.Name+" \u00b7 \u4f18\u9009"]
 				}
 				if choice != "" && containsString(u.Members, choice) {
 					if proxies[targetGroup].Now != choice {
@@ -942,7 +936,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			earlyMu.Lock()
 			defer earlyMu.Unlock()
 			for _, ru := range opts.Manifest.RouteUnits {
-				if ru.Kind != "fallback" || earlyCommitted[ru.ID] != "" || !containsString(ru.Members, full) {
+				if len(ru.RequiredProbeIDs) > 0 || earlyCommitted[ru.ID] != "" || !containsString(ru.Members, full) {
 					continue
 				}
 				prev := currentRoutes[ru.ID]
@@ -955,15 +949,13 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				if unitHasPrimary[ru.ID] && sample.Node.Role != "primary" {
 					continue
 				}
-				prefGroup := ru.Name + " · 优选"
-				if err := client.Select(ctx, prefGroup, full); err == nil {
-					_ = client.Select(ctx, ru.Group, prefGroup)
+				if err := client.Select(ctx, ru.Group, full); err == nil {
 					earlyCommitted[ru.ID] = full
 					_ = r.applyRouteResult(ctx, RouteState{
 						ID:            ru.ID,
 						EgressID:      ru.EgressID,
 						Name:          ru.Name,
-						SelectedGroup: prefGroup,
+						SelectedGroup: ru.Group,
 						SelectedLeaf:  full,
 						ProviderID:    sample.Node.ProviderID,
 						RegionID:      sample.Node.RegionID,
@@ -1037,7 +1029,69 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		return regionMargin, leafMargin
 	}
 
-	// Pass 1: evaluate unprobed baseline units first to anchor each egress's optimal route.
+	runAdvisory := func(ru compiler.RouteUnit, node prober.Node) {
+		if opts.SlotPool == nil || len(ru.AdvisoryProbeIDs) == 0 || node.Name == "" {
+			return
+		}
+		provDigest := ""
+		for _, mp := range opts.Manifest.Providers {
+			if mp.ID == node.ProviderID {
+				provDigest = mp.Digest
+				break
+			}
+		}
+		specs := make([]prober.ProbeSpec, 0, len(ru.AdvisoryProbeIDs))
+		for _, pid := range ru.AdvisoryProbeIDs {
+			if sp, ok := probeByID[pid]; ok {
+				specs = append(specs, sp)
+			}
+		}
+		if len(specs) == 0 {
+			return
+		}
+		uncached := make([]prober.ProbeSpec, 0, len(specs))
+		for _, sp := range specs {
+			key := prober.QualificationKey{
+				PolicySHA: policySHA, ProviderDigest: provDigest,
+				ServiceID: sp.Service + ":" + sp.ID, NodeUID: node.UID, ProbeVersion: opts.Probes.Version,
+			}
+			if res, cached := opts.Health.CachedQualification(key, true, opts.Debounce); cached {
+				if _, ok := opts.Health.GetProbeResult(node.UID, sp.ID); !ok {
+					opts.Health.PutProbeResult(node.UID, sp.ID, res)
+				}
+			} else {
+				uncached = append(uncached, sp)
+			}
+		}
+		if len(uncached) == 0 {
+			return
+		}
+		batchRes, err := opts.SlotPool.RunBatch(ctx, node, uncached, opts.Executor)
+		if err != nil {
+			for _, sp := range uncached {
+				res := prober.QualificationResult{State: prober.Unknown, Reason: err.Error()}
+				if opts.Debounce.Now != nil {
+					res.At = opts.Debounce.Now()
+				}
+				opts.Health.PutProbeResult(node.UID, sp.ID, res)
+			}
+			return
+		}
+		for _, sp := range uncached {
+			res := batchRes[sp.ID]
+			if opts.Debounce.Now != nil {
+				res.At = opts.Debounce.Now()
+			}
+			key := prober.QualificationKey{
+				PolicySHA: policySHA, ProviderDigest: provDigest,
+				ServiceID: sp.Service + ":" + sp.ID, NodeUID: node.UID, ProbeVersion: opts.Probes.Version,
+			}
+			opts.Health.PutQualification(key, res)
+			opts.Health.PutProbeResult(node.UID, sp.ID, res)
+		}
+	}
+
+	// Pass 1: evaluate unprobed route units directly (flat 1:1 select group) and anchor optional baseline.
 	for _, ru := range baselineUnits {
 		eg := opts.Policy.Egresses[ru.EgressID]
 		manualRegion := effectiveManualRegion(ru.EgressID)
@@ -1054,28 +1108,35 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 		}
 		dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
-		prefGroup := ru.Name + " · 优选"
 		if dec.Candidate.NodeName != "" {
 			full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
 			egressBaseline[ru.EgressID] = full
 			needsMihomoSelect := dec.Changed || prev.State != "normal" || (earlyCommitted[ru.ID] != "" && earlyCommitted[ru.ID] != full)
 			if client != nil && needsMihomoSelect {
-				if err := client.Select(ctx, prefGroup, full); err != nil {
+				if err := client.Select(ctx, ru.Group, full); err != nil {
 					return err
 				}
-				_ = client.Select(ctx, ru.Group, prefGroup)
 			}
 			_ = r.applyRouteResult(ctx, RouteState{
 				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
-				SelectedGroup: prefGroup, SelectedLeaf: full,
+				SelectedGroup: ru.Group, SelectedLeaf: full,
 				ProviderID: dec.Candidate.ProviderID, RegionID: dec.Candidate.RegionID, Role: dec.Candidate.Role,
 				DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
 			})
+			runAdvisory(ru, prober.Node{ProviderID: dec.Candidate.ProviderID, Name: dec.Candidate.NodeName, UID: dec.Candidate.NodeUID})
 		} else {
-			if client != nil {
-				_ = client.Select(ctx, ru.Group, "NETFLEET-DIRECT-GUARD")
+			fbGroup := ""
+			if fbUnit, ok := unitByID[ru.FallbackRouteUnitID]; ok {
+				fbGroup = fbUnit.Group
 			}
-			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
+			target := "DIRECT"
+			if fbGroup != "" {
+				target = fbGroup
+			}
+			if client != nil {
+				_ = client.Select(ctx, ru.Group, target)
+			}
+			_ = r.Level2Fallback(ctx, ru.ID, fbGroup, "DIRECT")
 		}
 	}
 
@@ -1245,6 +1306,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				DelayMS: chosen.DelayMS, Qualification: chosenVerdict,
 				FallbackRouteUnitID: ru.FallbackRouteUnitID, UnknownRounds: rounds,
 			})
+			runAdvisory(ru, prober.Node{ProviderID: chosen.ProviderID, Name: chosen.NodeName, UID: chosen.NodeUID})
 			continue
 		}
 

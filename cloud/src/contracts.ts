@@ -49,10 +49,15 @@ export type FleetPolicySafety = {
   block_proxy_quic: boolean;
   tailscale_bypass: boolean;
 };
+export type FleetServiceOverride = {
+  target?: "direct";
+  egress?: string;
+};
 export type FleetPolicy = {
   revision: number;
   updated_at?: string;
   egresses: Record<string, FleetPolicyEgress>;
+  service_overrides?: Record<string, FleetServiceOverride>;
   service_probes: FleetPolicyProbe[];
   safety: FleetPolicySafety;
   routing_rules: RoutingRule[];
@@ -109,6 +114,7 @@ export type PolicySummary = {
   egresses: PolicySummaryEgress[];
   services: PolicySummaryService[];
   business_groups: PolicySummaryBusinessGroup[];
+  service_overrides?: Record<string, FleetServiceOverride>;
   routing_rules: RoutingRule[];
   automation: PolicySummaryAutomation;
   safety?: FleetPolicySafety;
@@ -178,6 +184,7 @@ export type HeartbeatService = {
   display_name?: string;
   business_group?: string;
   egress_id?: string;
+  folded_to_egress_id?: string | null;
   route_unit_id?: RouteUnitId;
   probe_ids?: string[];
   state?: HeartbeatRouteUnit["state"];
@@ -219,6 +226,7 @@ export type HeartbeatEgress = {
   manual_region_id?: string;
   automation_paused?: boolean;
   selectable_regions?: string[];
+  qualification?: Qualification;
   node_id?: string;
   node_name?: string;
   provider_name?: string;

@@ -51,35 +51,38 @@ describe('桌面出口视图的状态证据', () => {
     expect(html).toContain('JP 日本 · Alpha 正式机场');
   });
 
-  it('出口卡片展示本地化业务分组、分叉标识与统一探针文案', () => {
+  it('出口卡片展示 1:1 扁平路由、统一分组资格与关闭合并提示', () => {
     const status = structuredClone(fixtureScenarios.healthy.status);
+    status.egresses = [
+      status.egresses[0],
+      {
+        ...status.egresses[1],
+        id: 'openai',
+        display_name: 'OpenAI',
+        qualification: status.route_units[1].qualification,
+      },
+      { ...status.egresses[2], id: 'claude', display_name: 'Claude', enabled: false },
+    ];
     status.services = status.services.map(svc =>
-      svc.id === 'gemini'
-        ? {
-          ...svc,
-          region_id: 'japan',
-          provider_id: 'alpha',
-          selected_leaf: 'JP-Tokyo-02',
-          delay_ms: 78,
-        }
-        : svc,
+      svc.id === 'openai'
+        ? { ...svc, egress_id: 'openai', selected_egress_id: 'openai', region_id: 'singapore', provider_id: 'beta', selected_leaf: 'SG-Singapore-01' }
+        : svc.id === 'gemini'
+          ? { ...svc, egress_id: 'openai', selected_egress_id: 'openai', region_id: 'singapore', provider_id: 'beta', selected_leaf: 'SG-Singapore-01' }
+          : svc,
     );
     const html = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} />);
-    expect(html).toContain('含 1 项分叉');
-    expect(html).toContain('独立分叉');
-    expect(html).toContain('跟随基准');
+    expect(html).toContain('1:1 同组路由');
     expect(html).toContain('AI 服务');
     expect(html).not.toContain('ai-services');
+    expect(html).toContain('资格通过');
     expect(html).toContain('无需探针');
     expect(html).toContain('openai-https：通过 · 184 ms');
+    expect(html).not.toContain('独立分叉');
+    expect(html).not.toContain('跟随基准');
 
-    const compactHtml = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} compact active />);
-    expect(compactHtml).toContain('nf-exit-divergences');
-    expect(compactHtml).toContain('JP 日本 · Alpha 正式机场 · JP-Tokyo-02');
-
-    const streamingHtml = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[2]} />);
-    expect(streamingHtml).toContain('支持 · US · 184 ms');
-    expect(streamingHtml).toContain('流媒体');
+    const overviewHtml = renderToStaticMarkup(<DesktopOverview snapshot={{ ...snapshot(), runtime: { ...snapshot().runtime, running: true, mode: 'netfleet', controllerReady: true }, status }} disabled={false} canSelect={true} onNavigate={() => undefined} onSelect={() => undefined} />);
+    expect(overviewHtml).toContain('已关闭并入海外加速：Claude');
+    expect(overviewHtml).not.toContain('nf-exit-divergences');
   });
 });
 

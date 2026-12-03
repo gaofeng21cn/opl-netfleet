@@ -64,13 +64,14 @@ type FleetPolicySafety struct {
 	TailscaleBypass bool `json:"tailscale_bypass"`
 }
 type FleetPolicy struct {
-	Revision      int                          `json:"revision"`
-	UpdatedAt     string                       `json:"updated_at,omitempty"`
-	Egresses      map[string]FleetPolicyEgress `json:"egresses"`
-	ServiceProbes []FleetPolicyProbe           `json:"service_probes"`
-	Safety        FleetPolicySafety            `json:"safety"`
-	RoutingRules  []policy.RoutingRule         `json:"routing_rules"`
-	Automation    policy.Automation            `json:"automation"`
+	Revision         int                               `json:"revision"`
+	UpdatedAt        string                            `json:"updated_at,omitempty"`
+	Egresses         map[string]FleetPolicyEgress      `json:"egresses"`
+	ServiceOverrides map[string]policy.ServiceOverride `json:"service_overrides,omitempty"`
+	ServiceProbes    []FleetPolicyProbe                `json:"service_probes"`
+	Safety           FleetPolicySafety                 `json:"safety"`
+	RoutingRules     []policy.RoutingRule              `json:"routing_rules"`
+	Automation       policy.Automation                 `json:"automation"`
 }
 
 // CommandReceipt records the execution outcome of a remote Cloud command.
@@ -281,6 +282,7 @@ type HeartbeatService struct {
 	DisplayName         string                  `json:"display_name,omitempty"`
 	BusinessGroup       string                  `json:"business_group,omitempty"`
 	EgressID            string                  `json:"egress_id,omitempty"`
+	FoldedToEgressID    string                  `json:"folded_to_egress_id,omitempty"`
 	RouteUnitID         string                  `json:"route_unit_id,omitempty"`
 	ProbeIDs            []string                `json:"probe_ids,omitempty"`
 	State               string                  `json:"state,omitempty"`
@@ -302,33 +304,34 @@ type HeartbeatService struct {
 }
 
 type HeartbeatEgress struct {
-	ID                  string   `json:"id"`
-	DisplayName         string   `json:"display_name,omitempty"`
-	DisplayOrder        *int     `json:"display_order,omitempty"`
-	Mode                string   `json:"mode,omitempty"`
-	Enabled             *bool    `json:"enabled,omitempty"`
-	FallbackEgress      string   `json:"fallback_egress,omitempty"`
-	RouteUnitIDs        []string `json:"route_unit_ids,omitempty"`
-	DefaultRouteUnitID  string   `json:"default_route_unit_id,omitempty"`
-	State               string   `json:"state,omitempty"`
-	DataPath            string   `json:"data_path,omitempty"`
-	SelectedEgressID    string   `json:"selected_egress_id,omitempty"`
-	SelectedRouteUnitID string   `json:"selected_route_unit_id,omitempty"`
-	SelectedGroup       string   `json:"selected_group,omitempty"`
-	SelectedLeaf        string   `json:"selected_leaf,omitempty"`
-	ProviderID          string   `json:"provider_id,omitempty"`
-	RegionID            string   `json:"region_id,omitempty"`
-	Role                string   `json:"role,omitempty"`
-	UserMode            string   `json:"user_mode,omitempty"`
-	ManualRegionID      string   `json:"manual_region_id,omitempty"`
-	AutomationPaused    *bool    `json:"automation_paused,omitempty"`
-	SelectableRegions   []string `json:"selectable_regions,omitempty"`
-	NodeID              string   `json:"node_id,omitempty"`
-	NodeName            string   `json:"node_name,omitempty"`
-	ProviderName        string   `json:"provider_name,omitempty"`
-	RegionName          string   `json:"region_name,omitempty"`
-	RTTMS               *int     `json:"rtt_ms,omitempty"`
-	Alive               *bool    `json:"alive,omitempty"`
+	ID                  string                  `json:"id"`
+	DisplayName         string                  `json:"display_name,omitempty"`
+	DisplayOrder        *int                    `json:"display_order,omitempty"`
+	Mode                string                  `json:"mode,omitempty"`
+	Enabled             *bool                   `json:"enabled,omitempty"`
+	FallbackEgress      string                  `json:"fallback_egress,omitempty"`
+	RouteUnitIDs        []string                `json:"route_unit_ids,omitempty"`
+	DefaultRouteUnitID  string                  `json:"default_route_unit_id,omitempty"`
+	State               string                  `json:"state,omitempty"`
+	DataPath            string                  `json:"data_path,omitempty"`
+	SelectedEgressID    string                  `json:"selected_egress_id,omitempty"`
+	SelectedRouteUnitID string                  `json:"selected_route_unit_id,omitempty"`
+	SelectedGroup       string                  `json:"selected_group,omitempty"`
+	SelectedLeaf        string                  `json:"selected_leaf,omitempty"`
+	ProviderID          string                  `json:"provider_id,omitempty"`
+	RegionID            string                  `json:"region_id,omitempty"`
+	Role                string                  `json:"role,omitempty"`
+	UserMode            string                  `json:"user_mode,omitempty"`
+	ManualRegionID      string                  `json:"manual_region_id,omitempty"`
+	AutomationPaused    *bool                   `json:"automation_paused,omitempty"`
+	SelectableRegions   []string                `json:"selectable_regions,omitempty"`
+	Qualification       *HeartbeatQualification `json:"qualification,omitempty"`
+	NodeID              string                  `json:"node_id,omitempty"`
+	NodeName            string                  `json:"node_name,omitempty"`
+	ProviderName        string                  `json:"provider_name,omitempty"`
+	RegionName          string                  `json:"region_name,omitempty"`
+	RTTMS               *int                    `json:"rtt_ms,omitempty"`
+	Alive               *bool                   `json:"alive,omitempty"`
 }
 
 type HeartbeatBusinessGroup struct {
@@ -420,15 +423,16 @@ type PolicySummaryAutomation struct {
 }
 
 type PolicySummary struct {
-	Revision       string                       `json:"revision"`
-	Providers      []PolicySummaryProvider      `json:"providers"`
-	Egresses       []PolicySummaryEgress        `json:"egresses"`
-	Services       []PolicySummaryService       `json:"services"`
-	BusinessGroups []PolicySummaryBusinessGroup `json:"business_groups"`
-	RoutingRules   []PolicySummaryRoutingRule   `json:"routing_rules"`
-	Automation     PolicySummaryAutomation      `json:"automation"`
-	Safety         *FleetPolicySafety           `json:"safety,omitempty"`
-	ServiceProbes  []FleetPolicyProbe           `json:"service_probes,omitempty"`
+	Revision         string                            `json:"revision"`
+	Providers        []PolicySummaryProvider           `json:"providers"`
+	Egresses         []PolicySummaryEgress             `json:"egresses"`
+	Services         []PolicySummaryService            `json:"services"`
+	BusinessGroups   []PolicySummaryBusinessGroup      `json:"business_groups"`
+	ServiceOverrides map[string]policy.ServiceOverride `json:"service_overrides,omitempty"`
+	RoutingRules     []PolicySummaryRoutingRule        `json:"routing_rules"`
+	Automation       PolicySummaryAutomation           `json:"automation"`
+	Safety           *FleetPolicySafety                `json:"safety,omitempty"`
+	ServiceProbes    []FleetPolicyProbe                `json:"service_probes,omitempty"`
 }
 
 type heartbeatResponse struct {

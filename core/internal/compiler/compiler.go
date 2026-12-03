@@ -115,6 +115,7 @@ type RouteUnit struct {
 	EgressID            string   `json:"egress_id"`
 	Name                string   `json:"name"`
 	RequiredProbeIDs    []string `json:"required_probe_ids,omitempty"`
+	AdvisoryProbeIDs    []string `json:"advisory_probe_ids,omitempty"`
 	ServiceIDs          []string `json:"service_ids,omitempty"`
 	Group               string   `json:"group"`
 	Kind                string   `json:"kind"`
@@ -456,8 +457,6 @@ func Compile(opts CompileOptions) (Compiled, error) {
 
 	config["proxies"] = proxies
 	groups := config["proxy-groups"].([]any)
-	guardName := "NETFLEET-DIRECT-GUARD"
-	groups = append(groups, map[string]any{"name": guardName, "type": "select", "hidden": true, "proxies": []string{"DIRECT"}})
 
 	sel := p.EffectiveSelection()
 	slotCount := sel.ProbeSlotCount
@@ -520,102 +519,102 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		config["listeners"] = listeners
 	}
 
-	// Build each enabled egress once, then attach lightweight Route Units.
+	// Build 1 flat select group & RouteUnit per enabled egress, ordered by (display_order, id).
 	egressIDs := policy.SortedIDs(p.Egresses)
-	serviceGroups := map[string]string{}
-	unitIndex := map[string]int{}
+	sort.SliceStable(egressIDs, func(i, j int) bool {
+		di, dj := p.Egresses[egressIDs[i]].DisplayOrder, p.Egresses[egressIDs[j]].DisplayOrder
+		if di != dj {
+			return di < dj
+		}
+		return egressIDs[i] < egressIDs[j]
+	})
+	enabledSet := map[string]bool{}
 	unitNameByEgress := map[string]string{}
-
 	for _, eid := range egressIDs {
 		eg := p.Egresses[eid]
-		if !eg.Enabled {
-			continue
+		if eg.Enabled {
+			enabledSet[eid] = true
+			unitNameByEgress[eid] = eg.DisplayName
 		}
-		members := authorizedNodes(eid, eg, p, allNodes)
-		preferred := eg.DisplayName + " · 优选"
-		mainGroup := eg.DisplayName
-
-		prefMembers := nodeNames(members)
-		if len(prefMembers) == 0 {
-			prefMembers = []string{guardName}
-		}
-		groups = append(groups, groupConfig(preferred, "select", prefMembers, fileProviders, false))
-
-		mainMembers := []string{preferred, guardName}
-
-		mainCfg := map[string]any{"name": mainGroup, "type": "select", "proxies": mainMembers}
-		groups = append(groups, mainCfg)
-
-		rid := stableRouteID(eid, nil)
-		u := RouteUnit{
-			ID:       rid,
-			EgressID: eid,
-			Name:     eg.DisplayName,
-			Group:    mainGroup,
-			Kind:     "fallback",
-			Members:  nodeNames(members),
-		}
-		unitNameByEgress[eid] = mainGroup
-		manifest.Groups[mainGroup] = rid
-		manifest.RouteUnits = append(manifest.RouteUnits, u)
 	}
 
+	serviceGroups := map[string]string{}
+	directServices := map[string][]string{}
+	reqByEgress := map[string][]string{}
+	advByEgress := map[string][]string{}
 	for _, svc := range opts.Base.Services {
 		egID := serviceTarget(p, svc)
-		eg, ok := p.Egresses[egID]
-		if !ok || !eg.Enabled {
+		if !enabledSet[egID] {
 			continue
 		}
-		required := effectiveRequiredProbeIDs(svc.ID, opts.BuiltinProbes, p.ServiceProbes)
-		if len(required) == 0 {
-			for i := range manifest.RouteUnits {
-				if manifest.RouteUnits[i].EgressID == egID && manifest.RouteUnits[i].Kind == "fallback" {
-					manifest.RouteUnits[i].ServiceIDs = append(manifest.RouteUnits[i].ServiceIDs, svc.ID)
-				}
-			}
-			continue
-		}
-		sort.Strings(required)
-		rid := stableRouteID(egID, required)
-		if i, ok := unitIndex[rid]; ok {
-			manifest.RouteUnits[i].ServiceIDs = append(manifest.RouteUnits[i].ServiceIDs, svc.ID)
-			serviceGroups[svc.ID] = manifest.RouteUnits[i].Group
-			continue
-		}
-		group := eg.DisplayName + " · " + svc.DisplayName
-		serviceGroups[svc.ID] = group
-		authMembers := nodeNames(authorizedNodes(egID, eg, p, allNodes))
-		fallbackID := egID
-		fallback := unitNameByEgress[egID]
-		if eg.FallbackEgress != nil && unitNameByEgress[*eg.FallbackEgress] != "" {
-			fallbackID = *eg.FallbackEgress
-			fallback = unitNameByEgress[fallbackID]
-		}
-		members := make([]string, 0, len(authMembers)+3)
-		if eg.StrictIsolation {
-			members = append(members, "REJECT")
-		}
-		if fallback != "" {
-			members = append(members, fallback)
-		}
-		members = append(members, "DIRECT")
-		members = append(members, authMembers...)
-		members = dedupeStrings(members)
+		directServices[egID] = append(directServices[egID], svc.ID)
+		serviceGroups[svc.ID] = unitNameByEgress[egID]
+		reqByEgress[egID] = append(reqByEgress[egID], effectiveRequiredProbeIDs(svc.ID, opts.BuiltinProbes, p.ServiceProbes)...)
+		advByEgress[egID] = append(advByEgress[egID], effectiveAdvisoryProbeIDs(svc.ID, opts.BuiltinProbes, p.ServiceProbes)...)
+	}
 
-		groups = append(groups, groupConfig(group, "select", members, fileProviders, false))
+	for _, eid := range egressIDs {
+		if !enabledSet[eid] {
+			continue
+		}
+		eg := p.Egresses[eid]
+		authMembers := nodeNames(authorizedNodes(eid, eg, p, allNodes))
+		fallbackID := ""
+		fallbackTarget := ""
+		if eg.FallbackEgress != nil {
+			fallbackID = ResolveEffectiveEgressID(p, *eg.FallbackEgress, enabledSet)
+			if fallbackID != "" {
+				fallbackTarget = unitNameByEgress[fallbackID]
+			}
+		}
+
+		groupMembers := make([]string, 0, len(authMembers)+3)
+		if eg.StrictIsolation {
+			groupMembers = append(groupMembers, "REJECT")
+		}
+		groupMembers = append(groupMembers, authMembers...)
+		if fallbackTarget != "" {
+			groupMembers = append(groupMembers, fallbackTarget)
+		}
+		groupMembers = append(groupMembers, "DIRECT")
+		groupMembers = dedupeStrings(groupMembers)
+
+		mainGroup := eg.DisplayName
+		groups = append(groups, groupConfig(mainGroup, "select", groupMembers, fileProviders, false))
+
+		required := dedupeStrings(reqByEgress[eid])
+		sort.Strings(required)
+		reqSet := make(map[string]bool, len(required))
+		for _, pid := range required {
+			reqSet[pid] = true
+		}
+		rawAdv := dedupeStrings(advByEgress[eid])
+		advisory := make([]string, 0, len(rawAdv))
+		for _, pid := range rawAdv {
+			if !reqSet[pid] {
+				advisory = append(advisory, pid)
+			}
+		}
+		sort.Strings(advisory)
+
+		rid := stableRouteID(eid, nil)
+		fbRID := ""
+		if fallbackID != "" {
+			fbRID = stableRouteID(fallbackID, nil)
+		}
 		u := RouteUnit{
 			ID:                  rid,
-			EgressID:            egID,
-			Name:                group,
+			EgressID:            eid,
+			Name:                eg.DisplayName,
 			RequiredProbeIDs:    required,
-			ServiceIDs:          []string{svc.ID},
-			Group:               group,
+			AdvisoryProbeIDs:    advisory,
+			ServiceIDs:          directServices[eid],
+			Group:               mainGroup,
 			Kind:                "select",
-			FallbackRouteUnitID: stableRouteID(fallbackID, nil),
+			FallbackRouteUnitID: fbRID,
 			Members:             authMembers,
 		}
-		unitIndex[rid] = len(manifest.RouteUnits)
-		manifest.Groups[group] = rid
+		manifest.Groups[mainGroup] = rid
 		manifest.RouteUnits = append(manifest.RouteUnits, u)
 	}
 
@@ -786,28 +785,32 @@ func dedupeStrings(xs []string) []string {
 	return out
 }
 
-func effectiveRequiredProbeIDs(service string, builtin *prober.ProbePackage, overrides []policy.ServiceProbe) []string {
+func effectiveProbeIDsByMode(service, mode string, builtin *prober.ProbePackage, overrides []policy.ServiceProbe) []string {
 	if builtin == nil || len(builtin.Probes) == 0 {
-		return requiredProbeIDsForService(service, overrides)
+		out := []string{}
+		for _, p := range overrides {
+			if p.Service == service && p.Mode == mode && (p.Enabled == nil || *p.Enabled) {
+				out = append(out, p.ID)
+			}
+		}
+		return out
 	}
 	merged := prober.MergePackage(*builtin, overrides)
 	var ids []string
 	for _, sp := range merged.Probes {
-		if sp.Service == service && sp.Mode == "required" && (sp.Enabled == nil || *sp.Enabled) {
+		if sp.Service == service && sp.Mode == mode && (sp.Enabled == nil || *sp.Enabled) {
 			ids = append(ids, sp.ID)
 		}
 	}
 	return ids
 }
 
-func requiredProbeIDsForService(service string, probes []policy.ServiceProbe) []string {
-	out := []string{}
-	for _, p := range probes {
-		if p.Service == service && p.Mode == "required" && (p.Enabled == nil || *p.Enabled) {
-			out = append(out, p.ID)
-		}
-	}
-	return out
+func effectiveRequiredProbeIDs(service string, builtin *prober.ProbePackage, overrides []policy.ServiceProbe) []string {
+	return effectiveProbeIDsByMode(service, "required", builtin, overrides)
+}
+
+func effectiveAdvisoryProbeIDs(service string, builtin *prober.ProbePackage, overrides []policy.ServiceProbe) []string {
+	return effectiveProbeIDsByMode(service, "advisory", builtin, overrides)
 }
 
 func stableRouteID(eid string, probes []string) string {
@@ -820,14 +823,14 @@ func stableRouteID(eid string, probes []string) string {
 	return "ru-" + hex.EncodeToString(h.Sum(nil)[:6])
 }
 
-func resolveEffectiveEgressGroup(p policy.PolicyDocumentV3, egressID string, groups map[string]string) string {
+func ResolveEffectiveEgressID(p policy.PolicyDocumentV3, egressID string, enabled map[string]bool) string {
 	if egressID == "" || egressID == "direct" {
-		return "DIRECT"
+		return ""
 	}
 	visited := map[string]bool{}
 	for cur := egressID; cur != "" && !visited[cur]; {
-		if group := groups[cur]; group != "" {
-			return group
+		if enabled[cur] {
+			return cur
 		}
 		visited[cur] = true
 		fallback := p.Egresses[cur].FallbackEgress
@@ -836,13 +839,29 @@ func resolveEffectiveEgressGroup(p policy.PolicyDocumentV3, egressID string, gro
 		}
 		cur = *fallback
 	}
-	if group := groups["overseas"]; group != "" {
-		return group
+	if enabled["overseas"] {
+		return "overseas"
 	}
-	for _, id := range policy.SortedIDs(groups) {
-		if group := groups[id]; group != "" {
-			return group
+	for _, id := range policy.SortedIDs(enabled) {
+		if enabled[id] {
+			return id
 		}
+	}
+	return ""
+}
+
+func resolveEffectiveEgressGroup(p policy.PolicyDocumentV3, egressID string, groups map[string]string) string {
+	if egressID == "" || egressID == "direct" {
+		return "DIRECT"
+	}
+	enabled := make(map[string]bool, len(groups))
+	for id, g := range groups {
+		if g != "" {
+			enabled[id] = true
+		}
+	}
+	if eff := ResolveEffectiveEgressID(p, egressID, enabled); eff != "" && groups[eff] != "" {
+		return groups[eff]
 	}
 	return "DIRECT"
 }

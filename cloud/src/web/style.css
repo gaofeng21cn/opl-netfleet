@@ -3086,3 +3086,51 @@ input.native-switch[type="checkbox"]:focus-visible {
   padding: 0 10px;
   font-size: 13px;
 }
+
+.fleet-inline-probes {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.fleet-inline-probe-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.fleet-inline-probe-meta {
+  min-width: 180px;
+  flex: 1 1 200px;
+}
+
+.fleet-inline-probe-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fleet-folded-note {
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.fleet-collapsible-head {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 14px;
+}

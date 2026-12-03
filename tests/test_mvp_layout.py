@@ -153,7 +153,7 @@ class MvpLayoutTests(unittest.TestCase):
             )
         )
         self.assertTrue(enabled.issubset(policy["provider_regions"]))
-        self.assertTrue({"overseas", "ai", "streaming"}.issubset(policy["egresses"]))
+        self.assertTrue({"overseas", "gemini", "openai", "claude", "gmail", "disney", "netflix"}.issubset(policy["egresses"]))
 
         for platform_field in (
             "proxies",

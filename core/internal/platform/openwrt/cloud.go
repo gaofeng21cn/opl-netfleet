@@ -433,6 +433,35 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 		})
 	}
 	next.RoutingRules = append([]policy.RoutingRule{}, fp.RoutingRules...)
+	if fp.ServiceOverrides != nil {
+		filtered := make(map[string]policy.ServiceOverride, len(fp.ServiceOverrides))
+		for _, sid := range policy.SortedIDs(fp.ServiceOverrides) {
+			ov := fp.ServiceOverrides[sid]
+			if !sitesync.ValidIdentifier(sid) {
+				continue
+			}
+			if ov.Target == "direct" || ov.Egress == "direct" {
+				filtered[sid] = policy.ServiceOverride{Target: "direct"}
+				continue
+			}
+			if _, ok := next.Egresses[ov.Egress]; ok {
+				filtered[sid] = policy.ServiceOverride{Egress: ov.Egress}
+			}
+		}
+		next.ServiceOverrides = filtered
+	} else if len(next.ServiceOverrides) > 0 {
+		pruned := make(map[string]policy.ServiceOverride, len(next.ServiceOverrides))
+		for sid, ov := range next.ServiceOverrides {
+			if ov.Target == "direct" {
+				pruned[sid] = ov
+				continue
+			}
+			if _, ok := next.Egresses[ov.Egress]; ok {
+				pruned[sid] = ov
+			}
+		}
+		next.ServiceOverrides = pruned
+	}
 	next.Main.BlockProxyQUIC = fp.Safety.BlockProxyQUIC
 	next.Main.TailscaleBypass = &fp.Safety.TailscaleBypass
 	next.Automation.Enabled = fp.Automation.Enabled

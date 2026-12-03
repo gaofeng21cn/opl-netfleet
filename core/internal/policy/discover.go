@@ -124,9 +124,13 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 
 	ov := "overseas"
 	egresses := map[string]Egress{
-		"overseas":  {DisplayName: "海外加速", DisplayOrder: 10, Enabled: true, Mode: "automatic", Scope: &Scope{}},
-		"ai":        {DisplayName: "AI 出口", DisplayOrder: 20, Enabled: true, Mode: "automatic", FallbackEgress: &ov},
-		"streaming": {DisplayName: "流媒体", DisplayOrder: 30, Enabled: true, Mode: "automatic", FallbackEgress: &ov, Scope: &Scope{}},
+		"overseas": {DisplayName: "海外加速", DisplayOrder: 10, Enabled: true, Mode: "automatic", Scope: &Scope{}},
+		"gemini":   {DisplayName: "Gemini", DisplayOrder: 20, Enabled: true, Mode: "automatic", FallbackEgress: &ov},
+		"openai":   {DisplayName: "OpenAI", DisplayOrder: 25, Enabled: true, Mode: "automatic", FallbackEgress: &ov},
+		"claude":   {DisplayName: "Claude", DisplayOrder: 30, Enabled: false, Mode: "automatic", FallbackEgress: &ov},
+		"gmail":    {DisplayName: "Gmail", DisplayOrder: 40, Enabled: true, Mode: "automatic", FallbackEgress: &ov, Scope: &Scope{}},
+		"disney":   {DisplayName: "Disney+", DisplayOrder: 50, Enabled: true, Mode: "automatic", FallbackEgress: &ov, Scope: &Scope{}},
+		"netflix":  {DisplayName: "Netflix", DisplayOrder: 60, Enabled: false, Mode: "automatic", FallbackEgress: &ov, Scope: &Scope{}},
 	}
 	var aiExclude []string
 	for _, rid := range []string{"hong_kong", "macau", "russia"} {
@@ -134,13 +138,15 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 			aiExclude = append(aiExclude, rid)
 		}
 	}
-	eg := egresses["ai"]
-	if len(aiExclude) > 0 {
-		eg.Scope = &Scope{Regions: &ScopeFilter{Exclude: aiExclude}}
-	} else {
-		eg.Scope = &Scope{}
+	for _, eid := range []string{"gemini", "openai", "claude"} {
+		eg := egresses[eid]
+		if len(aiExclude) > 0 {
+			eg.Scope = &Scope{Regions: &ScopeFilter{Exclude: append([]string(nil), aiExclude...)}}
+		} else {
+			eg.Scope = &Scope{}
+		}
+		egresses[eid] = eg
 	}
-	egresses["ai"] = eg
 
 	if recoveryRef == "" {
 		recoveryRef = "file:Original.json"

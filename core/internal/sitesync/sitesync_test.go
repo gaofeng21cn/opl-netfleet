@@ -75,6 +75,16 @@ func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
 			"role":           "primary",
 			"delay_ms":       42,
 			"alive":          true,
+		}, {
+			"id":                  "claude",
+			"display_name":        "Claude",
+			"business_group":      "special",
+			"egress_id":           "claude",
+			"folded_to_egress_id": "overseas",
+			"selected_egress_id":  "overseas",
+			"selected_leaf":       "JP-01",
+			"state":               "normal",
+			"data_path":           "preferred",
 		}},
 		"egresses": []map[string]any{{
 			"id":                 "overseas",
@@ -93,10 +103,14 @@ func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
 			"selectable_regions": []string{"jp", "sg"},
 			"delay_ms":           42,
 			"alive":              true,
+			"qualification": map[string]any{
+				"state":     "not_required",
+				"probe_ids": []string{},
+			},
 		}},
 		"business_groups": []map[string]any{{
 			"id":            "overseas",
-			"display_name":  "常规外网",
+			"display_name":  "海外加速",
 			"display_order": 10,
 			"service_ids":   []string{"google-general"},
 		}},
@@ -137,9 +151,12 @@ func (f *fakeAdapter) ConfigSnapshot(_ context.Context) map[string]any {
 			"allow_regions":   []string{"jp", "sg"},
 			"exclude_regions": []string{"hk"},
 		}, {
-			"id": "streaming", "display_name": "流媒体", "mode": "automatic",
+			"id": "disney", "display_name": "Disney+", "mode": "automatic",
 			"fallback_egress": &fallback,
 		}},
+		"service_overrides": map[string]policy.ServiceOverride{
+			"steam": {Egress: "overseas"},
+		},
 		"safety": map[string]any{"block_proxy_quic": true, "tailscale_bypass": false},
 		"service_probes": []policy.ServiceProbe{{
 			ID: "disney-region", Service: "disney-plus", Kind: "builtin", Mode: "advisory", TimeoutMS: 9000,
@@ -243,9 +260,12 @@ func TestFleetPolicySyncRetriesRejectedAndFailedRevisions(t *testing.T) {
 	summary := heartbeats[0].PolicySummary
 	if summary == nil || summary.Safety == nil || !summary.Safety.BlockProxyQUIC || summary.Safety.TailscaleBypass ||
 		len(summary.ServiceProbes) != 1 || !summary.ServiceProbes[0].Enabled || summary.ServiceProbes[0].TimeoutMS != 9000 ||
+		summary.ServiceOverrides["steam"].Egress != "overseas" ||
 		!slices.Equal(summary.Egresses[0].AllowRegions, []string{"jp", "sg"}) ||
-		!slices.Equal(summary.Egresses[0].ExcludeRegions, []string{"hk"}) || summary.Egresses[1].FallbackEgress != "overseas" {
-		t.Fatalf("unexpected heartbeat policy summary: %+v", summary)
+		!slices.Equal(summary.Egresses[0].ExcludeRegions, []string{"hk"}) || summary.Egresses[1].FallbackEgress != "overseas" ||
+		heartbeats[0].Egresses[0].Qualification == nil || heartbeats[0].Egresses[0].Qualification.State != "not_required" ||
+		len(heartbeats[0].Services) != 2 || heartbeats[0].Services[1].FoldedToEgressID != "overseas" {
+		t.Fatalf("unexpected heartbeat policy summary or telemetry: summary=%+v hb=%+v", summary, heartbeats[0])
 	}
 }
 
