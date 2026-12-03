@@ -7,6 +7,7 @@ tree=${2:?}
 probe_port=${3:?}
 work=/tmp/netfleet-native-fixture
 fixture_pids=
+orig_src_valid_mark=$(sysctl -n net.ipv4.conf.all.src_valid_mark 2>/dev/null || echo 0)
 stage=bootstrap
 
 test -f /tmp/netfleet-native-vm-authorized 2>/dev/null || true
@@ -30,6 +31,7 @@ guest_on_failure() {
 }
 
 guest_cleanup() {
+	sysctl -w "net.ipv4.conf.all.src_valid_mark=$orig_src_valid_mark" >/dev/null 2>&1 || true
 	/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
 	/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || true
 	for pid in $fixture_pids; do kill "$pid" 2>/dev/null || true; done
@@ -317,6 +319,7 @@ for family in 4 6; do
 	ip -"$family" rule show | grep -q '11900:'
 	ip -"$family" route show table 11900 | grep -q 'local default dev lo'
 done
+ip -4 route show table 11900 | grep -q 'throw 198\.18\.0\.0/30'
 
 stage=dataplane_traffic
 for client in lan router; do
@@ -326,6 +329,13 @@ for client in lan router; do
 		[ "$(helper_bytes)" -gt "$before" ]
 	done
 done
+# Verify Tailscale's global src_valid_mark=1 does not martian-drop LAN IPv4 TProxy packets.
+sysctl -w net.ipv4.conf.all.src_valid_mark=1 >/dev/null
+ip -4 route get 198.19.0.1 from 198.18.0.2 iif nf-lan mark 0x40000000 | grep -q 'local 198\.19\.0\.1 .*table 11900'
+before=$(helper_bytes)
+tcp_probe lan 4 >"$work/lan_4_src_valid_mark.log" 2>&1
+[ "$(helper_bytes)" -gt "$before" ]
+sysctl -w "net.ipv4.conf.all.src_valid_mark=$orig_src_valid_mark" >/dev/null
 
 stage=hot_reload
 ubus -t 60 call opl-netfleet config_apply '{"request":{"selection":{"region_switch_margin_ms":200}}}' >"$work/config-apply.json"
@@ -376,5 +386,5 @@ rss_after_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$nf_pid/status")
 [ -n "$rss_after_kb" ] && [ "$rss_after_kb" -lt 30720 ]
 
 stage=complete
-printf '{"ok":true,"scope":"native-mihomo-runtime","source_commit":"%s","source_tree":"%s","metrics":{"netfleetd_rss_kb":%s},"checks":{"no_nikki":true,"no_yq":true,"daemon_socket_0600":true,"rss_under_30mib":true,"negative_control":true,"onboarding_apply":true,"enable_tproxy":true,"lan_router_dual_stack_tcp":true,"non_disruptive_hot_reload":true,"select_region_and_auto":true,"probe_rpc":true,"disable_fail_open":true,"crash_cleanup":true,"foreign_rules_preserved":true}}\n' \
+printf '{"ok":true,"scope":"native-mihomo-runtime","source_commit":"%s","source_tree":"%s","metrics":{"netfleetd_rss_kb":%s},"checks":{"no_nikki":true,"no_yq":true,"daemon_socket_0600":true,"rss_under_30mib":true,"negative_control":true,"onboarding_apply":true,"enable_tproxy":true,"lan_router_dual_stack_tcp":true,"lan_ipv4_src_valid_mark":true,"non_disruptive_hot_reload":true,"select_region_and_auto":true,"probe_rpc":true,"disable_fail_open":true,"crash_cleanup":true,"foreign_rules_preserved":true}}\n' \
 	"$commit" "$tree" "$rss_after_kb"

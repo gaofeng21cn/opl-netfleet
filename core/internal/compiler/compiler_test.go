@@ -270,6 +270,12 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	for _, rule := range []string{
 		"DOMAIN-SUFFIX,custom.example,海外加速",
 		"DOMAIN,jetski-webchannel.googleapis.com,Gemini",
+		"DOMAIN,signaler-pa.googleapis.com,Gemini",
+		"DOMAIN,play.googleapis.com,Gemini",
+		"DOMAIN,waa-pa.clients6.google.com,Gemini",
+		"DOMAIN,ogads-pa.clients6.google.com,Gemini",
+		"DOMAIN,content-push.googleapis.com,Gemini",
+		"DOMAIN,assistant-s3-pa.googleapis.com,Gemini",
 		"DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com,OpenAI",
 		"RULE-SET,apple-intelligence-domain,OpenAI",
 		"RULE-SET,anthropic-domain,海外加速",

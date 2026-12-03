@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -150,14 +152,15 @@ func NewGateway(cfg GatewayConfig) *Gateway {
 }
 
 type ownershipState struct {
-	Service  string            `json:"service"`
-	CorePID  int               `json:"core_pid"`
-	Table    string            `json:"table"`
-	Pref     string            `json:"pref"`
-	Mark     string            `json:"mark"`
-	Mask     string            `json:"mask"`
-	Families []int             `json:"families"`
-	Bridge   map[string]string `json:"bridge"`
+	Service     string            `json:"service"`
+	CorePID     int               `json:"core_pid"`
+	Table       string            `json:"table"`
+	Pref        string            `json:"pref"`
+	Mark        string            `json:"mark"`
+	Mask        string            `json:"mask"`
+	Families    []int             `json:"families"`
+	ThrowRoutes []string          `json:"throw_routes,omitempty"`
+	Bridge      map[string]string `json:"bridge"`
 }
 
 func (g *Gateway) ownershipPath() string { return filepath.Join(g.cfg.StateDir, "ownership.json") }
@@ -492,9 +495,105 @@ func (g *Gateway) nftTableExists(ctx context.Context) bool {
 	return false
 }
 
+func (g *Gateway) lanIPv4Subnets(ctx context.Context) []string {
+	ifaces := strings.Fields(g.uciGet(ctx, "proxy", "lan_inbound_interface", ""))
+	if len(ifaces) == 0 {
+		return nil
+	}
+	devSeen := map[string]struct{}{}
+	devs := make([]string, 0, len(ifaces))
+	for _, iface := range ifaces {
+		out, err := g.cfg.Runner.Run(ctx, g.cfg.UBUSBin, "call", "network.interface", "status", fmt.Sprintf(`{"interface":%q}`, iface))
+		if err != nil {
+			continue
+		}
+		var status struct {
+			L3Device string `json:"l3_device"`
+			Device   string `json:"device"`
+		}
+		if json.Unmarshal(out, &status) != nil {
+			continue
+		}
+		dev := strings.TrimSpace(status.L3Device)
+		if dev == "" {
+			dev = strings.TrimSpace(status.Device)
+		}
+		if dev == "" {
+			continue
+		}
+		if _, ok := devSeen[dev]; ok {
+			continue
+		}
+		devSeen[dev] = struct{}{}
+		devs = append(devs, dev)
+	}
+	if len(devs) == 0 {
+		return nil
+	}
+	cidrSeen := map[string]struct{}{}
+	out := make([]string, 0, len(devs))
+	for _, dev := range devs {
+		routesOut, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, "-4", "route", "show", "table", "main", "dev", dev)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(routesOut), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			dst := fields[0]
+			switch dst {
+			case "default", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "anycast", "nat":
+				continue
+			}
+			var normalized string
+			if strings.Contains(dst, "/") {
+				_, ipNet, perr := net.ParseCIDR(dst)
+				if perr != nil || ipNet.IP.To4() == nil {
+					continue
+				}
+				ones, _ := ipNet.Mask.Size()
+				if ones == 0 {
+					continue
+				}
+				normalized = ipNet.String()
+			} else if ip := net.ParseIP(dst); ip != nil && ip.To4() != nil {
+				normalized = ip.To4().String() + "/32"
+			} else {
+				continue
+			}
+			if _, ok := cidrSeen[normalized]; ok {
+				continue
+			}
+			cidrSeen[normalized] = struct{}{}
+			out = append(out, normalized)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func routeTableHasThrow(routesOutput, cidr string) bool {
+	trimmedHost := strings.TrimSuffix(cidr, "/32")
+	for _, line := range strings.Split(routesOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "throw" {
+			if fields[1] == cidr || (trimmedHost != cidr && fields[1] == trimmedHost) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (g *Gateway) routesPresent(ctx context.Context, st ownershipState) bool {
 	if _, err := strconv.Atoi(st.Table); err != nil {
 		return false
+	}
+	var curSubnets []string
+	if slices.Contains(st.Families, 4) {
+		curSubnets = g.lanIPv4Subnets(ctx)
 	}
 	for _, fam := range st.Families {
 		fStr := "-" + strconv.Itoa(fam)
@@ -505,6 +604,19 @@ func (g *Gateway) routesPresent(ctx context.Context, st ownershipState) bool {
 		routes, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "show", "table", st.Table)
 		if err != nil || !strings.Contains(string(routes), "local default dev lo") {
 			return false
+		}
+		if fam == 4 {
+			routesStr := string(routes)
+			for _, cidr := range st.ThrowRoutes {
+				if !routeTableHasThrow(routesStr, cidr) {
+					return false
+				}
+			}
+			for _, cidr := range curSubnets {
+				if !routeTableHasThrow(routesStr, cidr) {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -571,6 +683,11 @@ func (g *Gateway) cleanupLocked(ctx context.Context) error {
 	for _, fam := range own.Families {
 		fStr := "-" + strconv.Itoa(fam)
 		_, _ = g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "del", "pref", own.Pref, "fwmark", fwMarkMask, "table", own.Table)
+		if fam == 4 {
+			for _, cidr := range own.ThrowRoutes {
+				_, _ = g.cfg.Runner.Run(ctx, g.cfg.IPBin, "-4", "route", "del", "throw", cidr, "table", own.Table)
+			}
+		}
 		_, _ = g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "del", "local", "default", "dev", "lo", "table", own.Table)
 		routes, rerr := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "show", "table", own.Table)
 		rules, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "show")
@@ -726,9 +843,13 @@ func (g *Gateway) attachLocked(ctx context.Context) (map[string]any, error) {
 		return nil, errors.New("invalid_interception_rules")
 	}
 
+	var throwRoutes []string
+	if slices.Contains(families, 4) {
+		throwRoutes = g.lanIPv4Subnets(ctx)
+	}
 	own := ownershipState{
 		Service: g.cfg.ServiceName, CorePID: pid, Table: table, Pref: pref, Mark: mark, Mask: mask,
-		Families: families, Bridge: map[string]string{},
+		Families: families, ThrowRoutes: throwRoutes, Bridge: map[string]string{},
 	}
 	for _, fam := range families {
 		name := "net.bridge.bridge-nf-call-iptables"
@@ -758,6 +879,14 @@ func (g *Gateway) attachLocked(ctx context.Context) (map[string]any, error) {
 		if _, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "route", "add", "local", "default", "dev", "lo", "table", table); err != nil {
 			rollback()
 			return nil, errors.New("interception_start_failed")
+		}
+		if fam == 4 {
+			for _, cidr := range throwRoutes {
+				if _, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, "-4", "route", "add", "throw", cidr, "table", table); err != nil {
+					rollback()
+					return nil, errors.New("interception_start_failed")
+				}
+			}
 		}
 		if _, err := g.cfg.Runner.Run(ctx, g.cfg.IPBin, fStr, "rule", "add", "pref", pref, "fwmark", fwMarkMask, "table", table); err != nil {
 			rollback()
