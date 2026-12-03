@@ -8,4 +8,4 @@
 
 ## 提案列表
 
-- [`opl-netfleet-cloud.md`](opl-netfleet-cloud.md)：跨多站点集中性能监视与加密机场订阅子集下发的云端控制面（`opl-netfleet-cloud`）及设备同步方案。
+当前暂无未进入实现的公开提案。
