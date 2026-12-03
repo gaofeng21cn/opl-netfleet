@@ -774,6 +774,10 @@ func ValidatePackage(p ProbePackage) error {
 	return nil
 }
 
+func isRetiredBuiltinProbeOverride(x policy.ServiceProbe) bool {
+	return x.ID == "ai-gemini" && strings.Contains(strings.ToLower(x.URL), "generativelanguage.googleapis.com/v1beta/models")
+}
+
 func MergePackage(base ProbePackage, overrides []policy.ServiceProbe) ProbePackage {
 	out := ProbePackage{Schema: base.Schema, Version: base.Version, Probes: append([]ProbeSpec(nil), base.Probes...)}
 	byID := map[string]int{}
@@ -781,7 +785,7 @@ func MergePackage(base ProbePackage, overrides []policy.ServiceProbe) ProbePacka
 		byID[x.ID] = i
 	}
 	for _, x := range overrides {
-		if idx, ok := byID[x.ID]; ok && (x.Kind == "builtin" || x.Kind == "disney_region" || x.Kind == "netflix_region" || (x.URL == "" && x.Host == "")) {
+		if idx, ok := byID[x.ID]; ok && (x.Kind == "builtin" || x.Kind == "disney_region" || x.Kind == "netflix_region" || isRetiredBuiltinProbeOverride(x) || (x.URL == "" && x.Host == "")) {
 			spec := &out.Probes[idx]
 			if x.Enabled != nil {
 				spec.Enabled = x.Enabled

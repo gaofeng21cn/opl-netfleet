@@ -970,10 +970,10 @@ func (d *Daemon) selectAutoAction(ctx context.Context, egressID string) (map[str
 	if err != nil {
 		return nil, err
 	}
-	d.apiSrv.SetPolicyState(p, nextRev)
 	if d.manifest != nil && d.isRuntimeActive(ctx) {
-		_ = d.runSelectionLocked(ctx)
+		_ = d.runSelectionTargetLocked(ctx, egressID)
 	}
+	d.apiSrv.SetPolicyState(p, nextRev)
 	d.apiSrv.EmitEvent("egress.auto", egressID, nil)
 	return map[string]any{"egress": egressID, "mode": "automatic"}, nil
 }
@@ -1005,8 +1005,9 @@ func (d *Daemon) selectRegionAction(ctx context.Context, egressID, region string
 	if err != nil {
 		return nil, err
 	}
+	err = d.onSelectLocked(ctx, egressID, reconnect)
 	d.apiSrv.SetPolicyState(p, nextRev)
-	if err := d.onSelectLocked(ctx, egressID, reconnect); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	d.apiSrv.EmitEvent("egress.selected", egressID, map[string]any{"region": region})
@@ -1015,7 +1016,7 @@ func (d *Daemon) selectRegionAction(ctx context.Context, egressID, region string
 
 func (d *Daemon) onSelectLocked(ctx context.Context, egressID string, reconnect bool) error {
 	if d.manifest != nil && d.isRuntimeActive(ctx) {
-		if err := d.runSelectionLocked(ctx); err != nil {
+		if err := d.runSelectionTargetLocked(ctx, egressID); err != nil {
 			return err
 		}
 		if reconnect {
@@ -1032,6 +1033,10 @@ func (d *Daemon) onSelectLocked(ctx context.Context, egressID string, reconnect 
 }
 
 func (d *Daemon) runSelectionLocked(ctx context.Context) error {
+	return d.runSelectionTargetLocked(ctx, "")
+}
+
+func (d *Daemon) runSelectionTargetLocked(ctx context.Context, targetEgressID string) error {
 	p, _, err := d.store.Read()
 	if err != nil || d.manifest == nil {
 		return err
@@ -1039,7 +1044,7 @@ func (d *Daemon) runSelectionLocked(ctx context.Context) error {
 	if d.slotPool == nil && len(d.manifest.Slots) > 0 {
 		d.ensureRuntimeClientsLocked(ctx)
 	}
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.0.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.1.0"}
 	if d.probes != nil {
 		probes = *d.probes
 	}
@@ -1062,7 +1067,7 @@ func (d *Daemon) runSelectionLocked(ctx context.Context) error {
 	}
 	return d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: *d.manifest, Probes: probes, Health: d.health, SlotPool: d.slotPool,
-		LatencyURL: latURL, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: prober.DefaultDebouncePolicy(),
+		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: prober.DefaultDebouncePolicy(),
 	})
 }
 

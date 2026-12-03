@@ -908,6 +908,10 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 }
 
 func (a *DesktopApp) runSelectionLocked(ctx context.Context) error {
+	return a.runSelectionTargetLocked(ctx, "")
+}
+
+func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressID string) error {
 	p, _, err := policy.NewStore(a.policyPath).Read()
 	if err != nil || a.manifest == nil {
 		return err
@@ -926,7 +930,7 @@ func (a *DesktopApp) runSelectionLocked(ctx context.Context) error {
 		}
 	}
 	latURL := extractString(p.Checks, "latency", "url", "https://www.gstatic.com/generate_204")
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.0.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.1.0"}
 	if a.probes != nil {
 		probes = *a.probes
 	}
@@ -948,6 +952,7 @@ func (a *DesktopApp) runSelectionLocked(ctx context.Context) error {
 		Health:               a.health,
 		SlotPool:             a.slotPool,
 		LatencyURL:           latURL,
+		TargetEgressID:       targetEgressID,
 		QuotaByProv:          quota,
 		RemainingBytesByProv: remainingBytes,
 		Debounce:             prober.DefaultDebouncePolicy(),
@@ -974,10 +979,10 @@ func (a *DesktopApp) selectAutoAction(ctx context.Context, egressID string) (map
 	if err != nil {
 		return nil, err
 	}
-	a.apiSrv.SetPolicyState(p, nextRev)
 	if a.manifest != nil && boolVal(a.core.Status(ctx)["running"]) {
-		_ = a.runSelectionLocked(ctx)
+		_ = a.runSelectionTargetLocked(ctx, egressID)
 	}
+	a.apiSrv.SetPolicyState(p, nextRev)
 	a.apiSrv.EmitEvent("egress.auto", egressID+" 切换为自动选优", nil)
 	return map[string]any{"egress": egressID, "mode": "automatic"}, nil
 }
@@ -994,7 +999,7 @@ func (a *DesktopApp) selectRegionAction(ctx context.Context, egressID, region st
 
 func (a *DesktopApp) handleSelect(ctx context.Context, egressID, region string, reconnect bool) error {
 	if a.manifest != nil && boolVal(a.core.Status(ctx)["running"]) {
-		if err := a.runSelectionLocked(ctx); err != nil {
+		if err := a.runSelectionTargetLocked(ctx, egressID); err != nil {
 			return err
 		}
 		if reconnect {
@@ -1033,8 +1038,9 @@ func (a *DesktopApp) handleSelectWithStore(ctx context.Context, egressID, region
 	if err != nil {
 		return nil, err
 	}
+	err = a.handleSelect(ctx, egressID, region, reconnect)
 	a.apiSrv.SetPolicyState(p, nextRev)
-	if err := a.handleSelect(ctx, egressID, region, reconnect); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	a.apiSrv.EmitEvent("egress.selected", fmt.Sprintf("%s 手动锁定地区 %s", egressID, region), map[string]any{"egress": egressID, "region": region})

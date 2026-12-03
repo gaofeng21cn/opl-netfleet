@@ -630,12 +630,12 @@ export type BuiltinProbeCatalogItem = {
 export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
   {
     id: "ai-gemini",
-    label: "Gemini API",
+    label: "Gemini 地区资格",
     service: "gemini",
     egressGroup: "gemini",
     defaultEnabled: true,
     defaultMode: "required",
-    summary: "校验 Gemini API 与 Jetski 地区资格（400 API_KEY_INVALID）",
+    summary: "校验 Gemini / AntiGravity / Google AI 真实地区资格（防假阳性与送中节点）",
   },
   {
     id: "ai-openai",

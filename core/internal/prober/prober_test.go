@@ -52,6 +52,7 @@ func TestMergePackagePatchesBuiltinProbeSettings(t *testing.T) {
 		{ID: "disney-region", Kind: "disney_region", Mode: "advisory"},
 		{ID: "netflix-region", Kind: "netflix_region", Mode: "advisory"},
 		{ID: "ai-gemini", Kind: "http", Mode: "advisory"},
+		{ID: "ai-gemini", Kind: "http", Mode: "required", TimeoutMS: 6000, URL: "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe", ExpectedStatus: 400, ExpectedBodyContains: "API_KEY_INVALID"},
 		{ID: "gmail-imap", Kind: "tls", Mode: "advisory"},
 	} {
 		t.Run(tc.ID+"/"+tc.Kind, func(t *testing.T) {
@@ -619,5 +620,50 @@ func TestBuildHTTPClientDisablesKeepAlivesForProxy(t *testing.T) {
 	trDefault, ok := cliDefault.Transport.(*http.Transport)
 	if !ok || trDefault == nil || !trDefault.DisableKeepAlives {
 		t.Fatalf("expected default-cloned proxied Transport DisableKeepAlives=true, got %#v", cliDefault.Transport)
+	}
+}
+
+func TestGeminiRegionProbeRejectsGeoRedirectAndFakeKeyFalsePositive(t *testing.T) {
+	pkg, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gemSpec ProbeSpec
+	for _, sp := range pkg.Probes {
+		if sp.ID == "ai-gemini" {
+			gemSpec = sp
+			break
+		}
+	}
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 0: // Supported region -> 301 to notebook.google.com
+			w.Header().Set("Location", "https://notebook.google.com/")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 1: // HK / "送中" unsupported region -> 302 location=unsupported
+			w.Header().Set("Location", "https://notebooklm.google?location=unsupported")
+			w.WriteHeader(http.StatusFound)
+		case 2: // Old false-positive payload (400 API_KEY_INVALID) must NOT pass
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"API_KEY_INVALID"}}`))
+		}
+	}))
+	defer srv.Close()
+	gemSpec.HTTPSteps[0].URL = srv.URL + "/"
+
+	res, err := (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	if err != nil || res.State != Passed || res.Reason != "gemini_supported" {
+		t.Fatalf("expected 301 -> notebook.google.com to pass, got %+v err=%v", res, err)
+	}
+	mode.Store(1)
+	res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	if err != nil || res.State != Denied || res.Reason != "gemini_location_restricted" {
+		t.Fatalf("expected 302 location=unsupported to be denied, got %+v err=%v", res, err)
+	}
+	mode.Store(2)
+	res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	if err != nil || res.State == Passed {
+		t.Fatalf("expected 400 API_KEY_INVALID not to falsely pass, got %+v err=%v", res, err)
 	}
 }

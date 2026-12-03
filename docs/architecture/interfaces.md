@@ -74,8 +74,8 @@ refresh 的下载范围和运行应用由共享刷新事务决定，不接受界
 
 ### 手动地区操作
 
-`select_region` 接受稳定 `egress` 和 `region` ID，以及可选布尔值 `reconnect`。选中后同时约束该出口下的全部路由单元，并关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用现有 `select` 事务。owner 只接受当前 active manifest 对该出口授权的地区 ID，拒绝组显示名、`auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
-status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest，`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。`manual_region_id` 按出口持久保存并投影，用于区分用户锁定地区与实际耗尽降级路径。恢复自动使用 `select_auto` 接口（界面在处于 `manual_region` 时直接于“指定地区”旁提供“恢复自动”按钮），遵守[选择合同](selection.md)。
+`select_region` 接受稳定 `egress` 和 `region` ID，以及可选布尔值 `reconnect`。选中后同时约束该出口下的全部路由单元，并关闭明确归属本出口且仍走其他地区路径的连接。在同一 mutation lock 内调用单出口定向 `select` 事务（仅对目标出口及其获准候选池测速与验资，不重跑其他无关出口，并在新路径收敛后再原子更新策略快照以避免“已锁区但路径仍显示旧地区”的中间撕裂态；编译产物保留出口 `scope` 全部允许节点，使锁定地区与恢复自动均无需重编译即可即时切换）。owner 只接受当前 active manifest 对该出口授权的地区 ID，拒绝组显示名、`auto` 和直连控制值；写入前仍验证 policy、运行态及保护探针。
+status 每个已编译 `egress` 的 `selectable_regions` 来自 active manifest，`can_select_region` 结合当前 policy 开关及 owner 可写状态；UI 不从全局地区目录推断权限。`manual_region_id` 按出口持久保存并投影，用于区分用户锁定地区与实际耗尽降级路径。恢复自动使用 `select_auto` 接口（同样仅重算目标出口，界面在处于 `manual_region` 时直接于“指定地区”旁提供“恢复自动”按钮），遵守[选择合同](selection.md)。
 
 
 ## 浏览器宿主与读取边界

@@ -740,22 +740,18 @@ func authorizedNodes(eid string, e policy.Egress, p policy.PolicyDocumentV3, all
 		if e.Scope != nil && e.Scope.Providers != nil {
 			filter = *e.Scope.Providers
 		}
-		manual := e.ManualRegion != ""
-		if !filter.Allows(pid, manual) {
+		if !filter.Allows(pid, true) {
 			continue
 		}
 		for _, n := range all[pid] {
-			if n.RegionID == "" || (!manual && p.Regions[n.RegionID].Mode == "manual_only") {
+			if n.RegionID == "" {
 				continue
 			}
-			if e.Scope != nil && e.Scope.Regions != nil && !e.Scope.Regions.Allows(n.RegionID, manual) {
-				continue
-			}
-			if e.ManualRegion != "" && n.RegionID != e.ManualRegion {
+			if e.Scope != nil && e.Scope.Regions != nil && !e.Scope.Regions.Allows(n.RegionID, true) {
 				continue
 			}
 			if e.Scope != nil {
-				if nf, ok := e.Scope.Nodes[pid]; ok && !nf.Allows(n.Name, manual) {
+				if nf, ok := e.Scope.Nodes[pid]; ok && !nf.Allows(n.Name, true) {
 					continue
 				}
 			}

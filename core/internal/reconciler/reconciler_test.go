@@ -738,3 +738,135 @@ func TestRunSelectionRoundHonestUnknownWithoutSlotPoolAndMultiProbeIsolation(t *
 		t.Fatalf("expected isolated multi-probe results (imap=passed, smtp=denied), got imap=%+v smtp=%+v", imapRes, smtpRes)
 	}
 }
+
+func TestTargetEgressIDScopesProbesToSingleEgressAndManualRegion(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	var delayHits []string
+	var openaiHits, geminiHits int
+	selected := map[string]string{}
+
+	controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/delay"):
+			raw := strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, "/proxies/"), "/delay")
+			mu.Lock()
+			delayHits = append(delayHits, raw)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"delay":32}`))
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/proxies/"):
+			group := strings.TrimPrefix(req.URL.Path, "/proxies/")
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			mu.Lock()
+			selected[group] = body.Name
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer controller.Close()
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		if req.URL.Path == "/openai" {
+			openaiHits++
+		} else if req.URL.Path == "/gemini" {
+			geminiHits++
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer probeSrv.Close()
+
+	p := policy.PolicyDocumentV3{
+		SchemaVersion: 3,
+		Main:          policy.Main{Target: "test", Enabled: true},
+		Regions: map[string]policy.Region{
+			"tw": {DisplayName: "台湾", Mode: "automatic"},
+			"sg": {DisplayName: "新加坡", Mode: "manual_only"},
+		},
+		Egresses: map[string]policy.Egress{
+			"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"},
+			"openai":   {DisplayName: "OpenAI", Enabled: true, Mode: "automatic"},
+			"gemini":   {DisplayName: "Gemini", Enabled: true, Mode: "manual", ManualRegion: "sg"},
+		},
+	}
+	members := []string{"[p1] TW 01", "[p1] SG 01"}
+	manifest := compiler.Manifest{
+		Providers: []compiler.ManifestProvider{{ID: "p1", Digest: "d1", Role: "primary"}},
+		Nodes: []compiler.ManifestNode{
+			{UID: "u-tw", ProviderID: "p1", Name: "TW 01", RegionID: "tw", Role: "primary"},
+			{UID: "u-sg", ProviderID: "p1", Name: "SG 01", RegionID: "sg", Role: "primary"},
+		},
+		RouteUnits: []compiler.RouteUnit{
+			{ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select", Members: members},
+			{ID: "ru-openai", EgressID: "openai", Name: "OpenAI", Group: "OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}, Members: members},
+			{ID: "ru-gemini", EgressID: "gemini", Name: "Gemini", Group: "Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, Members: members},
+		},
+	}
+	probes := prober.ProbePackage{
+		Schema: "opl-netfleet-probes.v1", Version: "1.1.0",
+		Probes: []prober.ProbeSpec{
+			{ID: "ai-openai", Service: "openai", Mode: "required", Kind: "http", HTTPSteps: []prober.HTTPStep{{Name: "o", Method: "GET", URL: probeSrv.URL + "/openai", StepRules: []prober.MatchRule{{Verdict: prober.Passed, StopOnMatch: true, StatusIn: []int{200}}}}}},
+			{ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http", HTTPSteps: []prober.HTTPStep{{Name: "g", Method: "GET", URL: probeSrv.URL + "/gemini", StepRules: []prober.MatchRule{{Verdict: prober.Passed, StopOnMatch: true, StatusIn: []int{200}}}}}},
+		},
+	}
+
+	mclient := &MihomoClient{BaseURL: controller.URL, Client: controller.Client()}
+	rec := New(NoopPlatform{}, mclient, "")
+	defer rec.Close()
+	_ = rec.SetRoutes(ctx, []RouteState{
+		{ID: "ru-overseas", EgressID: "overseas", SelectedGroup: "海外加速", SelectedLeaf: "[p1] TW 01", RegionID: "tw", DataPath: "preferred", State: "normal"},
+		{ID: "ru-openai", EgressID: "openai", SelectedGroup: "OpenAI", SelectedLeaf: "[p1] TW 01", RegionID: "tw", DataPath: "preferred", State: "normal", Qualification: prober.Passed},
+		{ID: "ru-gemini", EgressID: "gemini", SelectedGroup: "Gemini", SelectedLeaf: "[p1] TW 01", RegionID: "tw", DataPath: "preferred", State: "normal", Qualification: prober.Passed},
+	})
+	pool := prober.NewSlotPool(1, mclient)
+	health := prober.NewHealthTable()
+
+	// Targeted manual switch on "gemini" -> "sg" must ONLY probe SG 01 and ai-gemini, leaving OpenAI and Overseas untouched.
+	if err := rec.RunSelectionRound(ctx, RoundOptions{
+		Policy: p, Manifest: manifest, Probes: probes, Health: health, SlotPool: pool,
+		LatencyURL: controller.URL + "/204", TargetEgressID: "gemini",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if openaiHits != 0 || geminiHits != 1 || len(delayHits) != 1 || !strings.Contains(delayHits[0], "SG") {
+		mu.Unlock()
+		t.Fatalf("expected scoped probe (1 SG delay, 1 gemini probe, 0 openai probes), got delays=%v gemini=%d openai=%d", delayHits, geminiHits, openaiHits)
+	}
+	mu.Unlock()
+
+	routes := map[string]RouteState{}
+	for _, rs := range rec.Snapshot().Routes {
+		routes[rs.ID] = rs
+	}
+	if routes["ru-gemini"].RegionID != "sg" || routes["ru-gemini"].SelectedLeaf != "[p1] SG 01" {
+		t.Fatalf("expected gemini switched to SG 01, got %+v", routes["ru-gemini"])
+	}
+	if routes["ru-openai"].SelectedLeaf != "[p1] TW 01" || routes["ru-overseas"].SelectedLeaf != "[p1] TW 01" {
+		t.Fatalf("other egresses were disturbed: %+v", routes)
+	}
+
+	// Switching gemini back to automatic must skip manual_only "sg" and select automatic "tw" without needing recompilation.
+	eg := p.Egresses["gemini"]
+	eg.Mode = "automatic"
+	eg.ManualRegion = ""
+	p.Egresses["gemini"] = eg
+	if err := rec.RunSelectionRound(ctx, RoundOptions{
+		Policy: p, Manifest: manifest, Probes: probes, Health: health, SlotPool: pool,
+		LatencyURL: controller.URL + "/204", TargetEgressID: "gemini",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rs := range rec.Snapshot().Routes {
+		routes[rs.ID] = rs
+	}
+	if routes["ru-gemini"].RegionID != "tw" || routes["ru-gemini"].SelectedLeaf != "[p1] TW 01" {
+		t.Fatalf("expected gemini restored to automatic TW 01 (skipping manual_only sg), got %+v", routes["ru-gemini"])
+	}
+}

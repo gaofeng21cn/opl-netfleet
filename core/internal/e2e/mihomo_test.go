@@ -219,9 +219,9 @@ func testScenarioCSlotIsolation(t *testing.T) {
 	// and transparently tunnel nodeB to denyTarget while both run the exact same probe URLs.
 	allowTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1beta/models":
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"status":"INVALID_ARGUMENT","message":"API_KEY_INVALID"}}`))
+		case "/gemini-region":
+			w.Header().Set("Location", "https://notebook.google.com/")
+			w.WriteHeader(http.StatusMovedPermanently)
 		case "/disney-home":
 			_, _ = w.Write([]byte(`<html><script id="app-config">{"sdk":{"bootstrapConfiguration":{"clientApiKey":"k-123"}}}</script></html>`))
 		case "/disney-graphql":
@@ -234,9 +234,9 @@ func testScenarioCSlotIsolation(t *testing.T) {
 
 	denyTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/v1beta/models":
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`User location is not supported`))
+		case "/gemini-region":
+			w.Header().Set("Location", "https://notebooklm.google?location=unsupported")
+			w.WriteHeader(http.StatusFound)
 		case "/disney-home":
 			_, _ = w.Write([]byte(`<html><script id="app-config">{"sdk":{"bootstrapConfiguration":{"clientApiKey":"k-123"}}}</script></html>`))
 		case "/disney-graphql":
@@ -278,7 +278,7 @@ func testScenarioCSlotIsolation(t *testing.T) {
 	for _, sp := range pkg.Probes {
 		switch sp.ID {
 		case "ai-gemini":
-			sp.HTTPSteps[0].URL = probeTarget.URL + "/v1beta/models"
+			sp.HTTPSteps[0].URL = probeTarget.URL + "/gemini-region"
 			gemSpec = sp
 		case "disney-region":
 			sp.HTTPSteps[0].URL = probeTarget.URL + "/disney-home"

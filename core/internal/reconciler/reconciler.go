@@ -846,11 +846,30 @@ type RoundOptions struct {
 	Debounce             prober.DebouncePolicy
 	LatencyURL           string
 	ManualRegion         string
+	TargetEgressID       string
 	Layer1Client         *http.Client
 	QuotaByProv          map[string]string
 	RemainingBytesByProv map[string]int64
 	MaxDelayWait         time.Duration
 	Now                  func() time.Time
+}
+
+func candidateAllowedInAuto(p policy.PolicyDocumentV3, eg policy.Egress, mn compiler.ManifestNode) bool {
+	if reg, ok := p.Regions[mn.RegionID]; ok && reg.Mode == "manual_only" {
+		return false
+	}
+	if eg.Scope != nil {
+		if eg.Scope.Providers != nil && !eg.Scope.Providers.Allows(mn.ProviderID, false) {
+			return false
+		}
+		if eg.Scope.Regions != nil && !eg.Scope.Regions.Allows(mn.RegionID, false) {
+			return false
+		}
+		if nf, ok := eg.Scope.Nodes[mn.ProviderID]; ok && !nf.Allows(mn.Name, false) {
+			return false
+		}
+	}
+	return true
 }
 
 // RunSelectionRound runs Layer 1 delay checks (with early commit), Layer 2 batch
@@ -915,13 +934,63 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		}
 		return opts.ManualRegion
 	}
-	unitHasPrimary := map[string]bool{}
+	activeUnits := make([]compiler.RouteUnit, 0, len(opts.Manifest.RouteUnits))
 	for _, ru := range opts.Manifest.RouteUnits {
-		for _, full := range ru.Members {
-			if mn, ok := nodeByFullName[full]; ok && mn.Role == "primary" {
-				unitHasPrimary[ru.ID] = true
-				break
+		if opts.TargetEgressID != "" && ru.EgressID != opts.TargetEgressID {
+			continue
+		}
+		activeUnits = append(activeUnits, ru)
+	}
+	if opts.TargetEgressID != "" && len(activeUnits) == 0 {
+		return nil
+	}
+
+	l1Nodes := nodes
+	if opts.TargetEgressID != "" {
+		wanted := map[string]bool{}
+		for _, ru := range activeUnits {
+			eg := opts.Policy.Egresses[ru.EgressID]
+			mr := effectiveManualRegion(ru.EgressID)
+			for _, full := range ru.Members {
+				mn, ok := nodeByFullName[full]
+				if !ok {
+					continue
+				}
+				if mr != "" {
+					if mn.RegionID != mr {
+						continue
+					}
+				} else if !candidateAllowedInAuto(opts.Policy, eg, mn) {
+					continue
+				}
+				wanted[full] = true
 			}
+		}
+		l1Nodes = make([]prober.Node, 0, len(wanted))
+		for _, n := range nodes {
+			if wanted[compiler.NodeName(n.ProviderID, n.Name)] {
+				l1Nodes = append(l1Nodes, n)
+			}
+		}
+	}
+
+	unitHasPrimary := map[string]bool{}
+	for _, ru := range activeUnits {
+		eg := opts.Policy.Egresses[ru.EgressID]
+		mr := effectiveManualRegion(ru.EgressID)
+		for _, full := range ru.Members {
+			mn, ok := nodeByFullName[full]
+			if !ok || mn.Role != "primary" {
+				continue
+			}
+			if mr != "" && mn.RegionID != mr {
+				continue
+			}
+			if mr == "" && !candidateAllowedInAuto(opts.Policy, eg, mn) {
+				continue
+			}
+			unitHasPrimary[ru.ID] = true
+			break
 		}
 	}
 
@@ -932,7 +1001,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		Timeout:                2 * time.Second,
 	}
 	earlyCommitted := map[string]string{}
-	if client != nil {
+	if client != nil && len(l1Nodes) > 0 {
 		latencyCfg.Secret = client.Secret
 		earlyMu := sync.Mutex{}
 		l1Ctx := ctx
@@ -945,14 +1014,15 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		if l1Client == nil {
 			l1Client = client.Client
 		}
-		_ = prober.RunLayer1(l1Ctx, l1Client, client.BaseURL, nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
+		_ = prober.RunLayer1(l1Ctx, l1Client, client.BaseURL, l1Nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
 			if sample.State != prober.Available {
 				return
 			}
 			full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
+			mn, hasMN := nodeByFullName[full]
 			earlyMu.Lock()
 			defer earlyMu.Unlock()
-			for _, ru := range opts.Manifest.RouteUnits {
+			for _, ru := range activeUnits {
 				if len(ru.RequiredProbeIDs) > 0 || earlyCommitted[ru.ID] != "" || !containsString(ru.Members, full) {
 					continue
 				}
@@ -960,7 +1030,11 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				if prev.State == "normal" && prev.DataPath == "preferred" && prev.SelectedLeaf != "" {
 					continue
 				}
-				if mr := effectiveManualRegion(ru.EgressID); mr != "" && sample.Node.RegionID != mr {
+				mr := effectiveManualRegion(ru.EgressID)
+				if mr != "" && sample.Node.RegionID != mr {
+					continue
+				}
+				if mr == "" && hasMN && !candidateAllowedInAuto(opts.Policy, opts.Policy.Egresses[ru.EgressID], mn) {
 					continue
 				}
 				if unitHasPrimary[ru.ID] && sample.Node.Role != "primary" {
@@ -986,7 +1060,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 		})
 	}
-	opts.Health.RecordLayer1Round(nodes, opts.QuotaByProv, opts.Now())
+	if opts.TargetEgressID == "" {
+		opts.Health.RecordLayer1Round(nodes, opts.QuotaByProv, opts.Now())
+	}
 
 	probeByID := map[string]prober.ProbeSpec{}
 	for _, sp := range opts.Probes.Probes {
@@ -997,9 +1073,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		unitByID[ru.ID] = ru
 	}
 
-	baselineUnits := make([]compiler.RouteUnit, 0, len(opts.Manifest.RouteUnits))
-	probedUnits := make([]compiler.RouteUnit, 0, len(opts.Manifest.RouteUnits))
-	for _, ru := range opts.Manifest.RouteUnits {
+	baselineUnits := make([]compiler.RouteUnit, 0, len(activeUnits))
+	probedUnits := make([]compiler.RouteUnit, 0, len(activeUnits))
+	for _, ru := range activeUnits {
 		if len(ru.RequiredProbeIDs) == 0 {
 			baselineUnits = append(baselineUnits, ru)
 		} else {
@@ -1009,10 +1085,15 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 	egressBaseline := map[string]string{}
 	buildCandidates := func(ru compiler.RouteUnit) []Candidate {
+		eg := opts.Policy.Egresses[ru.EgressID]
+		mr := effectiveManualRegion(ru.EgressID)
 		candidates := make([]Candidate, 0, len(ru.Members))
 		for _, full := range ru.Members {
 			mn, ok := nodeByFullName[full]
 			if !ok {
+				continue
+			}
+			if mr == "" && !candidateAllowedInAuto(opts.Policy, eg, mn) {
 				continue
 			}
 			sample, hasSample := opts.Health.Get(mn.UID)

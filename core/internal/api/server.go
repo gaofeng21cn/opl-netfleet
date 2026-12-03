@@ -415,67 +415,74 @@ func (s *Server) postMode(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"mode": req.Mode}})
 }
 
+func clonePolicyWithEgress(cur policy.PolicyDocumentV3, id string, eg policy.Egress) policy.PolicyDocumentV3 {
+	next := cur
+	next.Egresses = make(map[string]policy.Egress, len(cur.Egresses))
+	for k, v := range cur.Egresses {
+		next.Egresses[k] = v
+	}
+	next.Egresses[id] = eg
+	return next
+}
+
 func (s *Server) selectRegion(w http.ResponseWriter, r *http.Request, id string) {
 	var req SelectRegionRequest
 	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Region == "" {
 		write(w, http.StatusBadRequest, Envelope{OK: false, Error: "region is required"})
 		return
 	}
-	s.mu.Lock()
+	s.mu.RLock()
 	e, ok := s.current.Egresses[id]
+	_, rok := s.current.Regions[req.Region]
+	cur := s.current
+	s.mu.RUnlock()
 	if !ok {
-		s.mu.Unlock()
 		write(w, http.StatusNotFound, Envelope{OK: false, Error: "unknown egress"})
 		return
 	}
-	if _, rok := s.current.Regions[req.Region]; !rok {
-		s.mu.Unlock()
+	if !rok {
 		write(w, http.StatusBadRequest, Envelope{OK: false, Error: "unknown region"})
 		return
 	}
 	if e.Scope != nil && e.Scope.Regions != nil && !e.Scope.Regions.Allows(req.Region, true) {
-		s.mu.Unlock()
 		write(w, http.StatusBadRequest, Envelope{OK: false, Error: "region not permitted by egress scope"})
 		return
 	}
 	e.ManualRegion = req.Region
 	e.Mode = "manual"
-	s.current.Egresses[id] = e
-	rev, err := s.store.Write(s.current, req.Revision)
-	if err == nil {
-		s.revision = rev
-	}
-	s.mu.Unlock()
+	next := clonePolicyWithEgress(cur, id, e)
+	rev, err := s.store.Write(next, req.Revision)
 	if err != nil {
 		write(w, http.StatusConflict, Envelope{OK: false, Error: err.Error()})
 		return
 	}
+	var selErr error
 	if s.onSelect != nil {
-		if err := s.onSelect(r.Context(), id, req.Region, req.Reconnect); err != nil {
-			write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &rev, Error: err.Error()})
-			return
-		}
+		selErr = s.onSelect(r.Context(), id, req.Region, req.Reconnect)
+	}
+	s.SetPolicyState(next, rev)
+	if selErr != nil {
+		write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &rev, Error: selErr.Error()})
+		return
 	}
 	s.emit("egress.selected", id, map[string]any{"region": req.Region})
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "region": req.Region}})
 }
 
 func (s *Server) autoRegion(w http.ResponseWriter, id string) {
-	s.mu.Lock()
+	s.mu.RLock()
 	e, ok := s.current.Egresses[id]
+	cur := s.current
+	curRev := s.revision
+	s.mu.RUnlock()
 	if !ok {
-		s.mu.Unlock()
 		write(w, http.StatusNotFound, Envelope{OK: false, Error: "unknown egress"})
 		return
 	}
 	e.ManualRegion = ""
 	e.Mode = "automatic"
-	s.current.Egresses[id] = e
-	rev, err := s.store.Write(s.current, s.revision)
-	if err == nil {
-		s.revision = rev
-	}
-	s.mu.Unlock()
+	next := clonePolicyWithEgress(cur, id, e)
+	rev, err := s.store.Write(next, curRev)
 	if err != nil {
 		write(w, http.StatusConflict, Envelope{OK: false, Error: err.Error()})
 		return
@@ -483,6 +490,7 @@ func (s *Server) autoRegion(w http.ResponseWriter, id string) {
 	if s.onSelect != nil {
 		_ = s.onSelect(context.Background(), id, "", false)
 	}
+	s.SetPolicyState(next, rev)
 	s.emit("egress.auto", id, nil)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "mode": "automatic"}})
 }

@@ -181,15 +181,11 @@
     },
     {
       "id": "ai-gemini",
-      "label": "Gemini API",
+      "label": "Gemini 地区资格",
       "service": "gemini",
       "enabled": true,
       "mode": "required",
-      "kind": "http",
-      "url": "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
-      "method": "GET",
-      "expected_status": 400,
-      "expected_body_contains": "API_KEY_INVALID",
+      "kind": "builtin",
       "timeout_ms": 5000
     },
     {

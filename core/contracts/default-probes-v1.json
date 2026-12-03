@@ -1,10 +1,10 @@
 {
   "schema": "opl-netfleet-probes.v1",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "probes": [
     {
       "id": "ai-gemini",
-      "label": "Gemini API",
+      "label": "Gemini 地区资格",
       "service": "gemini",
       "enabled": true,
       "mode": "required",
@@ -12,30 +12,54 @@
       "timeout_ms": 5000,
       "http_steps": [
         {
-          "name": "gemini-models",
+          "name": "gemini-region",
           "method": "GET",
-          "url": "https://generativelanguage.googleapis.com/v1beta/models?key=netfleet-probe",
+          "url": "https://notebooklm.google.com/",
           "follow_redirects": false,
           "max_bytes": 16384,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
           "step_rules": [
             {
-              "verdict": "passed",
-              "reason": "gemini_supported",
+              "verdict": "denied",
+              "reason": "gemini_location_restricted",
               "stop_on_match": true,
-              "status_in": [400],
-              "body_contains": "API_KEY_INVALID"
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "(?i)(location=unsupported|/unavailable)"
             },
             {
               "verdict": "denied",
               "reason": "gemini_location_restricted",
               "stop_on_match": true,
-              "status_in": [403]
+              "status_in": [403, 451]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_location_restricted",
+              "stop_on_match": true,
+              "body_contains": "location=unsupported"
             },
             {
               "verdict": "denied",
               "reason": "gemini_location_restricted",
               "stop_on_match": true,
               "body_contains": "User location is not supported"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "^https://(notebook\\.google\\.com([/?#].*)?|accounts\\.google\\.com/ServiceLogin([/?#].*)?)$"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": true,
+              "status_in": [200],
+              "body_not_contains": "location=unsupported"
             }
           ]
         }
