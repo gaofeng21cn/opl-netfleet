@@ -165,7 +165,7 @@ procd 直接持有 Mihomo 子进程，并提供有限 respawn。gateway 通过�
 ### Tailscale 旁路与系统防火墙边界
 
 - **NetFleet 负责代理与 TProxy 旁路层（`policy.main.tailscale_bypass`，默认开启）**：编译期注入 `tailscale-direct` 直连规则（`tailscale.com`、`tailscale.io`、`ts.net`、源/目的端口 `41641` 与 `UDP/3478`），并在运行时自动同步 OpenWrt UCI `netfleet.proxy.tailscale_bypass=1`、`bypass_dscp=4` 与 `router_access_control` 的 `services/tailscale` cgroup 白名单；`table inet netfleet` 内核模板排除 `100.64.0.0/10`、`fc00::/7`，不将 `tailscale0` 纳入 `lan_inbound_device`，并跳过 `UDP 3478/41641` 流量（自建 Peer Relay 等自定义 UDP 端口需在 `proxy_udp_dport` 或自定义直连规则中另行排除）。
-- **OpenWrt `fw4` 负责 `tailscale0` 系统防火墙入站与跨区转发**：Linux nftables 对同钩子上的多张表独立求值，`table inet netfleet` 的旁路与 `tailscaled` 自建的 `table ip filter` 规则都无法覆盖 `table inet fw4` 默认的 `input`/`forward` `REJECT`。是否允许经 `tailscale0` 管理路由器或访问 LAN 属于操作系统防火墙安全策略，且必须在 NetFleet `disable`、卸载或故障清理回到 DIRECT-first 时持续生效，因此 NetFleet 不修改 `/etc/config/firewall`。
+- **OpenWrt `fw4` 负责 `tailscale0` 系统防火墙入站与跨区转发**：Linux nftables 对同钩子上的多张表独立求值，`table inet netfleet` 的旁路与 `tailscaled` 自建的 `table ip filter` 规则都无法覆盖 `table inet fw4` 默认的 `input`/`forward` `REJECT`。是否允许经 `tailscale0` 管理路由器或访问 LAN 属于操作系统防火墙安全策略，且必须在 NetFleet `disable`、卸载或故障清理回到 DIRECT-first 时持续生效，因此 NetFleet 不修改 `/etc/config/firewall`；`diagnostics_get` 仅在检测到已启用的 `tailscale*` 接口缺少 OpenWrt `fw4` 规则时返回只读告警 `tailscale_fw4_zone_missing` 提示排查。
 - **标准 OpenWrt `fw4` 基线**：在 OpenWrt 25.12+ 启用 Tailscale 入站管理或宣告子网路由时，应在 `/etc/config/firewall` 配置独立 `tailscale` 区域（`list device 'tailscale0'`、`input 'ACCEPT'`、`output 'ACCEPT'`、`forward 'REJECT'`）及 `tailscale ↔ lan` 双向转发；不在 `tailscale` 区域开启 `masq '1'`（保留 `tailscaled` `ts-postrouting` 对 `tailscale0 → br-lan` 的 SNAT），非 Exit Node 场景不配置 `tailscale → wan` 转发；提交前以 `fw4 check` 校验再执行 `/etc/init.d/firewall reload`。
 
 ### 首次设置与迁移
@@ -270,8 +270,8 @@ LuCI 直接通过版本化 ubus `opl-netfleet` RPC 读取与保存 Profile 正�
 
 `core_action` 接受 `{revision,action:"restart"|"reload",confirm:true}`，只执行所选原生
 运行 owner 的维护事务；`diagnostics_get` 返回最多 120 条有界、脱敏的 Mihomo 与核心服务启动、运行
-日志，以及核心和 controller 可用性。诊断不依赖 controller 成功响应，按用户进入或刷新
-诊断区读取，不成为另一个日志持久化 owner。
+日志、核心和 controller 可用性，以及只读系统环境告警 `warnings`（例如已启用的 `tailscale*` 接口缺少 OpenWrt `fw4` 防火墙规则）。诊断不依赖 controller 成功响应，按用户进入或刷新
+诊断核心页自动读取，不成为另一个日志持久化 owner。
 
 ### 当前运行接口
 

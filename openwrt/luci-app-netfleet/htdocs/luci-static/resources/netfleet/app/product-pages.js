@@ -309,7 +309,7 @@ const productController = {
 					if (self.diagnosticSection === item[0]) return;
 					self.diagnosticSection = item[0];
 					if (item[0] === 'website') self.refreshConnections();
-					if (item[0] === 'core') { self.refreshEvents(true); management.load(self, 'maintenance'); }
+					if (item[0] === 'core') { self.refreshEvents(true); management.load(self, 'maintenance'); management.load(self, 'diagnostics'); }
 					self.redraw();
 				} }, item[1]);
 			}));

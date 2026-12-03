@@ -255,6 +255,17 @@ function files(controller) {
 		])
 	]);
 }
+function diagnosticWarnings(diagnostics) {
+	const items = diagnostics && Array.isArray(diagnostics.warnings) ? diagnostics.warnings : [];
+	if (!items.length) return '';
+	return E('div', { 'class': 'netfleet-diagnostic-warnings', 'role': 'status' }, items.map(function(item) {
+		return E('div', { 'class': 'alert-message warning' }, [
+			E('strong', {}, item.title || item.code || '系统环境提示'),
+			item.detail ? E('p', {}, item.detail) : '',
+			item.hint ? E('p', { 'class': 'netfleet-muted' }, '处理建议：' + item.hint) : ''
+		]);
+	}));
+}
 function maintenance(controller) {
 	const state = controller.maintenanceState;
 	const diagnostics = controller.diagnosticsState;
@@ -268,6 +279,7 @@ function maintenance(controller) {
 			}); }, disabled(controller) || !state || !state.supported || !(state.core.actions || []).includes(action));
 		}))) ]),
 		controller.diagnosticsError ? E('p', { 'class': 'is-warning' }, errorText(controller.diagnosticsError)) : '',
+		diagnosticWarnings(diagnostics),
 		diagnostics ? E('pre', { 'class': 'netfleet-core-log', 'aria-label': '核心启动与运行日志' }, (diagnostics.lines || []).map(function(line) { return typeof line === 'string' ? line : line.message || ''; }).join('\n') || '暂无日志') : E('p', {}, '尚未读取核心日志')
 	]);
 }
