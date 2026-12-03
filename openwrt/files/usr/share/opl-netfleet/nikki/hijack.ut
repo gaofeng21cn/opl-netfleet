@@ -116,6 +116,8 @@
 
 	const reserved_ip = uci_array(uci.get('netfleet', 'proxy', 'reserved_ip'));
 	const reserved_ip6 = uci_array(uci.get('netfleet', 'proxy', 'reserved_ip6'));
+	const direct_bypass_ip = filter(uci_array(uci.get('netfleet', 'proxy', 'direct_bypass_ip')), (x) => length(x) > 0);
+	const direct_bypass_ip6 = filter(uci_array(uci.get('netfleet', 'proxy', 'direct_bypass_ip6')), (x) => length(x) > 0);
 	const bypass_dscp = uci_array(uci.get('netfleet', 'proxy', 'bypass_dscp'));
 	const bypass_fwmark = [];
 	for (let fwmark in uci_array(uci.get('netfleet', 'proxy', 'bypass_fwmark'))) {
@@ -211,6 +213,28 @@ table inet netfleet {
 		}
 		{% endif %}
 	}
+
+	{% if (length(direct_bypass_ip) > 0): %}
+	set direct_bypass_ip {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = {
+			{{ join(', ', direct_bypass_ip) }}
+		}
+	}
+	{% endif %}
+
+	{% if (length(direct_bypass_ip6) > 0): %}
+	set direct_bypass_ip6 {
+		type ipv6_addr
+		flags interval
+		auto-merge
+		elements = {
+			{{ join(', ', direct_bypass_ip6) }}
+		}
+	}
+	{% endif %}
 
 	set lan_inbound_device {
 		type ifname
@@ -515,11 +539,17 @@ table inet netfleet {
 		ct direction reply counter return
 		ip daddr @reserved_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		ip6 daddr @reserved_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% if (length(direct_bypass_ip) > 0): %}
+		ip daddr @direct_bypass_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
+		{% endif %}
+		{% if (length(direct_bypass_ip6) > 0): %}
+		ip6 daddr @direct_bypass_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% endif %}
 		ip daddr @china_ip counter return
 		ip6 daddr @china_ip6 counter return
 		{% if (tailscale_bypass): %}
-		udp sport 41641 counter return
-		udp dport { 3478, 41641 } counter return
+		udp sport { 40000, 41641 } counter return
+		udp dport { 3478, 40000, 41641 } counter return
 		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
@@ -559,11 +589,17 @@ table inet netfleet {
 		ct direction reply counter return
 		ip daddr @reserved_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		ip6 daddr @reserved_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% if (length(direct_bypass_ip) > 0): %}
+		ip daddr @direct_bypass_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
+		{% endif %}
+		{% if (length(direct_bypass_ip6) > 0): %}
+		ip6 daddr @direct_bypass_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% endif %}
 		ip daddr @china_ip counter return
 		ip6 daddr @china_ip6 counter return
 		{% if (tailscale_bypass): %}
-		udp sport 41641 counter return
-		udp dport { 3478, 41641 } counter return
+		udp sport { 40000, 41641 } counter return
+		udp dport { 3478, 40000, 41641 } counter return
 		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
@@ -597,11 +633,17 @@ table inet netfleet {
 		ct direction reply counter return
 		ip daddr @reserved_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		ip6 daddr @reserved_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% if (length(direct_bypass_ip) > 0): %}
+		ip daddr @direct_bypass_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
+		{% endif %}
+		{% if (length(direct_bypass_ip6) > 0): %}
+		ip6 daddr @direct_bypass_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% endif %}
 		ip daddr @china_ip counter return
 		ip6 daddr @china_ip6 counter return
 		{% if (tailscale_bypass): %}
-		udp sport 41641 counter return
-		udp dport { 3478, 41641 } counter return
+		udp sport { 40000, 41641 } counter return
+		udp dport { 3478, 40000, 41641 } counter return
 		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
@@ -628,11 +670,17 @@ table inet netfleet {
 		ct direction reply counter return
 		ip daddr @reserved_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		ip6 daddr @reserved_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% if (length(direct_bypass_ip) > 0): %}
+		ip daddr @direct_bypass_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
+		{% endif %}
+		{% if (length(direct_bypass_ip6) > 0): %}
+		ip6 daddr @direct_bypass_ip6 {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
+		{% endif %}
 		ip daddr @china_ip counter return
 		ip6 daddr @china_ip6 counter return
 		{% if (tailscale_bypass): %}
-		udp sport 41641 counter return
-		udp dport { 3478, 41641 } counter return
+		udp sport { 40000, 41641 } counter return
+		udp dport { 3478, 40000, 41641 } counter return
 		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return

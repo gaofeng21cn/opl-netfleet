@@ -206,7 +206,9 @@
         "DOMAIN-SUFFIX,ts.net",
         "SRC-PORT,41641",
         "DST-PORT,41641",
-        "AND,((NETWORK,udp),(DST-PORT,3478))"
+        "AND,((NETWORK,udp),(DST-PORT,3478))",
+        "AND,((NETWORK,udp),(SRC-PORT,40000))",
+        "AND,((NETWORK,udp),(DST-PORT,40000))"
       ]
     },
     {

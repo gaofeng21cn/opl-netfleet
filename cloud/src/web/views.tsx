@@ -3216,7 +3216,7 @@ export function FleetPolicyView({
               <div>
                 <strong>Tailscale 直连例外（推荐常开）</strong>
                 <p className="field-hint">
-                  放行 <code>tailscale.com</code> / <code>tailscale.io</code> / <code>ts.net</code>、STUN <code>UDP 3478</code> 与 WireGuard <code>UDP 41641</code>（含 OpenWrt TPROXY 源/目的端口与 cgroup 绕过），避免异地组网 P2P 打洞绕道机场。
+                  放行 <code>tailscale.com</code> / <code>tailscale.io</code> / <code>ts.net</code>、STUN <code>UDP 3478</code>、Peer Relay <code>UDP 40000</code> 与 WireGuard <code>UDP 41641</code>（含 OpenWrt TPROXY 源/目的端口与 cgroup 绕过），避免异地组网 P2P 打洞绕道机场。
                 </p>
               </div>
               <label className="fleet-switch-label">
