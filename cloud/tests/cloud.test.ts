@@ -1303,6 +1303,44 @@ test("heartbeat supports v0.9.58 payloads and compares the applied fleet policy 
   assert.equal(applied.status, 200);
   assert.equal((applied.body as { desired_policy_revision: number }).desired_policy_revision, 1);
   assert.equal((applied.body as { poll_interval_seconds: number }).poll_interval_seconds, 60);
+
+  // Validate v0.9.60 service_overrides round-trip + egress.qualification + service.folded_to_egress_id.
+  const badOverride = await app.updatePolicy(auth, {
+    ...fleetPolicyInput,
+    service_overrides: { steam: { egress: "missing" } },
+  });
+  assert.equal(badOverride.status, 400);
+  const withOverrides = await app.updatePolicy(auth, {
+    ...fleetPolicyInput,
+    service_overrides: { steam: { egress: "overseas" }, microsoft: { target: "direct" } },
+  });
+  assert.equal(withOverrides.status, 200);
+  assert.deepEqual((withOverrides.body as { policy: FleetPolicy }).policy.service_overrides, {
+    steam: { egress: "overseas" },
+    microsoft: { target: "direct" },
+  });
+  const flatHeartbeat = {
+    ...oldRouter,
+    applied_policy_revision: 2,
+    egresses: [{ id: "overseas", display_name: "海外加速", enabled: true, state: "normal", data_path: "preferred", qualification: { state: "passed", probe_ids: ["ai-gemini"] } }],
+    services: [{ id: "claude", business_group: "special", egress_id: "claude", folded_to_egress_id: "overseas", selected_egress_id: "overseas", state: "normal", data_path: "preferred" }],
+    policy_summary: {
+      revision: "a".repeat(64),
+      providers: [],
+      egresses: [{ id: "overseas", display_name: "海外加速", enabled: true, mode: "automatic", region_ids: [] }],
+      services: [],
+      business_groups: [],
+      routing_rules: [],
+      automation: {
+        enabled: true,
+        selection_interval_seconds: 1800,
+        subscription_refresh_enabled: true,
+        subscription_refresh_interval_seconds: 43200,
+      },
+      service_overrides: { steam: { egress: "overseas" } },
+    },
+  };
+  assert.equal((await app.heartbeat(device, flatHeartbeat)).status, 200);
 });
 
 test("fleet-policy CLI validates and writes a SQLite policy with a summary-only set response", async () => {

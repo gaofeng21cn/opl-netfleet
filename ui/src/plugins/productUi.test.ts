@@ -108,36 +108,37 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       active: true,
       selection: { region_switch_margin_ms: 150 },
       egresses: [
-        { id: 'overseas', display_name: '海外加速', enabled: true, mode: 'automatic' },
-        { id: 'ai', display_name: 'AI 出口', enabled: true, mode: 'automatic', fallback_egress: 'overseas', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', user_mode: 'automatic', selectable_regions: ['tw', 'jp'] },
+        { id: 'overseas', display_name: '海外加速', enabled: true, mode: 'automatic', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', user_mode: 'automatic', selectable_regions: ['tw', 'jp'], qualification: { state: 'not_required', probe_ids: [], results: [] } },
+        { id: 'openai', display_name: 'OpenAI', enabled: true, mode: 'automatic', fallback_egress: 'overseas', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', user_mode: 'automatic', selectable_regions: ['tw', 'jp'], qualification: { state: 'passed', probe_ids: ['ai-openai'], results: [{ id: 'ai-openai', label: 'OpenAI API', eligibility: 'supported', country: 'TW', ok: true, delay_ms: 68 }] } },
+        { id: 'claude', display_name: 'Claude', enabled: false, mode: 'automatic', fallback_egress: 'overseas' },
       ],
       providers: [{ id: 'p1', display_name: 'Kuromis' }],
       regions: [
         { id: 'tw', flag: '🇹🇼', display_name: '台湾' },
         { id: 'jp', flag: '🇯🇵', display_name: '日本' },
       ],
-      business_groups: [{ id: 'ai', display_name: 'AI 服务' }],
+      business_groups: [{ id: 'special', display_name: '特殊规则' }],
       services: [
-        { id: 'openai', display_name: 'OpenAI', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-openai', label: 'OpenAI API', eligibility: 'supported', country: 'TW', ok: true, delay_ms: 68 }] } },
-        { id: 'gemini', display_name: 'Gemini', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'jp', provider_id: 'p1', selected_leaf: 'Japan 01', delay_ms: 85, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-gemini', label: 'Gemini API', eligibility: 'supported', country: 'JP', ok: true, delay_ms: 112 }] } },
-        { id: 'claude', display_name: 'Claude', business_group: 'ai', egress_id: 'ai', selected_egress_id: 'ai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', state: 'normal', data_path: 'preferred', qualification: { state: 'not_required', results: [] } },
+        { id: 'openai', display_name: 'OpenAI', business_group: 'special', egress_id: 'openai', selected_egress_id: 'openai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-openai', label: 'OpenAI API', eligibility: 'supported', country: 'TW', ok: true, delay_ms: 68 }] } },
+        { id: 'apple-intelligence', display_name: 'Apple Intelligence', business_group: 'special', egress_id: 'openai', selected_egress_id: 'openai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', state: 'normal', data_path: 'preferred', qualification: { state: 'not_required', results: [] } },
       ],
     };
     const panel = views.egressPanel(status, status.egresses[1], null);
     const rendered = textOf(panel);
     assert.match(rendered, /TW 台湾 · Kuromis · Taiwan 01/);
-    assert.doesNotMatch(rendered, /AI 出口 · TW 台湾/);
-    assert.match(rendered, /AI 服务/);
-    assert.match(rendered, /独立分叉/);
-    assert.match(rendered, /跟随基准/);
+    assert.doesNotMatch(rendered, /OpenAI · TW 台湾/);
+    assert.match(rendered, /特殊规则/);
+    assert.match(rendered, /1:1 同组路由/);
     assert.match(rendered, /无需探针/);
-    assert.match(rendered, /随出口基准/);
+    assert.match(rendered, /随分组直达/);
     assert.match(rendered, /OpenAI API：支持 · TW · 68 ms/);
-    assert.match(rendered, /含 1 项分叉服务/);
+    assert.doesNotMatch(rendered, /独立分叉/);
+    assert.doesNotMatch(rendered, /跟随基准/);
     const divergenceList = (panel.children || []).find(node => node?.attrs?.class === 'netfleet-exit-divergences');
-    assert.ok(divergenceList, 'expected compact divergence strip directly inside LuCI egress panel');
-    const divText = textOf(divergenceList);
-    assert.match(divText, /Gemini独立分叉JP 日本 · Kuromis · Japan 0185 ms/);
+    assert.equal(divergenceList, undefined, '1:1 flat egressPanel must not emit divergence strip');
+    const overview = textOf(views.overviewExitSummary(status, () => {}));
+    assert.match(overview, /已关闭并入海外加速：Claude/);
+    assert.doesNotMatch(overview, /分叉/);
   `], { stdio: 'pipe' });
 });
 

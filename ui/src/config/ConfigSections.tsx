@@ -282,7 +282,7 @@ function ServiceProbesEditor({ draft, onChange }: Pick<SectionProps, 'draft' | '
 
   return <>
     {builtins.length > 0 && <div className="nf-probe-layer">
-      <div className="nf-config-section-heading"><h3>内置业务探针</h3><p>随 probes.v1 内置并自动分叉启用出口下的对应服务；仅需在此微调门禁策略或启停状态。</p></div>
+      <div className="nf-config-section-heading"><h3>内置业务探针</h3><p>随 probes.v1 内置并按服务绑定的启用出口自动聚合门禁校验；仅需在此微调门禁策略或启停状态。</p></div>
       <div className="nf-table-wrap nf-config-table">
         <table><thead><tr><th>名称 / ID</th><th>所属服务</th><th>校验目标</th><th>配置来源</th><th>策略</th><th>启用</th><th>操作</th></tr></thead>
           <tbody>{builtins.map((builtin) => {

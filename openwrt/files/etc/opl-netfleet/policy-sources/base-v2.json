@@ -163,28 +163,35 @@
       "behavior": "domain",
       "format": "mrs",
       "path": "./rulesets/microsoft-cn-domain.mrs"
+    },
+    "github-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/github-domain.mrs"
+    },
+    "apple-intelligence-domain": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/apple-intelligence-domain.mrs"
     }
   },
   "business_groups": [
     {
       "id": "overseas",
-      "display_name": "常规外网",
+      "display_name": "海外加速",
       "display_order": 10
     },
     {
-      "id": "ai",
-      "display_name": "AI",
+      "id": "special",
+      "display_name": "特殊规则",
       "display_order": 20
     },
     {
-      "id": "streaming",
-      "display_name": "流媒体",
-      "display_order": 30
-    },
-    {
       "id": "direct",
-      "display_name": "国内直连",
-      "display_order": 40
+      "display_name": "固定直连",
+      "display_order": 30
     }
   ],
   "services": [
@@ -215,8 +222,8 @@
     {
       "id": "gemini",
       "display_name": "Gemini",
-      "business_group": "ai",
-      "default_egress": "ai",
+      "business_group": "special",
+      "default_egress": "gemini",
       "rules": [
         "DOMAIN,gemini.google.com",
         "DOMAIN,aistudio.google.com",
@@ -225,28 +232,42 @@
         "DOMAIN,robinfrontend-pa.googleapis.com",
         "DOMAIN,signaler-pa.clients6.google.com",
         "DOMAIN,generativelanguage.googleapis.com",
+        "DOMAIN,jetski-webchannel.googleapis.com",
         "RULE-SET,gemini-domain"
       ]
     },
     {
       "id": "openai",
       "display_name": "OpenAI",
-      "business_group": "ai",
-      "default_egress": "ai",
+      "business_group": "special",
+      "default_egress": "openai",
       "rules": [
         "DOMAIN-SUFFIX,chatgpt.com",
         "DOMAIN-SUFFIX,openai.com",
         "DOMAIN-SUFFIX,oaistatic.com",
         "DOMAIN-SUFFIX,oaiusercontent.com",
         "DOMAIN,api.openai.com",
+        "DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com",
+        "DOMAIN-SUFFIX,copilot-workspace.githubnext.com",
+        "DOMAIN-SUFFIX,copilot-telemetry-service.githubusercontent.com",
+        "DOMAIN-SUFFIX,copilot-telemetry.githubusercontent.com",
         "RULE-SET,openai-domain"
+      ]
+    },
+    {
+      "id": "apple-intelligence",
+      "display_name": "Apple Intelligence",
+      "business_group": "special",
+      "default_egress": "openai",
+      "rules": [
+        "RULE-SET,apple-intelligence-domain"
       ]
     },
     {
       "id": "claude",
       "display_name": "Claude",
-      "business_group": "ai",
-      "default_egress": "ai",
+      "business_group": "special",
+      "default_egress": "claude",
       "rules": [
         "DOMAIN-SUFFIX,claude.ai",
         "DOMAIN-SUFFIX,anthropic.com",
@@ -255,19 +276,21 @@
       ]
     },
     {
-      "id": "ai-other",
-      "display_name": "其他 AI 服务",
-      "business_group": "ai",
-      "default_egress": "ai",
+      "id": "gmail",
+      "display_name": "Gmail",
+      "business_group": "special",
+      "default_egress": "gmail",
       "rules": [
-        "RULE-SET,ai-domain"
+        "DOMAIN-SUFFIX,gmail.com",
+        "DOMAIN-SUFFIX,googlemail.com",
+        "DOMAIN,mail.google.com"
       ]
     },
     {
       "id": "disney-plus",
       "display_name": "Disney+",
-      "business_group": "streaming",
-      "default_egress": "streaming",
+      "business_group": "special",
+      "default_egress": "disney",
       "rules": [
         "DOMAIN-SUFFIX,disneyplus.com",
         "DOMAIN-SUFFIX,disney-plus.net",
@@ -281,11 +304,86 @@
     {
       "id": "netflix",
       "display_name": "Netflix",
-      "business_group": "streaming",
-      "default_egress": "streaming",
+      "business_group": "special",
+      "default_egress": "netflix",
       "rules": [
         "RULE-SET,netflix-domain",
         "RULE-SET,netflix-ip,no-resolve"
+      ]
+    },
+    {
+      "id": "github",
+      "display_name": "GitHub",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,github-domain"
+      ]
+    },
+    {
+      "id": "domestic-media",
+      "display_name": "国内媒体",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,domestic-media-domain"
+      ]
+    },
+    {
+      "id": "apple",
+      "display_name": "Apple",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,apple-cn-domain",
+        "RULE-SET,apple-domain"
+      ]
+    },
+    {
+      "id": "microsoft",
+      "display_name": "Microsoft",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,microsoft-cn-domain",
+        "RULE-SET,microsoft-domain"
+      ]
+    },
+    {
+      "id": "steam",
+      "display_name": "Steam",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,steam-cn-domain",
+        "RULE-SET,steam-domain"
+      ]
+    },
+    {
+      "id": "xbox",
+      "display_name": "Xbox",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,xbox-domain"
+      ]
+    },
+    {
+      "id": "playstation",
+      "display_name": "PlayStation",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,playstation-domain"
+      ]
+    },
+    {
+      "id": "nintendo",
+      "display_name": "Nintendo Switch",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "rules": [
+        "RULE-SET,nintendo-domain"
       ]
     },
     {
@@ -295,17 +393,6 @@
       "default_egress": "overseas",
       "rules": [
         "RULE-SET,youtube-domain"
-      ]
-    },
-    {
-      "id": "gmail",
-      "display_name": "Gmail",
-      "business_group": "overseas",
-      "default_egress": "overseas",
-      "rules": [
-        "DOMAIN-SUFFIX,gmail.com",
-        "DOMAIN-SUFFIX,googlemail.com",
-        "DOMAIN,mail.google.com"
       ]
     },
     {
@@ -340,87 +427,6 @@
       ]
     },
     {
-      "id": "steam-cn",
-      "display_name": "Steam 国内直连",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,steam-cn-domain"
-      ]
-    },
-    {
-      "id": "steam",
-      "display_name": "Steam",
-      "business_group": "overseas",
-      "default_egress": "overseas",
-      "rules": [
-        "RULE-SET,steam-domain"
-      ]
-    },
-    {
-      "id": "xbox",
-      "display_name": "Xbox",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,xbox-domain"
-      ]
-    },
-    {
-      "id": "playstation",
-      "display_name": "PlayStation",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,playstation-domain"
-      ]
-    },
-    {
-      "id": "nintendo",
-      "display_name": "Nintendo Switch",
-      "business_group": "overseas",
-      "default_egress": "overseas",
-      "rules": [
-        "RULE-SET,nintendo-domain"
-      ]
-    },
-    {
-      "id": "microsoft-cn",
-      "display_name": "微软国内直连",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,microsoft-cn-domain"
-      ]
-    },
-    {
-      "id": "microsoft",
-      "display_name": "微软海外服务",
-      "business_group": "overseas",
-      "default_egress": "overseas",
-      "rules": [
-        "RULE-SET,microsoft-domain"
-      ]
-    },
-    {
-      "id": "apple-cn",
-      "display_name": "苹果国内直连",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,apple-cn-domain"
-      ]
-    },
-    {
-      "id": "apple",
-      "display_name": "苹果海外服务",
-      "business_group": "overseas",
-      "default_egress": "overseas",
-      "rules": [
-        "RULE-SET,apple-domain"
-      ]
-    },
-    {
       "id": "google-general",
       "display_name": "普通 Google",
       "business_group": "overseas",
@@ -430,12 +436,12 @@
       ]
     },
     {
-      "id": "domestic-media",
-      "display_name": "国内媒体",
-      "business_group": "direct",
-      "default_egress": "direct",
+      "id": "ai-other",
+      "display_name": "其他 AI 服务",
+      "business_group": "overseas",
+      "default_egress": "overseas",
       "rules": [
-        "RULE-SET,domestic-media-domain"
+        "RULE-SET,ai-domain"
       ]
     },
     {

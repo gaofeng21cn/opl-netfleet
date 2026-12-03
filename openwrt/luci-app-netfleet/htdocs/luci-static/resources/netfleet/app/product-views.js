@@ -165,34 +165,33 @@ function pathHealthLabel(egress, status) {
 	return ({ normal: '正常', direct_degraded: '直连降级', pending: '等待线路确认',
 		unknown_grace: '资格待复测', unavailable: '当前不可用', disabled: '已关闭' })[egress.state] || '状态待确认';
 }
-function serviceRouteRelation(service, egress) {
-	if (service.egress_id === 'direct') return { label: '固定直连', cls: 'is-muted', forked: false, degraded: false };
-	if (service.data_path === 'direct' || service.state === 'direct_degraded') return { label: '直连降级', cls: 'is-warning', forked: false, degraded: true };
+function egressQualification(status, egress) {
+	if (egress && egress.qualification) return egress.qualification;
+	const ruId = egress && (egress.default_route_unit_id || egress.selected_route_unit_id);
+	const ru = (status && status.route_units || []).find(function(item) { return (ruId && item.id === ruId) || (egress && item.egress_id === egress.id); });
+	return ru ? ru.qualification : null;
+}
+function serviceRouteRelation(service, status) {
+	if (service.egress_id === 'direct') return { label: '固定直连', cls: 'is-muted', degraded: false };
+	if (service.folded_to_egress_id) {
+		const target = byId(status && status.egresses, service.folded_to_egress_id);
+		return { label: '已并入 ' + (target ? egressName(target) : service.folded_to_egress_id), cls: 'is-muted', degraded: false };
+	}
+	if (service.data_path === 'direct' || service.state === 'direct_degraded') return { label: '直连降级', cls: 'is-warning', degraded: true };
 	if (service.data_path === 'fallback' || service.state === 'fallback_degraded' ||
 		(service.selected_egress_id && service.selected_egress_id !== service.egress_id)) {
-		return { label: '已回退', cls: 'is-warning', forked: false, degraded: true };
+		return { label: '已回退', cls: 'is-warning', degraded: true };
 	}
-	const hasBaseLeaf = Boolean(egress && egress.selected_leaf);
-	const hasSvcLeaf = Boolean(service.selected_leaf);
-	if (hasBaseLeaf && hasSvcLeaf && (
-		service.region_id !== egress.region_id ||
-		service.provider_id !== egress.provider_id ||
-		service.selected_leaf !== egress.selected_leaf
-	)) {
-		return { label: '独立分叉', cls: 'is-accent', forked: true, degraded: false };
-	}
-	return { label: '跟随基准', cls: 'is-muted', forked: false, degraded: false };
+	return { label: '1:1 同组路由', cls: 'is-muted', degraded: false };
 }
 function egressServiceSummary(status, egress) {
 	const services = (status.services || []).filter(function(service) { return service.egress_id === egress.id; });
-	let forkedCount = 0;
 	let degradedCount = 0;
 	services.forEach(function(service) {
-		const rel = serviceRouteRelation(service, egress);
-		if (rel.forked) forkedCount++;
+		const rel = serviceRouteRelation(service, status);
 		if (rel.degraded) degradedCount++;
 	});
-	return { services: services, forkedCount: forkedCount, degradedCount: degradedCount };
+	return { services: services, degradedCount: degradedCount };
 }
 function reasonText(status, egress, summary) {
 	const info = summary || egressServiceSummary(status, egress);
@@ -208,15 +207,11 @@ function reasonText(status, egress, summary) {
 	if (!status.active) return 'NetFleet 尚未启用，当前由原生配置接管转发。';
 	if (egress.user_mode === 'manual_region') {
 		const locked = regionName(status, egress.manual_region_id || egress.region_id);
-		return info.forkedCount > 0
-			? '已锁定地区为 ' + locked + '；其中 ' + info.forkedCount + ' 项服务按探针结果在该地区内独立选优。'
-			: '已锁定地区为 ' + locked + '，该出口下全部服务均在此地区内自动选优。';
+		return '已锁定地区为 ' + locked + '，该出口下全部服务均在此地区内自动选优。';
 	}
-	if (info.forkedCount > 0)
-		return '无探针服务跟随出口基准线路；' + info.forkedCount + ' 项服务因必填探针资格不符或尚未收敛而独立分叉。';
 	if (info.degradedCount > 0)
-		return '出口基准线路正常；其中 ' + info.degradedCount + ' 项服务因探针不通过已触发独立回退。';
-	return '各服务均沿用当前出口基准路径，并在满足切换门槛时同步收敛。';
+		return '当前出口存在 ' + info.degradedCount + ' 项服务触发回退保护。';
+	return '当前分组 1:1 对应唯一策略组与选定节点，组内全部服务共享该线路与探针门槛。';
 }
 
 function quota(provider) {
@@ -486,21 +481,24 @@ function overviewLink(label, target, navigate) {
 
 function overviewExitSummary(status, navigate) {
 	const egresses = (status.egresses || []).filter(function(item) { return item.enabled; });
+	const disabled = (status.egresses || []).filter(function(item) { return !item.enabled; });
 	const rows = egresses.map(function(egress) {
-		const info = egressServiceSummary(status, egress);
-		const regionCell = info.forkedCount > 0
-			? [ E('span', {}, currentRegion(status, egress)), E('small', {}, '含 ' + info.forkedCount + ' 项分叉') ]
-			: currentRegion(status, egress);
+		const qual = egressQualification(status, egress);
+		const qualText = qual ? qualificationName(qual.state) : '无需探针';
 		return E('tr', {}, [
 			E('td', {}, E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(egress))),
-			E('td', {}, regionCell), E('td', {}, currentProvider(status, egress)), E('td', {}, delay(egress.delay_ms)),
-			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status)), E('td', {}, modeName(egress))
+			E('td', {}, currentRegion(status, egress)), E('td', {}, currentProvider(status, egress)), E('td', {}, delay(egress.delay_ms)),
+			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status) + ' · ' + qualText), E('td', {}, modeName(egress))
 		]);
 	});
-	return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, [
-		E('div', { 'class': 'netfleet-section-heading' }, [ E('div', {}, [ E('h3', {}, '出口态势'), E('div', { 'class': 'cbi-section-descr' }, '各出口基准路径、分叉与运行状态') ]), overviewLink('查看详情', 'exits', navigate) ]),
-		simpleTable([ '出口', '当前地区', '当前机场', '当前延迟', '出口状态', '模式' ], rows, '当前没有已启用出口', 'netfleet-overview-exit-table')
-	]);
+	const children = [
+		E('div', { 'class': 'netfleet-section-heading' }, [ E('div', {}, [ E('h3', {}, '出口态势'), E('div', { 'class': 'cbi-section-descr' }, '各已启用出口当前路径、资格与延迟（1:1 对应策略组）') ]), overviewLink('查看详情', 'exits', navigate) ]),
+		simpleTable([ '出口', '当前地区', '当前机场', '当前延迟', '状态与资格', '模式' ], rows, '当前没有已启用出口', 'netfleet-overview-exit-table')
+	];
+	if (disabled.length) {
+		children.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、')));
+	}
+	return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, children);
 }
 
 function overviewFact(label, value) {
@@ -671,20 +669,10 @@ function servicePathLabel(status, service) {
 function egressPanel(status, egress, controller) {
 	const summaryInfo = egressServiceSummary(status, egress);
 	const services = summaryInfo.services;
-	const divergedNodes = [];
-	const liveMeasured = status.active !== false && (!status.runtime || status.runtime.controller_available !== false);
 	const rows = services.map(function(service) {
 		const qualification = service.qualification || {};
-		const rel = serviceRouteRelation(service, egress);
+		const rel = serviceRouteRelation(service, status);
 		const pathLabel = servicePathLabel(status, service);
-		if (liveMeasured && (rel.forked || rel.degraded)) {
-			divergedNodes.push(E('li', {}, [
-				E('strong', {}, service.display_name || service.id),
-				E('span', { 'class': 'netfleet-pill ' + rel.cls }, rel.label),
-				E('span', { 'class': 'netfleet-divergence-path' }, pathLabel),
-				finite(service.delay_ms) ? E('span', { 'class': 'netfleet-num netfleet-muted' }, delay(service.delay_ms)) : null
-			].filter(Boolean)));
-		}
 		const probes = (qualification.results || []).map(function(item) {
 			const result = item.eligibility === 'unknown' ? '待确认' : item.eligibility === 'restricted'
 				? ((item.kind === 'ssh' || item.kind === 'tls') ? '端口受限' : '地区受限')
@@ -694,12 +682,10 @@ function egressPanel(status, egress, controller) {
 			return E('div', {}, [ E('span', {}, (item.label || item.id) + '：'), E('span', { 'class': cls }, result + (finite(item.delay_ms) ? ' · ' + item.delay_ms + ' ms' : '')) ]);
 		});
 		const probeCell = probes.length ? probes : [
-			E('span', { 'class': 'netfleet-muted' }, qualification.state === 'not_required' ? '随出口基准' : '尚无实测记录')
+			E('span', { 'class': 'netfleet-muted' }, qualification.state === 'not_required' ? '随分组直达' : '尚无实测记录')
 		];
 		const qClass = qualification.state === 'passed' ? 'is-ok' : qualification.state === 'denied' ? 'is-warning' : 'is-muted';
 		const routeCell = [ E('span', {}, pathLabel), ' ', E('span', { 'class': 'netfleet-pill ' + rel.cls }, rel.label) ];
-		if (rel.forked && finite(service.delay_ms))
-			routeCell.push(E('small', {}, delay(service.delay_ms)));
 		return E('tr', {}, [
 			E('td', {}, [ E('strong', {}, service.display_name || service.id), E('small', {}, businessGroupName(status, service.business_group)) ]),
 			E('td', {}, E('span', { 'class': 'netfleet-pill ' + qClass }, qualificationName(qualification.state))),
@@ -707,27 +693,24 @@ function egressPanel(status, egress, controller) {
 			E('td', {}, probeCell)
 		]);
 	});
-	const pathNote = summaryInfo.forkedCount > 0 && summaryInfo.degradedCount > 0
-		? '含 ' + summaryInfo.forkedCount + ' 项独立分叉 · ' + summaryInfo.degradedCount + ' 项已回退'
-		: summaryInfo.forkedCount > 0 ? '基准线路 · 含 ' + summaryInfo.forkedCount + ' 项分叉服务'
-		: summaryInfo.degradedCount > 0 ? '含 ' + summaryInfo.degradedCount + ' 项回退服务' : null;
+	const pathNote = summaryInfo.degradedCount > 0 ? '含 ' + summaryInfo.degradedCount + ' 项回退服务' : null;
 	const marginVal = egress.region_switch_margin_ms ?? (status.selection && status.selection.region_switch_margin_ms);
 	const modeNote = egress.user_mode === 'manual_region'
 		? '手动保持 ' + regionName(status, egress.manual_region_id || egress.region_id) + ' · 暂停跨区切换'
 		: egress.mode === 'automatic' && finite(marginVal) ? '跨区门槛 ' + String(Number(marginVal)) + ' ms' : null;
+	const groupQual = egressQualification(status, egress);
 	const detailSummary = services.length
-		? '服务路由与资格明细（' + services.length + ' 项服务 · ' + (summaryInfo.forkedCount > 0 ? '含 ' + summaryInfo.forkedCount + ' 项分叉' : summaryInfo.degradedCount > 0 ? '含 ' + summaryInfo.degradedCount + ' 项回退' : '均跟随基准') + '）'
-		: '服务路由与资格明细';
+		? '服务归属与探针明细（' + services.length + ' 项服务' + (summaryInfo.degradedCount > 0 ? ' · ' + summaryInfo.degradedCount + ' 项已回退' : '') + '）'
+		: '服务归属与探针明细';
 	const healthClass = egress.state === 'normal' ? 'is-ok' : (egress.state === 'pending' || egress.state === 'unknown_grace' ? '' : 'is-warning');
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
 		E('div', { 'class': 'netfleet-exit-heading' }, [ E('div', {}, [ E('h3', {}, egressName(egress)), E('p', {}, reasonText(status, egress, summaryInfo)) ]), regionChoiceButton(controller, egress) ]),
 		E('div', { 'class': 'netfleet-exit-current' }, [
-			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前基准路径'), E('dd', {}, [ E('span', {}, route(status, egress).join(' · ')), pathNote ? E('small', {}, pathNote) : '' ]) ]),
+			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前路径'), E('dd', {}, [ E('span', {}, route(status, egress).join(' · ')), pathNote ? E('small', {}, pathNote) : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '当前延迟'), E('dd', {}, delay(egress.delay_ms)) ]),
-			E('dl', {}, [ E('dt', {}, '出口状态'), E('dd', { 'class': healthClass }, [ E('span', {}, pathHealthLabel(egress, status)), summaryInfo.degradedCount > 0 && egress.state === 'normal' ? E('small', {}, summaryInfo.degradedCount + ' 项服务已回退') : '' ]) ]),
+			E('dl', {}, [ E('dt', {}, '状态与资格'), E('dd', { 'class': healthClass }, [ E('span', {}, pathHealthLabel(egress, status)), groupQual ? E('small', {}, qualificationName(groupQual.state)) : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, [ E('span', {}, modeName(egress)), modeNote ? E('small', {}, modeNote) : '' ]) ])
 		]),
-		divergedNodes.length ? E('ul', { 'class': 'netfleet-exit-divergences', 'aria-label': '独立分叉与回退服务' }, divergedNodes) : null,
 		E('details', { 'class': 'netfleet-exit-details' }, [ E('summary', {}, detailSummary),
 			E('p', {}, '回退链路：' + runtimeFallback(status, egress).join(' → ')),
 			E('div', { 'class': 'netfleet-config-table' }, [ simpleTable([ '业务服务', '资格状态', '实际路径', '探针详情' ], rows, '当前出口没有业务服务', 'netfleet-business-table') ])
@@ -751,7 +734,11 @@ function seconds(value) {
 
 function exitsPage(status, controller) {
 	const content = [];
-	(status.egresses || []).forEach(function(egress) { content.push(egressPanel(status, egress, controller)); });
+	(status.egresses || []).filter(function(item) { return item.enabled; }).forEach(function(egress) { content.push(egressPanel(status, egress, controller)); });
+	const disabled = (status.egresses || []).filter(function(item) { return !item.enabled; });
+	if (disabled.length) {
+		content.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、') + '（流量直接归入海外加速，组内探针自动休眠）'));
+	}
 	const automation = status.selection && status.selection.automation || {};
 	content.push(section('运行口径', '全部读取自当前设备策略，不参与前端决策。', [ metricGrid([
 		[ '自动选优周期', seconds(automation.selection_interval_seconds) ], [ '启动收敛等待', seconds(automation.startup_grace_seconds) ],

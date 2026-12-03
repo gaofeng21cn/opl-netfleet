@@ -228,15 +228,12 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	streaming := p.Egresses["streaming"]
-	streaming.Enabled = false
-	p.Egresses["streaming"] = streaming
 	p.Main.BlockProxyQUIC = true
 	p.RoutingRules = []policy.RoutingRule{
-		{Kind: "domain_suffix", Value: "custom.example", Egress: "streaming"},
+		{Kind: "domain_suffix", Value: "custom.example", Egress: "netflix"},
 		{Kind: "ip_cidr", Value: "192.0.2.0/24", Target: "direct"},
 	}
-	p.ServiceOverrides = map[string]policy.ServiceOverride{"netflix": {Egress: "streaming"}}
+	p.ServiceOverrides = map[string]policy.ServiceOverride{"youtube": {Egress: "claude"}}
 	builtin, err := prober.LoadDefaultPackage()
 	if err != nil {
 		t.Fatal(err)
@@ -246,18 +243,43 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := compiled.Manifest.Groups["流媒体"]; ok {
-		t.Fatal("disabled streaming egress generated a selector")
+	for _, forbidden := range []string{"Claude", "Netflix", "NETFLEET-DIRECT-GUARD"} {
+		if _, ok := compiled.Manifest.Groups[forbidden]; ok {
+			t.Fatalf("forbidden or disabled group generated a selector: %s", forbidden)
+		}
+	}
+	for _, raw := range compiled.Config["proxy-groups"].([]any) {
+		name := raw.(map[string]any)["name"].(string)
+		if name == "NETFLEET-DIRECT-GUARD" || strings.Contains(name, "· 优选") {
+			t.Fatalf("legacy wrapper/guard group leaked into compiled config: %s", name)
+		}
 	}
 	for _, unit := range compiled.Manifest.RouteUnits {
-		if unit.EgressID == "streaming" || slices.Contains(unit.ServiceIDs, "disney-plus") || slices.Contains(unit.ServiceIDs, "netflix") {
-			t.Fatalf("disabled streaming spawned a route unit: %+v", unit)
+		if unit.Kind != "select" {
+			t.Fatalf("expected flat select unit, got %+v", unit)
+		}
+		if unit.EgressID == "claude" || unit.EgressID == "netflix" {
+			t.Fatalf("disabled special egress spawned a route unit: %+v", unit)
+		}
+		if unit.EgressID == "overseas" {
+			if len(unit.RequiredProbeIDs) != 0 || slices.Contains(unit.ServiceIDs, "claude") || slices.Contains(unit.ServiceIDs, "netflix") {
+				t.Fatalf("disabled group probes/services leaked into overseas unit: %+v", unit)
+			}
 		}
 	}
 	for _, rule := range []string{
 		"DOMAIN-SUFFIX,custom.example,海外加速",
-		"RULE-SET,disney-domain,海外加速",
+		"DOMAIN,jetski-webchannel.googleapis.com,Gemini",
+		"DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com,OpenAI",
+		"RULE-SET,apple-intelligence-domain,OpenAI",
+		"RULE-SET,anthropic-domain,海外加速",
+		"RULE-SET,disney-domain,Disney+",
 		"RULE-SET,netflix-domain,海外加速",
+		"RULE-SET,github-domain,海外加速",
+		"RULE-SET,youtube-domain,海外加速",
+		"RULE-SET,apple-domain,DIRECT",
+		"RULE-SET,microsoft-domain,DIRECT",
+		"RULE-SET,steam-domain,DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,disney-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
 		"DOMAIN-SUFFIX,ts.net,DIRECT",
@@ -266,6 +288,17 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		if !slices.Contains(compiled.Manifest.Rules, rule) {
 			t.Errorf("missing compiled rule %q", rule)
 		}
+	}
+	// Verify first-match ordering: apple-intelligence precedes apple; github precedes microsoft.
+	idxAI := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-intelligence-domain,OpenAI")
+	idxApple := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-domain,DIRECT")
+	idxGH := slices.Index(compiled.Manifest.Rules, "RULE-SET,github-domain,海外加速")
+	idxMS := slices.Index(compiled.Manifest.Rules, "RULE-SET,microsoft-domain,DIRECT")
+	if idxAI < 0 || idxApple < 0 || idxAI >= idxApple {
+		t.Fatalf("expected apple-intelligence rule (%d) before apple rule (%d)", idxAI, idxApple)
+	}
+	if idxGH < 0 || idxMS < 0 || idxGH >= idxMS {
+		t.Fatalf("expected github rule (%d) before microsoft rule (%d)", idxGH, idxMS)
 	}
 
 	disabled := false
@@ -317,63 +350,102 @@ func TestCompileUsesEffectiveBuiltinRequiredProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Egresses["streaming"] = policy.Egress{DisplayName: "流媒体", Mode: "automatic"}
 	builtin, err := prober.LoadDefaultPackage()
 	if err != nil {
 		t.Fatal(err)
 	}
 	disabled := false
 	for _, tc := range []struct {
-		name      string
-		overrides []policy.ServiceProbe
-		want      map[string][]string
+		name         string
+		enableClaude bool
+		overrides    []policy.ServiceProbe
+		wantReq      map[string][]string
+		wantAdv      map[string][]string
 	}{
 		{
 			name: "defaults",
-			want: map[string][]string{"gemini": {"ai-gemini"}, "openai": {"ai-openai"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+			wantReq: map[string][]string{
+				"gemini": {"ai-gemini"},
+				"openai": {"ai-openai"},
+				"gmail":  {"gmail-imap", "gmail-smtp"},
+				"disney": {"disney-region"},
+			},
+			wantAdv: map[string][]string{
+				"openai": {"ai-openai-web"},
+			},
 		},
 		{
-			name:      "disabled",
+			name:      "disabled gemini probe preserves flat unit",
 			overrides: []policy.ServiceProbe{{ID: "ai-gemini", Service: "gemini", Kind: "builtin", Mode: "required", Enabled: &disabled}},
-			want:      map[string][]string{"openai": {"ai-openai"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+			wantReq: map[string][]string{
+				"openai": {"ai-openai"},
+				"gmail":  {"gmail-imap", "gmail-smtp"},
+				"disney": {"disney-region"},
+			},
+			wantAdv: map[string][]string{
+				"openai": {"ai-openai-web"},
+			},
 		},
 		{
-			name:      "demoted to advisory",
+			name:      "demoted openai api probe moves to advisory",
 			overrides: []policy.ServiceProbe{{ID: "ai-openai", Service: "openai", Kind: "builtin", Mode: "advisory"}},
-			want:      map[string][]string{"gemini": {"ai-gemini"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+			wantReq: map[string][]string{
+				"gemini": {"ai-gemini"},
+				"gmail":  {"gmail-imap", "gmail-smtp"},
+				"disney": {"disney-region"},
+			},
+			wantAdv: map[string][]string{
+				"openai": {"ai-openai", "ai-openai-web"},
+			},
 		},
 		{
-			name:      "promoted to required",
-			overrides: []policy.ServiceProbe{{ID: "ai-claude", Service: "claude", Kind: "builtin", Mode: "required"}},
-			want:      map[string][]string{"gemini": {"ai-gemini"}, "openai": {"ai-openai"}, "claude": {"ai-claude"}, "gmail": {"gmail-imap", "gmail-smtp"}},
+			name:         "enabled claude uses required ai-claude",
+			enableClaude: true,
+			wantReq: map[string][]string{
+				"gemini": {"ai-gemini"},
+				"openai": {"ai-openai"},
+				"claude": {"ai-claude"},
+				"gmail":  {"gmail-imap", "gmail-smtp"},
+				"disney": {"disney-region"},
+			},
+			wantAdv: map[string][]string{
+				"openai": {"ai-openai-web"},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := p
-			p.ServiceProbes = tc.overrides
-			got, err := Compile(CompileOptions{Policy: p, Base: base, BuiltinProbes: &builtin})
+			cur := p
+			if tc.enableClaude {
+				eg := cur.Egresses["claude"]
+				eg.Enabled = true
+				cur.Egresses["claude"] = eg
+			}
+			cur.ServiceProbes = tc.overrides
+			got, err := Compile(CompileOptions{Policy: cur, Base: base, BuiltinProbes: &builtin})
 			if err != nil {
 				t.Fatal(err)
 			}
-			forks := map[string][]string{}
+			gotReq := map[string][]string{}
+			gotAdv := map[string][]string{}
 			for _, unit := range got.Manifest.RouteUnits {
-				if unit.EgressID == "streaming" {
-					t.Fatalf("disabled streaming egress produced a route unit: %+v", unit)
+				if unit.Kind != "select" || unit.Group != unit.Name {
+					t.Fatalf("expected 1:1 flat select unit, got %+v", unit)
 				}
-				for _, id := range unit.ServiceIDs {
-					if id == "disney-plus" || id == "netflix" {
-						t.Fatalf("unexpected route unit for %s: %+v", id, unit)
-					}
-					if len(unit.RequiredProbeIDs) > 0 {
-						if unit.Kind != "select" || len(unit.ServiceIDs) != 1 {
-							t.Fatalf("expected an independent select route unit: %+v", unit)
-						}
-						forks[id] = unit.RequiredProbeIDs
-					}
+				if unit.EgressID == "netflix" || (!tc.enableClaude && unit.EgressID == "claude") {
+					t.Fatalf("disabled special egress produced a route unit: %+v", unit)
+				}
+				if len(unit.RequiredProbeIDs) > 0 {
+					gotReq[unit.EgressID] = unit.RequiredProbeIDs
+				}
+				if len(unit.AdvisoryProbeIDs) > 0 {
+					gotAdv[unit.EgressID] = unit.AdvisoryProbeIDs
 				}
 			}
-			if !reflect.DeepEqual(forks, tc.want) {
-				t.Fatalf("forks = %v, want %v", forks, tc.want)
+			if !reflect.DeepEqual(gotReq, tc.wantReq) {
+				t.Fatalf("required probes = %v, want %v", gotReq, tc.wantReq)
+			}
+			if !reflect.DeepEqual(gotAdv, tc.wantAdv) {
+				t.Fatalf("advisory probes = %v, want %v", gotAdv, tc.wantAdv)
 			}
 		})
 	}

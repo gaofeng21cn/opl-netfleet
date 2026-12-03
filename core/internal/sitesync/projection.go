@@ -169,6 +169,9 @@ func ProjectHeartbeat(
 		if eid := str(item["egress_id"]); ValidIdentifier(eid) {
 			svc.EgressID = eid
 		}
+		if ft := str(item["folded_to_egress_id"]); ValidIdentifier(ft) {
+			svc.FoldedToEgressID = ft
+		}
 		if ruid := str(item["route_unit_id"]); ValidRouteUnitID(ruid) {
 			svc.RouteUnitID = ruid
 		}
@@ -228,6 +231,7 @@ func ProjectHeartbeat(
 			SelectedGroup:     SanitizeDisplayText(str(item["selected_group"]), 120),
 			SelectedLeaf:      SanitizeDisplayText(str(item["selected_leaf"]), 120),
 			SelectableRegions: selectable,
+			Qualification:     sanitizeQualification(item["qualification"]),
 		}
 		if order, ok := nonNegInt(item["display_order"]); ok {
 			eg.DisplayOrder = &order
@@ -603,13 +607,14 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 	}
 
 	summary := &PolicySummary{
-		Revision:       rev,
-		Providers:      providers,
-		Egresses:       egresses,
-		Services:       services,
-		BusinessGroups: bgs,
-		RoutingRules:   rules,
-		Automation:     auto,
+		Revision:         rev,
+		Providers:        providers,
+		Egresses:         egresses,
+		Services:         services,
+		BusinessGroups:   bgs,
+		ServiceOverrides: projectServiceOverrides(cfgSnap["service_overrides"]),
+		RoutingRules:     rules,
+		Automation:       auto,
 	}
 	if safety, ok := cfgSnap["safety"].(map[string]any); ok {
 		blockQUIC, _ := safety["block_proxy_quic"].(bool)
@@ -817,4 +822,37 @@ func sliceOfMaps(v any) []map[string]any {
 	default:
 		return nil
 	}
+}
+
+func projectServiceOverrides(raw any) map[string]policy.ServiceOverride {
+	if raw == nil {
+		return nil
+	}
+	src, ok := raw.(map[string]policy.ServiceOverride)
+	if !ok {
+		data, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(data, &src) != nil {
+			return nil
+		}
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]policy.ServiceOverride, len(src))
+	for _, sid := range policy.SortedIDs(src) {
+		if !ValidIdentifier(sid) {
+			continue
+		}
+		ov := src[sid]
+		switch {
+		case ov.Target == "direct":
+			out[sid] = policy.ServiceOverride{Target: "direct"}
+		case ValidIdentifier(ov.Egress):
+			out[sid] = policy.ServiceOverride{Egress: ov.Egress}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

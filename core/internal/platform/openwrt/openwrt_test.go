@@ -177,7 +177,7 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 		case r.URL.Path == "/version":
 			_, _ = w.Write([]byte(`{"version":"v1.19.30"}`))
 		case r.URL.Path == "/proxies" && r.Method == http.MethodGet:
-			_, _ = w.Write([]byte(`{"proxies":{"海外加速":{"type":"Selector","now":"海外加速 · 优选"},"海外加速 · 优选":{"type":"Selector","now":"[alpha] 日本 01"},"[alpha] 日本 01":{"type":"Http"}}}`))
+			_, _ = w.Write([]byte(`{"proxies":{"海外加速":{"type":"Selector","now":"[alpha] 日本 01"},"[alpha] 日本 01":{"type":"Http"}}}`))
 		case strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay"):
 			_, _ = w.Write([]byte(`{"delay":45}`))
 		case r.URL.Path == "/configs" && r.Method == http.MethodPut:
@@ -419,6 +419,38 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			p.Automation.RuleRefreshEnabled = true
 			p.Automation.RuleRefreshIntervalSeconds = 604800
 			p.RoutingRules = []policy.RoutingRule{{Kind: "domain_suffix", Value: "old.example", Target: "direct"}}
+			ovPre := "overseas"
+			p.Egresses["streaming"] = policy.Egress{DisplayName: "流媒体", Enabled: false, Mode: "automatic", FallbackEgress: &ovPre}
+			p.ServiceOverrides = map[string]policy.ServiceOverride{
+				"netflix":   {Egress: "streaming"},
+				"microsoft": {Egress: "overseas"},
+			}
+			rev, err = restarted.store.Write(p, rev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Verify omitting fp.ServiceOverrides still prunes retired egress references like "streaming".
+			pruneFP := sitesync.FleetPolicy{
+				Revision: 2,
+				Egresses: map[string]sitesync.FleetPolicyEgress{
+					"overseas": {Enabled: true, DisplayName: "海外加速", Mode: "automatic", AllowRegions: []string{"japan"}},
+					"disney":   {Enabled: false, DisplayName: "Disney+", Mode: "automatic", FallbackEgress: &ovPre},
+				},
+				Safety:       sitesync.FleetPolicySafety{BlockProxyQUIC: true, TailscaleBypass: true},
+				RoutingRules: []policy.RoutingRule{},
+				Automation:   policy.Automation{Enabled: true, SelectionIntervalSeconds: 7200},
+			}
+			adapter := &daemonCloudAdapter{d: restarted}
+			if err := adapter.ApplyFleetPolicy(ctx, pruneFP); err != nil {
+				t.Fatalf("expected legacy service override pruning on ApplyFleetPolicy: %v", err)
+			}
+			pruned, rev, err := restarted.store.Read()
+			if err != nil || len(pruned.ServiceOverrides) != 1 || pruned.ServiceOverrides["microsoft"].Egress != "overseas" {
+				t.Fatalf("expected stale streaming override pruned and valid preserved: %+v %v", pruned.ServiceOverrides, err)
+			}
+			// Restore pre-test policy state before testing nft failure rollback and explicit fp.ServiceOverrides.
+			p.ServiceOverrides = map[string]policy.ServiceOverride{"microsoft": {Egress: "overseas"}}
+			delete(p.Egresses, "streaming")
 			rev, err = restarted.store.Write(p, rev)
 			if err != nil {
 				t.Fatal(err)
@@ -428,15 +460,18 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			fp := sitesync.FleetPolicy{
 				Revision: 3,
 				Egresses: map[string]sitesync.FleetPolicyEgress{
-					"overseas":  {Enabled: true, DisplayName: "海外加速", Mode: "automatic", AllowRegions: []string{"japan"}},
-					"streaming": {DisplayName: "流媒体", Mode: "automatic", FallbackEgress: &overseas},
+					"overseas": {Enabled: true, DisplayName: "海外加速", Mode: "automatic", AllowRegions: []string{"japan"}},
+					"disney":   {Enabled: false, DisplayName: "Disney+", Mode: "automatic", FallbackEgress: &overseas},
+				},
+				ServiceOverrides: map[string]policy.ServiceOverride{
+					"steam":     {Egress: "overseas"},
+					"microsoft": {Target: "direct"},
 				},
 				Safety:        sitesync.FleetPolicySafety{BlockProxyQUIC: true},
 				RoutingRules:  []policy.RoutingRule{},
 				ServiceProbes: []sitesync.FleetPolicyProbe{{ID: "disney-region", Service: "disney-plus", Kind: "builtin", Mode: "required"}},
 				Automation:    policy.Automation{Enabled: true, SelectionIntervalSeconds: 7200},
 			}
-			adapter := &daemonCloudAdapter{d: restarted}
 			previousLive, err := os.ReadFile(configPath)
 			if err != nil {
 				t.Fatal(err)
@@ -473,10 +508,12 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			}
 			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || len(next.RoutingRules) != 0 ||
 				len(next.ServiceProbes) != 1 || *next.ServiceProbes[0].Enabled ||
+				next.ServiceOverrides["steam"].Egress != "overseas" || next.ServiceOverrides["microsoft"].Target != "direct" ||
+				len(next.ServiceOverrides) != 2 ||
 				next.Automation.SelectionIntervalSeconds != 7200 || nextRev != restarted.apiSrv.Revision() ||
 				tailscaleBypass != "0" || nftReloads != 1 || !nftActive || !routesActive ||
 				!slices.Contains(restarted.manifest.Rules, "DOMAIN-SUFFIX,disneyplus.com,海外加速") {
-				t.Fatalf("fleet policy did not reach the active runtime: rev=%s bypass=%s refreshes=%d", nextRev, tailscaleBypass, nftReloads)
+				t.Fatalf("fleet policy did not reach the active runtime: rev=%s bypass=%s refreshes=%d overrides=%+v", nextRev, tailscaleBypass, nftReloads, next.ServiceOverrides)
 			}
 		})
 
@@ -885,11 +922,11 @@ func TestDaemonPlatformCompileUsesInstalledBuiltinProbes(t *testing.T) {
 		Main:            policy.Main{Target: "test"},
 		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
 		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
-		Egresses:        map[string]policy.Egress{"ai": {DisplayName: "AI", Enabled: true, Mode: "automatic"}},
+		Egresses:        map[string]policy.Egress{"gemini": {DisplayName: "Gemini", Enabled: true, Mode: "automatic"}},
 		Providers:       map[string]policy.Provider{"p1": {Section: "p1", Enabled: true, Role: "primary", Billing: "subscription"}},
 	}
 	base := policy.BaseBundle{Services: []policy.Service{{
-		ID: "gemini", DisplayName: "Gemini", DefaultEgress: "ai", Rules: []string{"DOMAIN,gemini.google.com"},
+		ID: "gemini", DisplayName: "Gemini", DefaultEgress: "gemini", Rules: []string{"DOMAIN,gemini.google.com"},
 	}}}
 	got, err := d.plat.Compile(context.Background(), p, base)
 	if err != nil {

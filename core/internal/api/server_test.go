@@ -54,11 +54,11 @@ func TestAPIServerAuthConcurrencyStatusAndHotProbeReload(t *testing.T) {
 	}
 	srv.SetManifest(&compiler.Manifest{
 		RouteUnits: []compiler.RouteUnit{{
-			ID: "ru-1", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "fallback",
+			ID: "ru-1", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select",
 		}},
 	})
 	_ = rec.SetRoutes(context.Background(), []reconciler.RouteState{{
-		ID: "ru-1", EgressID: "overseas", Name: "海外加速", SelectedGroup: "海外加速 · 优选",
+		ID: "ru-1", EgressID: "overseas", Name: "海外加速", SelectedGroup: "海外加速",
 		SelectedLeaf: "[p1] JP-01", ProviderID: "p1", RegionID: "jp", Role: "primary",
 		DataPath: "preferred", State: "normal",
 	}})

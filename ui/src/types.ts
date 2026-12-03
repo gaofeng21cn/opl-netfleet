@@ -101,6 +101,7 @@ export interface ServiceStatus {
   display_name?: string;
   business_group: string;
   egress_id: string;
+  folded_to_egress_id?: string | null;
   route_unit_id?: string | null;
   probe_ids: string[];
   state: string;
@@ -142,6 +143,7 @@ export interface EgressStatus {
   region_switch_margin_ms?: number;
   leaf_switch_margin_ms?: number;
   delay_ms?: number | null;
+  qualification?: Qualification;
 }
 
 export interface BusinessGroupStatus {

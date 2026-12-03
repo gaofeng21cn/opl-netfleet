@@ -1374,7 +1374,7 @@ func (a *DesktopApp) useBuiltinPolicy(ctx context.Context) (map[string]any, erro
 	if err := a.applyCompiledPolicy(ctx, p, false); err != nil {
 		return nil, err
 	}
-	return map[string]any{"saved": true, "ready": true, "message": "已使用 NetFleet 内置策略：海外加速与 AI 出口独立选优。订阅和本机流量接入已保留。"}, nil
+	return map[string]any{"saved": true, "ready": true, "message": "已使用 NetFleet 内置策略：三大分组与独立特殊规则出口已就绪。订阅和本机流量接入已保留。"}, nil
 }
 
 func (a *DesktopApp) configureAction(ctx context.Context, input map[string]any, caches map[string]any) (map[string]any, error) {

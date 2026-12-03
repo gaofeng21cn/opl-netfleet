@@ -87,14 +87,27 @@ function validRouteUnitTelemetry(item: unknown) {
     (item.fallback_route_unit_id === undefined || routeUnitId(item.fallback_route_unit_id)) &&
     (item.qualification === undefined || validQualification(item.qualification));
 }
+function validServiceOverrides(value: unknown, validEgressIDs?: Set<string>) {
+  if (!record(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > 64) return false;
+  return entries.every(([sid, ov]) => {
+    if (!identifier(sid) || !record(ov) || !only(ov, ["target", "egress"])) return false;
+    if (ov.target !== undefined) {
+      return ov.target === "direct" && ov.egress === undefined;
+    }
+    return identifier(ov.egress) && ov.egress !== "direct" && (!validEgressIDs || validEgressIDs.has(ov.egress));
+  });
+}
 function validServiceTelemetry(item: unknown) {
-  return record(item) && only(item, ["id", "display_name", "business_group", "egress_id", "route_unit_id", "probe_ids", "state", "data_path",
+  return record(item) && only(item, ["id", "display_name", "business_group", "egress_id", "folded_to_egress_id", "route_unit_id", "probe_ids", "state", "data_path",
     "selected_egress_id", "selected_route_unit_id", "selected_group", "selected_leaf", "provider_id", "region_id", "role", "qualification",
     "node_id", "node_name", "provider_name", "region_name", "rtt_ms", "alive"]) &&
     identifier(item.id) &&
     (item.display_name === undefined || validDisplayText(item.display_name, 120)) &&
     (item.business_group === undefined || identifier(item.business_group)) &&
     (item.egress_id === undefined || identifier(item.egress_id)) &&
+    (item.folded_to_egress_id === undefined || item.folded_to_egress_id === null || identifier(item.folded_to_egress_id)) &&
     (item.route_unit_id === undefined || routeUnitId(item.route_unit_id)) &&
     (item.probe_ids === undefined || boundedIds(item.probe_ids, 16)) &&
     (item.state === undefined || routeStates.includes(item.state as string)) &&
@@ -117,7 +130,7 @@ function validServiceTelemetry(item: unknown) {
 function validEgressTelemetry(item: unknown) {
   return record(item) && only(item, ["id", "display_name", "display_order", "mode", "enabled", "fallback_egress", "route_unit_ids",
     "default_route_unit_id", "state", "data_path", "selected_egress_id", "selected_route_unit_id", "selected_group", "selected_leaf",
-    "provider_id", "region_id", "role", "user_mode", "manual_region_id", "automation_paused", "selectable_regions", "node_id", "node_name",
+    "provider_id", "region_id", "role", "user_mode", "manual_region_id", "automation_paused", "selectable_regions", "qualification", "node_id", "node_name",
     "provider_name", "region_name", "rtt_ms", "alive"]) &&
     identifier(item.id) &&
     (item.display_name === undefined || validDisplayText(item.display_name, 120)) &&
@@ -140,6 +153,7 @@ function validEgressTelemetry(item: unknown) {
     (item.manual_region_id === undefined || identifier(item.manual_region_id)) &&
     (item.automation_paused === undefined || typeof item.automation_paused === "boolean") &&
     (item.selectable_regions === undefined || boundedIds(item.selectable_regions, 64)) &&
+    (item.qualification === undefined || validQualification(item.qualification)) &&
     (item.node_id === undefined || validNodeId(item.node_id)) &&
     (item.node_name === undefined || validDisplayText(item.node_name, 120)) &&
     (item.provider_name === undefined || validDisplayText(item.provider_name, 120)) &&
@@ -320,7 +334,7 @@ function validFleetEgress(value: unknown): value is FleetPolicyEgress {
 export function validFleetPolicyInput(value: unknown, allowLoopback = false): value is FleetPolicyInput {
   if (
     !record(value) ||
-    !only(value, ["egresses", "service_probes", "safety", "routing_rules", "automation", "revision", "updated_at"]) ||
+    !only(value, ["egresses", "service_overrides", "service_probes", "safety", "routing_rules", "automation", "revision", "updated_at"]) ||
     (value.revision !== undefined && !magnitude(value.revision)) ||
     (value.updated_at !== undefined && !validDisplayText(value.updated_at, 64)) ||
     !record(value.egresses) ||
@@ -342,6 +356,7 @@ export function validFleetPolicyInput(value: unknown, allowLoopback = false): va
     egresses.set(id, egress);
   }
   if (egresses.get("overseas")?.enabled !== true) return false;
+  if (value.service_overrides !== undefined && !validServiceOverrides(value.service_overrides, new Set(egresses.keys()))) return false;
 
   for (const [id, egress] of egresses) {
     if (egress.fallback_egress === undefined) continue;
@@ -386,6 +401,7 @@ function validPolicySummary(value: unknown): value is PolicySummary {
       "egresses",
       "services",
       "business_groups",
+      "service_overrides",
       "routing_rules",
       "automation",
       "safety",
@@ -445,6 +461,7 @@ function validPolicySummary(value: unknown): value is PolicySummary {
     !value.routing_rules.every(validRoutingRule)
   )
     return false;
+  if (value.service_overrides !== undefined && !validServiceOverrides(value.service_overrides)) return false;
   if (value.safety !== undefined && !validFleetSafety(value.safety)) return false;
   if (value.service_probes !== undefined &&
       (!Array.isArray(value.service_probes) || value.service_probes.length > 16 ||

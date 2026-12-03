@@ -8,7 +8,7 @@
 
 ## 当前产品边界
 
-NetFleet 是跨平台的代理资源与业务出口管理产品，按“服务目录与规则 → 出口策略 → 去重路由单元 → 共享节点池与批探针”四层收敛模型组织机场、地区、出口与服务资格，以统一的静态编译 Go 常驻控制面 `netfleetd` 承担订阅语义、策略编译、并发节点测速、批探针、原子调谐、状态证据与安全恢复；Mihomo 退化为纯哑数据面，只负责规则匹配、订阅级节点加载、原生干线容灾与实际连接转发。NetFleet 不维护第二个转发核心。
+NetFleet 是跨平台的代理资源与业务出口管理产品，按“**固定直连 / 特殊规则分组 / 海外加速**”三大直观分组与「服务目录与规则 → 出口分组 → 1:1 扁平路由单元 → 共享节点池与批探针」收敛模型组织机场、地区、出口与服务资格，以统一的静态编译 Go 常驻控制面 `netfleetd` 承担订阅语义、策略编译、并发节点测速、批探针、原子调谐、状态证据与安全恢复；Mihomo 退化为纯哑数据面，只负责规则匹配、订阅级节点加载与实际连接转发。NetFleet 不维护第二个转发核心。
 
 `core/` 目录下的 `netfleetd` 控制面拆分为 6 个单职责 Go 包（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`api`），并通过 Control API v1（`/v1/*`）向 OpenWrt LuCI、macOS App 与跨站点云端客户端提供强类型契约。OpenWrt 与 macOS 复用同一套 Go 核心与前端业务语义，各自经极薄平台适配层承载系统存储、进程监督与网络接管（OpenWrt 侧继续通过进程边界复用上游 Nikki `hijack.ut`/`mixin.uc`）。当前平台支持范围归[能力表](../product/capabilities.md)，系统机制与专属交互归[平台实现](../platform/README.md)。代码所在目录不授予业务所有权，界面或平台适配器不能另写编译、排序与策略合并规则。
 
@@ -49,10 +49,10 @@ RecoveryProfileRef
 
 | 当前主题 | 唯一 owner | 主要内容 |
 | --- | --- | --- |
-| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、服务目录、出口策略、路由单元、6 个 Go 核心包与依赖方向 |
+| 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、三大业务分组、1:1 出口与路由单元、6 个 Go 核心包与依赖方向 |
 | 测量和选择 | [selection.md](selection.md) | 限流单节点 `/delay` 采样、`Early Commit`、共享节点池、`K` 槽位隔离批探针与防抖、切换门槛和统一选路 |
-| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 扁平路由单元编译、无锁 `PUT /configs?force=true` 热重载、四级故障隔离与恢复顺序 |
-| 状态呈现 | [ui-state.md](ui-state.md) | 业务分组与服务归属、主线/分叉线路、库存计数、回退至海外加速/直连降级态和展示顺序 |
+| 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 1:1 扁平组编译、无锁 `PUT /configs?force=true` 热重载、四级故障隔离与恢复顺序 |
+| 状态呈现 | [ui-state.md](ui-state.md) | 固定直连/特殊规则/海外加速归属、1:1 真实路径与探针徽章、库存计数、回退至海外加速/直连降级态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
 | RPC 与 API 契约 | [interfaces.md](interfaces.md) | Control API v1（`/v1/*`）、公开动作、状态投影和浏览器边界 |
 | 模块与叶子扩展 | [extensions.md](extensions.md) | 3 类纯数据/静态叶子扩展边界（`probes.v1`、`base-v2`/MRS、Zashboard）及组件投影 |

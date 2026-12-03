@@ -62,18 +62,50 @@
       "mode": "automatic",
       "scope": {}
     },
-    "ai": {
-      "display_name": "AI 出口",
+    "gemini": {
+      "display_name": "Gemini",
       "display_order": 20,
       "enabled": true,
       "mode": "automatic",
       "fallback_egress": "overseas",
       "scope": { "regions": { "exclude": ["hong_kong"] } }
     },
-    "streaming": {
-      "display_name": "流媒体",
-      "display_order": 30,
+    "openai": {
+      "display_name": "OpenAI",
+      "display_order": 25,
       "enabled": true,
+      "mode": "automatic",
+      "fallback_egress": "overseas",
+      "scope": { "regions": { "exclude": ["hong_kong"] } }
+    },
+    "claude": {
+      "display_name": "Claude",
+      "display_order": 30,
+      "enabled": false,
+      "mode": "automatic",
+      "fallback_egress": "overseas",
+      "scope": { "regions": { "exclude": ["hong_kong"] } }
+    },
+    "gmail": {
+      "display_name": "Gmail",
+      "display_order": 40,
+      "enabled": true,
+      "mode": "automatic",
+      "fallback_egress": "overseas",
+      "scope": {}
+    },
+    "disney": {
+      "display_name": "Disney+",
+      "display_order": 50,
+      "enabled": true,
+      "mode": "automatic",
+      "fallback_egress": "overseas",
+      "scope": {}
+    },
+    "netflix": {
+      "display_name": "Netflix",
+      "display_order": 60,
+      "enabled": false,
       "mode": "automatic",
       "fallback_egress": "overseas",
       "scope": {}

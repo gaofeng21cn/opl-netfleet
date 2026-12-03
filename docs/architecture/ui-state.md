@@ -14,7 +14,7 @@
 
 ## 对象身份与当前出口
 
-状态中的机场正式名称由 UCI 引用的当前后端 subscription section 的 `name` 提供；section 没有名称时才回退到稳定 section ID。恢复配置的用户显示名由 status owner 通过同一 target-local 后端 metadata 解析并投影为 `recovery_profile_display_name`；无法取得可靠名称时返回 `null`，UI 显示“当前原生配置”，不得从 `subscription:`/`file:` 引用或 provider 计费属性猜名称。业务分组与真实服务清单（如 Gemini、OpenAI、Claude、Netflix、Disney+、Gmail、YouTube）直接来自 `base-v2` 服务目录与 `schema_version: 3` manifest，不从规则文本倒推；出口策略（`egress`）的可见名称来自 policy `display_name`，地区可见名称由可选 `flag` 与 `display_name` 组合，缺失时回退到稳定 region ID，共享 UI 再把任意一对 regional-indicator 字符通用转换为 ASCII 两位地区代码，统一显示为“地区代码 + 中文名称”，不能依赖 emoji 字体或为单个地区写特例。这些显示名只用于编译的用户表面和 status/UI projection，不参与 provider、地区或节点选择，也不能成为算法分支。首页策略计数按逻辑对象（业务分组、出口策略、服务分叉、订阅机场）统计；约 50–70 个 Mihomo 内部编译组仅在诊断视图展开。NetFleet inactive 时，status 另从当前后端 owner 和一次 controller `/proxies` 读取原生实际链；LuCI 显示“当前原生出口”，出口策略只标注为“下次启用配置”。原生组缺失、controller 不可用和网络直通必须分别显示，不能统一降级成“未知”。
+状态中的机场正式名称由 UCI 引用的当前后端 subscription section 的 `name` 提供；section 没有名称时才回退到稳定 section ID。恢复配置的用户显示名由 status owner 通过同一 target-local 后端 metadata 解析并投影为 `recovery_profile_display_name`；无法取得可靠名称时返回 `null`，UI 显示“当前原生配置”，不得从 `subscription:`/`file:` 引用或 provider 计费属性猜名称。三大业务分组（`海外加速 / 特殊规则 / 固定直连`）与真实服务清单（如 Gemini、OpenAI、Claude、Gmail、Disney+、Netflix、GitHub、Apple、Microsoft、Steam 等）直接来自 `base-v2` 服务目录与 `schema_version: 3` manifest，不从规则文本倒推；出口策略（`egress`）的可见名称来自 policy `display_name`，地区可见名称由可选 `flag` 与 `display_name` 组合，缺失时回退到稳定 region ID，共享 UI 再把任意一对 regional-indicator 字符通用转换为 ASCII 两位地区代码，统一显示为“地区代码 + 中文名称”，不能依赖 emoji 字体或为单个地区写特例。这些显示名只用于编译的用户表面和 status/UI projection，不参与 provider、地区或节点选择，也不能成为算法分支。首页策略计数按逻辑对象（业务分组、已启用出口分组、订阅机场、固定直连清单）统计，与 Mihomo / Zashboard 中展示的可见代理组数量 1:1 对齐。NetFleet inactive 时，status 另从当前后端 owner 和一次 controller `/proxies` 读取原生实际链；LuCI 显示“当前原生出口”，出口策略只标注为“下次启用配置”。原生组缺失、controller 不可用和网络直通必须分别显示，不能统一降级成“未知”。
 
 ## 当前地区与库存计数
 
@@ -32,10 +32,10 @@
 
 ## 运行模式与退路
 
-配置模式来自 policy：`automatic` 出口支持“自动选优 / 手动锁定地区”，`manual` 出口仅支持手动锁定地区，地区级 `manual_only` 不进入自动池。普通海外代理服务不再提供手工 `DIRECT` 选项；国内直连分类始终作为固定直连展示。出口默认展示主线路，其 `default_route_unit_id` 按确定性规则选出：优先选择 ID 与出口相同的路由单元，其次选择原生 fallback 或无必需探针且无回退路由的基准单元（仅当基准单元未承接任何业务且存在承接业务的必填探针单元时，才选取首个正常在线或首个带探针单元；否则再回退至无必需探针或首个单元），禁止按路由单元哈希 ID 字典序抽取代表。出口卡片顶部展示基准线路（省略重复的本出口名称前缀）并标注其下是否存在“独立分叉”或“已回退”服务；当单项服务因独立 `required` 探针落到不同地区或节点时，在出口详情对应服务行展示实际路径、路径关系标记（“跟随基准 / 独立分叉 / 已回退 / 直连降级”）、本地化业务分组名、统一资格状态（“资格通过 / 资格不符 / 资格待确认 / 无需探针”）、单项探针结果与采样时间，不让一项服务的资格冒充整个出口。当特殊出口或路由单元全部主备候选确认耗尽时，按三层回退链明确区分“已回退至海外加速（`fallback_degraded`）”与“直连降级（`direct_degraded`）”，并展示原因与低频恢复状态，不计为代理健康或选优成功。
+配置模式来自 policy：`automatic` 出口支持“自动选优 / 手动锁定地区”，`manual` 出口仅支持手动锁定地区，地区级 `manual_only` 不进入自动池。普通海外代理服务不再提供手工 `DIRECT` 选项；固定直连分类（含 Tailscale、国内、Apple、Microsoft 及主机游戏下载平台）作为静态参考展示。每个已启用出口与唯一扁平路由单元 1:1 对应，出口卡片与总览表格直接展示该分组唯一真实节点路径、延迟、统一探针资格徽章（“资格通过 / 资格不符 / 资格待确认 / 无需探针”）与选择模式，**不再出现“独立分叉”或“跟随基准”概念**；未激活的特殊规则分组在页面底部以单行紧凑提示标明“已关闭并入海外加速”，详情仅在需要时展开查看覆盖服务与回退链。当某个特殊规则出口全部主备候选确认耗尽时，按三层回退链明确区分“已回退至海外加速（`fallback_degraded`）”与“直连降级（`direct_degraded`）”，并展示原因与低频恢复状态，不计为代理健康或选优成功。
 
 “退出与故障恢复”是独立区块：优先恢复 `recovery_profile_display_name` 对应的原生配置；只有该恢复失败时，最终退路才是停止当前代理后端并恢复网络直通。这是条件关系，不能与业务级回退至海外加速/直连降级合并，也不能用一条连续箭头暗示每次都会执行两步。用户可见文案使用“已回退至海外加速 / 直连降级 / 网络直通 / 原生配置”，不暴露 `DIRECT`、`passthrough`、`RecoveryProfileRef` 等内部标识。界面中的门槛、周期和说明必须直接读取 status 返回的 policy 值，不能在前端写死出口、服务、地区、机场或阈值。机场表和地区表的延迟着色使用 `status.selection.region_switch_margin_ms` 作为展示分界，缺失或非数字时不加警告色；该分界只服务展示，不冒充 comparator。UI 不得按出口或服务 ID 子串猜测图标或文案。
 
 ## 地区选择反馈
 
-出口卡片按 `egress -> route_unit -> services` 投影主线路、各服务实测资格摘要与选择方式。每个自动出口投影独立的 `automation_paused` 与 `manual_region_id`；`selection.paused_egress_ids` 列出当前手动锁定地区的自动出口，`selection.automation_paused` 在全部自动出口均已锁区时为真。手动锁定某出口地区（如将 `流媒体` 锁为“日本”）同时约束其下全部服务（Netflix 与 Disney+），两项服务若在日本内落到不同节点则在服务行分别展示；不得把耗尽降级或当前测速最快地区当成用户意图。概览与地区表的当前使用标记来自同一运行路径，自动与手动地区均应标记。概览的“最近测量最快”和“历史平均最低”只表达有效测量统计，不证明切换或服务资格；自动模式注明切换门槛，手动模式注明跨地区自动选优暂停。
+每个启用中的出口分组卡片按 1:1 扁平路径直接投影当前节点、分组实测资格摘要与选择方式。每个自动出口投影独立的 `automation_paused` 与 `manual_region_id`；`selection.paused_egress_ids` 列出当前手动锁定地区的自动出口，`selection.automation_paused` 在全部自动出口均已锁区时为真。手动锁定某出口地区时直接约束该出口的全部流量与服务探针；不得把耗尽降级或当前测速最快地区当成用户意图。概览与地区表的当前使用标记来自同一运行路径，自动与手动地区均应标记。概览的“最近测量最快”和“历史平均最低”只表达有效测量统计，不证明切换或服务资格；自动模式注明切换门槛，手动模式注明跨地区自动选优暂停。

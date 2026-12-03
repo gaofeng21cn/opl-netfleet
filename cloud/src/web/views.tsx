@@ -10,8 +10,10 @@ import type { RemoteCommandKind, RoutingRule } from "../contracts.js";
 import {
   BUILTIN_PROBE_CATALOG,
   COMMON_FLEET_REGIONS,
+  DIRECT_ECOSYSTEM_CATALOG,
   classifySite,
   createRecommendedFleetPolicy,
+  effectiveEgressQualification,
   formatBps,
   formatBytes,
   formatCommandKind,
@@ -30,7 +32,9 @@ import {
   formatUserAgent,
   formatUserMode,
   hasUnadoptedLocalSubscriptions,
+  heartbeatDisabledEgresses,
   heartbeatEgresses,
+  heartbeatEnabledEgresses,
   egressAvailableRegions,
   importFleetPolicyFromSite,
   isPolicySynced,
@@ -240,8 +244,9 @@ export function OverviewView({
         totalUpBps += latest.traffic.upload_bps ?? 0;
       }
       if (latest) {
-        activeExits += heartbeatEgresses(latest).length;
-        for (const cap of heartbeatEgresses(latest)) {
+        const activeEgresses = heartbeatEnabledEgresses(latest);
+        activeExits += activeEgresses.length;
+        for (const cap of activeEgresses) {
           if (typeof cap.rtt_ms === "number") {
             rttList.push(cap.rtt_ms);
             measuredExits += 1;
@@ -275,7 +280,7 @@ export function OverviewView({
       const { health } = classifySite(site);
       if (filter !== "all" && health !== filter) return false;
       if (!needle) return true;
-      const caps = heartbeatEgresses(site.snapshot?.latest)
+      const caps = heartbeatEnabledEgresses(site.snapshot?.latest)
         .flatMap((c) => [
           c.id,
           c.name,
@@ -572,9 +577,9 @@ export function OverviewView({
                         </div>
                       </td>
                       <td data-label="出口与节点">
-                        {heartbeatEgresses(latest).length ? (
+                        {heartbeatEnabledEgresses(latest).length ? (
                           <div className="exit-chip-list">
-                            {heartbeatEgresses(latest).slice(0, 3).map((cap) => (
+                            {heartbeatEnabledEgresses(latest).slice(0, 3).map((cap) => (
                               <button
                                 key={cap.id}
                                 type="button"
@@ -593,9 +598,9 @@ export function OverviewView({
                                 )}
                               </button>
                             ))}
-                            {heartbeatEgresses(latest).length > 3 && (
+                            {heartbeatEnabledEgresses(latest).length > 3 && (
                               <span className="mono-xs muted">
-                                +{heartbeatEgresses(latest).length - 3}
+                                +{heartbeatEnabledEgresses(latest).length - 3}
                               </span>
                             )}
                           </div>
@@ -696,9 +701,9 @@ export function OverviewView({
                     </span>
                   </div>
 
-                  {heartbeatEgresses(latest).length ? (
+                  {heartbeatEnabledEgresses(latest).length ? (
                     <div className="exit-chip-list">
-                      {heartbeatEgresses(latest).slice(0, 2).map((cap) => (
+                      {heartbeatEnabledEgresses(latest).slice(0, 2).map((cap) => (
                         <button
                           key={cap.id}
                           type="button"
@@ -1448,17 +1453,17 @@ export function SiteDetailView({
                 <div className="subpanel-head">
                   <div>
                     <div className="subpanel-title-row">
-                      <h3 id="exits-table-heading">出口路由与真实节点</h3>
+                      <h3 id="exits-table-heading">已启用出口分组（1:1 扁平路由）</h3>
                       <span className="count-badge tabular">
-                        {heartbeatEgresses(latest).length ?? 0}
+                        {heartbeatEnabledEgresses(latest).length}
                       </span>
                     </div>
                     <p className="muted">
-                      点击任意出口可在右侧抽屉即时切换；在表格右侧下拉框修改后，点击底部「应用变更」统一下发。
+                      每个已启用出口直接对应 1 个真实代理选择器与 1 条节点链路；点击右侧下拉框可临时调整选区。
                     </p>
                   </div>
                 </div>
-                {heartbeatEgresses(latest).length ? (
+                {heartbeatEnabledEgresses(latest).length ? (
                   <div
                     tabIndex={0}
                     role="region"
@@ -1468,19 +1473,20 @@ export function SiteDetailView({
                     <table className="data-table is-compact">
                       <thead>
                         <tr>
-                          <th scope="col">出口能力</th>
+                          <th scope="col">出口分组</th>
                           <th scope="col">选路方式</th>
                           <th scope="col">当前地区</th>
                           <th scope="col">承接机场</th>
                           <th scope="col">真实选中节点</th>
                           <th scope="col">实测延迟</th>
+                          <th scope="col">分组资格</th>
                           <th scope="col" className="col-right">
                             目标切换
                           </th>
                         </tr>
                       </thead>
                       <tbody>
-                        {heartbeatEgresses(latest).map((cap) => {
+                        {heartbeatEnabledEgresses(latest).map((cap) => {
                           const tier = rttTier(cap.rtt_ms);
                           const currentSel = draftExits[cap.id] ?? { mode: "automatic" };
                           const selectVal =
@@ -1494,6 +1500,7 @@ export function SiteDetailView({
                           const emptyRegions = regionOpts.filter(
                             (r) => r.available_count === 0,
                           );
+                          const egQual = effectiveEgressQualification(cap, latest);
                           return (
                             <tr key={cap.id}>
                               <th scope="row" className="sticky-col">
@@ -1551,6 +1558,11 @@ export function SiteDetailView({
                                     —
                                   </span>
                                 )}
+                              </td>
+                              <td data-label="分组资格" className="nowrap-cell">
+                                <span className="exit-chip">
+                                  {formatQualification(egQual?.state)}
+                                </span>
                               </td>
                               <td data-label="目标切换" className="col-right">
                                 <select
@@ -1612,18 +1624,30 @@ export function SiteDetailView({
                     </table>
                   </div>
                 ) : (
-                  <p className="muted-copy">最近一次心跳暂未上报启用的出口能力。</p>
+                  <p className="muted-copy">最近一次心跳暂未上报启用的出口分组。</p>
+                )}
+                {heartbeatDisabledEgresses(latest).length > 0 && (
+                  <p className="fleet-folded-note">
+                    已关闭并入海外加速：
+                    {heartbeatDisabledEgresses(latest)
+                      .map((eg) => eg.display_name || eg.id)
+                      .join("、")}
+                    （流量直接归入「海外加速」，对应探针自动休眠）
+                  </p>
                 )}
                 {(latest?.services?.length ?? 0) > 0 && (
-                  <section className="inspector-section">
-                    <h3>服务出口与资格</h3>
-                    <div className="table-wrapper">
+                  <details className="inspector-section">
+                    <summary className="fleet-collapsible-head">
+                      <span>三大分组服务归属与实际链路（{latest?.services?.length ?? 0} 项）</span>
+                      <span className="mono-xs muted">点击展开对比</span>
+                    </summary>
+                    <div className="table-wrapper" style={{ marginTop: "10px" }}>
                       <table className="data-table is-compact">
                         <thead>
                           <tr>
                             <th scope="col">服务</th>
-                            <th scope="col">业务分组</th>
-                            <th scope="col">策略出口</th>
+                            <th scope="col">三大分组</th>
+                            <th scope="col">配置归属</th>
                             <th scope="col">当前实际出口</th>
                             <th scope="col">资格状态</th>
                           </tr>
@@ -1637,39 +1661,54 @@ export function SiteDetailView({
                             const configuredEgress = service.egress_id
                               ? egresses.find((egress) => egress.id === service.egress_id)
                               : undefined;
-                            const selectedId = service.selected_egress_id ?? service.egress_id;
+                            const foldedTarget = service.folded_to_egress_id
+                              ? egresses.find((egress) => egress.id === service.folded_to_egress_id)
+                              : undefined;
+                            const selectedId =
+                              service.selected_egress_id ?? service.folded_to_egress_id ?? service.egress_id;
                             const selectedEgress = selectedId
                               ? egresses.find((egress) => egress.id === selectedId)
                               : undefined;
-                            const actualPath = selectedId === "direct"
-                              ? "直连"
-                              : selectedEgress?.display_name || selectedId || "待确认";
-                            const routeState = service.state === "fallback_degraded"
-                              ? "已回退"
-                              : service.state === "direct_degraded"
-                                ? "直连降级"
-                                : service.state === "unknown_grace"
-                                  ? "等待探针确认"
-                                  : service.state === "inactive"
-                                    ? "尚未启用"
-                                    : null;
+                            const actualPath =
+                              service.egress_id === "direct" || selectedId === "direct"
+                                ? "固定直连"
+                                : selectedEgress?.display_name || selectedId || "待确认";
+                            const routeState = service.folded_to_egress_id
+                              ? `已折叠并入 ${foldedTarget?.display_name || service.folded_to_egress_id}`
+                              : service.state === "fallback_degraded"
+                                ? "已回退"
+                                : service.state === "direct_degraded"
+                                  ? "直连降级"
+                                  : service.state === "unknown_grace"
+                                    ? "等待探针确认"
+                                    : service.state === "inactive"
+                                      ? "尚未启用"
+                                      : null;
                             return (
                               <tr key={service.id}>
                                 <th scope="row">{service.display_name || service.id}</th>
                                 <td>{businessGroup?.display_name || service.business_group || "—"}</td>
-                                <td>{configuredEgress?.display_name || configuredEgress?.id || (service.egress_id ? "未识别出口" : "直连")}</td>
+                                <td>
+                                  {service.egress_id === "direct"
+                                    ? "固定直连"
+                                    : configuredEgress?.display_name || configuredEgress?.id || service.egress_id || "—"}
+                                </td>
                                 <td>
                                   {actualPath}
                                   {routeState && <span className="cell-sub muted">{routeState}</span>}
                                 </td>
-                                <td>{formatQualification(service.qualification?.state)}</td>
+                                <td>
+                                  {service.egress_id === "direct" || service.folded_to_egress_id
+                                    ? "无需探针"
+                                    : formatQualification(service.qualification?.state)}
+                                </td>
                               </tr>
                             );
                           })}
                         </tbody>
                       </table>
                     </div>
-                  </section>
+                  </details>
                 )}
               </div>
 
@@ -2520,13 +2559,14 @@ export function FleetPolicyView({
   const serverJson = useMemo(() => {
     if (!policy) return "";
     const { revision: _r, updated_at: _u, ...rest } = policy;
-    return JSON.stringify(rest);
+    return JSON.stringify({ ...rest, service_overrides: rest.service_overrides ?? {} });
   }, [policy]);
 
   const initialInput = useMemo<FleetPolicyInput>(() => {
     if (policy) {
       return {
         egresses: structuredClone(policy.egresses),
+        service_overrides: structuredClone(policy.service_overrides ?? {}),
         service_probes: structuredClone(policy.service_probes),
         safety: { ...policy.safety },
         routing_rules: policy.routing_rules.map((r) => ({ ...r })),
@@ -2583,6 +2623,18 @@ export function FleetPolicyView({
         },
       },
     }));
+  }
+
+  function setEcosystemOverride(serviceId: string, target: "direct" | "overseas") {
+    updateDraft((prev) => {
+      const next = { ...(prev.service_overrides ?? {}) };
+      if (target === "direct") {
+        delete next[serviceId];
+      } else {
+        next[serviceId] = { egress: "overseas" };
+      }
+      return { ...prev, service_overrides: next };
+    });
   }
 
   function toggleProbe(item: {
@@ -2814,60 +2866,59 @@ export function FleetPolicyView({
         </div>
       )}
 
-      <section className="panel" aria-labelledby="fleet-egresses-heading">
+      <section className="panel" aria-labelledby="fleet-special-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="fleet-egresses-heading">出口与分组开关</h2>
+            <h2 id="fleet-special-heading">特殊规则分组（1:1 扁平独立选优）</h2>
+            <span className="count-badge tabular">
+              {egressEntries.filter(([id, eg]) => id !== "overseas" && eg.enabled).length} / {egressEntries.filter(([id]) => id !== "overseas").length} 已激活
+            </span>
           </div>
           <span className="mono-xs muted">
-            「海外加速」为统一保底主干；关闭可选分组后，其下属服务自动合并走海外加速，探针自动休眠
+            每个已开启分组对应路由器/Mihomo 中唯一 1 个策略组；关闭即隐藏、探针自动休眠并合并至「海外加速」
           </span>
         </div>
         <div className="fleet-egress-grid">
-          {egressEntries.map(([id, egress]) => {
-            const isCore = id === "overseas";
-            const excluded = new Set(egress.exclude_regions ?? []);
-            const allowed = new Set(egress.allow_regions ?? []);
-            return (
-              <article
-                key={id}
-                className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
-              >
-                <div className="fleet-egress-head">
-                  <div>
-                    <h3>{egress.display_name}</h3>
-                    <span className="mono-xs muted">
-                      {isCore
-                        ? "常开兜底主干"
-                        : egress.enabled
-                          ? `已激活 · 不可用时回退至 ${egress.fallback_egress === "overseas" ? "海外加速" : egress.fallback_egress || "海外加速"}`
-                          : "已关闭 · 流量自动合并至海外加速，对应探针休眠"}
-                    </span>
+          {egressEntries
+            .filter(([id]) => id !== "overseas")
+            .map(([id, egress]) => {
+              const excluded = new Set(egress.exclude_regions ?? []);
+              const groupProbes = BUILTIN_PROBE_CATALOG.filter((item) => item.egressGroup === id);
+              return (
+                <article
+                  key={id}
+                  className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
+                >
+                  <div className="fleet-egress-head">
+                    <div>
+                      <h3>{egress.display_name}</h3>
+                      <span className="mono-xs muted">
+                        {egress.enabled
+                          ? `已激活 · 全部候选耗尽时回退至 ${draft.egresses[egress.fallback_egress || "overseas"]?.display_name || "海外加速"}`
+                          : "已关闭 · 流量自动并入「海外加速」，组内探针保持休眠"}
+                      </span>
+                    </div>
+                    <label className="fleet-switch-label">
+                      <input
+                        type="checkbox"
+                        className="native-switch"
+                        checked={egress.enabled}
+                        disabled={busy}
+                        aria-label={`启用 ${egress.display_name}`}
+                        onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
+                        {...({ switch: "" } as Record<string, string>)}
+                      />
+                      <span>{egress.enabled ? "已开启" : "已关闭"}</span>
+                    </label>
                   </div>
-                  <label className="fleet-switch-label">
-                    <input
-                      type="checkbox"
-                      className="native-switch"
-                      checked={egress.enabled}
-                      disabled={isCore || busy}
-                      aria-label={`启用 ${egress.display_name}`}
-                      onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
-                      {...({ switch: "" } as Record<string, string>)}
-                    />
-                    <span>{egress.enabled ? "已开启" : "已关闭"}</span>
-                  </label>
-                </div>
 
-                {!isCore && (
                   <div className="fleet-region-scope">
                     <span className="field-hint">
-                      {id === "streaming"
-                        ? "可选：限制允许选优的国家/地区（不选代表全地区按解锁与延迟自动选优）"
-                        : "排除国家/地区（选中地区不参与该分组自动与手动选路）"}
+                      排除国家/地区（未选表示全地区参与，按实测解锁与延迟选优）
                     </span>
                     <div className="preset-pills" role="group" aria-label={`${egress.display_name} 地区范围`}>
                       {COMMON_FLEET_REGIONS.map((reg) => {
-                        const active = id === "streaming" ? allowed.has(reg.id) : excluded.has(reg.id);
+                        const active = excluded.has(reg.id);
                         return (
                           <button
                             key={reg.id}
@@ -2876,159 +2927,180 @@ export function FleetPolicyView({
                             className={active ? "preset-pill is-active" : "preset-pill"}
                             aria-pressed={active}
                             onClick={() =>
-                              updateEgress(
-                                id,
-                                id === "streaming"
-                                  ? { allow_regions: toggleRegionFilter(egress.allow_regions, reg.id) }
-                                  : { exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id) },
-                              )
+                              updateEgress(id, {
+                                exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id),
+                              })
                             }
                           >
-                            {id === "streaming" ? reg.label : `排除 ${reg.label}`}
+                            排除 {reg.label}
                           </button>
                         );
                       })}
                     </div>
                   </div>
-                )}
-              </article>
-            );
-          })}
+
+                  {groupProbes.length > 0 && (
+                    <div className="fleet-inline-probes">
+                      {groupProbes.map((item) => {
+                        const entry = draft.service_probes.find((p) => p.id === item.id);
+                        const enabled = entry ? entry.enabled : item.defaultEnabled;
+                        const mode = entry ? entry.mode : item.defaultMode;
+                        return (
+                          <div key={item.id} className="fleet-inline-probe-row">
+                            <div className="fleet-inline-probe-meta">
+                              <strong>{item.label}</strong>
+                              <div className="mono-xs muted">{item.summary}</div>
+                            </div>
+                            <div className="fleet-inline-probe-controls">
+                              {!egress.enabled && (
+                                <span className="rev-pill is-pending">休眠中</span>
+                              )}
+                              <select
+                                className="compact-select"
+                                aria-label={`${item.label} 运行方式`}
+                                value={mode}
+                                disabled={busy}
+                                onChange={(event) =>
+                                  toggleProbe(item, enabled, event.target.value as "required" | "advisory")
+                                }
+                              >
+                                <option value="required">必填门禁</option>
+                                <option value="advisory">仅监测</option>
+                              </select>
+                              <label className="fleet-switch-label">
+                                <input
+                                  type="checkbox"
+                                  className="native-switch"
+                                  checked={enabled}
+                                  disabled={busy}
+                                  aria-label={`启用 ${item.label}`}
+                                  onChange={(event) => toggleProbe(item, event.target.checked, mode)}
+                                  {...({ switch: "" } as Record<string, string>)}
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
         </div>
       </section>
 
-      <section className="panel" aria-labelledby="fleet-probes-heading">
+      <section className="panel" aria-labelledby="fleet-overseas-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="fleet-probes-heading">业务资格探针矩阵</h2>
-            <span className="count-badge tabular">{draft.service_probes.length}</span>
+            <h2 id="fleet-overseas-heading">海外加速（常开总兜底）与自定义探针</h2>
+            <span className="count-badge tabular">{customProbes.length} 条自定义</span>
           </div>
           <span className="mono-xs muted">
-            内置探针全部预置（包含升级版三步 Disney+ 播放解锁与 Netflix 检测），按需一键开关
+            承接 GitHub、YouTube、Telegram、普通 Google、其他 AI、全部已关闭特殊分组及兜底流量，默认无门禁只追最低延迟
           </span>
         </div>
-        <div tabIndex={0} role="region" aria-labelledby="fleet-probes-heading" className="table-wrapper">
-          <table className="data-table is-compact">
-            <thead>
-              <tr>
-                <th scope="col">探针</th>
-                <th scope="col">所属分组</th>
-                <th scope="col">检测内容与说明</th>
-                <th scope="col">运行方式</th>
-                <th scope="col" className="col-right">
-                  启用状态
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {BUILTIN_PROBE_CATALOG.map((item) => {
-                const entry = draft.service_probes.find((p) => p.id === item.id);
-                const enabled = entry ? entry.enabled : item.defaultEnabled;
-                const mode = entry ? entry.mode : item.defaultMode;
-                const groupEnabled = draft.egresses[item.egressGroup]?.enabled !== false;
-                const groupName = draft.egresses[item.egressGroup]?.display_name || item.egressGroup;
-                return (
-                  <tr key={item.id}>
-                    <th scope="row" className="sticky-col">
-                      <strong>{item.label}</strong>
-                      <div className="mono-xs muted">{item.id}</div>
-                    </th>
-                    <td data-label="所属分组" className="nowrap-cell">
-                      <span className="exit-chip">{groupName}</span>
-                      {!groupEnabled && (
-                        <span className="rev-pill is-pending fleet-dormant-pill">随分组休眠</span>
-                      )}
-                    </td>
-                    <td data-label="检测内容与说明">{item.summary}</td>
-                    <td data-label="运行方式">
-                      <select
-                        className="compact-select"
-                        aria-label={`${item.label} 运行方式`}
-                        value={mode}
-                        disabled={busy}
-                        onChange={(event) =>
-                          toggleProbe(item, enabled, event.target.value as "required" | "advisory")
-                        }
-                      >
-                        <option value="required">必填门禁（独立分叉路由）</option>
-                        <option value="advisory">仅监测观测（不分叉）</option>
-                      </select>
-                    </td>
-                    <td data-label="启用状态" className="col-right">
-                      <label className="fleet-switch-label is-end">
-                        <input
-                          type="checkbox"
-                          className="native-switch"
-                          checked={enabled}
-                          disabled={busy}
-                          aria-label={`启用 ${item.label}`}
-                          onChange={(event) => toggleProbe(item, event.target.checked, mode)}
-                          {...({ switch: "" } as Record<string, string>)}
-                        />
-                        <span>{enabled ? "开启" : "关闭"}</span>
-                      </label>
-                    </td>
+
+        <div className="fleet-form-section">
+          {draft.egresses.overseas && (
+            <div className="fleet-region-scope" style={{ borderTop: "none", paddingTop: 0 }}>
+              <span className="field-hint">
+                海外加速排除国家/地区（默认全地区可用）
+              </span>
+              <div className="preset-pills" role="group" aria-label="海外加速 地区范围">
+                {COMMON_FLEET_REGIONS.map((reg) => {
+                  const excluded = new Set(draft.egresses.overseas.exclude_regions ?? []);
+                  const active = excluded.has(reg.id);
+                  return (
+                    <button
+                      key={reg.id}
+                      type="button"
+                      disabled={busy}
+                      className={active ? "preset-pill is-active" : "preset-pill"}
+                      aria-pressed={active}
+                      onClick={() =>
+                        updateEgress("overseas", {
+                          exclude_regions: toggleRegionFilter(draft.egresses.overseas.exclude_regions, reg.id),
+                        })
+                      }
+                    >
+                      排除 {reg.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {customProbes.length > 0 && (
+            <div tabIndex={0} role="region" aria-label="自定义观测探针" className="table-wrapper">
+              <table className="data-table is-compact">
+                <thead>
+                  <tr>
+                    <th scope="col">自定义探针</th>
+                    <th scope="col">关联服务</th>
+                    <th scope="col">目标与检测</th>
+                    <th scope="col">模式</th>
+                    <th scope="col" className="col-right">操作</th>
                   </tr>
-                );
-              })}
-              {customProbes.map((probe) => (
-                <tr key={probe.id}>
-                  <th scope="row" className="sticky-col">
-                    <strong>{probe.label || probe.id}</strong>
-                    <div className="mono-xs muted">{probe.id}</div>
-                  </th>
-                  <td data-label="所属分组" className="nowrap-cell">
-                    <span className="exit-chip">自定义 · {probe.service}</span>
-                  </td>
-                  <td data-label="检测内容与说明">
-                    <code>
-                      {probe.kind === "http" ? probe.url : `${probe.host}:${probe.port}`}
-                    </code>
-                  </td>
-                  <td data-label="运行方式">
-                    <span className="exit-chip">
-                      {probe.mode === "required" ? "必填门禁" : "仅监测"}
-                    </span>
-                  </td>
-                  <td data-label="启用状态" className="col-right">
-                    <div className="inline-actions">
-                      <label className="fleet-switch-label">
-                        <input
-                          type="checkbox"
-                          className="native-switch"
-                          checked={probe.enabled}
-                          disabled={busy}
-                          aria-label={`启用 ${probe.label || probe.id}`}
-                          onChange={(event) =>
-                            updateDraft((prev) => ({
-                              ...prev,
-                              service_probes: prev.service_probes.map((p) =>
-                                p.id === probe.id ? { ...p, enabled: event.target.checked } : p,
-                              ),
-                            }))
-                          }
-                          {...({ switch: "" } as Record<string, string>)}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        className="btn danger-outline btn-sm"
-                        disabled={busy}
-                        onClick={() =>
-                          updateDraft((prev) => ({
-                            ...prev,
-                            service_probes: prev.service_probes.filter((p) => p.id !== probe.id),
-                          }))
-                        }
-                      >
-                        移除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {customProbes.map((probe) => (
+                    <tr key={probe.id}>
+                      <th scope="row" className="sticky-col">
+                        <strong>{probe.label || probe.id}</strong>
+                        <div className="mono-xs muted">{probe.id}</div>
+                      </th>
+                      <td>
+                        <span className="exit-chip">{probe.service}</span>
+                      </td>
+                      <td>
+                        <code>{probe.kind === "http" ? probe.url : `${probe.host}:${probe.port}`}</code>
+                      </td>
+                      <td>
+                        <span className="exit-chip">{probe.mode === "required" ? "必填门禁" : "仅监测"}</span>
+                      </td>
+                      <td className="col-right">
+                        <div className="inline-actions">
+                          <label className="fleet-switch-label">
+                            <input
+                              type="checkbox"
+                              className="native-switch"
+                              checked={probe.enabled}
+                              disabled={busy}
+                              aria-label={`启用 ${probe.label || probe.id}`}
+                              onChange={(event) =>
+                                updateDraft((prev) => ({
+                                  ...prev,
+                                  service_probes: prev.service_probes.map((p) =>
+                                    p.id === probe.id ? { ...p, enabled: event.target.checked } : p,
+                                  ),
+                                }))
+                              }
+                              {...({ switch: "" } as Record<string, string>)}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="btn danger-outline btn-sm"
+                            disabled={busy}
+                            onClick={() =>
+                              updateDraft((prev) => ({
+                                ...prev,
+                                service_probes: prev.service_probes.filter((p) => p.id !== probe.id),
+                              }))
+                            }
+                          >
+                            移除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <form className="fleet-probe-add" onSubmit={addCustomProbe}>
@@ -3067,9 +3139,11 @@ export function FleetPolicyView({
             onChange={(event) => setNewProbeService(event.target.value)}
           >
             <option value="overseas-default">其余海外（海外加速）</option>
+            <option value="github">GitHub（海外加速）</option>
             <option value="ai-other">其他 AI 服务</option>
             <option value="gemini">Gemini</option>
             <option value="openai">OpenAI</option>
+            <option value="claude">Claude</option>
             <option value="gmail">Gmail</option>
             <option value="disney-plus">Disney+</option>
             <option value="netflix">Netflix</option>
@@ -3130,9 +3204,12 @@ export function FleetPolicyView({
       </section>
 
       <div className="detail-split">
-        <section className="panel" aria-labelledby="fleet-safety-heading">
+        <section className="panel" aria-labelledby="fleet-direct-heading">
           <div className="panel-toolbar">
-            <h2 id="fleet-safety-heading">全局网络能力</h2>
+            <div className="panel-title-group">
+              <h2 id="fleet-direct-heading">固定直连与全局网络能力</h2>
+            </div>
+            <span className="mono-xs muted">直连生态绝不消耗机场流量、不参与测速</span>
           </div>
           <div className="fleet-form-section">
             <div className="fleet-toggle-row">
@@ -3184,6 +3261,42 @@ export function FleetPolicyView({
                 />
                 <span>{draft.safety.block_proxy_quic ? "已开启" : "已关闭"}</span>
               </label>
+            </div>
+            <div className="table-wrapper">
+              <table className="data-table is-compact">
+                <thead>
+                  <tr>
+                    <th scope="col">默认直连生态</th>
+                    <th scope="col">说明</th>
+                    <th scope="col" className="col-right">路由去向</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {DIRECT_ECOSYSTEM_CATALOG.map((eco) => {
+                    const current = draft.service_overrides?.[eco.id]?.egress === "overseas" ? "overseas" : "direct";
+                    return (
+                      <tr key={eco.id}>
+                        <th scope="row">{eco.label}</th>
+                        <td className="muted">{eco.summary}</td>
+                        <td className="col-right">
+                          <select
+                            className="compact-select"
+                            aria-label={`${eco.label} 路由去向`}
+                            value={current}
+                            disabled={busy}
+                            onChange={(event) =>
+                              setEcosystemOverride(eco.id, event.target.value as "direct" | "overseas")
+                            }
+                          >
+                            <option value="direct">固定直连（默认）</option>
+                            <option value="overseas">改走海外加速</option>
+                          </select>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
         </section>

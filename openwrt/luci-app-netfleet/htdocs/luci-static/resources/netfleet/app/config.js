@@ -586,7 +586,7 @@ function safety(controller) {
 		builtins.length ? E('div', { 'class': 'netfleet-probe-layer' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
 				E('h3', {}, '内置业务探针'),
-				E('p', {}, '随 probes.v1 内置并自动分叉启用出口下的对应服务；仅需在此微调门禁策略或启停状态。')
+				E('p', {}, '随 probes.v1 内置并按服务绑定的启用出口自动聚合门禁校验；仅需在此微调门禁策略或启停状态。')
 			]),
 			E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table netfleet-probe-builtin' }, [
 				E('table', {}, [

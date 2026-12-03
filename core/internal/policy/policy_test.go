@@ -57,13 +57,13 @@ func TestCIDRAndFallbackValidation(t *testing.T) {
 func TestDisabledEgressReferencesRemainValidButUnknownIDsDoNot(t *testing.T) {
 	p := validPolicy()
 	fallback := "overseas"
-	p.Egresses["streaming"] = Egress{DisplayName: "流媒体", Enabled: false, Mode: "automatic", FallbackEgress: &fallback}
-	p.ServiceOverrides = map[string]ServiceOverride{"disney-plus": {Egress: "streaming"}}
-	p.RoutingRules = []RoutingRule{{Kind: "domain_suffix", Value: "example.com", Egress: "streaming"}}
+	p.Egresses["netflix"] = Egress{DisplayName: "Netflix", Enabled: false, Mode: "automatic", FallbackEgress: &fallback}
+	p.ServiceOverrides = map[string]ServiceOverride{"netflix": {Egress: "netflix"}}
+	p.RoutingRules = []RoutingRule{{Kind: "domain_suffix", Value: "example.com", Egress: "netflix"}}
 	if err := p.Validate(); err != nil {
 		t.Fatalf("disabled egress references should remain valid: %v", err)
 	}
-	p.ServiceOverrides["disney-plus"] = ServiceOverride{Egress: "missing"}
+	p.ServiceOverrides["netflix"] = ServiceOverride{Egress: "missing"}
 	if err := p.Validate(); err == nil {
 		t.Fatal("unknown service override egress was accepted")
 	}
@@ -169,13 +169,21 @@ func TestSynthesizePolicyExcludesRestrictedAIRegionsSafely(t *testing.T) {
 	if err != nil || !recognized {
 		t.Fatalf("SynthesizePolicy failed: recognized=%v err=%v", recognized, err)
 	}
-	ai := doc.Egresses["ai"]
-	if ai.Scope == nil || ai.Scope.Regions == nil {
-		t.Fatalf("expected ai region exclusions, got %+v", ai)
+	for _, eid := range []string{"gemini", "openai", "claude"} {
+		eg := doc.Egresses[eid]
+		if eg.Scope == nil || eg.Scope.Regions == nil {
+			t.Fatalf("expected %s region exclusions, got %+v", eid, eg)
+		}
+		want := strings.Join(eg.Scope.Regions.Exclude, ",")
+		if want != "hong_kong,macau,russia" {
+			t.Fatalf("expected hong_kong,macau,russia excluded on %s egress, got %q", eid, want)
+		}
 	}
-	want := strings.Join(ai.Scope.Regions.Exclude, ",")
-	if want != "hong_kong,macau,russia" {
-		t.Fatalf("expected hong_kong,macau,russia excluded on ai egress, got %q", want)
+	if !doc.Egresses["overseas"].Enabled || !doc.Egresses["gemini"].Enabled || !doc.Egresses["openai"].Enabled || !doc.Egresses["gmail"].Enabled || !doc.Egresses["disney"].Enabled {
+		t.Fatalf("expected default active egresses enabled, got %+v", doc.Egresses)
+	}
+	if doc.Egresses["claude"].Enabled || doc.Egresses["netflix"].Enabled {
+		t.Fatalf("expected claude and netflix disabled by default, got %+v", doc.Egresses)
 	}
 }
 

@@ -5,8 +5,10 @@ import type {
   FleetPolicyEgress,
   FleetPolicyInput,
   FleetPolicyProbe,
+  FleetServiceOverride,
   Heartbeat,
   HeartbeatEgress,
+  Qualification,
   RemoteCommand,
   RemoteCommandKind,
   RoutingRule,
@@ -14,7 +16,13 @@ import type {
   Trend,
 } from "../contracts.js";
 
-export type { FleetPolicy, FleetPolicyEgress, FleetPolicyInput, FleetPolicyProbe };
+export type {
+  FleetPolicy,
+  FleetPolicyEgress,
+  FleetPolicyInput,
+  FleetPolicyProbe,
+  FleetServiceOverride,
+};
 
 export type AuthUser = {
   email: string;
@@ -217,7 +225,7 @@ export function formatEvent(event: string | undefined): string {
 }
 
 export function siteMedianRtt(site: Site): number | null {
-  const samples = heartbeatEgresses(site.snapshot?.latest)
+  const samples = heartbeatEnabledEgresses(site.snapshot?.latest)
     .map((egress) => egress.rtt_ms)
     .filter((rtt): rtt is number => typeof rtt === "number");
   if (!samples.length) return null;
@@ -241,6 +249,23 @@ export function heartbeatEgresses(heartbeat: Heartbeat | undefined): DisplayEgre
     region: egress.region_id ?? egress.manual_region_id,
     provider: egress.provider_id,
   }));
+}
+
+export function heartbeatEnabledEgresses(heartbeat: Heartbeat | undefined): DisplayEgress[] {
+  return heartbeatEgresses(heartbeat).filter((egress) => egress.enabled !== false);
+}
+
+export function heartbeatDisabledEgresses(heartbeat: Heartbeat | undefined): DisplayEgress[] {
+  return heartbeatEgresses(heartbeat).filter((egress) => egress.enabled === false);
+}
+
+export function effectiveEgressQualification(
+  egress: DisplayEgress | undefined,
+  heartbeat: Heartbeat | undefined,
+): Qualification | undefined {
+  if (!egress) return undefined;
+  if (egress.qualification) return egress.qualification;
+  return heartbeat?.route_units?.find((ru) => ru.egress_id === egress.id)?.qualification;
 }
 
 export function policyEgresses(heartbeat: Heartbeat | undefined) {
@@ -591,7 +616,7 @@ export type BuiltinProbeCatalogItem = {
   id: string;
   label: string;
   service: string;
-  egressGroup: "overseas" | "ai" | "streaming";
+  egressGroup: "overseas" | "gemini" | "openai" | "claude" | "gmail" | "disney" | "netflix";
   defaultEnabled: boolean;
   defaultMode: "required" | "advisory";
   summary: string;
@@ -602,25 +627,25 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     id: "ai-gemini",
     label: "Gemini API",
     service: "gemini",
-    egressGroup: "ai",
+    egressGroup: "gemini",
     defaultEnabled: true,
     defaultMode: "required",
-    summary: "校验 Gemini API 地区资格与连通性（400 API_KEY_INVALID）",
+    summary: "校验 Gemini API 与 Jetski 地区资格（400 API_KEY_INVALID）",
   },
   {
     id: "ai-openai",
     label: "OpenAI API",
     service: "openai",
-    egressGroup: "ai",
+    egressGroup: "openai",
     defaultEnabled: true,
     defaultMode: "required",
-    summary: "校验 OpenAI API 入口与地区可用性（401 且非封锁地区）",
+    summary: "校验 OpenAI API、Copilot 与 Apple Intelligence 地区资格",
   },
   {
     id: "ai-openai-web",
     label: "ChatGPT Web",
     service: "openai",
-    egressGroup: "ai",
+    egressGroup: "openai",
     defaultEnabled: true,
     defaultMode: "advisory",
     summary: "监测 chatgpt.com 网页与 Cloudflare 风控状态",
@@ -629,16 +654,16 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     id: "ai-claude",
     label: "Claude API",
     service: "claude",
-    egressGroup: "ai",
+    egressGroup: "claude",
     defaultEnabled: true,
-    defaultMode: "advisory",
-    summary: "监测 Anthropic Claude API 访问状态",
+    defaultMode: "required",
+    summary: "启用 Claude 分组后校验 Anthropic API 访问资格",
   },
   {
     id: "gmail-imap",
     label: "Gmail IMAP",
     service: "gmail",
-    egressGroup: "overseas",
+    egressGroup: "gmail",
     defaultEnabled: true,
     defaultMode: "required",
     summary: "imap.gmail.com:993 TLS 握手与证书实测",
@@ -647,7 +672,7 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     id: "gmail-smtp",
     label: "Gmail SMTP",
     service: "gmail",
-    egressGroup: "overseas",
+    egressGroup: "gmail",
     defaultEnabled: true,
     defaultMode: "required",
     summary: "smtp.gmail.com:465 TLS 握手与证书实测",
@@ -656,7 +681,7 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     id: "disney-region",
     label: "Disney+ 播放解锁",
     service: "disney-plus",
-    egressGroup: "streaming",
+    egressGroup: "disney",
     defaultEnabled: true,
     defaultMode: "required",
     summary: "三步校验（首页 → 设备注册 → BAMGrid OAuth 换票防假阳性）",
@@ -665,12 +690,45 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     id: "netflix-region",
     label: "Netflix 地区解锁",
     service: "netflix",
-    egressGroup: "streaming",
+    egressGroup: "netflix",
     defaultEnabled: true,
     defaultMode: "required",
-    summary: "片库作品可用性与全片/自制剧判定",
+    summary: "启用 Netflix 分组后校验片库与自制剧解锁能力",
   },
 ];
+
+export const DIRECT_ECOSYSTEM_CATALOG = [
+  {
+    id: "apple",
+    label: "Apple（不含 Apple Intelligence）",
+    summary: "App Store、iCloud 与系统更新默认直连，Apple Intelligence 归入 OpenAI",
+  },
+  {
+    id: "microsoft",
+    label: "Microsoft（不含 GitHub 与 Copilot）",
+    summary: "Windows 更新、OneDrive 与 Office 默认直连，GitHub 走海外加速、Copilot 归入 OpenAI",
+  },
+  {
+    id: "steam",
+    label: "Steam",
+    summary: "游戏本体与创意工坊下载默认直连（可一键切至海外加速）",
+  },
+  {
+    id: "xbox",
+    label: "Xbox",
+    summary: "Xbox Live 与主机游戏下载默认直连",
+  },
+  {
+    id: "playstation",
+    label: "PlayStation",
+    summary: "PSN 与游戏下载更新默认直连",
+  },
+  {
+    id: "nintendo",
+    label: "Nintendo Switch",
+    summary: "eShop 与主机系统资源默认直连",
+  },
+] as const;
 
 export const COMMON_FLEET_REGIONS = [
   { id: "hong_kong", label: "香港" },
@@ -694,27 +752,58 @@ export function createRecommendedFleetPolicy(): FleetPolicyInput {
         enabled: true,
         mode: "automatic",
       },
-      ai: {
-        display_name: "AI 出口",
+      gemini: {
+        display_name: "Gemini",
         display_order: 20,
         enabled: true,
         mode: "automatic",
         fallback_egress: "overseas",
         exclude_regions: ["hong_kong", "macau", "russia"],
       },
-      streaming: {
-        display_name: "流媒体",
+      openai: {
+        display_name: "OpenAI",
+        display_order: 25,
+        enabled: true,
+        mode: "automatic",
+        fallback_egress: "overseas",
+        exclude_regions: ["hong_kong", "macau", "russia"],
+      },
+      claude: {
+        display_name: "Claude",
         display_order: 30,
+        enabled: false,
+        mode: "automatic",
+        fallback_egress: "overseas",
+        exclude_regions: ["hong_kong", "macau", "russia"],
+      },
+      gmail: {
+        display_name: "Gmail",
+        display_order: 40,
         enabled: true,
         mode: "automatic",
         fallback_egress: "overseas",
       },
+      disney: {
+        display_name: "Disney+",
+        display_order: 50,
+        enabled: true,
+        mode: "automatic",
+        fallback_egress: "overseas",
+      },
+      netflix: {
+        display_name: "Netflix",
+        display_order: 60,
+        enabled: false,
+        mode: "automatic",
+        fallback_egress: "overseas",
+      },
     },
+    service_overrides: {},
     service_probes: BUILTIN_PROBE_CATALOG.map((item) => ({
       id: item.id,
       label: item.label,
       service: item.service,
-      enabled: item.id !== "netflix-region",
+      enabled: item.defaultEnabled,
       mode: item.defaultMode,
       kind: "builtin" as const,
     })),
@@ -738,33 +827,76 @@ export function importFleetPolicyFromSite(site: Site): FleetPolicyInput {
   if (!summary) return recommended;
 
   const egresses: Record<string, FleetPolicyEgress> = { ...recommended.egresses };
+  const summaryByID = new Map(summary.egresses.map((item) => [item.id, item]));
+  const legacyAI = summaryByID.get("ai");
+  const legacyStreaming = summaryByID.get("streaming");
   for (const item of summary.egresses) {
+    if (item.id === "ai" || item.id === "streaming") continue;
+    const base = recommended.egresses[item.id];
     egresses[item.id] = {
-      display_name: item.display_name,
-      display_order: item.id === "overseas" ? 10 : item.id === "ai" ? 20 : item.id === "streaming" ? 30 : 40,
+      display_name: item.display_name || base?.display_name || item.id,
+      display_order: base?.display_order ?? 70,
       enabled: item.id === "overseas" ? true : item.enabled,
       mode: item.mode,
-      ...(item.fallback_egress ? { fallback_egress: item.fallback_egress } : {}),
+      ...(item.fallback_egress && egresses[item.fallback_egress]
+        ? { fallback_egress: item.fallback_egress }
+        : base?.fallback_egress
+          ? { fallback_egress: base.fallback_egress }
+          : {}),
       ...(item.allow_regions?.length ? { allow_regions: [...item.allow_regions] } : {}),
       ...(item.exclude_regions?.length
         ? { exclude_regions: [...item.exclude_regions] }
-        : item.id === "ai"
-          ? { exclude_regions: ["hong_kong", "macau", "russia"] }
+        : base?.exclude_regions
+          ? { exclude_regions: [...base.exclude_regions] }
           : {}),
+    };
+  }
+  if (legacyAI) {
+    for (const id of ["gemini", "openai", "claude"]) {
+      if (!summaryByID.has(id) && legacyAI.exclude_regions?.length) {
+        egresses[id] = { ...egresses[id], exclude_regions: [...legacyAI.exclude_regions] };
+      }
+    }
+  }
+  if (legacyStreaming && !summaryByID.has("disney")) {
+    egresses.disney = {
+      ...egresses.disney,
+      enabled: legacyStreaming.enabled,
+      ...(legacyStreaming.allow_regions?.length ? { allow_regions: [...legacyStreaming.allow_regions] } : {}),
+      ...(legacyStreaming.exclude_regions?.length ? { exclude_regions: [...legacyStreaming.exclude_regions] } : {}),
     };
   }
   const byId = new Map<string, FleetPolicyProbe>();
   for (const b of recommended.service_probes) byId.set(b.id, { ...b });
-  for (const sp of summary.service_probes ?? []) byId.set(sp.id, { ...sp });
+  for (const sp of summary.service_probes ?? []) {
+    if (sp.id === "ai-claude" && sp.mode === "advisory") {
+      byId.set(sp.id, { ...sp, mode: "required" });
+    } else {
+      byId.set(sp.id, { ...sp });
+    }
+  }
+  const serviceOverrides: Record<string, FleetServiceOverride> = {};
+  for (const [sid, ov] of Object.entries(summary.service_overrides ?? {})) {
+    if (ov.target === "direct") {
+      serviceOverrides[sid] = { target: "direct" };
+    } else if (ov.egress && egresses[ov.egress]) {
+      serviceOverrides[sid] = { egress: ov.egress };
+    }
+  }
 
   return {
     egresses,
+    service_overrides: serviceOverrides,
     service_probes: [...byId.values()],
     safety: {
       block_proxy_quic: summary.safety?.block_proxy_quic ?? true,
       tailscale_bypass: summary.safety?.tailscale_bypass ?? true,
     },
-    routing_rules: summary.routing_rules.map((r) => ({ ...r })),
+    routing_rules: summary.routing_rules.map((r) => {
+      if (r.egress === "ai" && !egresses.ai) return { ...r, egress: "openai" };
+      if (r.egress === "streaming" && !egresses.streaming) return { ...r, egress: "disney" };
+      return { ...r };
+    }),
     automation: {
       enabled: summary.automation.enabled,
       selection_interval_seconds: summary.automation.selection_interval_seconds,

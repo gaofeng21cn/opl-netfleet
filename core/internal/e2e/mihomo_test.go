@@ -181,7 +181,7 @@ func testScenarioBEarlyCommit(t *testing.T) {
 			Secret: h.secret, Timeout: 2 * time.Second,
 		}, tbl, func(s prober.Sample) {
 			if s.State == prober.Available && s.Node.Name == "fast" {
-				if err := rec.EarlyCommit(context.Background(), "海外加速 · 优选", "[p1] fast"); err == nil {
+				if err := rec.EarlyCommit(context.Background(), "海外加速", "[p1] fast"); err == nil {
 					select {
 					case earlyReady <- time.Since(start):
 					default:
@@ -353,10 +353,10 @@ func testScenarioDHotReload(t *testing.T) {
 	ru := h.compiled.Manifest.RouteUnits[0]
 	_ = rec.SetRoutes(context.Background(), []reconciler.RouteState{{
 		ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
-		SelectedGroup: "海外加速 · 优选", SelectedLeaf: "[p1] node-2",
+		SelectedGroup: "海外加速", SelectedLeaf: "[p1] node-2",
 		DataPath: "preferred", State: "normal",
 	}})
-	if err := h.client.Select(context.Background(), "海外加速 · 优选", "[p1] node-2"); err != nil {
+	if err := h.client.Select(context.Background(), "海外加速", "[p1] node-2"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -379,7 +379,7 @@ func testScenarioDHotReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := proxies["海外加速 · 优选"].Now; got != "[p1] node-2" {
+	if got := proxies["海外加速"].Now; got != "[p1] node-2" {
 		t.Fatalf("selector not restored in place after hot reload: got %q want [p1] node-2", got)
 	}
 	proxyClient := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(h.mixedURL)}, Timeout: 3 * time.Second}
@@ -717,7 +717,7 @@ func twoEgressPolicy(p policy.PolicyDocumentV3, latencyURL, geminiURL string) po
 	p.ProviderRegions = map[string][]policy.ProviderRegion{"p1": {{Region: "jp", Filter: "jp"}}}
 	p.Egresses = map[string]policy.Egress{
 		"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"},
-		"ai":       {DisplayName: "AI 出口", Enabled: true, Mode: "automatic", FallbackEgress: &ov},
+		"gemini":   {DisplayName: "Gemini", Enabled: true, Mode: "automatic", FallbackEgress: &ov},
 	}
 	p.ServiceProbes = []policy.ServiceProbe{{
 		ID: "ai-gemini", Label: "Gemini API", Service: "gemini", Mode: "required", Kind: "http",

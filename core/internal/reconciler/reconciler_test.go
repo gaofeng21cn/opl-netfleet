@@ -151,7 +151,7 @@ func TestHydrateFromLiveRestoresActiveRoutes(t *testing.T) {
 			"Overseas preferred":{"now":"[alpha] Japan"},
 			"[alpha] Japan":{"type":"Socks5"},
 			"AI":{"now":"Overseas"},
-			"Streaming":{"now":"NETFLEET-DIRECT-GUARD"},
+			"Streaming":{"now":"DIRECT"},
 			"Loop":{"now":"Loop child"},
 			"Loop child":{"now":"Loop"}
 		}}`))
@@ -193,7 +193,7 @@ func TestHydrateFromLiveRestoresActiveRoutes(t *testing.T) {
 		t.Fatalf("unexpected fallback route: %+v", route)
 	}
 	if route := snapshot.Routes[2]; route.State != "direct_degraded" || route.DataPath != "direct" ||
-		route.SelectedGroup != "Streaming" || route.SelectedLeaf != "NETFLEET-DIRECT-GUARD" {
+		route.SelectedGroup != "Streaming" || route.SelectedLeaf != "DIRECT" {
 		t.Fatalf("unexpected direct route: %+v", route)
 	}
 	if route := snapshot.Routes[3]; route.SelectedLeaf != "" || route.DataPath != "" {
@@ -304,7 +304,9 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 			"tw": {DisplayName: "台湾", Mode: "automatic"},
 		},
 		Egresses: map[string]policy.Egress{
-			"ai": {DisplayName: "AI 出口", Enabled: true, Mode: "automatic"},
+			"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"},
+			"openai":   {DisplayName: "OpenAI", Enabled: true, Mode: "automatic"},
+			"gemini":   {DisplayName: "Gemini", Enabled: true, Mode: "automatic"},
 		},
 		Selection: policy.Selection{
 			RegionSwitchMarginMS: 150,
@@ -323,15 +325,25 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 			{UID: "u-jp", ProviderID: "p1", Name: "Japan 01", RegionID: "jp", Role: "primary"},
 		},
 		RouteUnits: []compiler.RouteUnit{
-			{ID: "ru-ai-gemini", EgressID: "ai", Name: "AI 出口 · Gemini", Group: "AI 出口 · Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, Members: members},
-			{ID: "ru-ai-base", EgressID: "ai", Name: "AI 出口", Group: "AI 出口", Kind: "fallback", ServiceIDs: []string{"claude", "ai-other"}, Members: members},
-			{ID: "ru-ai-openai", EgressID: "ai", Name: "AI 出口 · OpenAI", Group: "AI 出口 · OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}, Members: members},
+			{ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select", AdvisoryProbeIDs: []string{"gflabtoken"}, ServiceIDs: []string{"overseas-default"}, Members: members},
+			{ID: "ru-openai", EgressID: "openai", Name: "OpenAI", Group: "OpenAI", Kind: "select", RequiredProbeIDs: []string{"ai-openai"}, ServiceIDs: []string{"openai"}, Members: members},
+			{ID: "ru-gemini", EgressID: "gemini", Name: "Gemini", Group: "Gemini", Kind: "select", RequiredProbeIDs: []string{"ai-gemini"}, ServiceIDs: []string{"gemini"}, Members: members},
 		},
 	}
 	probes := prober.ProbePackage{
 		Schema:  "opl-netfleet-probes.v1",
 		Version: "1.0.0",
 		Probes: []prober.ProbeSpec{
+			{
+				ID: "gflabtoken", Service: "overseas-default", Mode: "advisory", Kind: "http", TimeoutMS: 2000,
+				HTTPSteps: []prober.HTTPStep{{
+					Name: "adv", Method: "GET", URL: probeSrv.URL + "/advisory-fail",
+					StepRules: []prober.MatchRule{
+						{Verdict: prober.Passed, Reason: "ok", StopOnMatch: true, StatusIn: []int{200}},
+						{Verdict: prober.Denied, Reason: "denied", StopOnMatch: true, StatusIn: []int{404}},
+					},
+				}},
+			},
 			{
 				ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http", TimeoutMS: 2000,
 				HTTPSteps: []prober.HTTPStep{{
@@ -372,9 +384,9 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 		Now: func() time.Time { return clockNow },
 	}
 
-	// Round 1: Early Commit picks India 01 (98ms) first, but Pass 1 reconciles Mihomo & RouteState
-	// back to Taiwan 01 (29ms). OpenAI follows Taiwan baseline (29ms); Gemini is denied in Taiwan
-	// and forks to next fastest Japan 01 (85ms) instead of India (98ms).
+	// Round 1: Early Commit picks India 01 (98ms) first, then Pass 1 reconciles Overseas flat group
+	// to Taiwan 01 (29ms) and runs advisory probe without blocking; OpenAI picks Taiwan 01 (29ms);
+	// Gemini is denied in Taiwan and picks Japan 01 (85ms) over slower India (98ms).
 	if err := rec.RunSelectionRound(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
@@ -382,37 +394,40 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 	for _, rs := range rec.Snapshot().Routes {
 		routes[rs.ID] = rs
 	}
-	if routes["ru-ai-base"].SelectedLeaf != "[p1] Taiwan 01" {
-		t.Fatalf("expected baseline unit reconciled to Taiwan 01, got %+v", routes["ru-ai-base"])
+	if routes["ru-overseas"].SelectedLeaf != "[p1] Taiwan 01" || routes["ru-overseas"].SelectedGroup != "海外加速" {
+		t.Fatalf("expected overseas flat unit reconciled to Taiwan 01, got %+v", routes["ru-overseas"])
 	}
 	mu.Lock()
-	if got := selected["AI 出口 · 优选"]; got != "[p1] Taiwan 01" {
+	if got := selected["海外加速"]; got != "[p1] Taiwan 01" {
 		mu.Unlock()
-		t.Fatalf("expected Mihomo preferred group reconciled from Early Commit to Taiwan 01, got %q (history=%v)", got, selectHistory["AI 出口 · 优选"])
+		t.Fatalf("expected Mihomo 海外加速 group reconciled from Early Commit to Taiwan 01, got %q (history=%v)", got, selectHistory["海外加速"])
 	}
 	mu.Unlock()
-	if routes["ru-ai-openai"].SelectedLeaf != "[p1] Taiwan 01" || routes["ru-ai-openai"].Qualification != prober.Passed {
-		t.Fatalf("expected OpenAI anchored to Taiwan 01 baseline, got %+v", routes["ru-ai-openai"])
+	if adv, ok := health.GetProbeResult("u-tw", "gflabtoken"); !ok || adv.State != prober.Denied {
+		t.Fatalf("expected advisory probe executed on chosen overseas node without blocking, got ok=%v res=%+v", ok, adv)
 	}
-	if routes["ru-ai-gemini"].SelectedLeaf != "[p1] Japan 01" || routes["ru-ai-gemini"].Qualification != prober.Passed {
-		t.Fatalf("expected Gemini forked to Japan 01 (85ms), got %+v", routes["ru-ai-gemini"])
+	if routes["ru-openai"].SelectedLeaf != "[p1] Taiwan 01" || routes["ru-openai"].Qualification != prober.Passed {
+		t.Fatalf("expected OpenAI anchored to Taiwan 01 baseline, got %+v", routes["ru-openai"])
+	}
+	if routes["ru-gemini"].SelectedLeaf != "[p1] Japan 01" || routes["ru-gemini"].Qualification != prober.Passed {
+		t.Fatalf("expected Gemini picked Japan 01 (85ms), got %+v", routes["ru-gemini"])
 	}
 
-	// Round 2 (immediately): Early Commit must NOT disrupt healthy Taiwan 01 baseline even though India responds first.
+	// Round 2 (immediately): Early Commit must NOT disrupt healthy Taiwan 01 even though India responds first.
 	mu.Lock()
-	selectHistory["AI 出口 · 优选"] = nil
+	selectHistory["海外加速"] = nil
 	mu.Unlock()
 	if err := rec.RunSelectionRound(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	if len(selectHistory["AI 出口 · 优选"]) != 0 {
+	if len(selectHistory["海外加速"]) != 0 {
 		mu.Unlock()
-		t.Fatalf("Early Commit should not overwrite healthy route, got selections %v", selectHistory["AI 出口 · 优选"])
+		t.Fatalf("Early Commit should not overwrite healthy route, got selections %v", selectHistory["海外加速"])
 	}
 	mu.Unlock()
 
-	// Round 3: Advance past 300s denied cooldown & allow Taiwan Gemini -> Gemini reconverges to Taiwan 01 baseline
+	// Round 3: Advance past 300s denied cooldown & allow Taiwan Gemini -> Gemini reconverges to Taiwan 01
 	// even though 85ms - 29ms = 56ms < 150ms margin!
 	denyTaiwanGemini.Store(false)
 	clockNow = clockNow.Add(301 * time.Second)
@@ -423,8 +438,8 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 	for _, rs := range rec.Snapshot().Routes {
 		routes[rs.ID] = rs
 	}
-	if routes["ru-ai-gemini"].SelectedLeaf != "[p1] Taiwan 01" {
-		t.Fatalf("expected Gemini to reconverge to Taiwan 01 baseline once qualified, got %+v", routes["ru-ai-gemini"])
+	if routes["ru-gemini"].SelectedLeaf != "[p1] Taiwan 01" {
+		t.Fatalf("expected Gemini to reconverge to Taiwan 01 once qualified, got %+v", routes["ru-gemini"])
 	}
 }
 
@@ -541,7 +556,7 @@ func TestRunSelectionRoundUsesRemainingQuotaForTiedDelay(t *testing.T) {
 				{UID: "u2", ProviderID: "p2", Name: "JP 01", RegionID: "jp", Role: "primary"},
 			},
 			RouteUnits: []compiler.RouteUnit{{
-				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "fallback",
+				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select",
 				Members: []string{compiler.NodeName("p1", "JP 01"), compiler.NodeName("p2", "JP 01")},
 			}},
 		},
@@ -588,13 +603,13 @@ func TestRunSelectionRoundHonestUnknownWithoutSlotPoolAndMultiProbeIsolation(t *
 	p := policy.PolicyDocumentV3{
 		SchemaVersion: 3,
 		Main:          policy.Main{Target: "test", Enabled: true},
-		Egresses:      map[string]policy.Egress{"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"}},
+		Egresses:      map[string]policy.Egress{"gmail": {DisplayName: "Gmail", Enabled: true, Mode: "automatic"}},
 	}
 	manifest := compiler.Manifest{
 		Providers: []compiler.ManifestProvider{{ID: "p1", Digest: "d1", Role: "primary"}},
 		Nodes:     []compiler.ManifestNode{{UID: "u1", ProviderID: "p1", Name: "JP 01", RegionID: "jp", Role: "primary"}},
 		RouteUnits: []compiler.RouteUnit{{
-			ID: "ru-gmail", EgressID: "overseas", Name: "海外加速 · Gmail", Group: "海外加速 · Gmail", Kind: "select",
+			ID: "ru-gmail", EgressID: "gmail", Name: "Gmail", Group: "Gmail", Kind: "select",
 			RequiredProbeIDs: []string{"gmail-imap", "gmail-smtp"}, ServiceIDs: []string{"gmail"},
 			Members: []string{"[p1] JP 01"},
 		}},
