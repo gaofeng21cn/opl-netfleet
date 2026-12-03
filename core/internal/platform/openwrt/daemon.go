@@ -543,18 +543,18 @@ func (d *Daemon) isRuntimeActive(ctx context.Context) bool {
 	return ready
 }
 
-func (d *Daemon) syncTailscaleBypassUCI(ctx context.Context, enabled bool) (bool, error) {
-	changed, _, err := d.applyTailscaleBypassUCI(ctx, enabled)
+func (d *Daemon) syncKernelBypassUCI(ctx context.Context, p policy.PolicyDocumentV3) (bool, error) {
+	changed, _, err := d.applyKernelBypassUCI(ctx, p)
 	return changed, err
 }
 
-func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (bool, func(context.Context) error, error) {
+func (d *Daemon) applyKernelBypassUCI(ctx context.Context, p policy.PolicyDocumentV3) (bool, func(context.Context) error, error) {
 	g := d.plat.Gateway
 	uci, pkg := g.cfg.UCIBin, g.cfg.UCIPackage
 	run := func(ctx context.Context, args ...string) error {
 		_, err := d.plat.Runner.Run(ctx, uci, args...)
 		if err != nil {
-			return fmt.Errorf("Tailscale bypass UCI %s: %w", args[0], err)
+			return fmt.Errorf("kernel bypass UCI %s: %w", args[0], err)
 		}
 		return nil
 	}
@@ -567,13 +567,15 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 		}
 		return value, err
 	}
+
+	enabled := p.Main.TailscaleBypassEnabled()
 	key := pkg + ".proxy.tailscale_bypass"
 	raw, err := get(key)
 	if err != nil {
 		return false, nil, err
 	}
 
-	type edit struct{ apply, undo []string }
+	type edit struct{ apply, undo [][]string }
 	var edits []edit
 	changed := (raw != "0") != enabled
 	want := "0"
@@ -581,11 +583,11 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 		want = "1"
 	}
 	if raw != want {
-		undo := []string{"delete", key}
+		undo := [][]string{{"delete", key}}
 		if raw != "" {
-			undo = []string{"set", key + "=" + raw}
+			undo = [][]string{{"set", key + "=" + raw}}
 		}
-		edits = append(edits, edit{[]string{"set", key + "=" + want}, undo})
+		edits = append(edits, edit{[][]string{{"set", key + "=" + want}}, undo})
 	}
 	if enabled {
 		show, showErr := d.plat.Runner.Run(ctx, uci, "show", pkg)
@@ -599,7 +601,7 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 			}
 			if !slices.Contains(strings.Fields(dscp), "4") {
 				arg := pkg + ".proxy.bypass_dscp=4"
-				edits = append(edits, edit{[]string{"add_list", arg}, []string{"del_list", arg}})
+				edits = append(edits, edit{[][]string{{"add_list", arg}}, [][]string{{"del_list", arg}}})
 				changed = true
 			}
 			for _, section := range parseUCISections(string(show)) {
@@ -611,11 +613,48 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 				})
 				if !slices.Contains(cgroups, "services/tailscale") {
 					arg := pkg + "." + section.Name + ".cgroup=services/tailscale"
-					edits = append(edits, edit{[]string{"add_list", arg}, []string{"del_list", arg}})
+					edits = append(edits, edit{[][]string{{"add_list", arg}}, [][]string{{"del_list", arg}}})
 					changed = true
 				}
 				break
 			}
+		}
+	}
+
+	wantV4, wantV6 := directBypassCIDRs(p.RoutingRules)
+	for _, spec := range []struct {
+		suffix string
+		want   []string
+	}{
+		{".proxy.direct_bypass_ip", wantV4},
+		{".proxy.direct_bypass_ip6", wantV6},
+	} {
+		listKey := pkg + spec.suffix
+		listRaw, err := get(listKey)
+		if err != nil {
+			return false, nil, err
+		}
+		cur := parseUCIList(listRaw)
+		if slices.Equal(cur, spec.want) {
+			continue
+		}
+		changed = true
+		if len(cur) > 0 || strings.TrimSpace(listRaw) != "" {
+			undo := make([][]string, 0, len(cur))
+			for _, item := range cur {
+				undo = append(undo, []string{"add_list", listKey + "=" + item})
+			}
+			edits = append(edits, edit{
+				apply: [][]string{{"delete", listKey}},
+				undo:  undo,
+			})
+		}
+		for _, item := range spec.want {
+			arg := listKey + "=" + item
+			edits = append(edits, edit{
+				apply: [][]string{{"add_list", arg}},
+				undo:  [][]string{{"del_list", arg}},
+			})
 		}
 	}
 
@@ -626,16 +665,20 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 	restore := func(ctx context.Context) error {
 		var err error
 		for i := count - 1; i >= 0; i-- {
-			err = errors.Join(err, run(ctx, edits[i].undo...))
+			for _, args := range edits[i].undo {
+				err = errors.Join(err, run(ctx, args...))
+			}
 		}
 		if count > 0 {
 			err = errors.Join(err, run(ctx, "commit", pkg))
 		}
 		return err
 	}
-	for _, edit := range edits {
-		if err := run(ctx, edit.apply...); err != nil {
-			return false, nil, errors.Join(err, restore(context.WithoutCancel(ctx)))
+	for _, ed := range edits {
+		for _, args := range ed.apply {
+			if err := run(ctx, args...); err != nil {
+				return false, nil, errors.Join(err, restore(context.WithoutCancel(ctx)))
+			}
 		}
 		count++
 	}
@@ -643,6 +686,57 @@ func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (boo
 		return false, nil, errors.Join(err, restore(context.WithoutCancel(ctx)))
 	}
 	return changed, restore, nil
+}
+
+func directBypassCIDRs(rules []policy.RoutingRule) ([]string, []string) {
+	v4Set := make(map[string]struct{})
+	v6Set := make(map[string]struct{})
+	for _, rule := range rules {
+		if rule.Kind != "ip_cidr" || rule.Target != "direct" {
+			continue
+		}
+		ip, ipNet, err := net.ParseCIDR(strings.TrimSpace(rule.Value))
+		if err != nil {
+			continue
+		}
+		ones, _ := ipNet.Mask.Size()
+		if ones == 0 {
+			continue
+		}
+		cidr := ipNet.String()
+		if ip.To4() != nil {
+			v4Set[cidr] = struct{}{}
+		} else {
+			v6Set[cidr] = struct{}{}
+		}
+	}
+	return sortedSetKeys(v4Set), sortedSetKeys(v6Set)
+}
+
+func parseUCIList(raw string) []string {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == '\'' || r == '"' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	if len(fields) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(fields))
+	for _, item := range fields {
+		seen[item] = struct{}{}
+	}
+	return sortedSetKeys(seen)
+}
+
+func sortedSetKeys(set map[string]struct{}) []string {
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for item := range set {
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (d *Daemon) ensureRuntimeClientsLocked(ctx context.Context) {
@@ -775,7 +869,7 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return rollbackCompiled(fmt.Errorf("snapshot live config: %w", err))
 			}
-			bypassChanged, restoreBypass, err = d.applyTailscaleBypassUCI(ctx, p.Main.TailscaleBypassEnabled())
+			bypassChanged, restoreBypass, err = d.applyKernelBypassUCI(ctx, p)
 			if err != nil {
 				return rollbackCompiled(err)
 			}
@@ -823,7 +917,7 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	if d.plat.BackendKind() == "native-mihomo" {
-		if _, err := d.syncTailscaleBypassUCI(ctx, p.Main.TailscaleBypassEnabled()); err != nil {
+		if _, err := d.syncKernelBypassUCI(ctx, p); err != nil {
 			return nil, err
 		}
 	}

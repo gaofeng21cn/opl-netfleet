@@ -361,7 +361,7 @@ export function SafetySection({ draft, onChange }: SectionProps) {
       <div className="nf-form-row">
         <div>
           <label htmlFor="nf-tailscale-bypass">Tailscale 直连例外</label>
-          <p>默认开启。将 Tailscale 控制面、STUN（UDP/3478）与 WireGuard 端口（UDP/41641 源/目的）直接放行，并在 OpenWrt 内核绕过 TPROXY。</p>
+          <p>默认开启。将 Tailscale 控制面、STUN（UDP/3478）、Peer Relay（UDP/40000 源/目的）与 WireGuard 端口（UDP/41641 源/目的）直接放行，并在 OpenWrt 内核绕过 TPROXY。</p>
         </div>
         <label className="nf-switch">
           <input id="nf-tailscale-bypass" type="checkbox" checked={draft.safety.tailscaleBypass} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, tailscaleBypass: event.target.checked } })} />

@@ -576,7 +576,7 @@ function safety(controller) {
 			E('p', {}, '最终退路：原生配置恢复失败时，停止 ' + controller.configDraft.backend.display_name + ' 并恢复网络直通。')
 		]),
 		E('div', { 'class': 'netfleet-config-rows' }, [
-			fieldRow('Tailscale 直连例外', '默认开启。放行 Tailscale 控制与中继域名、STUN（UDP/3478）及 WireGuard UDP 41641 源/目的端口，并在 OpenWrt 内核绕过 TPROXY。', checkbox(value.tailscale_bypass !== false, value.tailscale_bypass !== false ? '已开启' : '已关闭', function(event) {
+			fieldRow('Tailscale 直连例外', '默认开启。放行 Tailscale 控制与中继域名、STUN（UDP/3478）、Peer Relay（UDP/40000 源/目的）及 WireGuard UDP 41641 源/目的端口，并在 OpenWrt 内核绕过 TPROXY。', checkbox(value.tailscale_bypass !== false, value.tailscale_bypass !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.tailscale_bypass = event.target.checked; });
 			}, false, 'Tailscale 直连例外')),
 			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {

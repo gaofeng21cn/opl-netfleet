@@ -283,6 +283,8 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,disney-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
 		"DOMAIN-SUFFIX,ts.net,DIRECT",
+		"AND,((NETWORK,udp),(SRC-PORT,40000)),DIRECT",
+		"AND,((NETWORK,udp),(DST-PORT,40000)),DIRECT",
 		"IP-CIDR,192.0.2.0/24,DIRECT,no-resolve",
 	} {
 		if !slices.Contains(compiled.Manifest.Rules, rule) {
@@ -308,7 +310,7 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rule := range compiled.Manifest.Rules {
-		if strings.Contains(rule, "tailscale.com") || strings.Contains(rule, "ts.net") {
+		if strings.Contains(rule, "tailscale.com") || strings.Contains(rule, "ts.net") || strings.Contains(rule, "40000") {
 			t.Fatalf("tailscale-direct rules remained with bypass disabled: %s", rule)
 		}
 	}

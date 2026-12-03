@@ -45,28 +45,53 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	return nil, nil
 }
 
-func TestSyncTailscaleBypassUCI(t *testing.T) {
+func TestSyncKernelBypassUCI(t *testing.T) {
 	var bypass, dscp string
+	var directV4, directV6 []string
 	cgroups := "'services/dnsmasq' 'services/netbird'"
+	removeFirst := func(list []string, val string) []string {
+		idx := slices.Index(list, val)
+		if idx < 0 {
+			return list
+		}
+		return append(list[:idx], list[idx+1:]...)
+	}
 	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
-		switch cmd := name + " " + strings.Join(args, " "); cmd {
-		case "uci -q get netfleet.proxy.tailscale_bypass":
+		cmd := name + " " + strings.Join(args, " ")
+		switch {
+		case cmd == "uci -q get netfleet.proxy.tailscale_bypass":
 			return []byte(bypass), nil
-		case "uci show netfleet":
+		case cmd == "uci show netfleet":
 			return []byte("netfleet.@router_access_control[0]=router_access_control\n" +
 				"netfleet.@router_access_control[0].proxy='0'\n" +
 				"netfleet.@router_access_control[0].cgroup=" + cgroups + "\n"), nil
-		case "uci -q get netfleet.proxy.bypass_dscp":
+		case cmd == "uci -q get netfleet.proxy.bypass_dscp":
 			return []byte(dscp), nil
-		case "uci set netfleet.proxy.tailscale_bypass=1":
+		case cmd == "uci -q get netfleet.proxy.direct_bypass_ip":
+			return []byte(strings.Join(directV4, " ")), nil
+		case cmd == "uci -q get netfleet.proxy.direct_bypass_ip6":
+			return []byte(strings.Join(directV6, " ")), nil
+		case cmd == "uci set netfleet.proxy.tailscale_bypass=1":
 			bypass = "1"
-		case "uci set netfleet.proxy.tailscale_bypass=0":
+		case cmd == "uci set netfleet.proxy.tailscale_bypass=0":
 			bypass = "0"
-		case "uci add_list netfleet.proxy.bypass_dscp=4":
+		case cmd == "uci add_list netfleet.proxy.bypass_dscp=4":
 			dscp += " 4"
-		case "uci add_list netfleet.@router_access_control[0].cgroup=services/tailscale":
+		case cmd == "uci add_list netfleet.@router_access_control[0].cgroup=services/tailscale":
 			cgroups += " 'services/tailscale'"
-		case "uci commit netfleet":
+		case cmd == "uci delete netfleet.proxy.direct_bypass_ip":
+			directV4 = nil
+		case cmd == "uci delete netfleet.proxy.direct_bypass_ip6":
+			directV6 = nil
+		case strings.HasPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip="):
+			directV4 = append(directV4, strings.TrimPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip="))
+		case strings.HasPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip="):
+			directV4 = removeFirst(directV4, strings.TrimPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip="))
+		case strings.HasPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip6="):
+			directV6 = append(directV6, strings.TrimPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip6="))
+		case strings.HasPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip6="):
+			directV6 = removeFirst(directV6, strings.TrimPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip6="))
+		case cmd == "uci commit netfleet":
 		default:
 			t.Errorf("unexpected UCI call %q", cmd)
 		}
@@ -74,10 +99,13 @@ func TestSyncTailscaleBypassUCI(t *testing.T) {
 	}}
 	root := t.TempDir()
 	d := &Daemon{plat: NewPlatform(root, NewGateway(GatewayConfig{StateRoot: root, Runner: runner}))}
+	boolPtr := func(v bool) *bool { return &v }
+
 	for _, step := range []struct {
 		enabled, changed bool
 	}{{true, true}, {true, false}, {false, true}, {false, false}} {
-		changed, err := d.syncTailscaleBypassUCI(context.Background(), step.enabled)
+		p := policy.PolicyDocumentV3{Main: policy.Main{TailscaleBypass: boolPtr(step.enabled)}}
+		changed, err := d.syncKernelBypassUCI(context.Background(), p)
 		if err != nil || changed != step.changed {
 			t.Fatalf("sync enabled=%v: changed=%v err=%v", step.enabled, changed, err)
 		}
@@ -86,14 +114,74 @@ func TestSyncTailscaleBypassUCI(t *testing.T) {
 		strings.Count(cgroups, "'services/tailscale'") != 1 {
 		t.Fatalf("unexpected UCI state: bypass=%q DSCP=%q cgroups=%q", bypass, dscp, cgroups)
 	}
+
+	rulesPolicy := policy.PolicyDocumentV3{
+		Main: policy.Main{TailscaleBypass: boolPtr(false)},
+		RoutingRules: []policy.RoutingRule{
+			{Kind: "ip_cidr", Value: "198.51.100.12/24", Target: "direct"},
+			{Kind: "ip_cidr", Value: "43.161.216.116/32", Target: "direct"},
+			{Kind: "ip_cidr", Value: "2001:db8:1::1/64", Target: "direct"},
+			{Kind: "ip_cidr", Value: "203.0.113.0/24", Egress: "overseas"},
+			{Kind: "domain_suffix", Value: "link.medopl.com", Target: "direct"},
+			{Kind: "ip_cidr", Value: "0.0.0.0/0", Target: "direct"},
+		},
+	}
+	changed, err := d.syncKernelBypassUCI(context.Background(), rulesPolicy)
+	if err != nil || !changed {
+		t.Fatalf("sync routing rules: changed=%v err=%v", changed, err)
+	}
+	if !slices.Equal(directV4, []string{"198.51.100.0/24", "43.161.216.116/32"}) ||
+		!slices.Equal(directV6, []string{"2001:db8:1::/64"}) {
+		t.Fatalf("unexpected direct bypass CIDRs: v4=%v v6=%v", directV4, directV6)
+	}
+
+	// Reordered equivalent rules must be idempotent with zero additional commits.
+	reordered := rulesPolicy
+	reordered.RoutingRules = []policy.RoutingRule{
+		{Kind: "ip_cidr", Value: "43.161.216.116/32", Target: "direct"},
+		{Kind: "ip_cidr", Value: "43.161.216.116/32", Target: "direct"},
+		{Kind: "ip_cidr", Value: "198.51.100.0/24", Target: "direct"},
+		{Kind: "ip_cidr", Value: "2001:db8:1::/64", Target: "direct"},
+	}
+	changed, err = d.syncKernelBypassUCI(context.Background(), reordered)
+	if err != nil || changed {
+		t.Fatalf("expected idempotent sync for reordered CIDRs: changed=%v err=%v", changed, err)
+	}
+
+	// Verify apply + restore rolls back CIDR mutations cleanly.
+	updated := rulesPolicy
+	updated.RoutingRules = []policy.RoutingRule{{Kind: "ip_cidr", Value: "43.161.216.116/32", Target: "direct"}}
+	changed, restore, err := d.applyKernelBypassUCI(context.Background(), updated)
+	if err != nil || !changed || restore == nil {
+		t.Fatalf("apply updated CIDRs: changed=%v err=%v", changed, err)
+	}
+	if !slices.Equal(directV4, []string{"43.161.216.116/32"}) || len(directV6) != 0 {
+		t.Fatalf("expected updated CIDRs before restore, got v4=%v v6=%v", directV4, directV6)
+	}
+	if err := restore(context.Background()); err != nil {
+		t.Fatalf("restore(): %v", err)
+	}
+	if !slices.Equal(directV4, []string{"198.51.100.0/24", "43.161.216.116/32"}) ||
+		!slices.Equal(directV6, []string{"2001:db8:1::/64"}) {
+		t.Fatalf("restore did not revert CIDRs: v4=%v v6=%v", directV4, directV6)
+	}
+
+	// Removing all direct CIDR rules deletes the UCI lists.
+	cleared := policy.PolicyDocumentV3{Main: policy.Main{TailscaleBypass: boolPtr(false)}}
+	changed, err = d.syncKernelBypassUCI(context.Background(), cleared)
+	if err != nil || !changed || len(directV4) != 0 || len(directV6) != 0 {
+		t.Fatalf("expected cleared UCI lists: changed=%v v4=%v v6=%v err=%v", changed, directV4, directV6, err)
+	}
+
 	commits := 0
 	for _, call := range runner.calls {
 		if call == "uci commit netfleet" {
 			commits++
 		}
 	}
-	if commits != 2 {
-		t.Fatalf("expected one commit per change, got %d", commits)
+	// 2 (tailscale toggle) + 1 (rules set) + 1 (updated apply) + 1 (restore) + 1 (cleared) = 6 commits.
+	if commits != 6 {
+		t.Fatalf("expected 6 commits across mutations and restore, got %d", commits)
 	}
 }
 
@@ -201,6 +289,8 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 	defer fakeMihomo.Close()
 
 	tailscaleBypass := "1"
+	var directBypassV4 []string
+	var directBypassV6 []string
 	var rejectNftReload bool
 	var nftReloads int
 	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
@@ -214,6 +304,34 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 			return []byte(tailscaleBypass), nil
 		case strings.HasPrefix(cmd, "uci set netfleet.proxy.tailscale_bypass="):
 			tailscaleBypass = strings.TrimPrefix(cmd, "uci set netfleet.proxy.tailscale_bypass=")
+			return nil, nil
+		case cmd == "uci -q get netfleet.proxy.direct_bypass_ip":
+			return []byte(strings.Join(directBypassV4, " ")), nil
+		case cmd == "uci -q get netfleet.proxy.direct_bypass_ip6":
+			return []byte(strings.Join(directBypassV6, " ")), nil
+		case cmd == "uci delete netfleet.proxy.direct_bypass_ip":
+			directBypassV4 = nil
+			return nil, nil
+		case cmd == "uci delete netfleet.proxy.direct_bypass_ip6":
+			directBypassV6 = nil
+			return nil, nil
+		case strings.HasPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip="):
+			directBypassV4 = append(directBypassV4, strings.TrimPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip="))
+			return nil, nil
+		case strings.HasPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip="):
+			v := strings.TrimPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip=")
+			if idx := slices.Index(directBypassV4, v); idx >= 0 {
+				directBypassV4 = append(directBypassV4[:idx], directBypassV4[idx+1:]...)
+			}
+			return nil, nil
+		case strings.HasPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip6="):
+			directBypassV6 = append(directBypassV6, strings.TrimPrefix(cmd, "uci add_list netfleet.proxy.direct_bypass_ip6="))
+			return nil, nil
+		case strings.HasPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip6="):
+			v := strings.TrimPrefix(cmd, "uci del_list netfleet.proxy.direct_bypass_ip6=")
+			if idx := slices.Index(directBypassV6, v); idx >= 0 {
+				directBypassV6 = append(directBypassV6[:idx], directBypassV6[idx+1:]...)
+			}
 			return nil, nil
 		case strings.Contains(cmd, "uci -q get netfleet.proxy.tcp_mode"):
 			return []byte("tproxy\n"), nil
@@ -468,7 +586,7 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 					"microsoft": {Target: "direct"},
 				},
 				Safety:        sitesync.FleetPolicySafety{BlockProxyQUIC: true},
-				RoutingRules:  []policy.RoutingRule{},
+				RoutingRules:  []policy.RoutingRule{{Kind: "ip_cidr", Value: "43.161.216.116/32", Target: "direct"}},
 				ServiceProbes: []sitesync.FleetPolicyProbe{{ID: "disney-region", Service: "disney-plus", Kind: "builtin", Mode: "required"}},
 				Automation:    policy.Automation{Enabled: true, SelectionIntervalSeconds: 7200},
 			}
@@ -487,9 +605,9 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 				t.Fatalf("live config was not restored: %v", err)
 			}
 			_, restoredRev, err := restarted.store.Read()
-			if err != nil || restoredRev != rev || restarted.apiSrv.Revision() != rev || tailscaleBypass != "1" || !nftActive {
-				t.Fatalf("policy or gateway was not restored: rev=%s api=%s bypass=%s nft=%v err=%v",
-					restoredRev, restarted.apiSrv.Revision(), tailscaleBypass, nftActive, err)
+			if err != nil || restoredRev != rev || restarted.apiSrv.Revision() != rev || tailscaleBypass != "1" || len(directBypassV4) != 0 || !nftActive {
+				t.Fatalf("policy or gateway was not restored: rev=%s api=%s bypass=%s directV4=%v nft=%v err=%v",
+					restoredRev, restarted.apiSrv.Revision(), tailscaleBypass, directBypassV4, nftActive, err)
 			}
 			if err := adapter.ApplyFleetPolicy(ctx, fp); err != nil {
 				t.Fatal(err)
@@ -506,14 +624,15 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 				next.Automation.RuleRefreshIntervalSeconds != p.Automation.RuleRefreshIntervalSeconds {
 				t.Fatalf("local policy fields changed: %+v", next)
 			}
-			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || len(next.RoutingRules) != 0 ||
+			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || len(next.RoutingRules) != 1 ||
 				len(next.ServiceProbes) != 1 || *next.ServiceProbes[0].Enabled ||
 				next.ServiceOverrides["steam"].Egress != "overseas" || next.ServiceOverrides["microsoft"].Target != "direct" ||
 				len(next.ServiceOverrides) != 2 ||
 				next.Automation.SelectionIntervalSeconds != 7200 || nextRev != restarted.apiSrv.Revision() ||
-				tailscaleBypass != "0" || nftReloads != 1 || !nftActive || !routesActive ||
+				tailscaleBypass != "0" || !slices.Equal(directBypassV4, []string{"43.161.216.116/32"}) || len(directBypassV6) != 0 ||
+				nftReloads != 1 || !nftActive || !routesActive ||
 				!slices.Contains(restarted.manifest.Rules, "DOMAIN-SUFFIX,disneyplus.com,海外加速") {
-				t.Fatalf("fleet policy did not reach the active runtime: rev=%s bypass=%s refreshes=%d overrides=%+v", nextRev, tailscaleBypass, nftReloads, next.ServiceOverrides)
+				t.Fatalf("fleet policy did not reach the active runtime: rev=%s bypass=%s directV4=%v refreshes=%d overrides=%+v", nextRev, tailscaleBypass, directBypassV4, nftReloads, next.ServiceOverrides)
 			}
 		})
 
