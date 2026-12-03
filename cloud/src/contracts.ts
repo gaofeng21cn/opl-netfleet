@@ -18,6 +18,53 @@ export type RoutingRule = {
   target?: "direct";
   egress?: string;
 };
+export type FleetPolicyEgress = {
+  display_name: string;
+  display_order?: number;
+  enabled: boolean;
+  mode: "automatic" | "manual";
+  fallback_egress?: string;
+  allow_regions?: string[];
+  exclude_regions?: string[];
+};
+export type FleetPolicyProbe = {
+  id: string;
+  label?: string;
+  service: string;
+  enabled: boolean;
+  mode: "required" | "advisory";
+  kind: "builtin" | "http" | "tls" | "ssh" | "disney_region" | "netflix_region";
+  timeout_ms?: number;
+  url?: string;
+  method?: "GET" | "HEAD";
+  expected_status?: number | number[];
+  expected_body_contains?: string;
+  reject_body_contains?: string;
+  host?: string;
+  port?: number;
+  sni?: string;
+  verify_cert?: boolean;
+};
+export type FleetPolicySafety = {
+  block_proxy_quic: boolean;
+  tailscale_bypass: boolean;
+};
+export type FleetPolicy = {
+  revision: number;
+  updated_at?: string;
+  egresses: Record<string, FleetPolicyEgress>;
+  service_probes: FleetPolicyProbe[];
+  safety: FleetPolicySafety;
+  routing_rules: RoutingRule[];
+  automation: {
+    enabled: boolean;
+    selection_interval_seconds: number;
+    subscription_refresh_enabled: boolean;
+    subscription_refresh_interval_seconds: number;
+  };
+};
+export type FleetPolicyInput = Omit<FleetPolicy, "revision" | "updated_at">;
+
 export type PolicySummaryProvider = {
   id: string;
   section: string;
@@ -33,6 +80,8 @@ export type PolicySummaryEgress = {
   mode: "automatic" | "manual";
   region_ids: string[];
   fallback_egress?: string;
+  allow_regions?: string[];
+  exclude_regions?: string[];
 };
 export type PolicySummaryService = {
   id: string;
@@ -62,6 +111,8 @@ export type PolicySummary = {
   business_groups: PolicySummaryBusinessGroup[];
   routing_rules: RoutingRule[];
   automation: PolicySummaryAutomation;
+  safety?: FleetPolicySafety;
+  service_probes?: FleetPolicyProbe[];
 };
 export type AvailableRegion = {
   id: string;
@@ -190,6 +241,7 @@ export type HeartbeatQuota = {
 export type Heartbeat = {
   site_id: string;
   applied_revision: number;
+  applied_policy_revision?: number;
   mode: string;
   route_units: HeartbeatRouteUnit[];
   services: HeartbeatService[];
@@ -240,6 +292,7 @@ export type Subscription = {
 export type Catalog = {
   sites: Record<string, Site>;
   subscriptions: Record<string, Subscription>;
+  fleet_policy?: FleetPolicy;
 };
 export type Change<T> = { result: T; write?: true; removeSnapshot?: string };
 export type DeviceTokenBinding = {

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { CloudApp } from "../src/app.js";
 import type {
   Catalog,
   Change,
   DeviceTokenBinding,
+  FleetPolicy,
   Identity,
   Snapshot,
   Store,
@@ -20,6 +24,7 @@ import {
   OplGatewayIdentityProvider,
 } from "../src/identity.js";
 import { FirestoreStore, SqliteStore } from "../src/store.js";
+import { createCloudServer } from "../src/server.js";
 import {
   formatQualification,
   formatRouteState,
@@ -67,7 +72,8 @@ class MemoryStore implements Store {
       }
       if (
         Object.keys(catalog.sites).length ||
-        Object.keys(catalog.subscriptions).length
+        Object.keys(catalog.subscriptions).length ||
+        catalog.fleet_policy
       ) {
         this.tenants.set(ownerId, catalog);
       } else {
@@ -212,6 +218,26 @@ const heartbeat = {
   business_groups: [],
   selection: {},
   traffic: { upload_bps: 100, download_bytes: 250 },
+};
+const fleetPolicyInput = {
+  egresses: {
+    overseas: {
+      display_name: "海外加速",
+      enabled: true,
+      mode: "automatic" as const,
+      allow_regions: ["jp", "sg"],
+      exclude_regions: [],
+    },
+  },
+  service_probes: [],
+  safety: { block_proxy_quic: true, tailscale_bypass: true },
+  routing_rules: [{ kind: "domain_suffix" as const, value: "example.com", egress: "overseas" }],
+  automation: {
+    enabled: true,
+    selection_interval_seconds: 600,
+    subscription_refresh_enabled: true,
+    subscription_refresh_interval_seconds: 43200,
+  },
 };
 
 test("AES-256-GCM envelopes bind ciphertext to both tenant and object", () => {
@@ -941,6 +967,10 @@ test("SQLite store preserves multi-tenant catalogs, token index, and snapshots",
   const store = new SqliteStore(path.join(directory, "store.sqlite"));
   try {
     await store.change("101", (catalog) => {
+      catalog.fleet_policy = {
+        revision: 3,
+        ...fleetPolicyInput,
+      };
       catalog.sites["home"] = {
         id: "home",
         name: "A",
@@ -963,6 +993,10 @@ test("SQLite store preserves multi-tenant catalogs, token index, and snapshots",
       return { result: true, write: true };
     });
     assert.deepEqual(await store.listTenantIds(), ["101", "202"]);
+    assert.deepEqual((await store.catalog("101")).fleet_policy, {
+      revision: 3,
+      ...fleetPolicyInput,
+    });
     assert.deepEqual(await store.resolveDeviceToken(sha256("token-101")), {
       owner: "101",
       site_id: "home",
@@ -974,6 +1008,7 @@ test("SQLite store preserves multi-tenant catalogs, token index, and snapshots",
 
     await store.heartbeat("101", "home", (catalog) => {
       assert.equal(catalog.sites["home"].revision, 1);
+      assert.equal(catalog.fleet_policy?.revision, 3);
       return {
         result: true,
         snapshot: {
@@ -995,6 +1030,12 @@ test("SQLite store preserves multi-tenant catalogs, token index, and snapshots",
     });
     assert.equal((await store.snapshots("101", ["home"]))[0], null);
     assert.equal(await store.resolveDeviceToken(sha256("token-101")), null);
+    assert.deepEqual(await store.listTenantIds(), ["101", "202"]);
+    await store.change("101", (catalog) => {
+      delete catalog.fleet_policy;
+      return { result: true, write: true };
+    });
+    assert.equal((await store.catalog("101")).fleet_policy, undefined);
     assert.deepEqual(await store.listTenantIds(), ["202"]);
   } finally {
     store.close();
@@ -1006,6 +1047,7 @@ test("Firestore adapter uses tenant-prefixed documents, read-before-write transa
   const db = new FakeFirestore();
   const store = new FirestoreStore(db as never);
   await store.change("101", (catalog) => {
+    catalog.fleet_policy = { revision: 2, ...fleetPolicyInput };
     catalog.sites["site-a"] = {
       id: "site-a",
       name: "A",
@@ -1017,20 +1059,22 @@ test("Firestore adapter uses tenant-prefixed documents, read-before-write transa
     return { result: true, write: true };
   });
   assert.ok(db.documents.has("tenants/101/sites/site-a"));
+  assert.equal(db.documents.has("tenants/101/policy/fleet"), true);
   assert.deepEqual(await store.resolveDeviceToken(sha256("tok-fs-101")), {
     owner: "101",
     site_id: "site-a",
   });
   assert.deepEqual(await store.listTenantIds(), ["101"]);
 
-  await store.heartbeat("101", "site-a", (catalog) => ({
-    result: catalog.sites["site-a"].revision,
+  const revisions = await store.heartbeat("101", "site-a", (catalog) => ({
+    result: [catalog.sites["site-a"].revision, catalog.fleet_policy?.revision],
     snapshot: {
       last_seen_at: "2026-01-01T00:00:00.000Z",
       latest: heartbeat,
       trend: [],
     },
   }));
+  assert.deepEqual(revisions, [2, 2]);
   assert.equal(
     (await store.snapshots("101", ["site-a", "site-b"]))[0]?.last_seen_at,
     "2026-01-01T00:00:00.000Z",
@@ -1041,12 +1085,17 @@ test("Firestore adapter uses tenant-prefixed documents, read-before-write transa
     delete catalog.sites["site-a"];
     return { result: true, write: true, removeSnapshot: "site-a" };
   });
-  assert.deepEqual(await store.catalog("101"), {
-    sites: {},
-    subscriptions: {},
-  });
+  assert.deepEqual((await store.catalog("101")).sites, {});
+  assert.deepEqual((await store.catalog("101")).fleet_policy, { revision: 2, ...fleetPolicyInput });
   assert.equal((await store.snapshots("101", ["site-a"]))[0], null);
   assert.equal(await store.resolveDeviceToken(sha256("tok-fs-101")), null);
+  assert.deepEqual(await store.listTenantIds(), ["101"]);
+  await store.change("101", (catalog) => {
+    assert.equal(catalog.fleet_policy?.revision, 2);
+    delete catalog.fleet_policy;
+    return { result: true, write: true };
+  });
+  assert.equal(db.documents.has("tenants/101/policy/fleet"), false);
   assert.deepEqual(await store.listTenantIds(), []);
 });
 
@@ -1061,6 +1110,255 @@ test("heartbeat rejects unlisted and private network fields", async () => {
     { ...heartbeat, traffic: { ...heartbeat.traffic, local_ip: "10.0.0.1" } },
   ])
     assert.equal(validHeartbeat(payload), false);
+});
+
+test("fleet policy validation enforces egress, probe, safety, and routing contracts", async () => {
+  const { validFleetPolicyInput, validFleetProbe, validHeartbeat } = await import("../src/heartbeat.js");
+  assert.equal(validFleetPolicyInput(fleetPolicyInput), true);
+  assert.equal(validFleetPolicyInput({
+    ...fleetPolicyInput,
+    revision: 100,
+    updated_at: "2026-12-03T00:00:00.000Z",
+  }), true);
+  const overseas = fleetPolicyInput.egresses.overseas;
+  const spare = { display_name: "备用", enabled: true, mode: "manual", fallback_egress: "overseas" };
+  const probe = {
+    id: "health", service: "google", enabled: true, mode: "required", kind: "http",
+    url: "https://example.com/health", method: "HEAD", expected_status: [200, 204],
+  };
+  const chain = { overseas, spare, secondary: { ...spare, fallback_egress: "spare" } };
+  assert.equal(validFleetPolicyInput({ ...fleetPolicyInput, egresses: chain, service_probes: [probe] }), true);
+  for (const invalid of [
+    { ...fleetPolicyInput, egresses: {} },
+    { ...fleetPolicyInput, egresses: { overseas: { ...overseas, enabled: false } } },
+    { ...fleetPolicyInput, egresses: { overseas, spare: { ...spare, fallback_egress: "spare" } } },
+    { ...fleetPolicyInput, egresses: { overseas, spare: { ...spare, fallback_egress: "missing" } } },
+    { ...fleetPolicyInput, egresses: { ...chain, overseas: { ...overseas, fallback_egress: "secondary" } } },
+    { ...fleetPolicyInput, egresses: { ...chain, spare: { ...spare, enabled: false } } },
+    { ...fleetPolicyInput, egresses: { overseas: { ...overseas, allow_regions: Array(65).fill("jp") } } },
+    { ...fleetPolicyInput, safety: { ...fleetPolicyInput.safety, unmanaged: true } },
+    { ...fleetPolicyInput, service_probes: [probe, probe] },
+    { ...fleetPolicyInput, service_probes: Array.from({ length: 17 }, (_, i) => ({ ...probe, id: `probe-${i}` })) },
+    { ...fleetPolicyInput, routing_rules: [{ kind: "domain_suffix", value: "example.com" }] },
+    { ...fleetPolicyInput, automation: { ...fleetPolicyInput.automation, enabled: undefined } },
+    { ...fleetPolicyInput, unexpected: true },
+  ]) assert.equal(validFleetPolicyInput(invalid), false);
+
+  assert.equal(validFleetProbe(probe), true);
+  const { url, method, expected_status, ...probeBase } = probe;
+  for (const [kind, port] of [["tls", 443], ["ssh", 22]] as const) {
+    const connection = { ...probeBase, kind, host: "example.invalid", port };
+    assert.equal(validFleetProbe(connection), true);
+    assert.equal(validFleetProbe({ ...connection, host: "https://example.invalid" }), false);
+    assert.equal(validFleetProbe({ ...connection, port: 65536 }), false);
+  }
+  for (const change of [
+    { url: undefined }, { url: "http://example.invalid/probe" }, { id: "bad_id" },
+    { service: "two words" }, { method: "POST" }, { expected_status: [200, "204"] },
+    { timeout_ms: 499 }, { timeout_ms: 30001 }, { secret: "unexpected" },
+  ]) assert.equal(validFleetProbe({ ...probe, ...change }), false);
+  assert.equal(validFleetProbe({ ...probe, url: "http://127.0.0.1/health" }), false);
+  assert.equal(validFleetProbe({ ...probe, url: "http://127.0.0.1/health" }, true), true);
+  assert.equal(validFleetProbe({ ...probe, url: "http://example.invalid/probe" }, true), false);
+
+  const summary = {
+    revision: "a".repeat(64),
+    providers: [],
+    egresses: [{ id: "overseas", display_name: "Overseas", enabled: true, mode: "automatic", region_ids: [], allow_regions: ["jp"], exclude_regions: [] }],
+    services: Array.from({ length: 128 }, (_, index) => ({ id: `service-${index}` })),
+    business_groups: [],
+    routing_rules: [],
+    automation: fleetPolicyInput.automation,
+    safety: fleetPolicyInput.safety,
+    service_probes: [probe],
+  };
+  assert.equal(validHeartbeat({ ...heartbeat, policy_summary: summary }), true);
+  assert.equal(validHeartbeat({ ...heartbeat, policy_summary: { ...summary, services: [...summary.services, { id: "extra" }] } }), false);
+  assert.equal(validHeartbeat({ ...heartbeat, policy_summary: { ...summary, service_probes: [{ ...probe, url: undefined }] } }), false);
+  assert.equal(validHeartbeat({ ...heartbeat, applied_policy_revision: 1 }), true);
+  assert.equal(validHeartbeat({ ...heartbeat, applied_policy_revision: -1 }), false);
+});
+
+test("fleet policy HTTP routes authenticate humans and devices, isolate tenants, and drive heartbeats", async () => {
+  const store = new SqliteStore(":memory:");
+  const httpApp = new CloudApp(store, {
+    authenticate: async (token) => token === "owner-43"
+      ? identity
+      : token === "owner-44"
+        ? { ...identity, subject: "44", email: "other@example.invalid" }
+        : null,
+  });
+  const server = createCloudServer(httpApp);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const request = (route: string, options: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(origin + route, {
+        method: options.method ?? "GET",
+        headers: {
+          ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+          ...(options.body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      });
+
+    assert.equal((await request("/api/v1/policy")).status, 401);
+    assert.equal((await request("/api/v1/policy", { method: "PUT", body: fleetPolicyInput })).status, 401);
+    assert.equal((await request("/api/v1/agent/policy", { token: "owner-43" })).status, 401);
+    assert.deepEqual(await (await request("/api/v1/policy", { token: "owner-43" })).json(), { policy: null });
+
+    for (const [site, token] of [["home", "owner-43"], ["home-two", "owner-43"], ["home", "owner-44"]]) {
+      assert.equal((await request("/api/v1/sites", { method: "POST", token, body: { id: site, name: site } })).status, 201);
+    }
+    const siteToken = async (token: string) => {
+      const response = await request("/api/v1/sites/home/token", { method: "POST", token });
+      assert.equal(response.status, 200);
+      return (await response.json() as { device_token: string }).device_token;
+    };
+    const homeToken = await siteToken("owner-43");
+    const otherToken = await siteToken("owner-44");
+    assert.equal((await request("/api/v1/policy", { token: homeToken })).status, 401);
+    assert.equal((await request("/api/v1/policy", { method: "PUT", token: homeToken, body: fleetPolicyInput })).status, 401);
+    assert.deepEqual(await (await request("/api/v1/agent/policy", { token: otherToken })).json(), { revision: 0, policy: null });
+
+    const malformed = await request("/api/v1/policy", { method: "PUT", token: "owner-43", body: { ...fleetPolicyInput, safety: {} } });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await malformed.json(), { error: "invalid_fleet_policy" });
+    const saved = await request("/api/v1/policy", {
+      method: "PUT",
+      token: "owner-43",
+      body: { ...fleetPolicyInput, revision: 99, updated_at: "client-value" },
+    });
+    assert.equal(saved.status, 200);
+    const { ok, policy: firstPolicy } = await saved.json() as { ok: boolean; policy: FleetPolicy };
+    assert.equal(ok, true);
+    assert.equal(firstPolicy.revision, 1);
+    assert.notEqual(firstPolicy.updated_at, "client-value");
+    const secondSave = await request("/api/v1/policy", {
+      method: "PUT",
+      token: "owner-43",
+      body: fleetPolicyInput,
+    });
+    assert.equal(secondSave.status, 200);
+    const { policy } = await secondSave.json() as { policy: FleetPolicy };
+    assert.equal(policy.revision, 2);
+    assert.deepEqual(await (await request("/api/v1/policy", { token: "owner-43" })).json(), { policy });
+    assert.deepEqual(await (await request("/api/v1/policy", { token: "owner-44" })).json(), { policy: null });
+    const ownerSites = Object.values((await store.catalog("43")).sites);
+    assert.equal(ownerSites.length, 2);
+    for (const site of ownerSites) {
+      assert.equal(site.burst_until, Date.parse(policy.updated_at ?? "") + 90000);
+    }
+    assert.equal((await store.catalog("44")).sites.home.burst_until, undefined);
+
+    const agentPolicy = await request("/api/v1/agent/policy", { token: homeToken });
+    assert.equal(agentPolicy.status, 200);
+    assert.deepEqual(await agentPolicy.json(), { revision: 2, policy });
+    const otherPolicy = await request("/api/v1/agent/policy", { token: otherToken });
+    assert.equal(otherPolicy.status, 200);
+    assert.deepEqual(await otherPolicy.json(), { revision: 0, policy: null });
+
+    const heartbeatResponse = await request("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: homeToken,
+      body: { ...heartbeat, site_id: "home" },
+    });
+    assert.equal(heartbeatResponse.status, 200);
+    const heartbeatBody = await heartbeatResponse.json() as { desired_policy_revision: number; poll_interval_seconds: number };
+    assert.equal(heartbeatBody.desired_policy_revision, 2);
+    assert.equal(heartbeatBody.poll_interval_seconds, 5);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  }
+});
+
+test("heartbeat supports v0.9.58 payloads and compares the applied fleet policy revision", async () => {
+  const store = new MemoryStore();
+  const app = new CloudApp(store, admin);
+  const auth = new Headers({ authorization: "Bearer approved" });
+  assert.equal((await app.createSite(auth, { id: "policy-home", name: "Home" })).status, 201);
+  const token = (await app.rotateToken(auth, "policy-home")).body.device_token as string;
+  const device = new Headers({ authorization: `Bearer ${token}` });
+  assert.equal((await app.updatePolicy(auth, fleetPolicyInput)).status, 200);
+  await store.change("43", (catalog) => {
+    catalog.sites["policy-home"].burst_until = Date.now() - 1;
+    return { result: true, write: true };
+  });
+
+  const oldRouter = { ...heartbeat, site_id: "policy-home", applied_revision: 0 };
+  const oldResponse = await app.heartbeat(device, oldRouter);
+  assert.equal(oldResponse.status, 200);
+  assert.equal((oldResponse.body as { desired_policy_revision: number }).desired_policy_revision, 1);
+  assert.equal((oldResponse.body as { poll_interval_seconds: number }).poll_interval_seconds, 5);
+
+  const stale = await app.heartbeat(device, { ...oldRouter, applied_policy_revision: 2 });
+  assert.equal(stale.status, 200);
+  assert.equal((stale.body as { poll_interval_seconds: number }).poll_interval_seconds, 5);
+
+  const applied = await app.heartbeat(device, { ...oldRouter, applied_policy_revision: 1 });
+  assert.equal(applied.status, 200);
+  assert.equal((applied.body as { desired_policy_revision: number }).desired_policy_revision, 1);
+  assert.equal((applied.body as { poll_interval_seconds: number }).poll_interval_seconds, 60);
+});
+
+test("fleet-policy CLI validates and writes a SQLite policy with a summary-only set response", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "netfleet-policy-cli-"));
+  const database = path.join(directory, "store.sqlite");
+  const file = path.join(directory, "policy.json");
+  const cloudDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  writeFileSync(file, JSON.stringify(fleetPolicyInput));
+  const store = new SqliteStore(database);
+  try {
+    await store.change("91", (catalog) => {
+      for (const id of ["home", "lab"]) {
+        catalog.sites[id] = {
+          id,
+          name: id,
+          owner: "91",
+          revision: 0,
+          grants: [],
+        };
+      }
+      return { result: true, write: true };
+    });
+    const execute = (...args: string[]) => spawnSync(process.execPath, [
+      "--import", "tsx", "src/fleet-policy-cli.ts", "--sqlite", database, ...args,
+    ], { cwd: cloudDir, encoding: "utf8" });
+    const set = execute("set", "--owner", "91", "--file", file);
+    assert.equal(set.status, 0, set.stderr);
+    const output = set.stdout.trim();
+    assert.deepEqual(JSON.parse(output), { ok: true, revision: 1, sites: 2 });
+    assert.equal(output.includes("example.com"), false);
+    const owners = execute("list-owners");
+    assert.equal(owners.status, 0, owners.stderr);
+    assert.deepEqual(JSON.parse(owners.stdout), ["91"]);
+    writeFileSync(file, JSON.stringify({ egresses: {} }));
+    const rejected = execute("set", "--owner", "91", "--file", file);
+    assert.equal(rejected.status, 1);
+    const stderrLines = rejected.stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("(node:") && !line.startsWith("(Use `node --trace-warnings"));
+    assert.deepEqual(stderrLines, ["invalid_fleet_policy"]);
+    assert.equal(rejected.stdout, "");
+
+    const get = execute("get", "--owner", "91");
+    assert.equal(get.status, 0, get.stderr);
+    const { revision, updated_at, ...policy } = JSON.parse(get.stdout);
+    assert.equal(revision, 1);
+    assert.ok(Number.isFinite(Date.parse(updated_at)));
+    assert.deepEqual(policy, fleetPolicyInput);
+    for (const site of Object.values((await store.catalog("91")).sites)) {
+      assert.ok((site.burst_until ?? 0) > Date.now());
+    }
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("site tokens, grants, and watchdog isolate subscription distribution and multi-tenant alerts", async () => {
@@ -1392,6 +1690,31 @@ test("Phase 3: heartbeat v3, subscription adoption, UniFi config/actions, receip
     assert.equal(adoptedMeta?.has_info_url, true);
     assert.equal(adoptedMeta?.quota_reset_day, 15);
     assert.equal(JSON.stringify(listRes).includes("https://"), false);
+
+    await app.createSite(auth, { id: "lab", name: "Lab" });
+    const labToken = (await app.rotateToken(auth, "lab")).body.device_token as string;
+    const labDeviceHeaders = new Headers({ authorization: `Bearer ${labToken}` });
+    const readopt = await app.adoptSubscriptions(labDeviceHeaders, {
+      subscriptions: [{
+        id: "DoggoGmail",
+        name: "狗狗加速.com",
+        url: "https://provider.example.invalid/doggo?tok=secret",
+        user_agent: "mihomo",
+      }],
+    });
+    assert.equal(readopt.status, 200);
+    const preserved = (await app.listSubscriptions(auth)).body as {
+      subscriptions: { id: string; alias?: string; quota_reset_day?: number; has_info_url?: boolean }[];
+    };
+    const preservedMeta = preserved.subscriptions.find((item) => item.id === "doggogmail");
+    assert.equal(preservedMeta?.alias, "Gmail账户");
+    assert.equal(preservedMeta?.quota_reset_day, 15);
+    assert.equal(preservedMeta?.has_info_url, true);
+    const labSubscriptions = (await app.subscriptions(labDeviceHeaders)).body as {
+      subscriptions: { id: string; info_url?: string }[];
+    };
+    assert.equal(labSubscriptions.subscriptions.find((item) => item.id === "doggogmail")?.info_url,
+      "https://provider.example.invalid/info");
 
     // Grant both legacy + adopted and read agent subscriptions cleanly
     const cfgRes = await app.updateSiteConfig(auth, "home", {

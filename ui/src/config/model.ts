@@ -84,6 +84,8 @@ export interface ConfigDraft {
     pathProbeUrl: string;
     guardProbeUrl: string;
     sharedHealthProbe: boolean;
+    blockProxyQuic: boolean;
+    tailscaleBypass: boolean;
   };
 }
 
@@ -177,6 +179,8 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       pathProbeUrl: config.safety.path_probe_url,
       guardProbeUrl: config.safety.guard_probe_url,
       sharedHealthProbe: config.health_probes_shared === true,
+      blockProxyQuic: config.safety.block_proxy_quic !== false,
+      tailscaleBypass: config.safety.tailscale_bypass !== false,
     },
   };
   const visibleRegions = status.regions.filter((region) => (
@@ -247,6 +251,8 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       pathProbeUrl: 'https://www.cloudflare.com/robots.txt',
       guardProbeUrl: 'https://www.cloudflare.com/robots.txt',
       sharedHealthProbe: true,
+      blockProxyQuic: true,
+      tailscaleBypass: true,
     },
   };
 }

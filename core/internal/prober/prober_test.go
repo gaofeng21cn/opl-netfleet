@@ -135,14 +135,18 @@ func TestDeclarativeDisneyNetflixGeminiAndTLS(t *testing.T) {
 		byID[p.ID] = p
 	}
 
-	// Disney+ two-step: HTML app-config extraction -> GraphQL verdict.
+	// Disney+ bootstrap, device registration, and token exchange.
 	var disneyRestricted atomic.Bool
+	var disneyBlocked atomic.Bool
 	var disneyRedirect atomic.Bool
+	var missingAssertion atomic.Bool
+	var missingCountry atomic.Bool
+	var exchangeCalls atomic.Int32
 	disneySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/home":
 			if disneyRedirect.Load() {
-				w.Header().Set("Location", "https://www.disneyplus.com/welcome/unavailable?reason=geo")
+				w.Header().Set("Location", "https://www.disneyplus.com/preview/?reason=geo")
 				w.WriteHeader(http.StatusFound)
 				return
 			}
@@ -157,8 +161,30 @@ func TestDeclarativeDisneyNetflixGeminiAndTLS(t *testing.T) {
 				_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":false,"location":{"countryCode":"HK"}}}},"errors":[{"extensions":{"code":"forbidden-location"}}]}`))
 				return
 			}
+			if missingAssertion.Load() {
+				_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+				return
+			}
+			if missingCountry.Load() {
+				_, _ = w.Write([]byte(`{"data":{"registerDevice":{"grant":{"assertion":"device-assertion"}}},"extensions":{"sdk":{"session":{"inSupportedLocation":true}}}}`))
+				return
+			}
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+			_, _ = w.Write([]byte(`{"data":{"registerDevice":{"grant":{"assertion":"device-assertion"}}},"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`))
+		case "/token":
+			exchangeCalls.Add(1)
+			if r.Method != http.MethodPost || !strings.Contains(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") ||
+				r.Header.Get("Authorization") != "Bearer key-xyz" ||
+				r.FormValue("subject_token") != "device-assertion" ||
+				r.FormValue("grant_type") != "urn:ietf:params:oauth:grant-type:token-exchange" {
+				http.Error(w, "invalid exchange request", http.StatusBadRequest)
+				return
+			}
+			if disneyBlocked.Load() {
+				_, _ = w.Write([]byte(`{"errors":[{"extensions":{"code":"forbidden-location"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"token"}`))
 		}
 	}))
 	defer disneySrv.Close()
@@ -166,6 +192,7 @@ func TestDeclarativeDisneyNetflixGeminiAndTLS(t *testing.T) {
 	dSpec := byID["disney-region"]
 	dSpec.HTTPSteps[0].URL = disneySrv.URL + "/home"
 	dSpec.HTTPSteps[1].URL = disneySrv.URL + "/graphql"
+	dSpec.HTTPSteps[2].URL = disneySrv.URL + "/token"
 
 	res, err := (ProbeExecutor{}).Run(context.Background(), dSpec)
 	if err != nil || res.State != Passed || res.Country != "JP" {
@@ -175,6 +202,27 @@ func TestDeclarativeDisneyNetflixGeminiAndTLS(t *testing.T) {
 	res, err = (ProbeExecutor{}).Run(context.Background(), dSpec)
 	if err != nil || res.State != Denied || res.Reason != "disney_location_restricted" {
 		t.Fatalf("disney restricted failed: %+v err=%v", res, err)
+	}
+	disneyRestricted.Store(false)
+	disneyBlocked.Store(true)
+	res, err = (ProbeExecutor{}).Run(context.Background(), dSpec)
+	if err != nil || res.State != Denied || res.Reason != "disney_ip_blocked" {
+		t.Fatalf("disney token exchange denial failed: %+v err=%v", res, err)
+	}
+	for _, tc := range []struct {
+		name string
+		omit *atomic.Bool
+	}{
+		{"assertion", &missingAssertion},
+		{"country", &missingCountry},
+	} {
+		tc.omit.Store(true)
+		before := exchangeCalls.Load()
+		res, err := (ProbeExecutor{}).Run(context.Background(), dSpec)
+		tc.omit.Store(false)
+		if err != nil || res.State != Unknown || !strings.Contains(res.Reason, tc.name) || exchangeCalls.Load() != before {
+			t.Fatalf("missing %s must stop before token exchange: %+v err=%v", tc.name, res, err)
+		}
 	}
 	disneyRedirect.Store(true)
 	res, err = (ProbeExecutor{}).Run(context.Background(), dSpec)

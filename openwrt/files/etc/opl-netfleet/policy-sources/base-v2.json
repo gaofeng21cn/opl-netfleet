@@ -196,6 +196,7 @@
       "rules": [
         "DOMAIN-SUFFIX,tailscale.com",
         "DOMAIN-SUFFIX,tailscale.io",
+        "DOMAIN-SUFFIX,ts.net",
         "SRC-PORT,41641",
         "DST-PORT,41641",
         "AND,((NETWORK,udp),(DST-PORT,3478))"
@@ -270,8 +271,8 @@
       "rules": [
         "DOMAIN-SUFFIX,disneyplus.com",
         "DOMAIN-SUFFIX,disney-plus.net",
-        "DOMAIN,disney.api.edge.bamgrid.com",
-        "DOMAIN,disney.playback.edge.bamgrid.com",
+        "DOMAIN-SUFFIX,bamgrid.com",
+        "DOMAIN-SUFFIX,registerdisney.go.com",
         "DOMAIN-SUFFIX,dssott.com",
         "DOMAIN-SUFFIX,disneystreaming.com",
         "RULE-SET,disney-domain"

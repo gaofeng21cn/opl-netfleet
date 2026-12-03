@@ -134,7 +134,7 @@ describe('本地配置参考模型', () => {
     expect(draft.egresses[0]).toMatchObject({ displayName: '海外加速', fallbackEgress: null });
     expect(draft.services).toEqual([{ id: 'openai', display_name: 'OpenAI', business_group: 'ai-services', default_egress: 'ai', rules: [] }]);
     expect(draft.routingRules).toEqual([{ kind: 'domain_suffix', value: 'example.com', egress: 'overseas' }]);
-    expect(desktopConfigRequest(config, draft).safety).toMatchObject({ path_probe_url: 'https://path.invalid', guard_probe_url: 'https://guard.invalid', runtime_grace_seconds: 45 });
+    expect(desktopConfigRequest(config, draft).safety).toMatchObject({ path_probe_url: 'https://path.invalid', guard_probe_url: 'https://guard.invalid', runtime_grace_seconds: 45, block_proxy_quic: true, tailscale_bypass: true });
     const untouched = structuredClone(draft);
     const distinctForm = SafetySection({ status, draft, onChange: next => Object.assign(draft, next) });
     inputIn(distinctForm, 'nf-path-probe-url')!.onChange!({ target: { value: 'https://new-path.invalid' } });
@@ -149,6 +149,8 @@ describe('本地配置参考模型', () => {
     expect(desktopConfigRequest(sharedConfig, sharedDraft).safety).toMatchObject({ path_probe_url: 'https://shared.invalid', guard_probe_url: 'https://shared.invalid' });
     const formHtml = renderToStaticMarkup(<SafetySection status={status} draft={untouched} onChange={() => undefined} />);
     expect(formHtml).toContain('id="nf-runtime-grace" type="number" min="15" max="300" value="45"');
+    expect(formHtml).toContain('id="nf-tailscale-bypass"');
+    expect(formHtml).toContain('id="nf-block-proxy-quic"');
   });
 
   it('保留零切换门槛，并校验运行失联保护的实际秒数', () => {

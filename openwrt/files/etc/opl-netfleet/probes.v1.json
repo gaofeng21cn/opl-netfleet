@@ -184,7 +184,7 @@
       "enabled": true,
       "mode": "required",
       "kind": "http",
-      "timeout_ms": 6500,
+      "timeout_ms": 9000,
       "http_steps": [
         {
           "name": "disney-bootstrap",
@@ -212,7 +212,7 @@
               "reason": "disney_location_restricted",
               "stop_on_match": true,
               "status_in": [301, 302, 303, 307, 308],
-              "redirect_url_regex": "^https://www\\.disneyplus\\.com/welcome/unavailable([?#].*)?$"
+              "redirect_url_regex": "^https://www\\.disneyplus\\.com/(welcome/unavailable|preview)([/?#].*)?$"
             }
           ]
         },
@@ -228,14 +228,22 @@
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
           },
-          "body": "{\"operationName\":\"registerDevice\",\"query\":\"mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType}}}\",\"variables\":{\"input\":{\"deviceFamily\":\"browser\",\"applicationRuntime\":\"browser\",\"deviceProfile\":\"browser\",\"deviceLanguage\":\"en\",\"attributes\":{\"operatingSystem\":\"Windows\",\"operatingSystemVersion\":\"10\",\"browserName\":\"Chrome\",\"browserVersion\":\"131.0.0.0\",\"manufacturer\":\"Google\",\"model\":\"Chrome\",\"brand\":\"Google\",\"osDeviceIds\":[]}}}}",
+          "body": "{\"operationName\":\"registerDevice\",\"query\":\"mutation registerDevice($input:RegisterDeviceInput!){registerDevice(registerDevice:$input){grant{grantType,assertion}}}\",\"variables\":{\"input\":{\"deviceFamily\":\"browser\",\"applicationRuntime\":\"browser\",\"deviceProfile\":\"browser\",\"deviceLanguage\":\"en\",\"attributes\":{\"operatingSystem\":\"Windows\",\"operatingSystemVersion\":\"10\",\"browserName\":\"Chrome\",\"browserVersion\":\"131.0.0.0\",\"manufacturer\":\"Google\",\"model\":\"Chrome\",\"brand\":\"Google\",\"osDeviceIds\":[]}}}}",
           "extract": [
             {
               "var": "country",
               "from": "body",
               "kind": "json_path",
               "json_path": "extensions.sdk.session.location.countryCode",
-              "pattern": "^[A-Z]{2}$"
+              "pattern": "^[A-Z]{2}$",
+              "required": true
+            },
+            {
+              "var": "assertion",
+              "from": "body",
+              "kind": "json_path",
+              "json_path": "data.registerDevice.grant.assertion",
+              "required": true
             }
           ],
           "step_rules": [
@@ -243,28 +251,43 @@
               "verdict": "denied",
               "reason": "disney_location_restricted",
               "stop_on_match": true,
-              "status_in": [200, 403],
+              "status_in": [403]
+            },
+            {
+              "verdict": "denied",
+              "reason": "disney_location_restricted",
+              "stop_on_match": true,
               "json_path_equals": { "extensions.sdk.session.inSupportedLocation": false }
             },
             {
               "verdict": "denied",
               "reason": "disney_location_restricted",
               "stop_on_match": true,
-              "status_in": [200, 403],
               "json_array_any_match": {
                 "path": "errors",
                 "contains_any": ["forbidden-location", "forbidden location"]
               }
-            },
-            {
-              "verdict": "passed",
-              "reason": "disney_supported",
-              "stop_on_match": true,
-              "status_in": [200],
-              "json_path_equals": { "extensions.sdk.session.inSupportedLocation": true },
-              "require_var": "country",
-              "region_var": "country"
             }
+          ]
+        },
+        {
+          "name": "disney-token-exchange",
+          "method": "POST",
+          "url": "https://disney.api.edge.bamgrid.com/token",
+          "follow_redirects": false,
+          "max_bytes": 65536,
+          "headers": {
+            "Authorization": "Bearer ${clientApiKey}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
+          "body": "grant_type=urn:ietf:params:oauth:grant-type:token-exchange&latitude=0&longitude=0&platform=browser&subject_token=${assertion}&subject_token_type=urn:bamtech:params:oauth:token-type:device",
+          "step_rules": [
+            { "verdict": "denied", "reason": "disney_ip_blocked", "stop_on_match": true, "status_in": [403] },
+            { "verdict": "denied", "reason": "disney_ip_blocked", "stop_on_match": true, "body_contains": "forbidden-location" },
+            { "verdict": "denied", "reason": "disney_ip_blocked", "stop_on_match": true, "body_contains": "403 ERROR" },
+            { "verdict": "passed", "reason": "disney_supported", "stop_on_match": true, "status_in": [200], "body_contains": "access_token", "require_var": "country", "region_var": "country" }
           ]
         }
       ],

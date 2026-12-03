@@ -8,7 +8,10 @@ import {
 } from "react";
 import type { RemoteCommandKind, RoutingRule } from "../contracts.js";
 import {
+  BUILTIN_PROBE_CATALOG,
+  COMMON_FLEET_REGIONS,
   classifySite,
+  createRecommendedFleetPolicy,
   formatBps,
   formatBytes,
   formatCommandKind,
@@ -29,6 +32,8 @@ import {
   hasUnadoptedLocalSubscriptions,
   heartbeatEgresses,
   egressAvailableRegions,
+  importFleetPolicyFromSite,
+  isPolicySynced,
   policyEgresses,
   routingRuleEgress,
   isRevisionSynced,
@@ -36,6 +41,10 @@ import {
   shouldShowSiteId,
   siteHealthLabel,
   siteMedianRtt,
+  type FleetPolicy,
+  type FleetPolicyEgress,
+  type FleetPolicyInput,
+  type FleetPolicyProbe,
   type Site,
   type SiteConfigPatch,
   type SiteFilter,
@@ -770,6 +779,7 @@ export function SiteDetailView({
   site,
   sites,
   sources,
+  fleetPolicy,
   busy,
   onRenameSite,
   onSaveSiteConfig,
@@ -778,11 +788,13 @@ export function SiteDetailView({
   onRevokeToken,
   onDeleteSite,
   onOpenSubscriptions,
+  onOpenPolicy,
   onInspect,
 }: {
   site: Site;
   sites: Site[];
   sources: Source[];
+  fleetPolicy: FleetPolicy | null;
   busy: boolean;
   onRenameSite: (site: Site) => void;
   onSaveSiteConfig: (siteId: string, patch: SiteConfigPatch) => Promise<boolean>;
@@ -795,6 +807,7 @@ export function SiteDetailView({
   onRevokeToken: (site: Site) => void;
   onDeleteSite: (site: Site) => void;
   onOpenSubscriptions: () => void;
+  onOpenPolicy: () => void;
   onInspect: (target: InspectorTarget) => void;
 }) {
   const [tab, setTab] = useState<SiteTab>("exits");
@@ -1327,6 +1340,17 @@ export function SiteDetailView({
             <span>{adopting ? "导入中…" : "一键导入到云端"}</span>
           </button>
         </section>
+      )}
+
+      {fleetPolicy && (
+        <div className="callout is-info" role="note">
+          <span>
+            出口分组开关、业务探针矩阵、Tailscale/QUIC 能力与分流规则由「统一策略」集中管控（当前目标 v{fleetPolicy.revision}，本机 {isPolicySynced(site, fleetPolicy) ? "已同步" : `待同步 v${latest?.applied_policy_revision ?? 0}`}）；本页保留单站机场主备与临时锁区。
+          </span>
+          <button type="button" className="btn secondary btn-sm" onClick={onOpenPolicy}>
+            前往统一策略
+          </button>
+        </div>
       )}
 
       {configError && (
@@ -2465,6 +2489,933 @@ export function SiteDetailView({
             >
               <IconCheck />
               <span>{busy ? "应用中…" : "应用变更"}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function toggleRegionFilter(list: string[] | undefined, regionId: string): string[] {
+  const cur = new Set(list ?? []);
+  if (cur.has(regionId)) cur.delete(regionId);
+  else cur.add(regionId);
+  return [...cur];
+}
+
+export function FleetPolicyView({
+  policy,
+  sites,
+  busy,
+  onSavePolicy,
+  onOpenSite,
+}: {
+  policy: FleetPolicy | null;
+  sites: Site[];
+  busy: boolean;
+  onSavePolicy: (input: FleetPolicyInput) => Promise<boolean>;
+  onOpenSite: (siteId: string) => void;
+}) {
+  const serverJson = useMemo(() => {
+    if (!policy) return "";
+    const { revision: _r, updated_at: _u, ...rest } = policy;
+    return JSON.stringify(rest);
+  }, [policy]);
+
+  const initialInput = useMemo<FleetPolicyInput>(() => {
+    if (policy) {
+      return {
+        egresses: structuredClone(policy.egresses),
+        service_probes: structuredClone(policy.service_probes),
+        safety: { ...policy.safety },
+        routing_rules: policy.routing_rules.map((r) => ({ ...r })),
+        automation: { ...policy.automation },
+      };
+    }
+    const onlineSite = sites.find((s) => s.online && s.snapshot?.latest.policy_summary);
+    return onlineSite ? importFleetPolicyFromSite(onlineSite) : createRecommendedFleetPolicy();
+  }, [policy, sites]);
+
+  const [draft, setDraft] = useState<FleetPolicyInput>(initialInput);
+  const [dirty, setDirty] = useState(false);
+  const [ruleSearch, setRuleSearch] = useState("");
+  const [newRuleKind, setNewRuleKind] = useState<"domain_suffix" | "ip_cidr">("domain_suffix");
+  const [newRuleVal, setNewRuleVal] = useState("");
+  const [newRuleTarget, setNewRuleTarget] = useState("overseas");
+  const [newProbeId, setNewProbeId] = useState("");
+  const [newProbeLabel, setNewProbeLabel] = useState("");
+  const [newProbeService, setNewProbeService] = useState("overseas-default");
+  const [newProbeKind, setNewProbeKind] = useState<"http" | "tls" | "ssh">("http");
+  const [newProbeMode, setNewProbeMode] = useState<"required" | "advisory">("advisory");
+  const [newProbeUrl, setNewProbeUrl] = useState("");
+  const [newProbeHost, setNewProbeHost] = useState("");
+  const [newProbePort, setNewProbePort] = useState("443");
+  const [newProbeStatus, setNewProbeStatus] = useState("200");
+  const [newProbeBody, setNewProbeBody] = useState("");
+  const [formError, setFormError] = useState("");
+
+  useEffect(() => {
+    if (!dirty) {
+      setDraft(initialInput);
+    }
+  }, [initialInput, dirty]);
+
+  const hasChanges = useMemo(() => {
+    if (!policy) return true;
+    return JSON.stringify(draft) !== serverJson;
+  }, [draft, policy, serverJson]);
+
+  function updateDraft(updater: (prev: FleetPolicyInput) => FleetPolicyInput) {
+    setFormError("");
+    setDirty(true);
+    setDraft(updater);
+  }
+
+  function updateEgress(id: string, patch: Partial<FleetPolicyEgress>) {
+    updateDraft((prev) => ({
+      ...prev,
+      egresses: {
+        ...prev.egresses,
+        [id]: {
+          ...prev.egresses[id],
+          ...patch,
+        },
+      },
+    }));
+  }
+
+  function toggleProbe(item: {
+    id: string;
+    label: string;
+    service: string;
+    defaultMode: "required" | "advisory";
+  }, enabled: boolean, mode?: "required" | "advisory") {
+    updateDraft((prev) => {
+      const idx = prev.service_probes.findIndex((p) => p.id === item.id);
+      const next = [...prev.service_probes];
+      const nextEntry: FleetPolicyProbe = {
+        id: item.id,
+        label: item.label,
+        service: item.service,
+        enabled,
+        mode: mode ?? (idx >= 0 ? next[idx].mode : item.defaultMode),
+        kind: "builtin",
+      };
+      if (idx >= 0) next[idx] = nextEntry;
+      else next.push(nextEntry);
+      return { ...prev, service_probes: next };
+    });
+  }
+
+  const builtinIds = useMemo(() => new Set(BUILTIN_PROBE_CATALOG.map((b) => b.id)), []);
+  const customProbes = useMemo(
+    () => draft.service_probes.filter((p) => !builtinIds.has(p.id)),
+    [draft.service_probes, builtinIds],
+  );
+  const egressEntries = useMemo(
+    () =>
+      Object.entries(draft.egresses).sort(
+        (a, b) => (a[1].display_order ?? 999) - (b[1].display_order ?? 999) || a[0].localeCompare(b[0]),
+      ),
+    [draft.egresses],
+  );
+  const filteredRules = useMemo(() => {
+    const q = ruleSearch.trim().toLowerCase();
+    return draft.routing_rules
+      .map((rule, idx) => ({ rule, idx }))
+      .filter(({ rule }) => !q || rule.value.toLowerCase().includes(q) || (rule.egress ?? "direct").toLowerCase().includes(q));
+  }, [draft.routing_rules, ruleSearch]);
+
+  const sitesWithSummary = useMemo(
+    () => sites.filter((s) => !!s.snapshot?.latest.policy_summary),
+    [sites],
+  );
+
+  function addCustomProbe(event: FormEvent) {
+    event.preventDefault();
+    const id = newProbeId.trim();
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) {
+      setFormError("探针 ID 仅支持小写字母、数字和连字符（且以字母或数字开头）。");
+      return;
+    }
+    if (draft.service_probes.some((p) => p.id === id)) {
+      setFormError(`探针 ID「${id}」已存在。`);
+      return;
+    }
+    if (draft.service_probes.length >= 16) {
+      setFormError("最多支持 16 条业务探针。");
+      return;
+    }
+    let entry: FleetPolicyProbe;
+    if (newProbeKind === "http") {
+      if (!newProbeUrl.trim().startsWith("https://")) {
+        setFormError("HTTPS 探针目标地址必须以 https:// 开头。");
+        return;
+      }
+      const codes = newProbeStatus
+        .split(",")
+        .map((x) => Number(x.trim()))
+        .filter((x) => Number.isInteger(x) && x >= 100 && x <= 599);
+      if (codes.length === 0) {
+        setFormError("请填写合法的预期 HTTP 状态码（如 200 或 400,401）。");
+        return;
+      }
+      entry = {
+        id,
+        label: newProbeLabel.trim() || id,
+        service: newProbeService,
+        enabled: true,
+        mode: newProbeMode,
+        kind: "http",
+        timeout_ms: 8000,
+        url: newProbeUrl.trim(),
+        method: "GET",
+        expected_status: codes.length === 1 ? codes[0] : codes,
+        ...(newProbeBody.trim() ? { expected_body_contains: newProbeBody.trim() } : {}),
+      };
+    } else {
+      const port = Number(newProbePort);
+      if (!newProbeHost.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
+        setFormError("TLS/SSH 探针需填写合法主机名和端口（1–65535）。");
+        return;
+      }
+      entry = {
+        id,
+        label: newProbeLabel.trim() || id,
+        service: newProbeService,
+        enabled: true,
+        mode: newProbeMode,
+        kind: newProbeKind,
+        timeout_ms: 5000,
+        host: newProbeHost.trim(),
+        port,
+        ...(newProbeKind === "tls" ? { verify_cert: true } : {}),
+      };
+    }
+    updateDraft((prev) => ({ ...prev, service_probes: [...prev.service_probes, entry] }));
+    setNewProbeId("");
+    setNewProbeLabel("");
+    setNewProbeUrl("");
+    setNewProbeHost("");
+    setNewProbeBody("");
+  }
+
+  function addRoutingRule(event: FormEvent) {
+    event.preventDefault();
+    const cleaned = newRuleVal.trim();
+    if (!cleaned) return;
+    if (newRuleKind === "domain_suffix" && (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])$/.test(cleaned) || !cleaned.includes("."))) {
+      setFormError("域名后缀规则格式不正确（如 example.com）。");
+      return;
+    }
+    const nextRule: RoutingRule = newRuleTarget === "direct"
+      ? { kind: newRuleKind, value: cleaned, target: "direct" }
+      : { kind: newRuleKind, value: cleaned, egress: newRuleTarget };
+    updateDraft((prev) => ({
+      ...prev,
+      routing_rules: [nextRule, ...prev.routing_rules],
+    }));
+    setNewRuleVal("");
+  }
+
+  async function saveAll() {
+    setFormError("");
+    const ok = await onSavePolicy(draft);
+    if (ok) setDirty(false);
+  }
+
+  return (
+    <div className={hasChanges ? "page-stack has-apply-bar" : "page-stack"}>
+      <div className="page-header">
+        <div>
+          <h1>统一策略控制面</h1>
+          <p className="muted">
+            在一个地方维护全网路由器的出口分组、业务探针、Tailscale/QUIC 网络能力、统一分流规则与自动化参数；保存后所有站点自动对齐收敛，不改变单站订阅子集与临时锁区。
+          </p>
+        </div>
+        <div className="header-actions">
+          {sitesWithSummary.length > 0 && (
+            <button
+              type="button"
+              className="btn secondary"
+              disabled={busy}
+              onClick={() => updateDraft(() => importFleetPolicyFromSite(sitesWithSummary[0]))}
+            >
+              <span>从「{sitesWithSummary[0].name}」导入当前策略</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy}
+            onClick={() => updateDraft(() => createRecommendedFleetPolicy())}
+          >
+            <span>恢复推荐基线</span>
+          </button>
+        </div>
+      </div>
+
+      <section className="panel" aria-labelledby="fleet-sync-heading">
+        <div className="panel-toolbar">
+          <div className="panel-title-group">
+            <h2 id="fleet-sync-heading">全网策略同步状态</h2>
+            <span className="count-badge tabular">
+              {policy ? `目标 v${policy.revision}` : "尚未保存云端统一策略"}
+            </span>
+          </div>
+          {policy?.updated_at && (
+            <span className="mono-xs muted">
+              最近更新：{formatReceiptTime(policy.updated_at)}
+            </span>
+          )}
+        </div>
+        <div className="fleet-sync-strip">
+          {sites.length > 0 ? (
+            sites.map((site) => {
+              const synced = isPolicySynced(site, policy);
+              const appliedRev = site.snapshot?.latest.applied_policy_revision ?? 0;
+              return (
+                <button
+                  key={site.id}
+                  type="button"
+                  className="fleet-site-pill"
+                  onClick={() => onOpenSite(site.id)}
+                >
+                  <span
+                    className={`status-dot is-${!site.online ? "offline" : synced ? "online" : "attention"}`}
+                    aria-hidden="true"
+                  />
+                  <strong>{site.name}</strong>
+                  <span className="mono-xs muted tabular">
+                    {!site.online
+                      ? "离线"
+                      : !policy
+                        ? "使用本地策略"
+                        : synced
+                          ? `已同步 v${appliedRev}`
+                          : `待同步 (${appliedRev} → ${policy.revision})`}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <span className="muted mono-xs">暂无纳管站点，保存后的统一策略将在站点上线配对后自动下发。</span>
+          )}
+        </div>
+      </section>
+
+      {formError && (
+        <div className="callout is-danger" role="alert">
+          <span>{formError}</span>
+          <button type="button" className="btn-inline-link" onClick={() => setFormError("")}>
+            关闭
+          </button>
+        </div>
+      )}
+
+      <section className="panel" aria-labelledby="fleet-egresses-heading">
+        <div className="panel-toolbar">
+          <div className="panel-title-group">
+            <h2 id="fleet-egresses-heading">出口与分组开关</h2>
+          </div>
+          <span className="mono-xs muted">
+            「海外加速」为统一保底主干；关闭可选分组后，其下属服务自动合并走海外加速，探针自动休眠
+          </span>
+        </div>
+        <div className="fleet-egress-grid">
+          {egressEntries.map(([id, egress]) => {
+            const isCore = id === "overseas";
+            const excluded = new Set(egress.exclude_regions ?? []);
+            const allowed = new Set(egress.allow_regions ?? []);
+            return (
+              <article
+                key={id}
+                className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
+              >
+                <div className="fleet-egress-head">
+                  <div>
+                    <h3>{egress.display_name}</h3>
+                    <span className="mono-xs muted">
+                      {isCore
+                        ? "常开兜底主干"
+                        : egress.enabled
+                          ? `已激活 · 不可用时回退至 ${egress.fallback_egress === "overseas" ? "海外加速" : egress.fallback_egress || "海外加速"}`
+                          : "已关闭 · 流量自动合并至海外加速，对应探针休眠"}
+                    </span>
+                  </div>
+                  <label className="fleet-switch-label">
+                    <input
+                      type="checkbox"
+                      className="native-switch"
+                      checked={egress.enabled}
+                      disabled={isCore || busy}
+                      aria-label={`启用 ${egress.display_name}`}
+                      onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
+                      {...({ switch: "" } as Record<string, string>)}
+                    />
+                    <span>{egress.enabled ? "已开启" : "已关闭"}</span>
+                  </label>
+                </div>
+
+                {!isCore && (
+                  <div className="fleet-region-scope">
+                    <span className="field-hint">
+                      {id === "streaming"
+                        ? "可选：限制允许选优的国家/地区（不选代表全地区按解锁与延迟自动选优）"
+                        : "排除国家/地区（选中地区不参与该分组自动与手动选路）"}
+                    </span>
+                    <div className="preset-pills" role="group" aria-label={`${egress.display_name} 地区范围`}>
+                      {COMMON_FLEET_REGIONS.map((reg) => {
+                        const active = id === "streaming" ? allowed.has(reg.id) : excluded.has(reg.id);
+                        return (
+                          <button
+                            key={reg.id}
+                            type="button"
+                            disabled={!egress.enabled || busy}
+                            className={active ? "preset-pill is-active" : "preset-pill"}
+                            aria-pressed={active}
+                            onClick={() =>
+                              updateEgress(
+                                id,
+                                id === "streaming"
+                                  ? { allow_regions: toggleRegionFilter(egress.allow_regions, reg.id) }
+                                  : { exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id) },
+                              )
+                            }
+                          >
+                            {id === "streaming" ? reg.label : `排除 ${reg.label}`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="panel" aria-labelledby="fleet-probes-heading">
+        <div className="panel-toolbar">
+          <div className="panel-title-group">
+            <h2 id="fleet-probes-heading">业务资格探针矩阵</h2>
+            <span className="count-badge tabular">{draft.service_probes.length}</span>
+          </div>
+          <span className="mono-xs muted">
+            内置探针全部预置（包含升级版三步 Disney+ 播放解锁与 Netflix 检测），按需一键开关
+          </span>
+        </div>
+        <div tabIndex={0} role="region" aria-labelledby="fleet-probes-heading" className="table-wrapper">
+          <table className="data-table is-compact">
+            <thead>
+              <tr>
+                <th scope="col">探针</th>
+                <th scope="col">所属分组</th>
+                <th scope="col">检测内容与说明</th>
+                <th scope="col">运行方式</th>
+                <th scope="col" className="col-right">
+                  启用状态
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {BUILTIN_PROBE_CATALOG.map((item) => {
+                const entry = draft.service_probes.find((p) => p.id === item.id);
+                const enabled = entry ? entry.enabled : item.defaultEnabled;
+                const mode = entry ? entry.mode : item.defaultMode;
+                const groupEnabled = draft.egresses[item.egressGroup]?.enabled !== false;
+                const groupName = draft.egresses[item.egressGroup]?.display_name || item.egressGroup;
+                return (
+                  <tr key={item.id}>
+                    <th scope="row" className="sticky-col">
+                      <strong>{item.label}</strong>
+                      <div className="mono-xs muted">{item.id}</div>
+                    </th>
+                    <td data-label="所属分组" className="nowrap-cell">
+                      <span className="exit-chip">{groupName}</span>
+                      {!groupEnabled && (
+                        <span className="rev-pill is-pending fleet-dormant-pill">随分组休眠</span>
+                      )}
+                    </td>
+                    <td data-label="检测内容与说明">{item.summary}</td>
+                    <td data-label="运行方式">
+                      <select
+                        className="compact-select"
+                        aria-label={`${item.label} 运行方式`}
+                        value={mode}
+                        disabled={busy}
+                        onChange={(event) =>
+                          toggleProbe(item, enabled, event.target.value as "required" | "advisory")
+                        }
+                      >
+                        <option value="required">必填门禁（独立分叉路由）</option>
+                        <option value="advisory">仅监测观测（不分叉）</option>
+                      </select>
+                    </td>
+                    <td data-label="启用状态" className="col-right">
+                      <label className="fleet-switch-label is-end">
+                        <input
+                          type="checkbox"
+                          className="native-switch"
+                          checked={enabled}
+                          disabled={busy}
+                          aria-label={`启用 ${item.label}`}
+                          onChange={(event) => toggleProbe(item, event.target.checked, mode)}
+                          {...({ switch: "" } as Record<string, string>)}
+                        />
+                        <span>{enabled ? "开启" : "关闭"}</span>
+                      </label>
+                    </td>
+                  </tr>
+                );
+              })}
+              {customProbes.map((probe) => (
+                <tr key={probe.id}>
+                  <th scope="row" className="sticky-col">
+                    <strong>{probe.label || probe.id}</strong>
+                    <div className="mono-xs muted">{probe.id}</div>
+                  </th>
+                  <td data-label="所属分组" className="nowrap-cell">
+                    <span className="exit-chip">自定义 · {probe.service}</span>
+                  </td>
+                  <td data-label="检测内容与说明">
+                    <code>
+                      {probe.kind === "http" ? probe.url : `${probe.host}:${probe.port}`}
+                    </code>
+                  </td>
+                  <td data-label="运行方式">
+                    <span className="exit-chip">
+                      {probe.mode === "required" ? "必填门禁" : "仅监测"}
+                    </span>
+                  </td>
+                  <td data-label="启用状态" className="col-right">
+                    <div className="inline-actions">
+                      <label className="fleet-switch-label">
+                        <input
+                          type="checkbox"
+                          className="native-switch"
+                          checked={probe.enabled}
+                          disabled={busy}
+                          aria-label={`启用 ${probe.label || probe.id}`}
+                          onChange={(event) =>
+                            updateDraft((prev) => ({
+                              ...prev,
+                              service_probes: prev.service_probes.map((p) =>
+                                p.id === probe.id ? { ...p, enabled: event.target.checked } : p,
+                              ),
+                            }))
+                          }
+                          {...({ switch: "" } as Record<string, string>)}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        className="btn danger-outline btn-sm"
+                        disabled={busy}
+                        onClick={() =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            service_probes: prev.service_probes.filter((p) => p.id !== probe.id),
+                          }))
+                        }
+                      >
+                        移除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <form className="fleet-probe-add" onSubmit={addCustomProbe}>
+          <input
+            aria-label="新探针 ID"
+            placeholder="新探针 ID（如 gflabtoken）"
+            value={newProbeId}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(event) => setNewProbeId(event.target.value)}
+          />
+          <input
+            aria-label="显示名称"
+            placeholder="显示名称（如 OPL Gateway）"
+            value={newProbeLabel}
+            onChange={(event) => setNewProbeLabel(event.target.value)}
+          />
+          <select
+            aria-label="协议类型"
+            value={newProbeKind}
+            onChange={(event) => {
+              const k = event.target.value as "http" | "tls" | "ssh";
+              setNewProbeKind(k);
+              if (k === "ssh" && newProbePort === "443") setNewProbePort("22");
+              if (k === "tls" && newProbePort === "22") setNewProbePort("465");
+            }}
+          >
+            <option value="http">HTTPS 接口</option>
+            <option value="tls">TLS 端口</option>
+            <option value="ssh">SSH 横幅</option>
+          </select>
+          <select
+            aria-label="关联服务"
+            value={newProbeService}
+            onChange={(event) => setNewProbeService(event.target.value)}
+          >
+            <option value="overseas-default">其余海外（海外加速）</option>
+            <option value="ai-other">其他 AI 服务</option>
+            <option value="gemini">Gemini</option>
+            <option value="openai">OpenAI</option>
+            <option value="gmail">Gmail</option>
+            <option value="disney-plus">Disney+</option>
+            <option value="netflix">Netflix</option>
+          </select>
+          <select
+            aria-label="运行策略"
+            value={newProbeMode}
+            onChange={(event) => setNewProbeMode(event.target.value as "required" | "advisory")}
+          >
+            <option value="advisory">仅监测</option>
+            <option value="required">必填门禁</option>
+          </select>
+          {newProbeKind === "http" ? (
+            <>
+              <input
+                type="url"
+                aria-label="HTTPS 地址"
+                placeholder="https://gateway.medopl.com/health"
+                value={newProbeUrl}
+                onChange={(event) => setNewProbeUrl(event.target.value)}
+              />
+              <input
+                aria-label="预期状态码"
+                placeholder="200"
+                value={newProbeStatus}
+                onChange={(event) => setNewProbeStatus(event.target.value)}
+              />
+              <input
+                aria-label="预期正文"
+                placeholder="预期正文（可选）"
+                value={newProbeBody}
+                onChange={(event) => setNewProbeBody(event.target.value)}
+              />
+            </>
+          ) : (
+            <>
+              <input
+                aria-label="主机名"
+                placeholder="主机名或 IP"
+                value={newProbeHost}
+                onChange={(event) => setNewProbeHost(event.target.value)}
+              />
+              <input
+                type="number"
+                min={1}
+                max={65535}
+                aria-label="端口"
+                value={newProbePort}
+                onChange={(event) => setNewProbePort(event.target.value)}
+              />
+            </>
+          )}
+          <button type="submit" className="btn secondary" disabled={busy}>
+            <IconPlus />
+            <span>添加探针</span>
+          </button>
+        </form>
+      </section>
+
+      <div className="detail-split">
+        <section className="panel" aria-labelledby="fleet-safety-heading">
+          <div className="panel-toolbar">
+            <h2 id="fleet-safety-heading">全局网络能力</h2>
+          </div>
+          <div className="fleet-form-section">
+            <div className="fleet-toggle-row">
+              <div>
+                <strong>Tailscale 直连例外（推荐常开）</strong>
+                <p className="field-hint">
+                  放行 <code>tailscale.com</code> / <code>tailscale.io</code> / <code>ts.net</code>、STUN <code>UDP 3478</code> 与 WireGuard <code>UDP 41641</code>（含 OpenWrt TPROXY 源/目的端口与 cgroup 绕过），避免异地组网 P2P 打洞绕道机场。
+                </p>
+              </div>
+              <label className="fleet-switch-label">
+                <input
+                  type="checkbox"
+                  className="native-switch"
+                  checked={draft.safety.tailscale_bypass}
+                  disabled={busy}
+                  aria-label="启用 Tailscale 直连例外"
+                  onChange={(event) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      safety: { ...prev.safety, tailscale_bypass: event.target.checked },
+                    }))
+                  }
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+                <span>{draft.safety.tailscale_bypass ? "已开启" : "已关闭"}</span>
+              </label>
+            </div>
+            <div className="fleet-toggle-row">
+              <div>
+                <strong>拦截代理 QUIC（UDP/443）</strong>
+                <p className="field-hint">
+                  阻断走代理站点的 UDP 443 强制回落到 TCP/HTTP2，减少 YouTube/Disney+ 缓冲卡顿与探测漂移。
+                </p>
+              </div>
+              <label className="fleet-switch-label">
+                <input
+                  type="checkbox"
+                  className="native-switch"
+                  checked={draft.safety.block_proxy_quic}
+                  disabled={busy}
+                  aria-label="启用拦截代理 QUIC"
+                  onChange={(event) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      safety: { ...prev.safety, block_proxy_quic: event.target.checked },
+                    }))
+                  }
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+                <span>{draft.safety.block_proxy_quic ? "已开启" : "已关闭"}</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel" aria-labelledby="fleet-auto-heading">
+          <div className="panel-toolbar">
+            <h2 id="fleet-auto-heading">自动化调度周期</h2>
+          </div>
+          <div className="fleet-form-section form-grid-2">
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={draft.automation.enabled}
+                onChange={(event) =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    automation: { ...prev.automation, enabled: event.target.checked },
+                  }))
+                }
+              />
+              <span>启用后台自动选优</span>
+            </label>
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={draft.automation.subscription_refresh_enabled}
+                onChange={(event) =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    automation: {
+                      ...prev.automation,
+                      subscription_refresh_enabled: event.target.checked,
+                    },
+                  }))
+                }
+              />
+              <span>启用定时订阅更新</span>
+            </label>
+            <div className="field-group">
+              <label htmlFor="fleet-sel-interval">
+                选优周期（{formatDurationSeconds(draft.automation.selection_interval_seconds)}）
+              </label>
+              <input
+                id="fleet-sel-interval"
+                type="number"
+                min={300}
+                max={86400}
+                value={draft.automation.selection_interval_seconds}
+                onChange={(event) =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    automation: {
+                      ...prev.automation,
+                      selection_interval_seconds: Number(event.target.value) || 300,
+                    },
+                  }))
+                }
+              />
+            </div>
+            <div className="field-group">
+              <label htmlFor="fleet-sub-interval">
+                订阅刷新周期（{formatDurationSeconds(draft.automation.subscription_refresh_interval_seconds)}）
+              </label>
+              <input
+                id="fleet-sub-interval"
+                type="number"
+                min={3600}
+                max={604800}
+                value={draft.automation.subscription_refresh_interval_seconds}
+                onChange={(event) =>
+                  updateDraft((prev) => ({
+                    ...prev,
+                    automation: {
+                      ...prev.automation,
+                      subscription_refresh_interval_seconds: Number(event.target.value) || 3600,
+                    },
+                  }))
+                }
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section className="panel" aria-labelledby="fleet-rules-heading">
+        <div className="panel-toolbar">
+          <div className="panel-title-group">
+            <h2 id="fleet-rules-heading">全网统一分流规则</h2>
+            <span className="count-badge tabular">{draft.routing_rules.length}</span>
+          </div>
+          <search>
+            <div className="search-input-wrap">
+              <IconSearch />
+              <label htmlFor="fleet-rule-search" className="sr-only">
+                搜索分流规则
+              </label>
+              <input
+                id="fleet-rule-search"
+                type="search"
+                value={ruleSearch}
+                onChange={(event) => setRuleSearch(event.target.value)}
+                placeholder="筛选域名、IP 或出口…"
+              />
+            </div>
+          </search>
+        </div>
+
+        <div className="fleet-form-section">
+          <form className="rule-add-bar" onSubmit={addRoutingRule}>
+            <select
+              aria-label="规则类型"
+              value={newRuleKind}
+              onChange={(event) => setNewRuleKind(event.target.value as "domain_suffix" | "ip_cidr")}
+            >
+              <option value="domain_suffix">域名后缀</option>
+              <option value="ip_cidr">IP 网段 (CIDR)</option>
+            </select>
+            <input
+              aria-label="匹配域名或网段"
+              placeholder={newRuleKind === "domain_suffix" ? "example.com" : "43.161.216.116/32"}
+              value={newRuleVal}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(event) => setNewRuleVal(event.target.value)}
+            />
+            <select
+              aria-label="目标出口"
+              value={newRuleTarget}
+              onChange={(event) => setNewRuleTarget(event.target.value)}
+            >
+              {egressEntries.map(([eid, eg]) => (
+                <option key={eid} value={eid}>
+                  {eg.display_name}
+                </option>
+              ))}
+              <option value="direct">直连 (DIRECT)</option>
+            </select>
+            <button type="submit" className="btn secondary" disabled={busy}>
+              <IconPlus />
+              <span>添加规则</span>
+            </button>
+          </form>
+
+          {filteredRules.length > 0 ? (
+            <div tabIndex={0} role="region" aria-label="统一分流规则列表" className="table-wrapper">
+              <table className="data-table is-compact">
+                <thead>
+                  <tr>
+                    <th scope="col">类型</th>
+                    <th scope="col">匹配内容</th>
+                    <th scope="col">目标</th>
+                    <th scope="col" className="col-right">
+                      操作
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRules.map(({ rule, idx }) => (
+                    <tr key={`${rule.kind}-${rule.value}-${idx}`}>
+                      <td data-label="类型" className="nowrap-cell">
+                        <span className="exit-chip">{formatRuleKind(rule.kind)}</span>
+                      </td>
+                      <td data-label="匹配内容">
+                        <code>{rule.value}</code>
+                      </td>
+                      <td data-label="目标" className="nowrap-cell">
+                        <span className="exit-chip">
+                          {rule.target === "direct"
+                            ? "直连"
+                            : draft.egresses[rule.egress ?? ""]?.display_name || rule.egress}
+                        </span>
+                      </td>
+                      <td data-label="操作" className="col-right">
+                        <button
+                          type="button"
+                          className="btn danger-outline btn-sm"
+                          disabled={busy}
+                          onClick={() =>
+                            updateDraft((prev) => ({
+                              ...prev,
+                              routing_rules: prev.routing_rules.filter((_, i) => i !== idx),
+                            }))
+                          }
+                        >
+                          <IconTrash />
+                          <span>删除</span>
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted mono-xs">当前无匹配规则。</p>
+          )}
+        </div>
+      </section>
+
+      {hasChanges && (
+        <div className="apply-bar" role="region" aria-label="保存统一策略">
+          <div className="apply-bar-copy">
+            <strong>
+              {policy ? "统一策略有未提交的修改" : "尚未保存初始统一策略"}
+            </strong>
+            <span className="muted">
+              点击保存后将递增策略版本号并自动同步至全部在线路由器。
+            </span>
+          </div>
+          <div className="header-actions">
+            {policy && (
+              <button
+                type="button"
+                className="btn secondary"
+                disabled={busy}
+                onClick={() => {
+                  setDirty(false);
+                  setDraft(initialInput);
+                }}
+              >
+                放弃修改
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy}
+              onClick={() => void saveAll()}
+            >
+              <IconCheck />
+              <span>{busy ? "保存并下发中…" : "保存并同步到全部站点"}</span>
             </button>
           </div>
         </div>

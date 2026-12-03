@@ -46,7 +46,8 @@
           "required": ["target", "enabled"],
           "properties": {
             "target": { "type": "string", "minLength": 1 },
-            "enabled": { "type": "boolean" }
+            "enabled": { "type": "boolean" },
+            "tailscale_bypass": { "type": "boolean" }
           }
         },
         "policy_source": {
@@ -320,6 +321,18 @@
         "revision": { "type": "string" },
         "dry_run": { "type": "boolean" },
         "policy": { "$ref": "#/$defs/PolicyDocumentV3" }
+      }
+    },
+    "ConfigMutationRequest": {
+      "type": "object",
+      "properties": {
+        "safety": {
+          "type": "object",
+          "properties": {
+            "block_proxy_quic": { "type": "boolean" },
+            "tailscale_bypass": { "type": "boolean" }
+          }
+        }
       }
     },
     "ModeMutationRequest": {

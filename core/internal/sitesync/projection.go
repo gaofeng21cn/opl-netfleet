@@ -3,9 +3,12 @@ package sitesync
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
@@ -498,9 +501,19 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 			Enabled:     en,
 			Mode:        mode,
 			RegionIDs:   regIDs,
+			AllowRegions: filterIdentifiers(
+				sliceOfStrings(e["allow_regions"]), 64,
+			),
+			ExcludeRegions: filterIdentifiers(
+				sliceOfStrings(e["exclude_regions"]), 64,
+			),
 		}
-		if fb := str(e["fallback_egress"]); ValidIdentifier(fb) {
-			row.FallbackEgress = fb
+		fallback := str(e["fallback_egress"])
+		if ref, ok := e["fallback_egress"].(*string); ok && ref != nil {
+			fallback = *ref
+		}
+		if ValidIdentifier(fallback) {
+			row.FallbackEgress = fallback
 		}
 		egresses = append(egresses, row)
 	}
@@ -560,7 +573,15 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 	}
 
 	rules := make([]PolicySummaryRoutingRule, 0)
-	for _, r := range sliceOfMaps(cfgSnap["routing_rules"]) {
+	routingRules := sliceOfMaps(cfgSnap["routing_rules"])
+	if typed, ok := cfgSnap["routing_rules"].([]policy.RoutingRule); ok {
+		for _, rule := range typed {
+			routingRules = append(routingRules, map[string]any{
+				"kind": rule.Kind, "value": rule.Value, "target": rule.Target, "egress": rule.Egress,
+			})
+		}
+	}
+	for _, r := range routingRules {
 		if len(rules) >= 256 {
 			break
 		}
@@ -581,7 +602,7 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 		}
 	}
 
-	return &PolicySummary{
+	summary := &PolicySummary{
 		Revision:       rev,
 		Providers:      providers,
 		Egresses:       egresses,
@@ -590,6 +611,41 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 		RoutingRules:   rules,
 		Automation:     auto,
 	}
+	if safety, ok := cfgSnap["safety"].(map[string]any); ok {
+		blockQUIC, _ := safety["block_proxy_quic"].(bool)
+		tailscaleBypass, explicit := safety["tailscale_bypass"].(bool)
+		summary.Safety = &FleetPolicySafety{BlockProxyQUIC: blockQUIC, TailscaleBypass: !explicit || tailscaleBypass}
+	}
+	summary.ServiceProbes = projectFleetProbes(cfgSnap["service_probes"])
+	return summary
+}
+
+var fleetProbeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func projectFleetProbes(raw any) []FleetPolicyProbe {
+	probes, ok := raw.([]policy.ServiceProbe)
+	if !ok {
+		data, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(data, &probes) != nil {
+			return nil
+		}
+	}
+	var result []FleetPolicyProbe
+	for _, probe := range probes {
+		if !fleetProbeID.MatchString(probe.ID) || !ValidIdentifier(probe.Service) ||
+			(probe.URL != "" && !ValidHTTPSURL(probe.URL, false)) {
+			continue
+		}
+		result = append(result, FleetPolicyProbe{
+			ID: probe.ID, Label: SanitizeDisplayText(probe.Label, 120), Service: probe.Service,
+			Enabled: probe.Enabled == nil || *probe.Enabled, Mode: probe.Mode, Kind: probe.Kind,
+			TimeoutMS: probe.TimeoutMS, URL: probe.URL, Method: probe.Method,
+			ExpectedStatus: probe.ExpectedStatus, ExpectedBodyContains: probe.ExpectedBodyContains,
+			RejectBodyContains: probe.RejectBodyContains, Host: probe.Host, Port: probe.Port,
+			SNI: probe.SNI, VerifyCert: probe.VerifyCert,
+		})
+	}
+	return result
 }
 
 func sanitizeQualification(raw any) *HeartbeatQualification {

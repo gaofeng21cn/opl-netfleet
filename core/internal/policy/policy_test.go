@@ -54,6 +54,46 @@ func TestCIDRAndFallbackValidation(t *testing.T) {
 	}
 }
 
+func TestDisabledEgressReferencesRemainValidButUnknownIDsDoNot(t *testing.T) {
+	p := validPolicy()
+	fallback := "overseas"
+	p.Egresses["streaming"] = Egress{DisplayName: "流媒体", Enabled: false, Mode: "automatic", FallbackEgress: &fallback}
+	p.ServiceOverrides = map[string]ServiceOverride{"disney-plus": {Egress: "streaming"}}
+	p.RoutingRules = []RoutingRule{{Kind: "domain_suffix", Value: "example.com", Egress: "streaming"}}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("disabled egress references should remain valid: %v", err)
+	}
+	p.ServiceOverrides["disney-plus"] = ServiceOverride{Egress: "missing"}
+	if err := p.Validate(); err == nil {
+		t.Fatal("unknown service override egress was accepted")
+	}
+	p.ServiceOverrides = nil
+	p.RoutingRules[0].Egress = "missing"
+	if err := p.Validate(); err == nil {
+		t.Fatal("unknown routing rule egress was accepted")
+	}
+}
+
+func TestMainTailscaleBypassDefaultsEnabledAndRoundTrips(t *testing.T) {
+	p := validPolicy()
+	if !p.Main.TailscaleBypassEnabled() {
+		t.Fatal("unset Tailscale bypass must default to enabled")
+	}
+	disabled := false
+	p.Main.TailscaleBypass = &disabled
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored PolicyDocumentV3
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Main.TailscaleBypassEnabled() {
+		t.Fatal("explicit disabled Tailscale bypass was lost on round trip")
+	}
+}
+
 func TestMigrateV2ToV3PreservesHomeCapabilitiesRulesAndProbes(t *testing.T) {
 	base, err := LoadBaseV2(filepath.Join("..", "..", "..", "openwrt", "files", "etc", "opl-netfleet", "policy-sources", "base-v2.json"))
 	if err != nil {

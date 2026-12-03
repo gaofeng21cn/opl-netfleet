@@ -6,8 +6,11 @@ import {
   classifySite,
   formatCommandKind,
   formatSiteOptionLabel,
+  isPolicySynced,
   isRevisionSynced,
   type AuthUser,
+  type FleetPolicy,
+  type FleetPolicyInput,
   type Site,
   type SiteConfigPatch,
   type Source,
@@ -20,6 +23,7 @@ import {
   IconMonitor,
   IconMoon,
   IconOverview,
+  IconPolicy,
   IconRefresh,
   IconSearch,
   IconSignOut,
@@ -36,10 +40,17 @@ import {
   TokenRevealDialog,
 } from "./dialogs.js";
 import { InspectorDrawer, type InspectorTarget } from "./inspector.js";
-import { LoginView, OverviewView, SiteDetailView, SubscriptionsView } from "./views.js";
+import {
+  FleetPolicyView,
+  LoginView,
+  OverviewView,
+  SiteDetailView,
+  SubscriptionsView,
+} from "./views.js";
 
 type Route =
   | { page: "overview" }
+  | { page: "policy" }
   | { page: "subscriptions" }
   | { page: "site"; siteId: string };
 
@@ -54,6 +65,7 @@ const THEME_LABELS: Record<ThemeMode, string> = {
 
 function parseHashRoute(): Route {
   const hash = window.location.hash.replace(/^#\/?/, "");
+  if (hash === "policy") return { page: "policy" };
   if (hash === "subscriptions") return { page: "subscriptions" };
   if (hash.startsWith("sites/")) {
     const id = decodeURIComponent(hash.slice("sites/".length));
@@ -66,6 +78,8 @@ function hashForRoute(route: Route): string {
   switch (route.page) {
     case "overview":
       return "#/overview";
+    case "policy":
+      return "#/policy";
     case "subscriptions":
       return "#/subscriptions";
     case "site":
@@ -78,6 +92,7 @@ export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
+  const [fleetPolicy, setFleetPolicy] = useState<FleetPolicy | null>(null);
   const [route, setRoute] = useState<Route>(() => parseHashRoute());
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -202,6 +217,7 @@ export function App() {
     setUser(null);
     setSites([]);
     setSources([]);
+    setFleetPolicy(null);
     setIssuedToken(null);
     setConfirmState(null);
     setConnectOpen(false);
@@ -223,14 +239,16 @@ export function App() {
   );
 
   const load = useCallback(async () => {
-    const [meRes, siteRes, subRes] = await Promise.all([
+    const [meRes, siteRes, subRes, polRes] = await Promise.all([
       api<AuthUser>("/auth/me"),
       api<{ sites: Site[] }>("/sites"),
       api<{ subscriptions: Source[] }>("/subscriptions"),
+      api<{ policy: FleetPolicy | null }>("/policy"),
     ]);
     setUser(meRes);
     setSites(siteRes.sites);
     setSources(subRes.subscriptions);
+    setFleetPolicy(polRes.policy ?? null);
     setAuth("signed-in");
     setLastUpdated(
       new Date().toLocaleTimeString(undefined, {
@@ -253,8 +271,14 @@ export function App() {
   }, [load, report, signedOut]);
 
   const hasBurstOrPending = useMemo(
-    () => sites.some((s) => (s.pending_commands?.length ?? 0) > 0 || s.burst_active),
-    [sites],
+    () =>
+      sites.some(
+        (s) =>
+          (s.pending_commands?.length ?? 0) > 0 ||
+          s.burst_active ||
+          !isPolicySynced(s, fleetPolicy),
+      ),
+    [sites, fleetPolicy],
   );
   const pollMs = hasBurstOrPending ? 3000 : 15000;
 
@@ -430,6 +454,16 @@ export function App() {
 
   function siteLabelById(id: string): string {
     return sites.find((s) => s.id === id)?.name ?? id;
+  }
+
+  async function handleSaveFleetPolicy(input: FleetPolicyInput): Promise<boolean> {
+    const res = await mutate<{ ok: true; policy: FleetPolicy }>(
+      "/policy",
+      "PUT",
+      input,
+      "统一策略已保存，正在自动同步至全部在线站点。",
+    );
+    return !!res;
   }
 
   async function handleSaveSiteConfig(
@@ -620,6 +654,18 @@ export function App() {
           </button>
           <button
             type="button"
+            className={route.page === "policy" ? "nav-item is-active" : "nav-item"}
+            aria-current={route.page === "policy" ? "page" : undefined}
+            onClick={() => navigate({ page: "policy" })}
+          >
+            <IconPolicy />
+            <span className="nav-label">统一策略</span>
+            {fleetPolicy && (
+              <span className="count-badge tabular">v{fleetPolicy.revision}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={
               route.page === "subscriptions" ? "nav-item is-active" : "nav-item"
             }
@@ -712,13 +758,20 @@ export function App() {
                     </option>
                   ))}
                 </select>
+                {route.page === "policy" && (
+                  <span className="topbar-context-pill">统一策略</span>
+                )}
                 {route.page === "subscriptions" && (
                   <span className="topbar-context-pill">订阅库</span>
                 )}
               </div>
             ) : (
               <span className="crumb-current">
-                {route.page === "subscriptions" ? "订阅库" : "全部站点"}
+                {route.page === "policy"
+                  ? "统一策略"
+                  : route.page === "subscriptions"
+                    ? "订阅库"
+                    : "全部站点"}
               </span>
             )}
           </div>
@@ -844,11 +897,22 @@ export function App() {
             />
           )}
 
+          {route.page === "policy" && (
+            <FleetPolicyView
+              policy={fleetPolicy}
+              sites={sites}
+              busy={busy}
+              onSavePolicy={handleSaveFleetPolicy}
+              onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+            />
+          )}
+
           {route.page === "site" && activeSite && (
             <SiteDetailView
               site={activeSite}
               sites={sites}
               sources={sources}
+              fleetPolicy={fleetPolicy}
               busy={busy}
               onRenameSite={(target) => setRenameSiteTarget(target)}
               onSaveSiteConfig={handleSaveSiteConfig}
@@ -857,6 +921,7 @@ export function App() {
               onRevokeToken={requestRevokeToken}
               onDeleteSite={requestDeleteSite}
               onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
+              onOpenPolicy={() => navigate({ page: "policy" })}
               onInspect={setInspector}
             />
           )}
@@ -970,6 +1035,7 @@ export function App() {
         onNavigateOverview={() => navigate({ page: "overview" })}
         onNavigateSite={(siteId) => navigate({ page: "site", siteId })}
         onNavigateSubscriptions={() => navigate({ page: "subscriptions" })}
+        onNavigatePolicy={() => navigate({ page: "policy" })}
         onConnectDevice={() => setConnectOpen(true)}
         onAddSubscription={() => setSubDialog({ open: true, source: null })}
         onCycleTheme={cycleTheme}

@@ -1,5 +1,10 @@
+import { isIP } from "node:net";
 import type {
   CommandReceipt,
+  FleetPolicyEgress,
+  FleetPolicyInput,
+  FleetPolicyProbe,
+  FleetPolicySafety,
   Heartbeat,
   PolicySummary,
   RemoteCommandKind,
@@ -227,6 +232,133 @@ export function validAutomationFields(
   return true;
 }
 
+function validFleetSafety(value: unknown): value is FleetPolicySafety {
+  return record(value) && only(value, ["block_proxy_quic", "tailscale_bypass"]) &&
+    typeof value.block_proxy_quic === "boolean" &&
+    typeof value.tailscale_bypass === "boolean";
+}
+
+function validProbeUrl(value: unknown, allowLoopback: boolean) {
+  if (typeof value !== "string" || !/^https?:\/\/[^/]/.test(value) ||
+      /[\s\x00-\x1f\x7f\\]/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.hash) return false;
+    return url.protocol === "https:" || (allowLoopback && url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
+function validProbeHost(value: unknown) {
+  if (typeof value !== "string" || value.length > 253) return false;
+  return isIP(value) !== 0 || value.replace(/\.$/, "").split(".").every((label) =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label),
+  );
+}
+
+const validHttpStatus = (value: unknown) =>
+  magnitude(value) && value >= 100 && value <= 599;
+
+export function validFleetProbe(value: unknown, allowLoopback = false): value is FleetPolicyProbe {
+  if (
+    !record(value) ||
+    !only(value, [
+      "id", "label", "service", "enabled", "mode", "kind", "timeout_ms", "url",
+      "method", "expected_status", "expected_body_contains", "reject_body_contains",
+      "host", "port", "sni", "verify_cert",
+    ]) ||
+    typeof value.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value.id) ||
+    !identifier(value.service) ||
+    typeof value.enabled !== "boolean" ||
+    (value.mode !== "required" && value.mode !== "advisory") ||
+    (value.label !== undefined && !validDisplayText(value.label, 120)) ||
+    (value.timeout_ms !== undefined &&
+      (!magnitude(value.timeout_ms) || value.timeout_ms < 500 || value.timeout_ms > 30000)) ||
+    (value.url !== undefined && !validProbeUrl(value.url, allowLoopback)) ||
+    (value.method !== undefined && value.method !== "GET" && value.method !== "HEAD") ||
+    (value.expected_status !== undefined && !validHttpStatus(value.expected_status) &&
+      !(Array.isArray(value.expected_status) && value.expected_status.length > 0 &&
+        value.expected_status.every(validHttpStatus))) ||
+    (value.expected_body_contains !== undefined && typeof value.expected_body_contains !== "string") ||
+    (value.reject_body_contains !== undefined && typeof value.reject_body_contains !== "string") ||
+    (value.host !== undefined && !validProbeHost(value.host)) ||
+    (value.port !== undefined && (!magnitude(value.port) || value.port < 1 || value.port > 65535)) ||
+    (value.sni !== undefined && !validProbeHost(value.sni)) ||
+    (value.verify_cert !== undefined && typeof value.verify_cert !== "boolean")
+  ) return false;
+
+  switch (value.kind) {
+    case "http":
+      return value.url !== undefined;
+    case "tls":
+    case "ssh":
+      return value.host !== undefined && value.port !== undefined;
+    case "builtin":
+    case "disney_region":
+    case "netflix_region":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function validFleetEgress(value: unknown): value is FleetPolicyEgress {
+  return record(value) && only(value, [
+    "display_name", "display_order", "enabled", "mode", "fallback_egress",
+    "allow_regions", "exclude_regions",
+  ]) && validDisplayText(value.display_name, 80) &&
+    (value.display_order === undefined || magnitude(value.display_order)) &&
+    typeof value.enabled === "boolean" &&
+    (value.mode === "automatic" || value.mode === "manual") &&
+    (value.fallback_egress === undefined || identifier(value.fallback_egress)) &&
+    (value.allow_regions === undefined || boundedIds(value.allow_regions, 64)) &&
+    (value.exclude_regions === undefined || boundedIds(value.exclude_regions, 64));
+}
+
+export function validFleetPolicyInput(value: unknown, allowLoopback = false): value is FleetPolicyInput {
+  if (
+    !record(value) ||
+    !only(value, ["egresses", "service_probes", "safety", "routing_rules", "automation", "revision", "updated_at"]) ||
+    (value.revision !== undefined && !magnitude(value.revision)) ||
+    (value.updated_at !== undefined && !validDisplayText(value.updated_at, 64)) ||
+    !record(value.egresses) ||
+    !Array.isArray(value.service_probes) || value.service_probes.length > 16 ||
+    !value.service_probes.every((probe) => validFleetProbe(probe, allowLoopback)) ||
+    new Set(value.service_probes.map((probe) => probe.id)).size !== value.service_probes.length ||
+    !validFleetSafety(value.safety) ||
+    !Array.isArray(value.routing_rules) || value.routing_rules.length > 256 ||
+    !value.routing_rules.every(validRoutingRule) ||
+    !record(value.automation) || value.automation.automation_paused !== undefined ||
+    !validAutomationFields(value.automation, true)
+  ) return false;
+
+  const entries = Object.entries(value.egresses);
+  if (entries.length > 32) return false;
+  const egresses = new Map<string, FleetPolicyEgress>();
+  for (const [id, egress] of entries) {
+    if (!identifier(id) || !validFleetEgress(egress)) return false;
+    egresses.set(id, egress);
+  }
+  if (egresses.get("overseas")?.enabled !== true) return false;
+
+  for (const [id, egress] of egresses) {
+    if (egress.fallback_egress === undefined) continue;
+    const fallback = egresses.get(egress.fallback_egress);
+    if (!fallback || (egress.enabled && !fallback.enabled)) return false;
+
+    const seen = new Set([id]);
+    let next: string | undefined = egress.fallback_egress;
+    while (next !== undefined) {
+      if (seen.has(next)) return false;
+      seen.add(next);
+      next = egresses.get(next)?.fallback_egress;
+    }
+  }
+  return true;
+}
+
 export function validCommandReceipt(value: unknown): value is CommandReceipt {
   if (
     !record(value) ||
@@ -256,6 +388,8 @@ function validPolicySummary(value: unknown): value is PolicySummary {
       "business_groups",
       "routing_rules",
       "automation",
+      "safety",
+      "service_probes",
     ]) ||
     typeof value.revision !== "string" ||
     !/^[a-f0-9]{64}$/.test(value.revision)
@@ -286,12 +420,14 @@ function validPolicySummary(value: unknown): value is PolicySummary {
   )
     return false;
   if (!Array.isArray(value.egresses) || value.egresses.length > 32 || value.egresses.some((item) =>
-    !record(item) || !only(item, ["id", "display_name", "enabled", "mode", "region_ids", "fallback_egress"]) ||
+    !record(item) || !only(item, ["id", "display_name", "enabled", "mode", "region_ids", "fallback_egress", "allow_regions", "exclude_regions"]) ||
     !identifier(item.id) || !validDisplayText(item.display_name, 80) || typeof item.enabled !== "boolean" ||
     (item.mode !== "automatic" && item.mode !== "manual") || !Array.isArray(item.region_ids) ||
     item.region_ids.length > 64 || !item.region_ids.every(identifier) ||
-    (item.fallback_egress !== undefined && !identifier(item.fallback_egress)))) return false;
-  if (!Array.isArray(value.services) || value.services.length > 64 || value.services.some((item) =>
+    (item.fallback_egress !== undefined && !identifier(item.fallback_egress)) ||
+    (item.allow_regions !== undefined && !boundedIds(item.allow_regions, 64)) ||
+    (item.exclude_regions !== undefined && !boundedIds(item.exclude_regions, 64)))) return false;
+  if (!Array.isArray(value.services) || value.services.length > 128 || value.services.some((item) =>
     !record(item) || !only(item, ["id", "display_name", "business_group", "egress_id", "route_unit_id", "probe_ids"]) ||
     !identifier(item.id) || (item.display_name !== undefined && !validDisplayText(item.display_name, 120)) ||
     (item.business_group !== undefined && !identifier(item.business_group)) ||
@@ -309,6 +445,10 @@ function validPolicySummary(value: unknown): value is PolicySummary {
     !value.routing_rules.every(validRoutingRule)
   )
     return false;
+  if (value.safety !== undefined && !validFleetSafety(value.safety)) return false;
+  if (value.service_probes !== undefined &&
+      (!Array.isArray(value.service_probes) || value.service_probes.length > 16 ||
+        !value.service_probes.every((probe) => validFleetProbe(probe)))) return false;
   return validAutomationFields(value.automation, true);
 }
 
@@ -318,6 +458,7 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
     !only(value, [
       "site_id",
       "applied_revision",
+      "applied_policy_revision",
       "mode",
       "route_units",
       "services",
@@ -336,6 +477,7 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
     ]) ||
     !siteId(value.site_id) ||
     !magnitude(value.applied_revision) ||
+    (value.applied_policy_revision !== undefined && !magnitude(value.applied_policy_revision)) ||
     typeof value.mode !== "string" ||
     !mode.includes(value.mode)
   )

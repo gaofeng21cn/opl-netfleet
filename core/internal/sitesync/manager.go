@@ -22,7 +22,7 @@ import (
 
 type syncError string
 
-func (e syncError) Error() string { return string(e) }
+func (e syncError) Error() string  { return string(e) }
 func errInvalid(code string) error { return syncError(code) }
 
 // Options configures a Manager instance.
@@ -244,6 +244,16 @@ func (m *Manager) loadApplied() *AppliedState {
 	return &st
 }
 
+// appliedFor keeps revision acknowledgements scoped to their Cloud binding.
+func (m *Manager) appliedFor(cfg *Config) AppliedState {
+	if state := m.loadApplied(); state != nil && state.SiteID == cfg.SiteID && state.Origin == cfg.Origin {
+		state.Revision = max(0, state.Revision)
+		state.PolicyRevision = max(0, state.PolicyRevision)
+		return *state
+	}
+	return AppliedState{Origin: cfg.Origin, SiteID: cfg.SiteID}
+}
+
 func (m *Manager) loadReceipt() *receiptDisk {
 	b, err := os.ReadFile(m.runtimeReceipt)
 	if err != nil {
@@ -364,11 +374,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 			PollIntervalSeconds:    60,
 		}
 	}
-	applied := m.loadApplied()
-	appliedRev := 0
-	if applied != nil && applied.SiteID == cfg.SiteID && applied.Origin == cfg.Origin && applied.Revision >= 0 {
-		appliedRev = applied.Revision
-	}
+	applied := m.appliedFor(cfg)
 	receipt := m.loadReceipt()
 	allReceipts := m.loadReceipts()
 	var recent []CommandReceipt
@@ -379,7 +385,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	}
 	managedMode := cfg.ManagedSubscriptionsMode
 	if managedMode == "" {
-		if appliedRev > 0 {
+		if applied.Revision > 0 {
 			managedMode = "cloud"
 		} else {
 			managedMode = "local"
@@ -398,7 +404,8 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 		DeviceID:                 cfg.DeviceID,
 		Hostname:                 host,
 		AutoSections:             cfg.AutoSections,
-		AppliedRevision:          appliedRev,
+		AppliedRevision:          applied.Revision,
+		AppliedPolicyRevision:    applied.PolicyRevision,
 		ManagedSubscriptionsMode: managedMode,
 		LocalSubscriptionCount:   localCount,
 		PollIntervalSeconds:      m.pollIntervalNow(m.clock().Unix()),
@@ -406,6 +413,7 @@ func (m *Manager) Status(ctx context.Context) StatusSnapshot {
 	}
 	if receipt != nil {
 		out.DesiredRevision = receipt.DesiredRevision
+		out.DesiredPolicyRevision = receipt.DesiredPolicyRevision
 		if receipt.AttemptedAt > 0 {
 			ts := receipt.AttemptedAt
 			out.LastAttemptedAt = &ts
@@ -782,7 +790,11 @@ func (m *Manager) adoptLocked(ctx context.Context, cfg *Config) ([]string, int, 
 	}
 	next.ManagedSubscriptionsMode = "cloud"
 	_ = policy.AtomicWriteJSON(m.configPath, next)
-	_ = policy.AtomicWriteJSON(m.appliedPath, AppliedState{Origin: cfg.Origin, SiteID: cfg.SiteID, Revision: resp.Revision})
+	applied := m.appliedFor(cfg)
+	applied.Revision = resp.Revision
+	if err := policy.AtomicWriteJSON(m.appliedPath, applied); err != nil {
+		return nil, 0, errInvalid("applied_state_write_failed")
+	}
 	return resp.AdoptedIDs, resp.Revision, nil
 }
 
@@ -815,11 +827,7 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 	if earlier != nil {
 		prevSample = earlier.Traffic
 	}
-	applied := m.loadApplied()
-	appliedRev := 0
-	if applied != nil && applied.SiteID == cfg.SiteID && applied.Origin == cfg.Origin && applied.Revision >= 0 {
-		appliedRev = applied.Revision
-	}
+	applied := m.appliedFor(cfg)
 
 	totals, _ := adapter.TrafficTotals(ctx)
 	var sample TrafficSample
@@ -842,14 +850,15 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 	event := deriveHeartbeatEvent(statusSnap, adapter.RecentEvents())
 	managedMode := cfg.ManagedSubscriptionsMode
 	if managedMode == "" {
-		if appliedRev > 0 {
+		if applied.Revision > 0 {
 			managedMode = "cloud"
 		} else {
 			managedMode = "local"
 		}
 	}
 
-	hbPayload := ProjectHeartbeat(cfg.SiteID, appliedRev, statusSnap, cfgSnap, localSubs, totals, prevSample, now, cfg.Token, event, receipts, managedMode)
+	hbPayload := ProjectHeartbeat(cfg.SiteID, applied.Revision, statusSnap, cfgSnap, localSubs, totals, prevSample, now, cfg.Token, event, receipts, managedMode)
+	hbPayload.AppliedPolicyRevision = applied.PolicyRevision
 	code, rawResp, reqErr := m.httpJSON(ctx, http.MethodPost, cfg.Origin, "/api/v1/agent/heartbeat", hbPayload, cfg.Token)
 	var hbResp heartbeatResponse
 	if reqErr == nil {
@@ -863,7 +872,7 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 	m.updatePollHint(hbResp.PollIntervalSeconds, nowEpoch)
 
 	desired := hbResp.DesiredRevision
-	if desired != appliedRev {
+	if desired != applied.Revision {
 		subCode, subRaw, subErr := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/subscriptions", nil, cfg.Token)
 		if subErr != nil || subCode != http.StatusOK {
 			res := SyncResult{OK: false, Error: "subscription_response_rejected", DesiredRevision: &desired, AttemptedAt: nowEpoch}
@@ -881,13 +890,35 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 			_ = policy.AtomicWriteJSON(m.runtimeReceipt, receiptDisk{OK: false, Error: res.Error, DesiredRevision: &desired, Traffic: &sample, AttemptedAt: nowEpoch})
 			return res, serr
 		}
-		_ = policy.AtomicWriteJSON(m.appliedPath, AppliedState{Origin: cfg.Origin, SiteID: cfg.SiteID, Revision: desired})
-		appliedRev = desired
+		applied.Revision = desired
+		if err := policy.AtomicWriteJSON(m.appliedPath, applied); err != nil {
+			return SyncResult{OK: false, Error: "applied_state_write_failed", DesiredRevision: &desired, AttemptedAt: nowEpoch}, err
+		}
 		if authoritative && cfg.ManagedSubscriptionsMode != "cloud" {
 			updatedCfg := *cfg
 			updatedCfg.ManagedSubscriptionsMode = "cloud"
 			_ = policy.AtomicWriteJSON(m.configPath, updatedCfg)
 			cfg = &updatedCfg
+		}
+	}
+
+	var desiredPolicy *int
+	fleetPolicyFailed := false
+	if hbResp.DesiredPolicyRevision > 0 {
+		desiredPolicy = &hbResp.DesiredPolicyRevision
+		if *desiredPolicy != applied.PolicyRevision {
+			if err := m.syncFleetPolicy(ctx, cfg, adapter, applied, *desiredPolicy); err != nil {
+				fleetPolicyFailed = true
+				m.appendReceipt(CommandReceipt{
+					ID:         fmt.Sprintf("fleet-policy-%d", *desiredPolicy),
+					Kind:       "apply_policy",
+					OK:         false,
+					Error:      "fleet_policy_apply_failed",
+					FinishedAt: m.clock().UTC().Format(time.RFC3339),
+				})
+			} else if executeCommands {
+				m.TriggerSync()
+			}
 		}
 	}
 
@@ -919,14 +950,37 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 		}
 	}
 
-	if executedAny {
+	if executedAny && !fleetPolicyFailed {
 		if follow, ferr := m.syncLocked(ctx, false); ferr == nil && follow.OK {
 			return follow, nil
 		}
 	}
-	res := SyncResult{OK: true, DesiredRevision: &desired, AttemptedAt: nowEpoch}
-	_ = policy.AtomicWriteJSON(m.runtimeReceipt, receiptDisk{OK: true, DesiredRevision: &desired, Traffic: &sample, AttemptedAt: nowEpoch})
+	res := SyncResult{OK: !fleetPolicyFailed, DesiredRevision: &desired, AttemptedAt: nowEpoch}
+	if fleetPolicyFailed {
+		res.Error = "fleet_policy_apply_failed"
+	}
+	_ = policy.AtomicWriteJSON(m.runtimeReceipt, receiptDisk{
+		OK: res.OK, Error: res.Error, DesiredRevision: &desired, DesiredPolicyRevision: desiredPolicy,
+		Traffic: &sample, AttemptedAt: nowEpoch,
+	})
+	if fleetPolicyFailed {
+		return res, errInvalid(res.Error)
+	}
 	return res, nil
+}
+
+func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter DeviceAdapter, applied AppliedState, desired int) error {
+	code, raw, err := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/policy", nil, cfg.Token)
+	var response agentPolicyResponse
+	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &response) != nil ||
+		response.Revision != desired || response.Policy == nil || response.Policy.Revision != desired {
+		return errInvalid("fleet_policy_response_rejected")
+	}
+	if err := adapter.ApplyFleetPolicy(ctx, *response.Policy); err != nil {
+		return err
+	}
+	applied.PolicyRevision = desired
+	return policy.AtomicWriteJSON(m.appliedPath, applied)
 }
 
 func (m *Manager) executeCommand(ctx context.Context, cfg *Config, adapter DeviceAdapter, cmd RemoteCommand) (bool, string, map[string]any) {
@@ -1008,13 +1062,10 @@ func (m *Manager) probeCloudReachable(ctx context.Context, cfg *Config, adapter 
 	for {
 		snap := adapter.StatusSnapshot(ctx)
 		if len(snap) > 0 {
-			applied := m.loadApplied()
-			appliedRev := 0
-			if applied != nil && applied.SiteID == cfg.SiteID && applied.Origin == cfg.Origin {
-				appliedRev = applied.Revision
-			}
+			applied := m.appliedFor(cfg)
 			totals, _ := adapter.TrafficTotals(ctx)
-			hb := ProjectHeartbeat(cfg.SiteID, appliedRev, snap, adapter.ConfigSnapshot(ctx), adapter.ListSubscriptions(), totals, nil, m.clock(), cfg.Token, "", m.loadReceipts(), cfg.ManagedSubscriptionsMode)
+			hb := ProjectHeartbeat(cfg.SiteID, applied.Revision, snap, adapter.ConfigSnapshot(ctx), adapter.ListSubscriptions(), totals, nil, m.clock(), cfg.Token, "", m.loadReceipts(), cfg.ManagedSubscriptionsMode)
+			hb.AppliedPolicyRevision = applied.PolicyRevision
 			code, raw, err := m.httpJSON(ctx, http.MethodPost, cfg.Origin, "/api/v1/agent/heartbeat", hb, cfg.Token)
 			var resp heartbeatResponse
 			if err == nil && code == http.StatusOK && json.Unmarshal(raw, &resp) == nil && resp.OK {
@@ -1086,6 +1137,8 @@ func deriveHeartbeatEvent(status map[string]any, events []EventRecord) string {
 			}
 		}
 		return "unchanged"
+	case "cloud.fleet_policy_applied":
+		return "updated"
 	case "resume":
 		if last.OK != nil && *last.OK {
 			return "restored"

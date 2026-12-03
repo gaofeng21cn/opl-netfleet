@@ -26,9 +26,11 @@ import {
   validCommandReceipt,
   validEgressRoutingRule,
   validDisplayText,
+  validFleetPolicyInput,
   validHeartbeat,
   validOptionalText,
 } from "./heartbeat.js";
+import { writeFleetPolicy } from "./store.js";
 
 const bearerToken = (value: string | null) =>
   value?.match(/^Bearer ([^\s,]+)$/i)?.[1];
@@ -86,7 +88,7 @@ function validSourceUrl(value: string) {
   }
 }
 
-function validQuotaResetDay(value: unknown): value is number | null | undefined {
+function validQuotaResetDay(value: unknown): value is number | null | "" | undefined {
   if (value === undefined || value === null || value === "") return true;
   return (
     typeof value === "number" &&
@@ -418,6 +420,37 @@ export class CloudApp {
       : unauthorized;
   }
 
+  async getPolicy(headers: Headers) {
+    const auth = await this.human(headers);
+    if (!auth) return unauthorized;
+    const catalog = await this.store.catalog(auth.owner);
+    return { status: 200, body: { policy: catalog.fleet_policy ?? null } };
+  }
+
+  async updatePolicy(headers: Headers, body: unknown) {
+    const auth = await this.human(headers);
+    if (!auth) return unauthorized;
+    if (!validFleetPolicyInput(body)) {
+      return { status: 400, body: { error: "invalid_fleet_policy" } };
+    }
+    const { policy } = await writeFleetPolicy(this.store, auth.owner, body);
+    return { status: 200, body: { ok: true, policy } };
+  }
+
+  async agentPolicy(headers: Headers) {
+    const auth = await this.device(headers);
+    if (!auth) return unauthorized;
+    const catalog = await this.store.catalog(auth.owner);
+    const policy = catalog.fleet_policy ?? null;
+    return {
+      status: 200,
+      body: {
+        revision: policy?.revision ?? 0,
+        policy,
+      },
+    };
+  }
+
   async enroll(headers: Headers, body: unknown) {
     const input = asObject(body);
     if (!input) {
@@ -611,16 +644,20 @@ export class CloudApp {
           writeSite = true;
         }
         const pending = current.pending_commands ?? [];
+        const desiredPolicyRev = catalog.fleet_policy?.revision ?? 0;
+        const appliedPolicyRev = body.applied_policy_revision ?? 0;
         const pollInterval =
           pending.length > 0 ||
           (current.burst_until ?? 0) > now ||
-          current.revision !== body.applied_revision
+          current.revision !== body.applied_revision ||
+          (desiredPolicyRev > 0 && desiredPolicyRev !== appliedPolicyRev)
             ? 5
             : 60;
         return {
           result: {
             ok: true,
             desired_revision: current.revision,
+            desired_policy_revision: desiredPolicyRev,
             config_revision: current.config_revision ?? 0,
             server_time: new Date(now).toISOString(),
             poll_interval_seconds: pollInterval,
@@ -684,7 +721,7 @@ export class CloudApp {
       url: string;
       user_agent: string;
       info_url?: string;
-      quota_reset_day?: number;
+      quota_reset_day?: number | null;
     }[] = [];
     for (const entry of input.subscriptions) {
       if (
@@ -713,28 +750,18 @@ export class CloudApp {
       ) {
         return { status: 400, body: { error: "invalid_subscription" } };
       }
-      const alias =
-        typeof entry.alias === "string" && entry.alias.trim()
-          ? entry.alias.trim()
-          : undefined;
       const ua =
         typeof entry.user_agent === "string" && entry.user_agent.trim()
           ? entry.user_agent.trim()
           : "clash.meta";
-      const infoUrl =
-        typeof entry.info_url === "string" && entry.info_url
-          ? entry.info_url
-          : undefined;
       items.push({
         rawId: entry.id,
         name: entry.name.trim(),
-        ...(alias ? { alias } : {}),
+        alias: entry.alias?.trim(),
         url: entry.url,
         user_agent: ua,
-        ...(infoUrl ? { info_url: infoUrl } : {}),
-        ...(typeof entry.quota_reset_day === "number"
-          ? { quota_reset_day: entry.quota_reset_day }
-          : {}),
+        info_url: entry.info_url,
+        quota_reset_day: entry.quota_reset_day === "" ? null : entry.quota_reset_day,
       });
     }
 
@@ -752,25 +779,35 @@ export class CloudApp {
             catalog.subscriptions,
             auth.owner,
           );
-          const existing = catalog.subscriptions[id];
-          if (!existing && Object.keys(catalog.subscriptions).length >= 64) {
+          const subscription = catalog.subscriptions[id];
+          if (!subscription && Object.keys(catalog.subscriptions).length >= 64) {
             throw new Error("subscription_limit");
+          }
+          const existing = subscription?.owner === auth.owner ? subscription : undefined;
+          const aad = this.subscriptionAad(auth.owner, id);
+          const alias = item.alias ?? existing?.alias;
+          const quotaResetDay = item.quota_reset_day === undefined
+            ? existing?.quota_reset_day
+            : item.quota_reset_day;
+          let infoUrl = item.info_url;
+          if (infoUrl === undefined && existing?.has_info_url) {
+            infoUrl = openSubscriptionPayload(existing.envelope, key, aad).info_url;
           }
           catalog.subscriptions[id] = {
             id,
             name: item.name,
-            ...(item.alias ? { alias: item.alias } : {}),
+            ...(alias ? { alias } : {}),
             user_agent: item.user_agent,
-            ...(item.quota_reset_day !== undefined
-              ? { quota_reset_day: item.quota_reset_day }
+            ...(typeof quotaResetDay === "number"
+              ? { quota_reset_day: quotaResetDay }
               : {}),
-            ...(item.info_url ? { has_info_url: true } : {}),
+            ...(infoUrl ? { has_info_url: true } : {}),
             owner: auth.owner,
             fingerprint: sha256(item.url).slice(0, 12),
             envelope: sealSubscriptionPayload(
-              { url: item.url, info_url: item.info_url },
+              { url: item.url, info_url: infoUrl },
               key,
-              this.subscriptionAad(auth.owner, id),
+              aad,
             ),
           };
           if (!adoptedIds.includes(id)) adoptedIds.push(id);

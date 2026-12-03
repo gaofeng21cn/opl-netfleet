@@ -96,6 +96,9 @@ func TestProjectionMatchesUIStatusAndConfigContracts(t *testing.T) {
 	if cfg["revision"] != rev {
 		t.Fatalf("config revision=%v want %s", cfg["revision"], rev)
 	}
+	if cfg["safety"].(map[string]any)["tailscale_bypass"] != true {
+		t.Fatalf("unset Tailscale bypass did not project as enabled: %+v", cfg["safety"])
+	}
 	for _, key := range []string{"providers", "regions", "egresses", "services"} {
 		if _, ok := cfg[key].([]map[string]any); !ok {
 			t.Fatalf("config[%s] expected array, got %T", key, cfg[key])
@@ -110,10 +113,24 @@ func TestProjectionMatchesUIStatusAndConfigContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tailscaleNext, _, err := srv.MergeConfigMutation(json.RawMessage(`{"safety":{"tailscale_bypass":false}}`))
+	if err != nil || tailscaleNext.Main.TailscaleBypassEnabled() {
+		t.Fatalf("Tailscale bypass mutation failed: policy=%+v err=%v", tailscaleNext.Main, err)
+	}
+	diffs := DiffPolicies(p, tailscaleNext, &base)
+	foundTailscaleDiff := false
+	for _, change := range diffs {
+		if change["scope"] == "safety" && change["field"] == "tailscale_bypass" && change["after"] == false {
+			foundTailscaleDiff = true
+		}
+	}
+	if !foundTailscaleDiff {
+		t.Fatalf("Tailscale bypass mutation is missing its safety diff: %+v", diffs)
+	}
 	if next.Selection.RegionSwitchMarginMS != 220 || nextRev == rev {
 		t.Fatalf("unexpected merge result: margin=%d rev=%s", next.Selection.RegionSwitchMarginMS, nextRev)
 	}
-	diffs := DiffPolicies(p, next, &base)
+	diffs = DiffPolicies(p, next, &base)
 	if len(diffs) == 0 || diffs[0]["field"] != "region_switch_margin_ms" {
 		t.Fatalf("expected structured DiffPolicies output, got %+v", diffs)
 	}

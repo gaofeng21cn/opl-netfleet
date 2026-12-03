@@ -597,6 +597,35 @@ func (g *Gateway) Attach(ctx context.Context) (map[string]any, error) {
 	return res, err
 }
 
+func (g *Gateway) refreshRules(ctx context.Context) error {
+	return g.withLock(func() error {
+		if !boolVal(g.Status(ctx)["ready"]) {
+			return errors.New("network_owner_unconfirmed")
+		}
+		rules, err := g.cfg.Runner.Run(ctx, g.cfg.UtplBin, "-S", filepath.Join(g.cfg.NikkiAssets, "hijack.ut"))
+		if err != nil {
+			return errors.New("invalid_interception_rules")
+		}
+		candidate, err := os.CreateTemp(g.cfg.StateDir, "rules-*.nft")
+		if err != nil {
+			return err
+		}
+		rulesPath := candidate.Name()
+		defer os.Remove(rulesPath)
+		_, err = candidate.Write(append([]byte("delete table inet netfleet\n"), rules...))
+		if err := errors.Join(err, candidate.Close()); err != nil {
+			return err
+		}
+		if _, err := g.cfg.Runner.Run(ctx, g.cfg.NftBin, "-c", "-f", rulesPath); err != nil {
+			return errors.New("invalid_interception_rules")
+		}
+		if _, err := g.cfg.Runner.Run(ctx, g.cfg.NftBin, "-f", rulesPath); err != nil {
+			return errors.New("interception_reload_failed")
+		}
+		return nil
+	})
+}
+
 func (g *Gateway) attachLocked(ctx context.Context) (map[string]any, error) {
 	if st := g.Status(ctx); boolVal(st["ready"]) {
 		return st, nil

@@ -4,15 +4,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CloudApp, SESSION_MAX_AGE_SECONDS } from "./app.js";
 import { FirestoreStore, SqliteStore } from "./store.js";
 
-const app = new CloudApp(
-  process.env.OPL_NETFLEET_CLOUD_STORE === "firestore"
-    ? new FirestoreStore()
-    : new SqliteStore(process.env.OPL_NETFLEET_CLOUD_SQLITE_FILE ?? ":memory:"),
-);
 const files = { js: "text/javascript", css: "text/css", html: "text/html" };
 
 async function body(request: IncomingMessage) {
@@ -44,7 +39,7 @@ function json(
   response.end(JSON.stringify(value));
 }
 
-async function route(request: IncomingMessage, response: ServerResponse) {
+async function route(app: CloudApp, request: IncomingMessage, response: ServerResponse) {
   response.setHeader("x-content-type-options", "nosniff");
   response.setHeader(
     "content-security-policy",
@@ -92,6 +87,10 @@ async function route(request: IncomingMessage, response: ServerResponse) {
     let result;
     if (method === "GET" && path === "/api/v1/auth/me")
       result = await app.me(headers);
+    else if (method === "GET" && path === "/api/v1/policy")
+      result = await app.getPolicy(headers);
+    else if (method === "PUT" && path === "/api/v1/policy")
+      result = await app.updatePolicy(headers, await body(request));
     else if (method === "POST" && path === "/api/v1/agent/enroll")
       result = await app.enroll(headers, await body(request));
     else if (method === "POST" && path === "/api/v1/agent/unenroll")
@@ -100,6 +99,8 @@ async function route(request: IncomingMessage, response: ServerResponse) {
       result = await app.heartbeat(headers, await body(request));
     else if (method === "GET" && path === "/api/v1/agent/subscriptions")
       result = await app.subscriptions(headers);
+    else if (method === "GET" && path === "/api/v1/agent/policy")
+      result = await app.agentPolicy(headers);
     else if (
       method === "POST" &&
       path === "/api/v1/agent/adopt-subscriptions"
@@ -165,10 +166,19 @@ async function route(request: IncomingMessage, response: ServerResponse) {
   return json(response, 404, { error: "not_found" });
 }
 
-const port = Number(process.env.PORT ?? 8788);
-createServer((request, response) => {
-  void route(request, response).catch(() => {
-    if (!response.headersSent && !response.destroyed)
-      json(response, 503, { error: "service_unavailable" });
+export function createCloudServer(app: CloudApp) {
+  return createServer((request, response) => {
+    void route(app, request, response).catch(() => {
+      if (!response.headersSent && !response.destroyed)
+        json(response, 503, { error: "service_unavailable" });
+    });
   });
-}).listen(port, "0.0.0.0");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const store = process.env.OPL_NETFLEET_CLOUD_STORE === "firestore"
+    ? new FirestoreStore()
+    : new SqliteStore(process.env.OPL_NETFLEET_CLOUD_SQLITE_FILE ?? ":memory:");
+  const port = Number(process.env.PORT ?? 8788);
+  createCloudServer(new CloudApp(store)).listen(port, "0.0.0.0");
+}

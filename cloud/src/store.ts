@@ -4,6 +4,8 @@ import type {
   Catalog,
   Change,
   DeviceTokenBinding,
+  FleetPolicy,
+  FleetPolicyInput,
   Site,
   Snapshot,
   Store,
@@ -11,6 +13,30 @@ import type {
 } from "./contracts.js";
 
 const empty = (): Catalog => ({ sites: {}, subscriptions: {} });
+
+export function writeFleetPolicy(
+  store: Store,
+  ownerId: string,
+  { egresses, service_probes, safety, routing_rules, automation }: FleetPolicyInput,
+) {
+  return store.change(ownerId, (catalog) => {
+    const now = Date.now();
+    const policy: FleetPolicy = {
+      revision: (catalog.fleet_policy?.revision ?? 0) + 1,
+      updated_at: new Date(now).toISOString(),
+      egresses,
+      service_probes,
+      safety,
+      routing_rules,
+      automation,
+    };
+    catalog.fleet_policy = policy;
+    const sites = Object.values(catalog.sites).filter((site) => site.owner === ownerId);
+    for (const site of sites) site.burst_until = now + 90000;
+    return { result: { policy, sites: sites.length }, write: true };
+  });
+}
+
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => stripUndefined(item)) as T;
   if (value !== null && typeof value === "object") {
@@ -46,6 +72,10 @@ export class SqliteStore implements Store {
         owner_id TEXT PRIMARY KEY,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS tenant_policies (
+        owner_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sites (
         owner_id TEXT NOT NULL,
         site_id TEXT NOT NULL,
@@ -76,8 +106,17 @@ export class SqliteStore implements Store {
     this.db.close();
   }
 
+  private readFleetPolicy(ownerId: string): FleetPolicy | undefined {
+    const row = this.db
+      .prepare("SELECT data FROM tenant_policies WHERE owner_id = ?")
+      .get(ownerId) as DataRow | undefined;
+    return row ? (JSON.parse(row.data) as FleetPolicy) : undefined;
+  }
+
   private readCatalog(ownerId: string): Catalog {
     const out = empty();
+    const policy = this.readFleetPolicy(ownerId);
+    if (policy) out.fleet_policy = policy;
     const siteRows = this.db
       .prepare("SELECT site_id AS id, data FROM sites WHERE owner_id = ?")
       .all(ownerId) as DataRow[];
@@ -155,9 +194,18 @@ export class SqliteStore implements Store {
           insertSub.run(ownerId, sub.id, JSON.stringify(sub));
         }
 
+        if (catalog.fleet_policy) {
+          this.db
+            .prepare("INSERT OR REPLACE INTO tenant_policies (owner_id, data) VALUES (?, ?)")
+            .run(ownerId, JSON.stringify(catalog.fleet_policy));
+        } else {
+          this.db.prepare("DELETE FROM tenant_policies WHERE owner_id = ?").run(ownerId);
+        }
+
         if (
           Object.keys(catalog.sites).length ||
-          Object.keys(catalog.subscriptions).length
+          Object.keys(catalog.subscriptions).length ||
+          catalog.fleet_policy
         ) {
           this.db
             .prepare(
@@ -197,6 +245,8 @@ export class SqliteStore implements Store {
         )
         .get(ownerId, siteId) as DataRow | undefined;
       const catalog = empty();
+      const policy = this.readFleetPolicy(ownerId);
+      if (policy) catalog.fleet_policy = policy;
       if (siteRow) {
         catalog.sites[siteId] = JSON.parse(siteRow.data) as Site;
       }
@@ -243,6 +293,9 @@ export class FirestoreStore implements Store {
   private tenantDoc(ownerId: string) {
     return this.db.doc(`tenants/${ownerId}`);
   }
+  private policyDoc(ownerId: string) {
+    return this.db.doc(`tenants/${ownerId}/policy/fleet`);
+  }
   private siteDoc(ownerId: string, siteId: string) {
     return this.db.doc(`tenants/${ownerId}/sites/${siteId}`);
   }
@@ -260,16 +313,20 @@ export class FirestoreStore implements Store {
   }
 
   async catalog(ownerId: string): Promise<Catalog> {
-    const index = (await this.tenantDoc(ownerId).get()).data() as
-      | TenantIndex
-      | undefined;
+    const [tenantSnap, policySnap] = await Promise.all([
+      this.tenantDoc(ownerId).get(),
+      this.policyDoc(ownerId).get(),
+    ]);
+    const out = empty();
+    const policy = policySnap.data() as FleetPolicy | undefined;
+    if (policy) out.fleet_policy = policy;
+    const index = tenantSnap.data() as TenantIndex | undefined;
     const siteIds = index?.site_ids ?? [];
     const subIds = index?.subscription_ids ?? [];
-    if (!siteIds.length && !subIds.length) return empty();
+    if (!siteIds.length && !subIds.length) return out;
     const siteRefs = siteIds.map((id) => this.siteDoc(ownerId, id));
     const subRefs = subIds.map((id) => this.subscriptionDoc(ownerId, id));
     const docs = await this.db.getAll(...siteRefs, ...subRefs);
-    const out = empty();
     siteIds.forEach((id, i) => {
       const data = docs[i]?.data() as Site | undefined;
       if (data) out.sites[id] = data;
@@ -292,9 +349,11 @@ export class FirestoreStore implements Store {
   async change<T>(ownerId: string, fn: (catalog: Catalog) => Change<T>) {
     return this.db.runTransaction(async (tx) => {
       // Execute ALL reads before ANY write to satisfy Firestore transactions.
-      const [tenantSnap, metaSnap] = await tx.getAll(
+      const policyRef = this.policyDoc(ownerId);
+      const [tenantSnap, metaSnap, policySnap] = await tx.getAll(
         this.tenantDoc(ownerId),
         this.metaTenantsDoc,
+        policyRef,
       );
       const index = (tenantSnap.data() as TenantIndex | undefined) ?? {};
       const oldSiteIds = [...(index.site_ids ?? [])];
@@ -304,6 +363,8 @@ export class FirestoreStore implements Store {
         ...oldSubIds.map((id) => this.subscriptionDoc(ownerId, id)),
       ];
       const catalog = empty();
+      const policy = policySnap.data() as FleetPolicy | undefined;
+      if (policy) catalog.fleet_policy = policy;
       const oldTokenHashes = new Set<string>();
       if (refs.length > 0) {
         const docs = await tx.getAll(...refs);
@@ -360,7 +421,12 @@ export class FirestoreStore implements Store {
         const existingTenantIds =
           ((metaSnap.data() as TenantRegistryDoc | undefined)?.ids ?? []);
         const tenantSet = new Set(existingTenantIds);
-        if (newSiteIds.length || newSubIds.length) {
+        if (catalog.fleet_policy) {
+          tx.set(policyRef, stripUndefined(catalog.fleet_policy));
+        } else {
+          tx.delete(policyRef);
+        }
+        if (newSiteIds.length || newSubIds.length || catalog.fleet_policy) {
           tx.set(this.tenantDoc(ownerId), {
             site_ids: newSiteIds,
             subscription_ids: newSubIds,
@@ -400,8 +466,11 @@ export class FirestoreStore implements Store {
     return this.db.runTransaction(async (tx) => {
       const siteRef = this.siteDoc(ownerId, siteId);
       const snapRef = this.snapshotDoc(ownerId, siteId);
-      const [siteRow, snapRow] = await tx.getAll(siteRef, snapRef);
+      const policyRef = this.policyDoc(ownerId);
+      const [siteRow, snapRow, policySnap] = await tx.getAll(siteRef, snapRef, policyRef);
       const catalog = empty();
+      const policy = policySnap.data() as FleetPolicy | undefined;
+      if (policy) catalog.fleet_policy = policy;
       const site = siteRow.data() as Site | undefined;
       if (site) catalog.sites[siteId] = site;
       const result = fn(

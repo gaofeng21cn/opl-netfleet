@@ -357,6 +357,28 @@ export function SafetySection({ draft, onChange }: SectionProps) {
     <div className="nf-safety-summary">
       <ShieldCheck aria-hidden="true" /><div><strong>优先恢复：{draft.recoveryProfile.displayName} 原生配置</strong><p>只有原生配置恢复失败时，最终退路才是停止 {draft.backendDisplayName} 并恢复网络直通。</p></div>
     </div>
+    <div className="nf-form-rows">
+      <div className="nf-form-row">
+        <div>
+          <label htmlFor="nf-tailscale-bypass">Tailscale 直连例外</label>
+          <p>默认开启。将 Tailscale 控制面、STUN（UDP/3478）与 WireGuard 端口（UDP/41641 源/目的）直接放行，并在 OpenWrt 内核绕过 TPROXY。</p>
+        </div>
+        <label className="nf-switch">
+          <input id="nf-tailscale-bypass" type="checkbox" checked={draft.safety.tailscaleBypass} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, tailscaleBypass: event.target.checked } })} />
+          <span aria-hidden="true" /><b>{draft.safety.tailscaleBypass ? '已开启' : '已关闭'}</b>
+        </label>
+      </div>
+      <div className="nf-form-row">
+        <div>
+          <label htmlFor="nf-block-proxy-quic">拦截代理 QUIC（UDP/443）</label>
+          <p>默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。</p>
+        </div>
+        <label className="nf-switch">
+          <input id="nf-block-proxy-quic" type="checkbox" checked={draft.safety.blockProxyQuic} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, blockProxyQuic: event.target.checked } })} />
+          <span aria-hidden="true" /><b>{draft.safety.blockProxyQuic ? '已开启' : '已关闭'}</b>
+        </label>
+      </div>
+    </div>
     <ServiceProbesEditor draft={draft} onChange={onChange} />
     <details className="nf-advanced-settings">
       <summary>高级设置</summary>

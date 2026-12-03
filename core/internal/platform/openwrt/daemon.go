@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -542,6 +543,108 @@ func (d *Daemon) isRuntimeActive(ctx context.Context) bool {
 	return ready
 }
 
+func (d *Daemon) syncTailscaleBypassUCI(ctx context.Context, enabled bool) (bool, error) {
+	changed, _, err := d.applyTailscaleBypassUCI(ctx, enabled)
+	return changed, err
+}
+
+func (d *Daemon) applyTailscaleBypassUCI(ctx context.Context, enabled bool) (bool, func(context.Context) error, error) {
+	g := d.plat.Gateway
+	uci, pkg := g.cfg.UCIBin, g.cfg.UCIPackage
+	run := func(ctx context.Context, args ...string) error {
+		_, err := d.plat.Runner.Run(ctx, uci, args...)
+		if err != nil {
+			return fmt.Errorf("Tailscale bypass UCI %s: %w", args[0], err)
+		}
+		return nil
+	}
+	get := func(key string) (string, error) {
+		out, err := d.plat.Runner.Run(ctx, uci, "-q", "get", key)
+		value := strings.TrimSpace(string(out))
+		var exit *exec.ExitError
+		if value == "" && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return "", nil // UCI uses exit 1 for an absent option.
+		}
+		return value, err
+	}
+	key := pkg + ".proxy.tailscale_bypass"
+	raw, err := get(key)
+	if err != nil {
+		return false, nil, err
+	}
+
+	type edit struct{ apply, undo []string }
+	var edits []edit
+	changed := (raw != "0") != enabled
+	want := "0"
+	if enabled {
+		want = "1"
+	}
+	if raw != want {
+		undo := []string{"delete", key}
+		if raw != "" {
+			undo = []string{"set", key + "=" + raw}
+		}
+		edits = append(edits, edit{[]string{"set", key + "=" + want}, undo})
+	}
+	if enabled {
+		show, showErr := d.plat.Runner.Run(ctx, uci, "show", pkg)
+		if showErr != nil {
+			return false, nil, showErr
+		}
+		if strings.TrimSpace(string(show)) != "" {
+			dscp, err := get(pkg + ".proxy.bypass_dscp")
+			if err != nil {
+				return false, nil, err
+			}
+			if !slices.Contains(strings.Fields(dscp), "4") {
+				arg := pkg + ".proxy.bypass_dscp=4"
+				edits = append(edits, edit{[]string{"add_list", arg}, []string{"del_list", arg}})
+				changed = true
+			}
+			for _, section := range parseUCISections(string(show)) {
+				if section.Kind != "router_access_control" || section.Options["proxy"] != "0" {
+					continue
+				}
+				cgroups := strings.FieldsFunc(section.Options["cgroup"], func(r rune) bool {
+					return r == '\'' || r == '"' || r == ' ' || r == '\t'
+				})
+				if !slices.Contains(cgroups, "services/tailscale") {
+					arg := pkg + "." + section.Name + ".cgroup=services/tailscale"
+					edits = append(edits, edit{[]string{"add_list", arg}, []string{"del_list", arg}})
+					changed = true
+				}
+				break
+			}
+		}
+	}
+
+	if len(edits) == 0 {
+		return false, nil, nil
+	}
+	count := 0
+	restore := func(ctx context.Context) error {
+		var err error
+		for i := count - 1; i >= 0; i-- {
+			err = errors.Join(err, run(ctx, edits[i].undo...))
+		}
+		if count > 0 {
+			err = errors.Join(err, run(ctx, "commit", pkg))
+		}
+		return err
+	}
+	for _, edit := range edits {
+		if err := run(ctx, edit.apply...); err != nil {
+			return false, nil, errors.Join(err, restore(context.WithoutCancel(ctx)))
+		}
+		count++
+	}
+	if err := run(ctx, "commit", pkg); err != nil {
+		return false, nil, errors.Join(err, restore(context.WithoutCancel(ctx)))
+	}
+	return changed, restore, nil
+}
+
 func (d *Daemon) ensureRuntimeClientsLocked(ctx context.Context) {
 	mclient, _ := d.plat.ControllerClient(ctx)
 	if mclient == nil {
@@ -587,6 +690,8 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 	providerPattern := filepath.Join(d.plat.ProviderStageDir(), "provider-*.yaml")
 	prevManifest := d.manifest
 	prevFiles := map[string][]byte{}
+	var restoreBypass func(context.Context) error
+	var restoreLive func(context.Context) error
 	if hotReload {
 		providers, err := filepath.Glob(providerPattern)
 		if err != nil {
@@ -616,6 +721,14 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 		}
 		for path, data := range prevFiles {
 			restoreErr = errors.Join(restoreErr, atomicWriteFile(path, data, 0o600))
+		}
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if restoreBypass != nil {
+			restoreErr = errors.Join(restoreErr, restoreBypass(rollbackCtx))
+		}
+		if restoreLive != nil {
+			restoreErr = errors.Join(restoreErr, restoreLive(rollbackCtx))
 		}
 		d.manifest = prevManifest
 		d.apiSrv.SetManifest(prevManifest)
@@ -655,8 +768,34 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 				return rollbackCompiled(err)
 			}
 		}
+		var bypassChanged bool
+		var previousConfig []byte
+		if d.plat.BackendKind() == "native-mihomo" {
+			previousConfig, err = os.ReadFile(effPath)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return rollbackCompiled(fmt.Errorf("snapshot live config: %w", err))
+			}
+			bypassChanged, restoreBypass, err = d.applyTailscaleBypassUCI(ctx, p.Main.TailscaleBypassEnabled())
+			if err != nil {
+				return rollbackCompiled(err)
+			}
+		}
 		if err := d.rec.HotReload(ctx, effPath, nextCfg, effPath, d.plat.Gateway.cfg.MihomoBin, nil); err != nil {
 			return rollbackCompiled(err)
+		}
+		if bypassChanged {
+			if err := d.plat.Gateway.refreshRules(ctx); err != nil {
+				restoreLive = func(ctx context.Context) error {
+					if len(previousConfig) == 0 {
+						return nil
+					}
+					if err := atomicWriteFile(effPath, previousConfig, 0o600); err != nil {
+						return err
+					}
+					return mclient.PutConfig(ctx, effPath)
+				}
+				return rollbackCompiled(err)
+			}
 		}
 	}
 
@@ -682,6 +821,11 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 	}
 	if err := d.compileAndReloadLocked(ctx, p, false); err != nil {
 		return nil, err
+	}
+	if d.plat.BackendKind() == "native-mihomo" {
+		if _, err := d.syncTailscaleBypassUCI(ctx, p.Main.TailscaleBypassEnabled()); err != nil {
+			return nil, err
+		}
 	}
 	if err := d.plat.Start(ctx); err != nil {
 		return nil, err
