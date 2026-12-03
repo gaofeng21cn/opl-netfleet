@@ -1339,7 +1339,11 @@ test("fleet-policy CLI validates and writes a SQLite policy with a summary-only 
     writeFileSync(file, JSON.stringify({ egresses: {} }));
     const rejected = execute("set", "--owner", "91", "--file", file);
     assert.equal(rejected.status, 1);
-    assert.equal(rejected.stderr.trim(), "invalid_fleet_policy");
+    const stderrLines = rejected.stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("(node:") && !line.startsWith("(Use `node --trace-warnings"));
+    assert.deepEqual(stderrLines, ["invalid_fleet_policy"]);
     assert.equal(rejected.stdout, "");
 
     const get = execute("get", "--owner", "91");
