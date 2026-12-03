@@ -603,6 +603,14 @@ export interface MaintenanceSnapshot {
   backup?: { format: string; contains_credentials: boolean };
 }
 
+export interface DiagnosticWarning {
+  code: string;
+  severity: string;
+  title: string;
+  detail: string;
+  hint?: string;
+}
+
 export interface DiagnosticsSnapshot {
   supported: boolean;
   core_running: boolean;
@@ -610,6 +618,7 @@ export interface DiagnosticsSnapshot {
   captured_at: number;
   lines: string[];
   truncated: boolean;
+  warnings?: DiagnosticWarning[];
 }
 
 export type ViewId = 'overview' | 'exits' | 'providers' | 'regions' | 'config' | 'components' | 'events';

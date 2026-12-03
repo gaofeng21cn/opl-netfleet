@@ -304,4 +304,35 @@ describe('native LuCI managed operations', () => {
     expect(label(h.ui.addNotification.mock.calls[0][1])).toContain('已恢复更新前状态');
     expect(h.ui.addNotification.mock.calls[0][2]).toBe('error');
   });
+
+  it('renders read-only diagnostic warnings in maintenance view only when present', () => {
+    const h = harness();
+    const raw = readFileSync(new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/management.js', import.meta.url), 'utf8')
+      .replace(/'use strict';\s*'require baseclass';\s*'require ui';\s*'require netfleet\.api as api';\s*'require netfleet\.managed as managed';\s*'require netfleet\.product as product';\s*'require netfleet\.advanced as advanced';/, '');
+    const management = new Function('baseclass', 'ui', 'api', 'managed', 'product', 'advanced', 'E', raw)(
+      { extend: (value: unknown) => value }, h.ui, h.api, h.managed, { resultText: (t: string) => t }, {}, E,
+    );
+
+    h.controller.maintenanceState = { supported: true, revision: 'r1', core: { actions: ['reload', 'restart'] } };
+    h.controller.diagnosticsState = { lines: ['core ready'], warnings: [] };
+    const cleanView = management.maintenance(h.controller);
+    expect(all([cleanView]).some((node) => node.attrs['class'] === 'netfleet-diagnostic-warnings')).toBe(false);
+
+    h.controller.diagnosticsState = {
+      lines: ['core ready'],
+      warnings: [{
+        code: 'tailscale_fw4_zone_missing',
+        severity: 'warning',
+        title: 'Tailscale 接口缺少 OpenWrt 防火墙放行规则',
+        detail: '检测到接口 tailscale0 已启用，但 OpenWrt fw4 的 input 与 forward 链均未配置对应区域或放行规则。',
+        hint: '请在 OpenWrt /etc/config/firewall 中新增独立 tailscale 区域。',
+      }],
+    };
+    const warnedView = management.maintenance(h.controller);
+    expect(all([warnedView]).some((node) => node.attrs['class'] === 'netfleet-diagnostic-warnings')).toBe(true);
+    const rendered = label(warnedView);
+    expect(rendered).toContain('Tailscale 接口缺少 OpenWrt 防火墙放行规则');
+    expect(rendered).toContain('tailscale0');
+    expect(rendered).toContain('处理建议：请在 OpenWrt /etc/config/firewall 中新增独立 tailscale 区域。');
+  });
 });

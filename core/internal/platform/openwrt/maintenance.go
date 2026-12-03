@@ -313,11 +313,155 @@ func (d *Daemon) diagnosticsGet(ctx context.Context) map[string]any {
 	lines := d.readCoreLogLines(ctx, 80)
 	return map[string]any{
 		"lines":      lines,
+		"warnings":   d.readSystemWarnings(ctx),
 		"persistent": false,
 		"status":     d.statusPayload(ctx),
 		"gateway":    d.plat.Gateway.Status(ctx),
 		"backend":    d.plat.BackendKind(),
 	}
+}
+
+// DiagnosticWarning represents a read-only system environment warning surfaced in diagnostics.
+type DiagnosticWarning struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+	Detail   string `json:"detail"`
+	Hint     string `json:"hint"`
+}
+
+var fw4DenyDirectiveRe = regexp.MustCompile(`(?i)\b(?:handle_reject|reject|drop)\b`)
+
+func (d *Daemon) readSystemWarnings(ctx context.Context) []DiagnosticWarning {
+	warnings := []DiagnosticWarning{}
+	if w := d.detectTailscaleFW4Warning(ctx); w != nil {
+		warnings = append(warnings, *w)
+	}
+	return warnings
+}
+
+func (d *Daemon) detectTailscaleFW4Warning(ctx context.Context) *DiagnosticWarning {
+	if d == nil || d.plat == nil || d.plat.Runner == nil {
+		return nil
+	}
+	ipBin, nftBin := "ip", "nft"
+	if d.plat.Gateway != nil {
+		if d.plat.Gateway.cfg.IPBin != "" {
+			ipBin = d.plat.Gateway.cfg.IPBin
+		}
+		if d.plat.Gateway.cfg.NftBin != "" {
+			nftBin = d.plat.Gateway.cfg.NftBin
+		}
+	}
+
+	linkOut, err := d.plat.Runner.Run(ctx, ipBin, "-o", "link", "show")
+	if err != nil {
+		return nil
+	}
+	ifaces := activeTailscaleInterfaces(string(linkOut))
+	if len(ifaces) == 0 {
+		return nil
+	}
+
+	inputOut, err := d.plat.Runner.Run(ctx, nftBin, "list", "chain", "inet", "fw4", "input")
+	if err != nil {
+		return nil
+	}
+	inputText := string(inputOut)
+	var missingInput []string
+	for _, iface := range ifaces {
+		if !fw4ChainAllowsInterface(inputText, iface) {
+			missingInput = append(missingInput, iface)
+		}
+	}
+	if len(missingInput) == 0 {
+		return nil
+	}
+
+	forwardMissing := false
+	if fwdOut, fwdErr := d.plat.Runner.Run(ctx, nftBin, "list", "chain", "inet", "fw4", "forward"); fwdErr == nil {
+		fwdText := string(fwdOut)
+		for _, iface := range missingInput {
+			if !fw4ChainAllowsInterface(fwdText, iface) {
+				forwardMissing = true
+				break
+			}
+		}
+	}
+
+	ifaceList := strings.Join(missingInput, "、")
+	detail := fmt.Sprintf(
+		"检测到接口 %s 已启用，但 OpenWrt fw4 的 input 链未配置对应区域或放行规则。经 Tailscale 访问路由器管理面会被系统防火墙拒绝（NetFleet 仅负责代理旁路，不修改 /etc/config/firewall）。",
+		ifaceList,
+	)
+	if forwardMissing {
+		detail = fmt.Sprintf(
+			"检测到接口 %s 已启用，但 OpenWrt fw4 的 input 与 forward 链均未配置对应区域或放行规则。经 Tailscale 访问路由器或宣告子网会被系统防火墙拒绝（NetFleet 仅负责代理旁路，不修改 /etc/config/firewall）。",
+			ifaceList,
+		)
+	}
+
+	return &DiagnosticWarning{
+		Code:     "tailscale_fw4_zone_missing",
+		Severity: "warning",
+		Title:    "Tailscale 接口缺少 OpenWrt 防火墙放行规则",
+		Detail:   detail,
+		Hint:     "请在 OpenWrt /etc/config/firewall 中新增独立 tailscale 区域（绑定 device 'tailscale0'、input/output='ACCEPT'、forward='REJECT'）及 tailscale ↔ lan 双向转发，不启用 masq，经 fw4 check 校验后执行 /etc/init.d/firewall reload。",
+	}
+}
+
+func activeTailscaleInterfaces(linkOutput string) []string {
+	seen := make(map[string]struct{})
+	for _, line := range strings.Split(linkOutput, "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		iface := strings.TrimSpace(parts[1])
+		if idx := strings.IndexByte(iface, '@'); idx >= 0 {
+			iface = iface[:idx]
+		}
+		if !strings.HasPrefix(iface, "tailscale") {
+			continue
+		}
+		rest := parts[2]
+		start := strings.IndexByte(rest, '<')
+		if start < 0 {
+			continue
+		}
+		endRel := strings.IndexByte(rest[start+1:], '>')
+		if endRel < 0 {
+			continue
+		}
+		flags := strings.Split(rest[start+1:start+1+endRel], ",")
+		for _, flag := range flags {
+			if strings.TrimSpace(flag) == "UP" {
+				seen[iface] = struct{}{}
+				break
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for iface := range seen {
+		out = append(out, iface)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func fw4ChainAllowsInterface(chainText, iface string) bool {
+	if strings.Contains(chainText, `"`+iface+`"`) ||
+		strings.Contains(chainText, `"`+iface+`*"`) ||
+		strings.Contains(chainText, `"tailscale*"`) {
+		return true
+	}
+	if strings.Contains(chainText, "policy accept;") && !fw4DenyDirectiveRe.MatchString(chainText) {
+		return true
+	}
+	return false
 }
 
 func (d *Daemon) readCoreLogLines(ctx context.Context, limit int) []string {
