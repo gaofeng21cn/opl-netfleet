@@ -54,7 +54,8 @@ RecoveryProfileRef
 | 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 1:1 扁平组编译、无锁 `PUT /configs?force=true` 热重载、四级故障隔离与恢复顺序 |
 | 状态呈现 | [ui-state.md](ui-state.md) | 固定直连/特殊规则/海外加速归属、1:1 真实路径与探针徽章、库存计数、回退至海外加速/直连降级态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
-| RPC 与 API 契约 | [interfaces.md](interfaces.md) | Control API v1（`/v1/*`）、公开动作、状态投影和浏览器边界 |
+| RPC 与 API 契约 | [interfaces.md](interfaces.md) | Control API v1（`/v1/*`）、公开动作、状态投影、浏览器边界与跨站点控制面契约 |
+| 多站点云端与同步边界 | [cloud.md](cloud.md) | `opl-netfleet-cloud` 无状态容器、`Store` 抽象、`owner_actor_id` 多租户隔离、GCM 信封与 Fail-Open 自治铁律 |
 | 模块与叶子扩展 | [extensions.md](extensions.md) | 3 类纯数据/静态叶子扩展边界（`probes.v1`、`base-v2`/MRS、Zashboard）及组件投影 |
 | 独立设备管理 | [management.md](management.md) | 网络接入、配置维护、备份恢复和运行面资源 |
 | 软件包与配置输入 | [packaging.md](packaging.md) | `direct-binary` `.apk`（`manifest.v3`）、private Instance 和 deployment bundle |
@@ -75,7 +76,7 @@ RecoveryProfileRef
 - 改候选资格、测量口径、排序或切换语义：先更新 [selection.md](selection.md)。
 - 改 compile、enable、热重载、disable、调度或恢复语义：先更新
   [runtime-and-recovery.md](runtime-and-recovery.md)。
-- 改 Control API v1 字段、RPC 动作或 UI 行为：先更新 [interfaces.md](interfaces.md)；视觉规则另改
+- 改 Control API v1 字段、RPC 动作、跨站点接口或 UI 行为：先更新 [interfaces.md](interfaces.md)；改云端多租户隔离、持久化或密文信封边界另改 [cloud.md](cloud.md)；视觉规则另改
   [UI 设计合同](../design/ui.md)。
 - 改交付与私有配置边界：先更新 [packaging.md](packaging.md)；包格式、系统接管和宿主机制改对应[平台文档](../platform/README.md)。
 - 仅提出未来能力：写 proposal，不得先修改当前架构或让 UI 冒充已经实现。
