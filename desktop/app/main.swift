@@ -53,7 +53,10 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
            let icon = NSImage(contentsOf: iconURL) {
             NSApp.applicationIconImage = icon
         }
-        updater = AppUpdater()
+        updater = AppUpdater(
+            launchBackgroundCheckDelay: 3,
+            automaticallyPresentScheduledUpdates: true
+        )
         updater?.onStateChange = { [weak self] in
             self?.buildStatusItems()
             self?.updateStatusItem()
