@@ -536,6 +536,10 @@ table inet netfleet {
 		{% elif (cgroups_version == 2): %}
 		socket cgroupv2 level 2 "services/{{ cgroup_name }}" counter return
 		{% endif %}
+		meta mark & 0x20000000 == 0x20000000 counter return
+		{% for (let fwmark in bypass_fwmark): %}
+		meta mark & {{ fwmark.mask }} == {{ fwmark.mark }} counter return
+		{% endfor %}
 		{% if (length(dns_hijack_nfproto) > 0): %}
 		jump router_dns_hijack
 		{% endif %}
@@ -563,9 +567,6 @@ table inet netfleet {
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
 		meta l4proto { tcp, udp } ip dscp @bypass_dscp {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta l4proto { tcp, udp } ip6 dscp @bypass_dscp {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
-		{% for (let fwmark in bypass_fwmark): %}
-		meta mark & {{ fwmark.mask }} == {{ fwmark.mark }} counter return
-		{% endfor %}
 		jump router_redirect
 		{% endif %}
 		{% if (fake_ip_ping_hijack): %}
@@ -593,6 +594,7 @@ table inet netfleet {
 		{% elif (cgroups_version == 2): %}
 		socket cgroupv2 level 2 "services/{{ cgroup_name }}" counter return
 		{% endif %}
+		meta mark & 0x20000000 == 0x20000000 counter return
 		fib daddr type { local, broadcast, anycast, multicast } counter return
 		ct direction reply counter return
 		ip daddr @reserved_ip {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return

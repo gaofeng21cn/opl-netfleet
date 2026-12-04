@@ -364,3 +364,27 @@ func TestDaemonRuntimeGraceContinuousUnhealthyTriggersRecoveryOnce(t *testing.T)
 		t.Fatalf("expected cooldown to suppress duplicate recovery triggers, got %d", got)
 	}
 }
+
+func TestDaemonBypassFWMarkDefaultsAndExplicitOverride(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+
+	var bypassVal string
+	d.plat.Gateway.cfg.Runner = &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if len(args) >= 3 && args[0] == "-q" && args[1] == "get" && args[2] == "netfleet.proxy.bypass_fwmark" {
+			if bypassVal == "" {
+				return nil, os.ErrNotExist
+			}
+			return []byte(bypassVal + "\n"), nil
+		}
+		return nil, nil
+	}}
+
+	if got := d.bypassFWMark(); got != "0x20000000" {
+		t.Fatalf("expected default direct-cdn bypass mark 0x20000000, got %q", got)
+	}
+
+	bypassVal = "0x40000000/0x40000000 0x10"
+	if got := d.bypassFWMark(); got != "0x40000000/0x40000000" {
+		t.Fatalf("expected first explicit bypass_fwmark token, got %q", got)
+	}
+}
