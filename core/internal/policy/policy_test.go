@@ -212,3 +212,37 @@ func TestSSHServiceProbeValidation(t *testing.T) {
 		t.Fatal("ssh probe with invalid port should be rejected")
 	}
 }
+
+func TestMainExcludeProtocolsValidationAndNormalization(t *testing.T) {
+	if got := NormalizeProtocolList([]string{" Hysteria2 ", "vmess", "hysteria2", "", "AnyTLS"}); strings.Join(got, ",") != "anytls,hysteria2,vmess" {
+		t.Fatalf("NormalizeProtocolList = %v", got)
+	}
+	if got := NormalizeProtocolList([]string{"", "   "}); got != nil {
+		t.Fatalf("NormalizeProtocolList blank = %v, want nil", got)
+	}
+
+	p := validPolicy()
+	p.Main.ExcludeProtocols = []string{"Hysteria2", "vmess"}
+	if err := p.Validate(); err != nil {
+		t.Fatalf("valid exclude_protocols rejected: %v", err)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored PolicyDocumentV3
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if got := NormalizeProtocolList(restored.Main.ExcludeProtocols); strings.Join(got, ",") != "hysteria2,vmess" {
+		t.Fatalf("restored exclude_protocols = %v", got)
+	}
+
+	for _, bad := range [][]string{{""}, {"bad proto!"}} {
+		invalid := validPolicy()
+		invalid.Main.ExcludeProtocols = bad
+		if err := invalid.Validate(); err == nil {
+			t.Fatalf("expected invalid exclude_protocols %v to be rejected", bad)
+		}
+	}
+}

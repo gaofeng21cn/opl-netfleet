@@ -75,15 +75,16 @@ type ConfigEgressEdit struct {
 }
 
 type ConfigSafetyEdit struct {
-	RegionSwitchMarginMS       *int    `json:"region_switch_margin_ms,omitempty"`
-	LeafSwitchMarginMS         *int    `json:"leaf_switch_margin_ms,omitempty"`
-	RuntimeGraceSeconds        *int    `json:"runtime_grace_seconds,omitempty"`
-	HealthcheckIntervalSeconds *int    `json:"healthcheck_interval_seconds,omitempty"`
-	LatencyURL                 *string `json:"latency_url,omitempty"`
-	PathProbeURL               *string `json:"path_probe_url,omitempty"`
-	GuardProbeURL              *string `json:"guard_probe_url,omitempty"`
-	BlockProxyQUIC             *bool   `json:"block_proxy_quic,omitempty"`
-	TailscaleBypass            *bool   `json:"tailscale_bypass,omitempty"`
+	RegionSwitchMarginMS       *int      `json:"region_switch_margin_ms,omitempty"`
+	LeafSwitchMarginMS         *int      `json:"leaf_switch_margin_ms,omitempty"`
+	RuntimeGraceSeconds        *int      `json:"runtime_grace_seconds,omitempty"`
+	HealthcheckIntervalSeconds *int      `json:"healthcheck_interval_seconds,omitempty"`
+	LatencyURL                 *string   `json:"latency_url,omitempty"`
+	PathProbeURL               *string   `json:"path_probe_url,omitempty"`
+	GuardProbeURL              *string   `json:"guard_probe_url,omitempty"`
+	BlockProxyQUIC             *bool     `json:"block_proxy_quic,omitempty"`
+	TailscaleBypass            *bool     `json:"tailscale_bypass,omitempty"`
+	ExcludeProtocols           *[]string `json:"exclude_protocols,omitempty"`
 }
 
 func (s *Server) SetBaseBundle(b *policy.BaseBundle) {
@@ -1233,6 +1234,10 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		ruleInterval = 604800
 	}
 
+	excludedProtocols := policy.NormalizeProtocolList(p.Main.ExcludeProtocols)
+	if excludedProtocols == nil {
+		excludedProtocols = []string{}
+	}
 	payload := map[string]any{
 		"revision":      rev,
 		"active":        active,
@@ -1278,6 +1283,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"guard_probe_url":              guardProbeURL,
 			"block_proxy_quic":             p.Main.BlockProxyQUIC,
 			"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
+			"exclude_protocols":            excludedProtocols,
 		},
 	}
 	if probePkg != nil && len(probePkg.Probes) > 0 {
@@ -1440,6 +1446,9 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		if req.Safety.TailscaleBypass != nil {
 			next.Main.TailscaleBypass = req.Safety.TailscaleBypass
 		}
+		if req.Safety.ExcludeProtocols != nil {
+			next.Main.ExcludeProtocols = policy.NormalizeProtocolList(*req.Safety.ExcludeProtocols)
+		}
 	}
 
 	var services []policy.Service
@@ -1476,6 +1485,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if before, after := cur.Main.TailscaleBypassEnabled(), next.Main.TailscaleBypassEnabled(); before != after {
 		add("safety", "", "tailscale_bypass", before, after)
+	}
+	if before, after := policy.NormalizeProtocolList(cur.Main.ExcludeProtocols), policy.NormalizeProtocolList(next.Main.ExcludeProtocols); !reflect.DeepEqual(before, after) {
+		add("safety", "", "exclude_protocols", before, after)
 	}
 	provKeys := map[string]bool{}
 	for k := range cur.Providers {
