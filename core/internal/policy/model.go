@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/dlclark/regexp2"
 )
+
+var validProtocolRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // PolicyDocumentV3 is the persisted schema_version 3 policy. Extra keeps
 // fields introduced by newer writers round-trippable for older netfleetd.
@@ -40,13 +43,36 @@ type PolicyDocumentV3 struct {
 type Policy = PolicyDocumentV3
 
 type Main struct {
-	Target          string `json:"target"`
-	Enabled         bool   `json:"enabled"`
-	BlockProxyQUIC  bool   `json:"block_proxy_quic,omitempty"`
-	TailscaleBypass *bool  `json:"tailscale_bypass,omitempty"`
+	Target           string   `json:"target"`
+	Enabled          bool     `json:"enabled"`
+	BlockProxyQUIC   bool     `json:"block_proxy_quic,omitempty"`
+	TailscaleBypass  *bool    `json:"tailscale_bypass,omitempty"`
+	ExcludeProtocols []string `json:"exclude_protocols,omitempty"`
 }
 
 func (m Main) TailscaleBypassEnabled() bool { return m.TailscaleBypass == nil || *m.TailscaleBypass }
+
+// NormalizeProtocolList lowercases, trims, deduplicates, and sorts protocol names for canonical comparison.
+func NormalizeProtocolList(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, item := range in {
+		s := strings.ToLower(strings.TrimSpace(item))
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 type PolicySource struct {
 	Kind string `json:"kind"`
@@ -313,6 +339,12 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 	}
 	if strings.TrimSpace(p.Main.Target) == "" {
 		return fmt.Errorf("main.target is required")
+	}
+	for i, rawProto := range p.Main.ExcludeProtocols {
+		proto := strings.ToLower(strings.TrimSpace(rawProto))
+		if !validProtocolRe.MatchString(proto) {
+			return fmt.Errorf("main.exclude_protocols[%d] %q is invalid", i, rawProto)
+		}
 	}
 	if p.PolicySource.Kind != "bundle" && p.PolicySource.Kind != "profile" {
 		return fmt.Errorf("policy_source.kind must be bundle or profile")

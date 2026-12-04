@@ -541,3 +541,280 @@ func TestCompileReusesExistingProbeSlots(t *testing.T) {
 		})
 	}
 }
+
+func TestCompileStripsHysteria2BrutalRates(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	base, err := policy.LoadBaseV2(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Regions["japan"] = policy.Region{DisplayName: "Japan", Mode: "automatic"}
+	p.Providers = map[string]policy.Provider{
+		"prov": {Section: "prov", Enabled: true, Role: "primary", Billing: "subscription"},
+	}
+	p.ProviderRegions = map[string][]policy.ProviderRegion{
+		"prov": {{Region: "japan", Filter: "JP"}},
+	}
+	sources := []Source{{
+		ProviderID: "prov",
+		Section:    "prov",
+		Nodes: []ProxyNode{
+			{
+				Name:   "JP-HY2-Num",
+				Type:   "hysteria2",
+				Server: "hy2-num.example.net",
+				Port:   1443,
+				Raw: map[string]any{
+					"name":             "JP-HY2-Num",
+					"type":             "hysteria2",
+					"server":           "hy2-num.example.net",
+					"port":             1443,
+					"password":         "pw-1",
+					"sni":              "hy2.example.net",
+					"ports":            "40000-50000",
+					"obfs":             "salamander",
+					"obfs-password":    "obfs-pw",
+					"skip-cert-verify": true,
+					"up":               3000,
+					"down":             3000,
+				},
+			},
+			{
+				Name:   "JP-HY2-MixedCase",
+				Type:   "Hysteria2",
+				Server: "hy2-str.example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":     "JP-HY2-MixedCase",
+					"type":     "Hysteria2",
+					"server":   "hy2-str.example.net",
+					"port":     443,
+					"password": "pw-2",
+					"Up":       "3000 Mbps",
+					"DOWN":     "3000 Mbps",
+				},
+			},
+			{
+				Name:   "JP-HY1-Legacy",
+				Type:   "hysteria",
+				Server: "hy1.example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":     "JP-HY1-Legacy",
+					"type":     "hysteria",
+					"server":   "hy1.example.net",
+					"port":     443,
+					"auth-str": "legacy-auth",
+					"up":       100,
+					"down":     200,
+				},
+			},
+		},
+	}}
+
+	assertProxies := func(t *testing.T, proxies []map[string]any) {
+		t.Helper()
+		if len(proxies) != 3 {
+			t.Fatalf("proxy count = %d, want 3", len(proxies))
+		}
+		byName := map[string]map[string]any{}
+		for _, pm := range proxies {
+			byName[pm["name"].(string)] = pm
+		}
+		for _, key := range []string{"[prov] JP-HY2-Num", "JP-HY2-Num"} {
+			if pm, ok := byName[key]; ok {
+				if _, has := pm["up"]; has {
+					t.Fatalf("hysteria2 up should be stripped: %+v", pm)
+				}
+				if _, has := pm["down"]; has {
+					t.Fatalf("hysteria2 down should be stripped: %+v", pm)
+				}
+				if pm["password"] != "pw-1" || pm["sni"] != "hy2.example.net" || pm["ports"] != "40000-50000" || pm["obfs"] != "salamander" || pm["obfs-password"] != "obfs-pw" || pm["skip-cert-verify"] != true {
+					t.Fatalf("hysteria2 non-rate fields modified: %+v", pm)
+				}
+			}
+		}
+		for _, key := range []string{"[prov] JP-HY2-MixedCase", "JP-HY2-MixedCase"} {
+			if pm, ok := byName[key]; ok {
+				for k := range pm {
+					if strings.EqualFold(k, "up") || strings.EqualFold(k, "down") {
+						t.Fatalf("mixed-case hysteria2 %q should be stripped: %+v", k, pm)
+					}
+				}
+			}
+		}
+		for _, key := range []string{"[prov] JP-HY1-Legacy", "JP-HY1-Legacy"} {
+			if pm, ok := byName[key]; ok {
+				if pm["up"] != 100 || pm["down"] != 200 {
+					t.Fatalf("legacy hysteria v1 rates were stripped: %+v", pm)
+				}
+			}
+		}
+	}
+
+	outDir := t.TempDir()
+	compiled, err := Compile(CompileOptions{Policy: p, Base: base, Sources: sources, OutputDir: outDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provBytes, err := os.ReadFile(filepath.Join(outDir, "provider-prov.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(provBytes, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	assertProxies(t, parsed.Proxies)
+
+	inlineCompiled, err := Compile(CompileOptions{Policy: p, Base: base, Sources: sources})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawInline := inlineCompiled.Config["proxies"].([]any)
+	inlineProxies := make([]map[string]any, 0, len(rawInline))
+	for _, item := range rawInline {
+		inlineProxies = append(inlineProxies, item.(map[string]any))
+	}
+	assertProxies(t, inlineProxies)
+
+	if _, err := exec.LookPath("/opt/homebrew/bin/mihomo"); err == nil {
+		cfgPath := filepath.Join(outDir, "config.yaml")
+		if err := os.WriteFile(cfgPath, compiled.YAML, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/opt/homebrew/bin/mihomo", "-d", outDir, "-t", "-f", cfgPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("mihomo -t: %v\n%s", err, out)
+		}
+	}
+}
+
+func TestCompileExcludeProtocolsFiltersNodesAndEmptyProviders(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	base, err := policy.LoadBaseV2(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Main.ExcludeProtocols = []string{" Hysteria2 "}
+	p.Regions["japan"] = policy.Region{DisplayName: "Japan", Mode: "automatic"}
+	p.Providers = map[string]policy.Provider{
+		"hy2only": {Section: "hy2only", Enabled: true, Role: "reserve", Billing: "subscription"},
+		"mix":     {Section: "mix", Enabled: true, Role: "primary", Billing: "subscription"},
+	}
+	p.ProviderRegions = map[string][]policy.ProviderRegion{
+		"hy2only": {{Region: "japan", Filter: "JP"}},
+		"mix":     {{Region: "japan", Filter: "JP"}},
+	}
+	sources := []Source{
+		{
+			ProviderID: "hy2only",
+			Section:    "hy2only",
+			Path:       "/nonexistent/raw-hy2only.yaml",
+			ProxyDNS:   []string{"https://dns.example.net/hy2only"},
+			Nodes: []ProxyNode{{
+				Name:   "JP-Only-HY2",
+				Type:   "hysteria2",
+				Server: "hy2only.example.net",
+				Port:   1443,
+				Raw: map[string]any{
+					"name":     "JP-Only-HY2",
+					"type":     "hysteria2",
+					"server":   "hy2only.example.net",
+					"port":     1443,
+					"password": "secret",
+					"up":       3000,
+				},
+			}},
+		},
+		{
+			ProviderID: "mix",
+			Section:    "mix",
+			Path:       "/nonexistent/raw-mix.yaml",
+			ProxyDNS:   []string{"https://dns.example.net/mix"},
+			Nodes: []ProxyNode{
+				{
+					Name:   "JP-HY2-Drop",
+					Type:   "hysteria2",
+					Server: "hy2-drop.example.net",
+					Port:   443,
+					Raw:    map[string]any{"name": "JP-HY2-Drop", "type": "hysteria2", "server": "hy2-drop.example.net", "port": 443, "password": "pw"},
+				},
+				{
+					Name:   "JP-AnyTLS-Keep",
+					Type:   "anytls",
+					Server: "anytls-keep.example.net",
+					Port:   8443,
+					Raw:    map[string]any{"name": "JP-AnyTLS-Keep", "type": "anytls", "server": "anytls-keep.example.net", "port": 8443, "password": "pw"},
+				},
+			},
+		},
+	}
+
+	outDir := t.TempDir()
+	compiled, err := Compile(CompileOptions{Policy: p, Base: base, Sources: sources, OutputDir: outDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compiled.Manifest.Nodes) != 1 || compiled.Manifest.Nodes[0].Name != "JP-AnyTLS-Keep" {
+		t.Fatalf("unexpected manifest nodes: %+v", compiled.Manifest.Nodes)
+	}
+	if _, ok := compiled.Manifest.DNS["hy2-drop.example.net"]; ok {
+		t.Fatalf("excluded node DNS leaked into manifest: %+v", compiled.Manifest.DNS)
+	}
+	if _, ok := compiled.Manifest.DNS["hy2only.example.net"]; ok {
+		t.Fatalf("empty filtered provider DNS leaked into manifest: %+v", compiled.Manifest.DNS)
+	}
+	if _, ok := compiled.Manifest.DNS["anytls-keep.example.net"]; !ok {
+		t.Fatalf("expected kept node DNS in manifest: %+v", compiled.Manifest.DNS)
+	}
+	provCfg := compiled.Config["proxy-providers"].(map[string]any)
+	if _, exists := provCfg["hy2only"]; exists {
+		t.Fatalf("provider with all nodes excluded should not remain in proxy-providers: %+v", provCfg["hy2only"])
+	}
+	for _, mp := range compiled.Manifest.Providers {
+		if mp.ID == "hy2only" && mp.Path != "" {
+			t.Fatalf("expected empty ManifestProvider.Path for fully filtered provider, got %q", mp.Path)
+		}
+	}
+	for _, g := range compiled.Config["proxy-groups"].([]any) {
+		gm := g.(map[string]any)
+		if filter, _ := gm["filter"].(string); strings.Contains(filter, "HY2") {
+			t.Fatalf("excluded HY2 node leaked into group %v filter %q", gm["name"], filter)
+		}
+	}
+	provBytes, err := os.ReadFile(filepath.Join(outDir, "provider-mix.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(provBytes, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Proxies) != 1 || parsed.Proxies[0]["name"] != "JP-AnyTLS-Keep" {
+		t.Fatalf("provider-mix.yaml unexpected proxies: %+v", parsed.Proxies)
+	}
+
+	if _, err := exec.LookPath("/opt/homebrew/bin/mihomo"); err == nil {
+		cfgPath := filepath.Join(outDir, "config.yaml")
+		if err := os.WriteFile(cfgPath, compiled.YAML, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/opt/homebrew/bin/mihomo", "-d", outDir, "-t", "-f", cfgPath)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("mihomo -t: %v\n%s", err, out)
+		}
+	}
+}

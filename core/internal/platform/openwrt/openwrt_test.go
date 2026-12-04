@@ -574,6 +574,13 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			restarted.apiSrv.SetPolicyState(p, rev)
+			// Verify ApplyFleetPolicy preserves device-local Main.ExcludeProtocols across Cloud sync.
+			p.Main.ExcludeProtocols = []string{"hysteria2"}
+			rev, err = restarted.store.Write(p, rev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restarted.apiSrv.SetPolicyState(p, rev)
 			overseas := "overseas"
 			fp := sitesync.FleetPolicy{
 				Revision: 3,
@@ -624,7 +631,7 @@ func TestOpenWrtRPCDOnboardingConfigApplyAndGatewayLifecycle(t *testing.T) {
 				next.Automation.RuleRefreshIntervalSeconds != p.Automation.RuleRefreshIntervalSeconds {
 				t.Fatalf("local policy fields changed: %+v", next)
 			}
-			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || len(next.RoutingRules) != 1 ||
+			if next.Main.TailscaleBypassEnabled() || !next.Main.BlockProxyQUIC || !slices.Equal(next.Main.ExcludeProtocols, []string{"hysteria2"}) || len(next.RoutingRules) != 1 ||
 				len(next.ServiceProbes) != 1 || *next.ServiceProbes[0].Enabled ||
 				next.ServiceOverrides["steam"].Egress != "overseas" || next.ServiceOverrides["microsoft"].Target != "direct" ||
 				len(next.ServiceOverrides) != 2 ||

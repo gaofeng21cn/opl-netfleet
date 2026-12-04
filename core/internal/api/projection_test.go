@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -99,6 +100,9 @@ func TestProjectionMatchesUIStatusAndConfigContracts(t *testing.T) {
 	if cfg["safety"].(map[string]any)["tailscale_bypass"] != true {
 		t.Fatalf("unset Tailscale bypass did not project as enabled: %+v", cfg["safety"])
 	}
+	if gotProto, ok := cfg["safety"].(map[string]any)["exclude_protocols"].([]string); !ok || len(gotProto) != 0 {
+		t.Fatalf("unset exclude_protocols did not project as empty slice: %+v", cfg["safety"])
+	}
 	for _, key := range []string{"providers", "regions", "egresses", "services"} {
 		if _, ok := cfg[key].([]map[string]any); !ok {
 			t.Fatalf("config[%s] expected array, got %T", key, cfg[key])
@@ -113,19 +117,33 @@ func TestProjectionMatchesUIStatusAndConfigContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tailscaleNext, _, err := srv.MergeConfigMutation(json.RawMessage(`{"safety":{"tailscale_bypass":false}}`))
+	tailscaleNext, _, err := srv.MergeConfigMutation(json.RawMessage(`{"safety":{"tailscale_bypass":false,"exclude_protocols":["Hysteria2"," vmess ","hysteria2"]}}`))
 	if err != nil || tailscaleNext.Main.TailscaleBypassEnabled() {
 		t.Fatalf("Tailscale bypass mutation failed: policy=%+v err=%v", tailscaleNext.Main, err)
 	}
+	if strings.Join(tailscaleNext.Main.ExcludeProtocols, ",") != "hysteria2,vmess" {
+		t.Fatalf("exclude_protocols mutation failed: got %v", tailscaleNext.Main.ExcludeProtocols)
+	}
 	diffs := DiffPolicies(p, tailscaleNext, &base)
 	foundTailscaleDiff := false
+	foundExcludeProtoDiff := false
 	for _, change := range diffs {
 		if change["scope"] == "safety" && change["field"] == "tailscale_bypass" && change["after"] == false {
 			foundTailscaleDiff = true
 		}
+		if change["scope"] == "safety" && change["field"] == "exclude_protocols" {
+			foundExcludeProtoDiff = true
+		}
 	}
 	if !foundTailscaleDiff {
 		t.Fatalf("Tailscale bypass mutation is missing its safety diff: %+v", diffs)
+	}
+	if !foundExcludeProtoDiff {
+		t.Fatalf("exclude_protocols mutation is missing its safety diff: %+v", diffs)
+	}
+	clearedProtoNext, _, err := srv.MergeConfigMutation(json.RawMessage(`{"safety":{"exclude_protocols":[]}}`))
+	if err != nil || len(clearedProtoNext.Main.ExcludeProtocols) != 0 {
+		t.Fatalf("clearing exclude_protocols failed: got %v err=%v", clearedProtoNext.Main.ExcludeProtocols, err)
 	}
 	if next.Selection.RegionSwitchMarginMS != 220 || nextRev == rev {
 		t.Fatalf("unexpected merge result: margin=%d rev=%s", next.Selection.RegionSwitchMarginMS, nextRev)

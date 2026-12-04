@@ -144,7 +144,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 target-local 配置只保留下列 owner 分区：
 
 - `schema_version`：固定为 `3`；
-- `main`：`target`、`enabled`、`block_proxy_quic`（默认 `true`）、`tailscale_bypass`（默认 `true`）；
+- `main`：`target`、`enabled`、`block_proxy_quic`（默认 `true`）、`tailscale_bypass`（默认 `true`）及可选设备级 `exclude_protocols`（按协议名排除节点，如在蜂窝/5G CPE 链路排除 `hysteria2`；Cloud `FleetPolicy` 同步保留设备本地该列表）；
 - `policy_source`：优先使用 `kind=bundle` 与 `ref: "bundle:base-v2"`；也可使用 `kind=profile` 及所选后端 Profile `ref`；
 - `recovery_profile`：独立的所选后端 Profile `ref`；
 - `providers`：稳定 ID、所选后端 subscription section、`subscription|buyout` 计费类型、enabled，以及必需的 `primary|reserve` 故障层级；
@@ -177,6 +177,6 @@ target-local 配置只保留下列 owner 分区：
 - `staged`：已验证但未控制数据面；
 - `active`：所选后端当前 Profile 精确指向该 artifact，且 manifest 身份一致。
 
-唯一内部 artifact 为所选后端根目录下的 `profiles/opl-netfleet/mvp.json`，manifest 同目录。`profiles/OPL-NetFleet.json -> opl-netfleet/mvp.json` 是稳定相对软链接；运行 owner 使用 `file:OPL-NetFleet.json`。根目录由平台 paths 提供，引用语义和生成算法相同。该链接不复制配置或 manifest；同名普通文件、错误目标或其他 owner 的软链接必须在写 artifact 前拒绝。
+唯一内部 artifact 为所选后端根目录下的 `profiles/opl-netfleet/mvp.json`，manifest 同目录。`profiles/OPL-NetFleet.json -> opl-netfleet/mvp.json` 是稳定相对软链接；运行 owner 使用 `file:OPL-NetFleet.json`。根目录由平台 paths 提供，引用语义和生成算法相同。该链接不复制配置或 manifest；同名普通文件、错误目标或其他 owner 的软链接必须在写 artifact 前拒绝。编译期同时过滤 `main.exclude_protocols` 指定的节点协议，并剥离 `hysteria2` 节点携带的 `up`/`down` 预设速率字段，使 Mihomo 默认走自适应 BBR 拥塞控制而非订阅硬编码的 Brutal 速率。
 
 独立 compile 仅在 NetFleet Profile 非 active 时执行；运行中的配置应用与订阅刷新在同一 mutation 锁内保存旧运行状态后允许编译候选并直接切换，详见[运行与恢复](runtime-and-recovery.md#activation)。

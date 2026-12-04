@@ -47,7 +47,12 @@
           "properties": {
             "target": { "type": "string", "minLength": 1 },
             "enabled": { "type": "boolean" },
-            "tailscale_bypass": { "type": "boolean" }
+            "block_proxy_quic": { "type": "boolean" },
+            "tailscale_bypass": { "type": "boolean" },
+            "exclude_protocols": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            }
           }
         },
         "policy_source": {

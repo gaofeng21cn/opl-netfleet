@@ -360,6 +360,10 @@ func Compile(opts CompileOptions) (Compiled, error) {
 	providerIDs := policy.SortedIDs(p.Providers)
 	stagedProviderFiles := map[string]string{}
 	proxyDNS := []string{}
+	excludedProtocols := map[string]bool{}
+	for _, proto := range policy.NormalizeProtocolList(p.Main.ExcludeProtocols) {
+		excludedProtocols[proto] = true
+	}
 
 	if opts.OutputDir != "" {
 		if err := os.MkdirAll(opts.OutputDir, 0o700); err != nil {
@@ -373,21 +377,25 @@ func Compile(opts CompileOptions) (Compiled, error) {
 			continue
 		}
 		src := findSource(opts.Sources, id)
-		nodes := append([]ProxyNode(nil), src.Nodes...)
-		for i := range nodes {
-			nodes[i].ProviderID = id
-			nodes[i].Role = pr.Role
-			if nodes[i].UID == "" {
-				nodes[i].UID = StableNodeUID(id, nodes[i].Name, nodes[i].Server, nodes[i].Port)
+		for _, n := range src.Nodes {
+			if excludedProtocols[strings.ToLower(strings.TrimSpace(n.Type))] {
+				continue
 			}
-			if nodes[i].RegionID == "" {
-				nodes[i].RegionID = regionForNode(nodes[i], id, p)
+			n.ProviderID = id
+			n.Role = pr.Role
+			if n.UID == "" {
+				n.UID = StableNodeUID(id, n.Name, n.Server, n.Port)
 			}
-			allNodes[id] = append(allNodes[id], nodes[i])
+			if n.RegionID == "" {
+				n.RegionID = regionForNode(n, id, p)
+			}
+			allNodes[id] = append(allNodes[id], n)
 		}
 
 		providerPath := src.Path
-		if opts.OutputDir != "" && len(allNodes[id]) > 0 {
+		if len(allNodes[id]) == 0 {
+			providerPath = ""
+		} else if opts.OutputDir != "" {
 			providerPath = filepath.Join(opts.OutputDir, "provider-"+id+".yaml")
 			stagedProviderFiles[id] = providerPath
 		}
@@ -666,11 +674,17 @@ func nodeMap(n ProxyNode, name string) map[string]any {
 	if n.Port > 0 {
 		m["port"] = n.Port
 	}
+	// Strip subscription-preset Brutal up/down bandwidth caps on Hysteria2 so Mihomo uses adaptive BBR.
+	stripBrutalRates := strings.EqualFold(strings.TrimSpace(n.Type), "hysteria2")
 	for k, v := range n.Raw {
 		lower := strings.ToLower(k)
-		if lower != "name" && lower != "type" && lower != "server" && lower != "port" {
-			m[k] = v
+		if lower == "name" || lower == "type" || lower == "server" || lower == "port" {
+			continue
 		}
+		if stripBrutalRates && (lower == "up" || lower == "down") {
+			continue
+		}
+		m[k] = v
 	}
 	return m
 }
