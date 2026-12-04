@@ -6,6 +6,7 @@ import '../styles.css';
 import './desktop.css';
 
 applyHostAccent(window.__netfleetHostAccent);
+window.__netfleetApplyHostAccent = (accent?: string) => applyHostAccent(accent);
 
 const url = new URL(window.location.href);
 const token = url.searchParams.get('token');

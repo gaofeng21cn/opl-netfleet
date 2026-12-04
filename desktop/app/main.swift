@@ -21,6 +21,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stopping = false
     private var shutdownTimer: Timer?
     private var updater: AppUpdater?
+    private var appearanceObservation: NSKeyValueObservation?
+    private var accentObserver: NSObjectProtocol?
     // The page owns business state; the host only mirrors what it reports.
     private var pageState = PageState()
 
@@ -61,6 +63,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.userContentController.add(self, name: "netfleetState")
         configuration.userContentController.add(self, name: "openDashboard")
         configuration.userContentController.add(self, name: "checkForUpdates")
+        configuration.userContentController.add(self, name: "windowDrag")
         if let accent = hostAccentScript() {
             configuration.userContentController.addUserScript(WKUserScript(source: accent,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -68,7 +71,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        // The page paints its own sidebar and toolbar over the window backdrop.
+        // Let AppKit's sidebar vibrancy and dynamic window material show cleanly through the page.
+        webView.setValue(false, forKey: "drawsBackground")
         webView.underPageBackgroundColor = .clear
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -77,26 +81,66 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        // The light window chrome keeps the page and the title bar the same tone in
-        // every system appearance; the page owns the visual design.
-        window.backgroundColor = NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1)
+        window.tabbingMode = .disallowed
+        window.backgroundColor = .windowBackgroundColor
         // The minimum window size is part of the layout contract: it keeps the
         // content area at or above the 860x580 desktop layout budget so tables
         // never need horizontal scrolling and the page never reflows.
         window.minSize = NSSize(width: 1060, height: 640)
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        installVibrantLayout()
         let autosaveName = "OPLNetFleetMainWindow"
         let restored = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") != nil
         window.setFrameAutosaveName(autosaveName)
         if !restored { window.center() }
+        observeSystemTheme()
         showWindow()
-        webView.loadHTMLString("<html><meta charset='utf-8'><body style='background:#f5f5f7;font:16px -apple-system;padding:60px;color:#202124'><h1>OPL NetFleet</h1><p>正在启动本机服务…</p></body></html>", baseURL: nil)
+        webView.loadHTMLString(splashHTML(), baseURL: nil)
         startService()
     }
 
-    // Hand the system accent to the page; the page derives its own tint ramp.
-    private func hostAccentScript() -> String? {
+    private func installVibrantLayout() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1160, height: 780))
+        root.autoresizingMask = [.width, .height]
+
+        let sidebarEffect = NSVisualEffectView()
+        sidebarEffect.material = .sidebar
+        sidebarEffect.blendingMode = .behindWindow
+        sidebarEffect.state = .followsWindowActiveState
+        sidebarEffect.translatesAutoresizingMaskIntoConstraints = false
+
+        let contentEffect = NSVisualEffectView()
+        contentEffect.material = .windowBackground
+        contentEffect.blendingMode = .withinWindow
+        contentEffect.state = .followsWindowActiveState
+        contentEffect.translatesAutoresizingMaskIntoConstraints = false
+
+        webView.translatesAutoresizingMaskIntoConstraints = false
+
+        root.addSubview(sidebarEffect)
+        root.addSubview(contentEffect)
+        root.addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            sidebarEffect.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sidebarEffect.topAnchor.constraint(equalTo: root.topAnchor),
+            sidebarEffect.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebarEffect.widthAnchor.constraint(equalToConstant: 212),
+
+            contentEffect.leadingAnchor.constraint(equalTo: sidebarEffect.trailingAnchor),
+            contentEffect.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            contentEffect.topAnchor.constraint(equalTo: root.topAnchor),
+            contentEffect.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: root.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+        ])
+        window.contentView = root
+    }
+
+    private func resolvedAccentHex() -> String? {
         var resolved: NSColor?
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
             resolved = NSColor.controlAccentColor.usingColorSpace(.sRGB)
@@ -105,7 +149,63 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let red = Int((color.redComponent * 255).rounded())
         let green = Int((color.greenComponent * 255).rounded())
         let blue = Int((color.blueComponent * 255).rounded())
-        return "window.__netfleetHostAccent = \"#\(String(format: "%02x%02x%02x", red, green, blue))\";"
+        return "#\(String(format: "%02x%02x%02x", red, green, blue))"
+    }
+
+    // Hand the system accent to the page; the page derives its own tint ramp.
+    private func hostAccentScript() -> String? {
+        guard let hex = resolvedAccentHex() else { return nil }
+        return "window.__netfleetHostAccent = \"\(hex)\";"
+    }
+
+    private func pushHostAccentUpdate() {
+        guard endpoint != nil, let hex = resolvedAccentHex() else { return }
+        webView.evaluateJavaScript(
+            "window.__netfleetApplyHostAccent && window.__netfleetApplyHostAccent(\"\(hex)\");",
+            completionHandler: nil
+        )
+    }
+
+    private func observeSystemTheme() {
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in self?.pushHostAccentUpdate() }
+        }
+        accentObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("AppleColorPreferencesChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.pushHostAccentUpdate() }
+        }
+    }
+
+    private func splashHTML() -> String {
+        """
+        <!doctype html>
+        <html>
+        <head>
+        <meta charset="utf-8">
+        <meta name="color-scheme" content="light dark">
+        <style>
+          :root { color-scheme: light dark; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
+          html, body { margin: 0; height: 100%; background: transparent; display: grid; place-items: center; color: rgba(0,0,0,.85); }
+          .card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 36px; border-radius: 12px; background: rgba(255,255,255,.78); border: 1px solid rgba(0,0,0,.08); box-shadow: 0 2px 12px rgba(0,0,0,.06); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+          .row { display: flex; align-items: center; gap: 10px; }
+          .spin { width: 16px; height: 16px; border: 2px solid rgba(0,0,0,.14); border-top-color: #007aff; border-radius: 50%; animation: s .75s linear infinite; }
+          h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+          p { margin: 0; font-size: 12px; color: rgba(0,0,0,.52); }
+          @media (prefers-color-scheme: dark) {
+            html, body { color: rgba(255,255,255,.88); }
+            .card { background: rgba(44,44,46,.82); border-color: rgba(255,255,255,.12); box-shadow: 0 4px 20px rgba(0,0,0,.35); }
+            .spin { border-color: rgba(255,255,255,.16); border-top-color: #0a84ff; }
+            p { color: rgba(255,255,255,.55); }
+          }
+          @keyframes s { to { transform: rotate(360deg); } }
+        </style>
+        </head>
+        <body><div class="card"><div class="row"><div class="spin"></div><h1>OPL NetFleet</h1></div><p>正在启动本机服务…</p></div></body>
+        </html>
+        """
     }
 
     private func buildMenu() {
@@ -182,11 +282,18 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // the exits with their regions, the network takeover and the run mode.
     // Both the app menu and the status menu are rebuilt from the same page
     // projection so a choice can never reach a different code path.
+    private func symbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .regular))
+    }
+
     private func buildStatusItems() {
         statusMenu.removeAllItems()
         buildProxyItems(into: statusMenu)
         statusMenu.addItem(.separator())
-        statusMenu.addItem(withTitle: "显示 OPL NetFleet", action: #selector(showWindow), keyEquivalent: "").target = self
+        let showItem = statusMenu.addItem(withTitle: "显示 OPL NetFleet", action: #selector(showWindow), keyEquivalent: "")
+        showItem.target = self
+        showItem.image = symbol("macwindow")
         if let updater {
             OPLStatusMenuUpdateHelper.addUpdateItems(
                 to: statusMenu,
@@ -196,7 +303,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             )
         }
         statusMenu.addItem(.separator())
-        statusMenu.addItem(withTitle: "退出并恢复网络", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        let quitItem = statusMenu.addItem(withTitle: "退出并恢复网络", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quitItem.image = symbol("power")
     }
 
     private func buildProxyItems(into menu: NSMenu) {
@@ -213,13 +321,16 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         menu.addItem(.separator())
         startItem = menu.addItem(withTitle: "启动 NetFleet", action: #selector(startProxy(_:)), keyEquivalent: "")
         startItem.target = self
+        startItem.image = symbol("play.fill")
         startItem.isEnabled = !state.running && state.configured && !state.busy
         stopItem = menu.addItem(withTitle: "停止代理", action: #selector(stopProxy(_:)), keyEquivalent: "")
         stopItem.target = self
+        stopItem.image = symbol("stop.fill")
         stopItem.isEnabled = state.running && !state.busy
         if !state.exits.isEmpty {
             menu.addItem(.separator())
             let root = menu.addItem(withTitle: "出口", action: nil, keyEquivalent: "")
+            root.image = symbol("globe")
             let submenu = NSMenu(title: "出口")
             for exit in state.exits {
                 let parent = submenu.addItem(withTitle: "\(exit.name) — \(exit.current) · \(exit.detail)", action: nil, keyEquivalent: "")
@@ -248,6 +359,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if state.configured {
             menu.addItem(.separator())
             let access = menu.addItem(withTitle: "网络接管", action: nil, keyEquivalent: "")
+            access.image = symbol("network")
             let accessMenu = NSMenu(title: "网络接管")
             for (mode, title) in [("explicit", "仅显式代理"), ("system", "系统代理"), ("tun", "TUN 接管")] {
                 let item = accessMenu.addItem(withTitle: title, action: #selector(pageMenuCommand(_:)), keyEquivalent: "")
@@ -258,6 +370,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             }
             access.submenu = accessMenu
             let runMode = menu.addItem(withTitle: "运行模式", action: nil, keyEquivalent: "")
+            runMode.image = symbol("slider.horizontal.3")
             let runMenu = NSMenu(title: "运行模式")
             for (mode, title) in [("netfleet", "增强模式（NetFleet 选优）"), ("mihomo", "原生配置")] {
                 let item = runMenu.addItem(withTitle: title, action: #selector(pageMenuCommand(_:)), keyEquivalent: "")
@@ -270,10 +383,12 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             menu.addItem(.separator())
             let reselect = menu.addItem(withTitle: "重新选优", action: #selector(pageMenuCommand(_:)), keyEquivalent: "")
             reselect.target = self
+            reselect.image = symbol("arrow.triangle.2.circlepath")
             reselect.representedObject = ["command": "reselect"]
             reselect.isEnabled = state.running && !state.busy
             let refresh = menu.addItem(withTitle: "刷新状态", action: #selector(pageMenuCommand(_:)), keyEquivalent: "")
             refresh.target = self
+            refresh.image = symbol("arrow.clockwise")
             refresh.representedObject = ["command": "refresh"]
             refresh.isEnabled = !state.busy
         }
@@ -561,6 +676,16 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             updater?.checkForUpdates()
             return
         }
+        if message.name == "windowDrag" {
+            guard let body = message.body as? [String: Any],
+                  let action = body["action"] as? String else { return }
+            if action == "zoom" {
+                window.performZoom(nil)
+            } else if action == "drag", let event = NSApp.currentEvent {
+                window.performDrag(with: event)
+            }
+            return
+        }
         guard message.name == "saveBackup", message.frameInfo.isMainFrame,
               let body = message.body as? [String: Any], let contents = body["contents"] as? String else { return }
         let panel = NSSavePanel()
@@ -632,6 +757,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                              backing: .buffered, defer: false)
         panel.title = "Zashboard · OPL NetFleet"
+        panel.backgroundColor = .windowBackgroundColor
+        panel.tabbingMode = .disallowed
         panel.isReleasedWhenClosed = false
         panel.contentView = view
         panel.delegate = self

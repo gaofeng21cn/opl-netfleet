@@ -8,6 +8,7 @@ interface NativeBridge {
   netfleetState?: { postMessage(value: HostState): void };
   openDashboard?: { postMessage(value: { url: string }): void };
   checkForUpdates?: { postMessage(value: Record<string, never>): void };
+  windowDrag?: { postMessage(value: { action: 'drag' | 'zoom' }): void };
 }
 
 const bridge = () => {
@@ -42,5 +43,12 @@ export function checkForUpdatesThroughHost(): boolean {
   const handler = bridge()?.checkForUpdates;
   if (!handler) return false;
   handler.postMessage({});
+  return true;
+}
+
+export function triggerHostWindowDrag(action: 'drag' | 'zoom'): boolean {
+  const handler = bridge()?.windowDrag;
+  if (!handler) return false;
+  handler.postMessage({ action });
   return true;
 }
