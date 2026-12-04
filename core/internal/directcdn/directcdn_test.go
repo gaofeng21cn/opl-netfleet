@@ -725,3 +725,112 @@ func TestRunProbeRoundAvoidsSpuriousReloadOnColdToDegradedNoop(t *testing.T) {
 		t.Fatal("expected active redirect deactivation without FallbackHost to return true")
 	}
 }
+
+func TestManagerLoopTriggerProbeAfterStopAndCleanup(t *testing.T) {
+	rtPath := filepath.Join(t.TempDir(), "direct-cdn-runtime.json")
+	stateChanged := make(chan struct{}, 8)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	tcpPort := ln.Addr().(*net.TCPAddr).Port
+
+	mgr := NewManager(ManagerOptions{
+		RuntimePath: rtPath,
+		ListenAddr:  "127.0.0.1:0",
+		OnStateChange: func() {
+			select {
+			case stateChanged <- struct{}{}:
+			default:
+			}
+		},
+		DialContext: func(ctx context.Context, network, _ string, _ string, timeout time.Duration) (net.Conn, error) {
+			var d net.Dialer
+			d.Timeout = timeout
+			return d.DialContext(ctx, network, ln.Addr().String())
+		},
+	})
+	defer mgr.StopAndCleanup()
+
+	cfgRaw, _ := json.Marshal(Config{
+		Schema:  SchemaV1,
+		VIPIPv4: DefaultVIPIPv4,
+		HTTPRedirects: []HTTPRedirect{{
+			ID:           "redir-xbox",
+			Ecosystem:    "xbox",
+			SourceHosts:  []string{"assets1.xboxlive.com"},
+			TargetHost:   "assets1.xboxlive.cn",
+			FallbackHost: "assets1.xboxlive.com.edgesuite.net",
+			ProbeHead:    &ProbeHeadSpec{PoolID: "xbox-cn-cdn"},
+		}},
+		IPPools: []IPPool{{
+			ID:             "xbox-cn-cdn",
+			Ecosystem:      "xbox",
+			Domains:        []string{"assets1.xboxlive.cn"},
+			CandidatesIPv4: []string{"203.0.113.10"},
+			Probe:          PoolProbeSpec{Protocol: "tcp_rtt", Port: tcpPort, TCPTimeoutMS: 200, IntervalSec: 1800, TopK: 1},
+		}},
+	})
+	if err := mgr.UpdateConfig(cfgRaw); err != nil {
+		t.Fatal(err)
+	}
+	pol := policy.PolicyDocumentV3{Main: policy.Main{Enabled: true, DirectCDNOpt: boolPtr(true)}}
+	if err := mgr.ReconcilePolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		mgr.Loop(ctx)
+		close(done)
+	}()
+
+	select {
+	case <-stateChanged:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial Loop probe")
+	}
+	if _, err := os.Stat(rtPath); err != nil {
+		t.Fatalf("expected initial runtime file %s: %v", rtPath, err)
+	}
+
+	mgr.StopAndCleanup()
+	if _, err := os.Stat(rtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected runtime file deleted on StopAndCleanup, err=%v", err)
+	}
+	if err := mgr.ReconcilePolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+	mgr.TriggerProbe()
+
+	select {
+	case <-stateChanged:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TriggerProbe did not wake sleeping Loop promptly after StopAndCleanup")
+	}
+	rawRT, err := os.ReadFile(rtPath)
+	if err != nil {
+		t.Fatalf("expected runtime file recreated after TriggerProbe: %v", err)
+	}
+	if !strings.Contains(string(rawRT), `"state": "optimized"`) {
+		t.Fatalf("expected xbox-cn-cdn optimized after TriggerProbe, got %s", rawRT)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Loop did not exit cleanly")
+	}
+}

@@ -65,6 +65,7 @@ type Manager struct {
 	listener   net.Listener
 	listenPort int
 	querySeq   atomic.Uint32
+	probeWake  chan struct{}
 }
 
 func NewManager(opts ManagerOptions) *Manager {
@@ -78,9 +79,21 @@ func NewManager(opts ManagerOptions) *Manager {
 		opts:      opts,
 		cfg:       Config{Schema: SchemaV1, VIPIPv4: DefaultVIPIPv4},
 		poolState: map[string]PoolRuntimeState{},
+		probeWake: make(chan struct{}, 1),
 	}
 	m.loadPersistedRuntimeLocked()
 	return m
+}
+
+// TriggerProbe wakes the background probe loop immediately to refresh direct-cdn pools.
+func (m *Manager) TriggerProbe() {
+	if m == nil || m.probeWake == nil {
+		return
+	}
+	select {
+	case m.probeWake <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) clock() time.Time {
@@ -849,12 +862,22 @@ func (m *Manager) probeHTTPRange(ctx context.Context, pool IPPool, ip string, if
 
 // Loop periodically runs WAN-bound IP pool probes and invokes OnStateChange when selection or circuit-breaker states change.
 func (m *Manager) Loop(ctx context.Context) {
-	// Run an initial probe pass shortly after launch if enabled.
+	// Run an initial probe pass shortly after launch or immediately if TriggerProbe arrives early.
 	initTimer := time.NewTimer(500 * time.Millisecond)
 	select {
 	case <-ctx.Done():
 		initTimer.Stop()
 		return
+	case <-m.probeWake:
+		if !initTimer.Stop() {
+			select {
+			case <-initTimer.C:
+			default:
+			}
+		}
+		if m.RunProbeRound(ctx) && m.opts.OnStateChange != nil {
+			m.opts.OnStateChange()
+		}
 	case <-initTimer.C:
 		if m.RunProbeRound(ctx) && m.opts.OnStateChange != nil {
 			m.opts.OnStateChange()
@@ -868,6 +891,11 @@ func (m *Manager) Loop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.probeWake:
+			lastProbe = m.clock()
+			if m.RunProbeRound(ctx) && m.opts.OnStateChange != nil {
+				m.opts.OnStateChange()
+			}
 		case <-ticker.C:
 			interval := m.minProbeInterval()
 			if m.clock().Sub(lastProbe) < interval {

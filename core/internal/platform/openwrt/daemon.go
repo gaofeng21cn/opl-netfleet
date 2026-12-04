@@ -299,16 +299,18 @@ func (d *Daemon) applyLoadedBundleLocked(loaded rulebundle.Loaded) {
 	}
 }
 
+const defaultDirectCDNBypassMark = "0x20000000"
+
 func (d *Daemon) bypassFWMark() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	raw := strings.TrimSpace(d.plat.Gateway.uciGet(ctx, "proxy", "bypass_fwmark", ""))
 	if raw == "" {
-		return ""
+		return defaultDirectCDNBypassMark
 	}
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
-		return ""
+		return defaultDirectCDNBypassMark
 	}
 	return fields[0]
 }
@@ -1540,6 +1542,9 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	_ = d.runSelectionTargetUnderBG(ctx, generation, "")
+	if d.directCDN != nil {
+		d.directCDN.TriggerProbe()
+	}
 	d.apiSrv.EmitEvent("runtime.enabled", "NetFleet 已启用", nil)
 	return map[string]any{"enabled": true, "status": d.statusPayload(ctx)}, nil
 }
