@@ -23,9 +23,11 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -105,6 +107,8 @@ type DesktopApp struct {
 	manifest   *compiler.Manifest
 	base       *policy.BaseBundle
 	probes     *prober.ProbePackage
+	ruleBundle *rulebundle.Manager
+	directCDN  *directcdn.Manager
 	slotPool   *prober.SlotPool
 	webToken   string
 	origin     string
@@ -180,19 +184,61 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		return nil, err
 	}
 
+	seedRoot := opts.StateDir
+	if _, err := os.Stat(filepath.Join(seedRoot, "policy-sources", "base-v2.json")); err != nil && opts.BuiltinRoot != "" {
+		seedRoot = opts.BuiltinRoot
+	}
+	app.ruleBundle = rulebundle.NewManager(rulebundle.ManagerOptions{
+		StateDir:       opts.StateDir,
+		SeedDir:        seedRoot,
+		RunningVersion: opts.Version,
+		HTTPClient:     opts.HTTPClient,
+	})
 	var basePtr *policy.BaseBundle
-	basePath := filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")
-	if b, err := policy.LoadBaseV2(basePath); err == nil {
-		basePtr = &b
-	} else if opts.BuiltinRoot != "" {
-		if b, err := policy.LoadBaseV2(filepath.Join(opts.BuiltinRoot, "policy-sources", "base-v2.json")); err == nil {
+	var probesPtr *prober.ProbePackage
+	var directCDNRaw []byte
+	if loaded, _, rbErr := app.ruleBundle.LoadEffective(); rbErr == nil {
+		bCopy := loaded.Base
+		pCopy := loaded.Probes
+		basePtr = &bCopy
+		probesPtr = &pCopy
+		directCDNRaw = loaded.DirectCDNRaw
+	}
+	if basePtr == nil {
+		if b, err := policy.LoadBaseV2(filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")); err == nil {
 			basePtr = &b
+		} else if opts.BuiltinRoot != "" {
+			if b, err := policy.LoadBaseV2(filepath.Join(opts.BuiltinRoot, "policy-sources", "base-v2.json")); err == nil {
+				basePtr = &b
+			}
 		}
 	}
 	app.base = basePtr
+	if probesPtr == nil {
+		if pkg, err := prober.LoadDefaultPackage(); err == nil {
+			probesPtr = &pkg
+		}
+	}
+	app.probes = probesPtr
 
-	if pkg, err := prober.LoadDefaultPackage(); err == nil {
-		app.probes = &pkg
+	app.directCDN = directcdn.NewManager(directcdn.ManagerOptions{
+		RuntimePath: filepath.Join(opts.StateDir, "backend", "run", "direct-cdn-runtime.json"),
+		ListenAddr:  "127.0.0.1:0",
+		OnStateChange: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			app.actionMu.Lock()
+			defer app.actionMu.Unlock()
+			st := app.snapshotState()
+			if st.Mode == "netfleet" && boolVal(app.core.Status(ctx)["running"]) {
+				if p, _, err := policy.NewStore(app.policyPath).Read(); err == nil {
+					_ = app.applyCompiledPolicy(ctx, p, true)
+				}
+			}
+		},
+	})
+	if len(directCDNRaw) > 0 {
+		_ = app.directCDN.UpdateConfig(directCDNRaw)
 	}
 
 	app.network = &NetworkOwner{
@@ -229,6 +275,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 	)
 	app.core.DisableCore = opts.DisableCore
 	if err := app.core.ReconcileStartup(context.Background()); err != nil {
+		app.directCDN.StopAndCleanup()
 		lf.Close()
 		return nil, err
 	}
@@ -245,6 +292,8 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		Subscriptions: app.subs,
 		BaseBundle:    app.base,
 		Probes:        app.probes,
+		RuleBundle:    app.ruleBundle,
+		DirectCDN:     app.directCDN,
 		Health:        app.health,
 		Version:       opts.Version,
 		Mode:          "direct",
@@ -256,6 +305,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		},
 	})
 	if err != nil {
+		app.directCDN.StopAndCleanup()
 		app.rec.Close()
 		lf.Close()
 		return nil, err
@@ -310,6 +360,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go a.schedulerLoop(bgCtx)
+	if a.directCDN != nil {
+		go a.directCDN.Loop(bgCtx)
+	}
 	if a.opts.ParentPID > 1 {
 		go a.parentWatchLoop(bgCtx)
 	}
@@ -335,6 +388,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 		_ = a.rpcSrv.Shutdown(shCtx)
 	}
 	_ = os.Remove(sockPath)
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	a.rec.Close()
 	if a.ownerLock != nil {
 		_ = a.ownerLock.Close()
@@ -349,6 +405,9 @@ func (a *DesktopApp) Shutdown(ctx context.Context) error {
 }
 
 func (a *DesktopApp) shutdownLocked(ctx context.Context) error {
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	if err := a.core.Stop(ctx); err != nil {
 		a.lastError = err.Error()
 		return err
@@ -705,6 +764,9 @@ func (a *DesktopApp) enableNetFleet(ctx context.Context, authorize bool) (map[st
 }
 
 func (a *DesktopApp) disableNetFleet(ctx context.Context) (map[string]any, error) {
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	origPath := filepath.Join(a.opts.StateDir, "backend", "profiles", "Original.json")
 	if _, err := os.Stat(origPath); err == nil {
 		a.stateMu.Lock()
@@ -729,6 +791,9 @@ func (a *DesktopApp) setMode(ctx context.Context, mode string, authorize bool) (
 	case "netfleet":
 		return a.enableNetFleet(ctx, authorize)
 	case "direct":
+		if a.directCDN != nil {
+			a.directCDN.StopAndCleanup()
+		}
 		if err := a.core.Stop(ctx); err != nil {
 			return nil, err
 		}
@@ -747,6 +812,9 @@ func (a *DesktopApp) setMode(ctx context.Context, mode string, authorize bool) (
 	case "mihomo":
 		if a.snapshotState().Profile == "file:OPL-NetFleet.json" {
 			return a.disableNetFleet(ctx)
+		}
+		if a.directCDN != nil {
+			a.directCDN.StopAndCleanup()
 		}
 		a.stateMu.Lock()
 		a.state.Enabled = true
@@ -854,6 +922,10 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 	if err != nil {
 		a.configErr = err.Error()
 		return err
+	}
+	if a.directCDN != nil {
+		_ = a.directCDN.ReconcilePolicy(p)
+		a.directCDN.ApplyConfigOverlay(compiled.Config, p, true)
 	}
 	if a.panelState != nil && a.panel.PanelRoot != "" {
 		uiDst := filepath.Join(a.core.RuntimeDir, "ui")

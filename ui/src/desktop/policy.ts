@@ -38,8 +38,12 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       draft.serviceOverrides
         .map(item => {
           const payload: Record<string, unknown> = {};
-          if (item.target === 'direct') payload.target = 'direct';
-          else if (item.egress) payload.egress = item.egress;
+          if (item.target === 'direct') {
+            payload.target = 'direct';
+            if (item.direct_mode === 'plain') payload.direct_mode = 'plain';
+          } else if (item.egress) {
+            payload.egress = item.egress;
+          }
           if (item.base_trunk) payload.base_trunk = item.base_trunk;
           if (item.temporary && item.expires_at) {
             payload.temporary = true;
@@ -69,6 +73,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       guard_probe_url: draft.safety.guardProbeUrl,
       block_proxy_quic: draft.safety.blockProxyQuic,
       tailscale_bypass: draft.safety.tailscaleBypass,
+      direct_cdn_opt: draft.safety.directCdnOpt,
     },
   };
 }

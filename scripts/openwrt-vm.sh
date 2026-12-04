@@ -168,6 +168,7 @@ git -c tar.umask=0022 -C "$repo_dir" archive "$source_commit" \
 	openwrt/files/usr/share/opl-netfleet \
 	openwrt/files/etc/opl-netfleet/policy.example.json \
 	openwrt/files/etc/opl-netfleet/probes.v1.json \
+	openwrt/files/etc/opl-netfleet/direct-cdn.v1.json \
 	openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json \
 	openwrt/files/etc/opl-netfleet/rulesets.lock.json \
 	scripts/openwrt-vm \

@@ -178,6 +178,7 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
 }
 
 const GUARDRAIL_IDS = new Set(['tailscale-direct', 'private-direct', 'cn-direct', 'overseas-default']);
+const DIRECT_ECOSYSTEM_IDS = new Set(['apple', 'microsoft', 'steam', 'xbox', 'playstation', 'nintendo']);
 const BUILTIN_CARD_DEFAULTS: Record<string, { displayName: string; order: number; enabled: boolean; aiScope: boolean }> = {
   gemini: { displayName: 'Gemini', order: 20, enabled: true, aiScope: true },
   openai: { displayName: 'OpenAI', order: 25, enabled: true, aiScope: true },
@@ -234,6 +235,7 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
         temporary: Boolean(ov?.temporary || cardEg?.temporary),
         customized: false,
         defaultEgress: cs.base_trunk,
+        directMode: 'smart' as const,
         rules: cs.rules,
       };
     }),
@@ -245,7 +247,8 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
       const cardEg = egressMap.get(cardEgId);
       const independent = Boolean(cardEg?.enabled && ov?.target !== 'direct' && ov?.egress !== 'direct' && ov?.egress !== 'overseas');
       const def = BUILTIN_CARD_DEFAULTS[cardEgId];
-      const customized = baseTrunk !== preset || independent !== Boolean(def?.enabled) || Boolean(ov?.extra_rules?.length);
+      const directMode: 'smart' | 'plain' = ov?.direct_mode === 'plain' ? 'plain' : 'smart';
+      const customized = baseTrunk !== preset || independent !== Boolean(def?.enabled) || directMode === 'plain' || Boolean(ov?.extra_rules?.length);
       return {
         id: svc.id,
         displayName: svc.display_name,
@@ -258,6 +261,7 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
         temporary: Boolean(ov?.temporary || cardEg?.temporary),
         customized,
         defaultEgress: svc.default_egress,
+        directMode,
         rules: ov?.extra_rules ?? [],
       };
     }),
@@ -292,10 +296,27 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
     const rest = draft.serviceOverrides.filter(item => item.service !== card.id);
     const cur = overrideMap.get(card.id) || { service: card.id };
     const nextOv = { ...cur };
+    if (nextTrunk === 'overseas') delete nextOv.direct_mode;
     if (nextTrunk === card.presetTrunk && card.defaultEgress === nextTrunk) delete nextOv.base_trunk;
     else nextOv.base_trunk = nextTrunk;
-    if (nextOv.egress || nextOv.target || nextOv.base_trunk || nextOv.extra_rules?.length) rest.push(nextOv);
+    if (nextOv.egress || nextOv.target || nextOv.base_trunk || nextOv.direct_mode || nextOv.extra_rules?.length) rest.push(nextOv);
     onChange({ ...draft, egresses: nextEgresses, serviceOverrides: rest });
+  };
+
+  const setCardDirectMode = (card: typeof allCards[number], nextMode: 'smart' | 'plain') => {
+    const rest = draft.serviceOverrides.filter(item => item.service !== card.id);
+    const cur = { ...(overrideMap.get(card.id) || { service: card.id }) };
+    delete cur.egress;
+    delete cur.base_trunk;
+    if (nextMode === 'plain') {
+      cur.target = 'direct';
+      cur.direct_mode = 'plain';
+    } else {
+      delete cur.target;
+      delete cur.direct_mode;
+    }
+    if (cur.egress || cur.target || cur.base_trunk || cur.direct_mode || cur.extra_rules?.length) rest.push(cur);
+    onChange({ ...draft, serviceOverrides: rest });
   };
 
   const setCardIndependent = (card: typeof allCards[number], enable: boolean) => {
@@ -304,6 +325,7 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
     delete cur.temporary;
     delete cur.expires_at;
     delete cur.target;
+    delete cur.direct_mode;
     let nextEgresses = draft.egresses.slice();
     const existingIdx = nextEgresses.findIndex(eg => eg.id === card.cardEgressId);
 
@@ -345,7 +367,7 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
         }
       }
     }
-    if (cur.egress || cur.target || cur.base_trunk || cur.extra_rules?.length) restOv.push(cur);
+    if (cur.egress || cur.target || cur.base_trunk || cur.direct_mode || cur.extra_rules?.length) restOv.push(cur);
     onChange({ ...draft, egresses: nextEgresses, serviceOverrides: restOv });
   };
 
@@ -488,6 +510,16 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
                 </div>
               </div>
 
+              {!card.isCustom && DIRECT_ECOSYSTEM_IDS.has(card.id) && card.baseTrunk === 'direct' && !card.independent && (
+                <div className="nf-card-control-col">
+                  <small>直连方式</small>
+                  <div className="nf-segmented" role="group" aria-label={`${card.displayName} 直连方式`}>
+                    <button type="button" className={card.directMode === 'smart' ? 'is-active' : ''} onClick={() => setCardDirectMode(card, 'smart')}>智能优选</button>
+                    <button type="button" className={card.directMode === 'plain' ? 'is-active' : ''} onClick={() => setCardDirectMode(card, 'plain')}>普通直连</button>
+                  </div>
+                </div>
+              )}
+
               <div className="nf-inline-actions">
                 {card.independent && (
                   <button type="button" className="nf-button-secondary" onClick={() => setExpandedScopeId(scopeOpen ? null : card.id)}>
@@ -564,7 +596,7 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
                           const cur = { ...(overrideMap.get(card.id) || { service: card.id }) };
                           if (nextRules.length) cur.extra_rules = nextRules;
                           else delete cur.extra_rules;
-                          if (cur.egress || cur.target || cur.base_trunk || cur.extra_rules?.length) restOv.push(cur);
+                          if (cur.egress || cur.target || cur.base_trunk || cur.direct_mode || cur.extra_rules?.length) restOv.push(cur);
                           onChange({ ...draft, serviceOverrides: restOv });
                         }
                       }}
@@ -778,6 +810,16 @@ export function SafetySection({ draft, onChange }: SectionProps) {
         <label className="nf-switch">
           <input id="nf-block-proxy-quic" type="checkbox" checked={draft.safety.blockProxyQuic} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, blockProxyQuic: event.target.checked } })} />
           <span aria-hidden="true" /><b>{draft.safety.blockProxyQuic ? '已开启' : '已关闭'}</b>
+        </label>
+      </div>
+      <div className="nf-form-row">
+        <div>
+          <label htmlFor="nf-direct-cdn-opt">直连下载 CDN 优选引擎</label>
+          <p>默认开启。为直连游戏与系统生态提供 WAN 原生 CDN 多 IP 测速优选、IPv6 AAAA 抑制与 Xbox 静态包 302 国内镜像降级（遇异常自动熔断回退）；关闭后立即释放优选记录并恢复默认 DNS。</p>
+        </div>
+        <label className="nf-switch">
+          <input id="nf-direct-cdn-opt" type="checkbox" checked={draft.safety.directCdnOpt} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, directCdnOpt: event.target.checked } })} />
+          <span aria-hidden="true" /><b>{draft.safety.directCdnOpt ? '已开启' : '已关闭'}</b>
         </label>
       </div>
     </div>

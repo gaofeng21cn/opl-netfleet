@@ -77,9 +77,14 @@ func InstallBuiltin(builtinRoot, stateDir string) error {
 		return errors.New("invalid_ruleset_lock")
 	}
 
-	staged := make(map[string][]byte, len(lock.Rulesets)+1)
+	staged := make(map[string][]byte, len(lock.Rulesets)+3)
 	if baseBytes, err := os.ReadFile(filepath.Join(builtinRoot, "policy-sources", "base-v2.json")); err == nil {
 		staged[filepath.Join("policy-sources", "base-v2.json")] = baseBytes
+	}
+	for _, extraName := range []string{"probes.v1.json", "direct-cdn.v1.json", "rulesets.lock.json"} {
+		if extraBytes, err := os.ReadFile(filepath.Join(builtinRoot, extraName)); err == nil {
+			staged[extraName] = extraBytes
+		}
 	}
 	validID := regexp.MustCompile(`^[a-z0-9-]+$`)
 	for _, r := range lock.Rulesets {

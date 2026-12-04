@@ -70,7 +70,7 @@ compile_netfleetd() {
   local goarch=$1 pkg_ver=$2 out_bin=$3
   local src_tmp
   src_tmp=$(mktemp -d "${TMPDIR:-/tmp}/netfleetd-src.XXXXXX")
-  git -C "$repo_dir" archive "$commit" core openwrt/files/etc/opl-netfleet/probes.v1.json | tar -C "$src_tmp" -xf -
+  git -C "$repo_dir" archive "$commit" core openwrt/files/etc/opl-netfleet/probes.v1.json openwrt/files/etc/opl-netfleet/direct-cdn.v1.json | tar -C "$src_tmp" -xf -
   (
     cd "$src_tmp/core"
     CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" \
@@ -415,6 +415,7 @@ cp "$work/openwrt/files/etc/init.d/opl-netfleet-core" "$payload/etc/init.d/opl-n
 cp "$work/openwrt/files/usr/libexec/rpcd/opl-netfleet" "$payload/usr/libexec/rpcd/opl-netfleet"
 cp "$work/openwrt/files/etc/opl-netfleet/policy.example.json" "$payload/etc/opl-netfleet/policy.example.json"
 cp "$work/openwrt/files/etc/opl-netfleet/probes.v1.json" "$payload/etc/opl-netfleet/probes.v1.json"
+cp "$work/openwrt/files/etc/opl-netfleet/direct-cdn.v1.json" "$payload/etc/opl-netfleet/direct-cdn.v1.json"
 cp "$work/openwrt/files/etc/opl-netfleet/rulesets.lock.json" "$payload/etc/opl-netfleet/rulesets.lock.json"
 cp "$work/openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json" "$payload/etc/opl-netfleet/policy-sources/base-v2.json"
 cp "$build_identity" "$payload/usr/share/opl-netfleet/build.json"

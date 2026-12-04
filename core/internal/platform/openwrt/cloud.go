@@ -463,10 +463,13 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 			}
 			if ov.Target == "direct" || ov.Egress == "direct" {
 				clean.Target = "direct"
+				if ov.DirectMode == "plain" || ov.DirectMode == "smart" {
+					clean.DirectMode = ov.DirectMode
+				}
 			} else if _, ok := next.Egresses[ov.Egress]; ok {
 				clean.Egress = ov.Egress
 			}
-			if clean.Target != "" || clean.Egress != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
+			if clean.Target != "" || clean.Egress != "" || clean.DirectMode != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
 				filtered[sid] = clean
 			}
 		}
@@ -511,6 +514,13 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 	}
 	next.Main.BlockProxyQUIC = fp.Safety.BlockProxyQUIC
 	next.Main.TailscaleBypass = &fp.Safety.TailscaleBypass
+	if fp.Safety.DirectCDNOpt != nil {
+		dcVal := *fp.Safety.DirectCDNOpt
+		next.Main.DirectCDNOpt = &dcVal
+	}
+	if d.ruleBundle != nil {
+		d.ruleBundle.SetPinnedVersion(fp.Safety.RuleBundlePin)
+	}
 	next.Automation.Enabled = fp.Automation.Enabled
 	next.Automation.SelectionIntervalSeconds = fp.Automation.SelectionIntervalSeconds
 	next.Automation.SubscriptionRefreshEnabled = fp.Automation.SubscriptionRefreshEnabled
@@ -542,6 +552,27 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 	return nil
 }
 
+func (a *daemonCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundle []byte, sigUsign string, pinnedVersion *string, origin, bearerToken string) error {
+	d := a.d
+	if d.ruleBundle == nil {
+		return errors.New("rule_bundle_unavailable")
+	}
+	loaded, err := d.ruleBundle.ApplySignedBundle(ctx, rawBundle, sigUsign, "cloud", pinnedVersion, origin, bearerToken)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.applyLoadedBundleLocked(loaded)
+	if p, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
+		if cerr := d.compileAndReloadLocked(ctx, p, true); cerr != nil {
+			return cerr
+		}
+	}
+	d.apiSrv.EmitEvent("cloud.rule_bundle_applied", "已从 NetFleet Cloud 热加载签名规则包 "+loaded.Version, map[string]any{"version": loaded.Version})
+	return nil
+}
+
 func (a *daemonCloudAdapter) RefreshSubscriptions(ctx context.Context) error {
 	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
@@ -566,6 +597,9 @@ func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) err
 	case "mihomo":
 		a.d.mu.Lock()
 		defer a.d.mu.Unlock()
+		if a.d.directCDN != nil {
+			a.d.directCDN.StopAndCleanup()
+		}
 		ref := "file:Original.json"
 		if p, rev, err := a.d.store.Read(); err == nil {
 			if p.RecoveryProfile.Ref != "" {

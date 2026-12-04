@@ -1,0 +1,83 @@
+{
+  "schema": "opl-netfleet-direct-cdn.v1",
+  "version": "2026.12.04.1",
+  "vip_ipv4": "198.19.254.254",
+  "http_redirects": [
+    {
+      "id": "ms-xbox-assets-cn",
+      "ecosystem": "xbox",
+      "enabled": true,
+      "source_hosts": [
+        "assets1.xboxlive.com",
+        "assets2.xboxlive.com",
+        "xvcf1.xboxlive.com",
+        "xvcf2.xboxlive.com",
+        "d1.xboxlive.com",
+        "d2.xboxlive.com"
+      ],
+      "target_host": "assets1.xboxlive.cn",
+      "fallback_host": "assets1.xboxlive.com.edgesuite.net",
+      "preserve_path_and_query": true,
+      "probe_head": {
+        "enabled": true,
+        "pool_id": "xbox-cn-cdn",
+        "timeout_ms": 800,
+        "cache_ttl_sec": 1800,
+        "max_cache_entries": 256
+      }
+    }
+  ],
+  "ip_pools": [
+    {
+      "id": "xbox-cn-cdn",
+      "ecosystem": "xbox",
+      "domains": [
+        "assets1.xboxlive.cn",
+        "assets2.xboxlive.cn"
+      ],
+      "suppress_aaaa": true,
+      "fallback_pool_id": "xbox-global-cdn-fallback",
+      "candidates_ipv4": [
+        "117.161.109.26",
+        "183.216.69.146",
+        "58.221.60.190"
+      ],
+      "probe": {
+        "protocol": "http_range",
+        "port": 80,
+        "host_header": "assets1.xboxlive.cn",
+        "path": "/",
+        "expected_status": [200, 206, 400, 403, 404],
+        "range_bytes": 65536,
+        "tcp_timeout_ms": 800,
+        "read_timeout_ms": 2000,
+        "interval_sec": 1800,
+        "top_k": 2
+      }
+    },
+    {
+      "id": "xbox-global-cdn-fallback",
+      "ecosystem": "xbox",
+      "domains": [
+        "5.xb.delivery.microsoft.com",
+        "dlassets.xboxlive.com",
+        "dlassets2.xboxlive.com",
+        "assets1.xboxlive.com.edgesuite.net",
+        "assets2.xboxlive.com.edgesuite.net"
+      ],
+      "suppress_aaaa": true,
+      "fallback_pool_id": null,
+      "candidates_ipv4": [
+        "23.45.228.88",
+        "104.76.192.210"
+      ],
+      "probe": {
+        "protocol": "tcp_rtt",
+        "port": 443,
+        "tcp_timeout_ms": 800,
+        "interval_sec": 1800,
+        "top_k": 2
+      }
+    }
+  ]
+}

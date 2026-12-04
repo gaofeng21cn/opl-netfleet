@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -89,6 +91,8 @@ type ConfigSafetyEdit struct {
 	GuardProbeURL              *string   `json:"guard_probe_url,omitempty"`
 	BlockProxyQUIC             *bool     `json:"block_proxy_quic,omitempty"`
 	TailscaleBypass            *bool     `json:"tailscale_bypass,omitempty"`
+	DirectCDNOpt               *bool     `json:"direct_cdn_opt,omitempty"`
+	RuleBundlePin              *string   `json:"rule_bundle_pin,omitempty"`
 	ExcludeProtocols           *[]string `json:"exclude_protocols,omitempty"`
 }
 
@@ -102,6 +106,18 @@ func (s *Server) SetProbes(pkg *prober.ProbePackage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.probes = pkg
+}
+
+func (s *Server) SetRuleBundle(rb *rulebundle.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ruleBundle = rb
+}
+
+func (s *Server) SetDirectCDN(dc *directcdn.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.directCDN = dc
 }
 
 func (s *Server) SetPolicyState(p policy.PolicyDocumentV3, rev string) {
@@ -253,7 +269,7 @@ func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]
 
 func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes
+	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg, rbMgr, dcMgr := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes, s.ruleBundle, s.directCDN
 	s.mu.RUnlock()
 
 	if opts.OperatingMode != "" {
@@ -815,7 +831,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		}
 		groupServices := map[string][]string{}
 		for _, svc := range policy.EffectiveServices(p, baseServices) {
-			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
+			if svc.BusinessGroup != "" {
+				groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
+			}
 			targetEgress := policy.ResolveServiceTarget(p, svc, enabledEgressSet)
 			targetDirect := targetEgress == "direct"
 
@@ -1024,7 +1042,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"last_result":      nullableString(lastRefreshResult),
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"schema_version": 3,
 		"read_at":        time.Now().Unix(),
 		"revision":       rev,
@@ -1057,12 +1075,31 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"providers":                     providersOut,
 		"regions":                       regionsOut,
 	}
+	if rbMgr != nil {
+		rb := rbMgr.StatusSnapshot()
+		var pinVal any
+		if rb.PinnedVersion != nil && *rb.PinnedVersion != "" {
+			pinVal = *rb.PinnedVersion
+		}
+		out["rule_bundle"] = map[string]any{
+			"active_version":  rb.ActiveVersion,
+			"seed_version":    rb.SeedVersion,
+			"source":          rb.Source,
+			"pinned_version":  pinVal,
+			"last_checked_at": rb.LastCheckedAt,
+			"last_error":      rb.LastError,
+		}
+	}
+	if dcMgr != nil {
+		out["direct_cdn"] = dcMgr.StatusMap()
+	}
+	return out
 }
 
 // BuildDeviceConfigSnapshot builds a DeviceConfigSnapshot matching ui/src/types.ts.
 func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, base, subMgr, probePkg := s.current, s.revision, s.base, s.subs, s.probes
+	p, rev, base, subMgr, probePkg, rbMgr := s.current, s.revision, s.base, s.subs, s.probes, s.ruleBundle
 	s.mu.RUnlock()
 
 	if rev == "" {
@@ -1145,14 +1182,20 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 	if base != nil {
 		groupServices := map[string][]string{}
 		for _, svc := range base.Services {
-			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			servicesOut = append(servicesOut, map[string]any{
+			if svc.BusinessGroup != "" {
+				groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
+			}
+			row := map[string]any{
 				"id":             svc.ID,
-				"display_name":   svc.DisplayName,
+				"display_name":   nonEmptyString(svc.DisplayName, svc.ID),
 				"business_group": svc.BusinessGroup,
-				"default_egress": svc.DefaultEgress,
+				"default_egress": nonEmptyString(svc.DefaultEgress, "direct"),
 				"rules":          nonNilStringsCopy(svc.Rules),
-			})
+			}
+			if svc.Ecosystem != "" {
+				row["ecosystem"] = svc.Ecosystem
+			}
+			servicesOut = append(servicesOut, row)
 		}
 		for _, bg := range base.BusinessGroups {
 			bgsOut = append(bgsOut, map[string]any{
@@ -1258,6 +1301,26 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 	if excludedProtocols == nil {
 		excludedProtocols = []string{}
 	}
+	safetyMap := map[string]any{
+		"region_switch_margin_ms":      sel.RegionSwitchMarginMS,
+		"leaf_switch_margin_ms":        sel.LeafSwitchMarginMS,
+		"runtime_grace_seconds":        graceSec,
+		"healthcheck_interval_seconds": hcInterval,
+		"latency_url":                  latencyURL,
+		"path_probe_url":               pathProbeURL,
+		"guard_probe_url":              guardProbeURL,
+		"block_proxy_quic":             p.Main.BlockProxyQUIC,
+		"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
+		"direct_cdn_opt":               p.Main.DirectCDNOptEnabled(),
+		"exclude_protocols":            excludedProtocols,
+	}
+	if rbMgr != nil {
+		if pin := rbMgr.StatusSnapshot().PinnedVersion; pin != nil && *pin != "" {
+			safetyMap["rule_bundle_pin"] = *pin
+		} else {
+			safetyMap["rule_bundle_pin"] = nil
+		}
+	}
 	payload := map[string]any{
 		"revision":      rev,
 		"active":        active,
@@ -1295,18 +1358,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"rule_refresh_interval_seconds":         ruleInterval,
 		},
 		"health_probes_shared": pathProbeURL == guardProbeURL,
-		"safety": map[string]any{
-			"region_switch_margin_ms":      sel.RegionSwitchMarginMS,
-			"leaf_switch_margin_ms":        sel.LeafSwitchMarginMS,
-			"runtime_grace_seconds":        graceSec,
-			"healthcheck_interval_seconds": hcInterval,
-			"latency_url":                  latencyURL,
-			"path_probe_url":               pathProbeURL,
-			"guard_probe_url":              guardProbeURL,
-			"block_proxy_quic":             p.Main.BlockProxyQUIC,
-			"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
-			"exclude_protocols":            excludedProtocols,
-		},
+		"safety": safetyMap,
 	}
 	if probePkg != nil && len(probePkg.Probes) > 0 {
 		builtin := make([]map[string]any, 0, len(probePkg.Probes))
@@ -1491,6 +1543,12 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		if req.Safety.ExcludeProtocols != nil {
 			next.Main.ExcludeProtocols = policy.NormalizeProtocolList(*req.Safety.ExcludeProtocols)
 		}
+		if req.Safety.DirectCDNOpt != nil {
+			next.Main.DirectCDNOpt = req.Safety.DirectCDNOpt
+		}
+		if req.Safety.RuleBundlePin != nil && s.ruleBundle != nil {
+			s.ruleBundle.SetPinnedVersion(req.Safety.RuleBundlePin)
+		}
 	}
 
 	var services []policy.Service
@@ -1530,6 +1588,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if before, after := policy.NormalizeProtocolList(cur.Main.ExcludeProtocols), policy.NormalizeProtocolList(next.Main.ExcludeProtocols); !reflect.DeepEqual(before, after) {
 		add("safety", "", "exclude_protocols", before, after)
+	}
+	if before, after := cur.Main.DirectCDNOptEnabled(), next.Main.DirectCDNOptEnabled(); before != after {
+		add("safety", "", "direct_cdn_opt", before, after)
 	}
 	provKeys := map[string]bool{}
 	for k := range cur.Providers {

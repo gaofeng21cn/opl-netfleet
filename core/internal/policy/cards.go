@@ -179,6 +179,28 @@ func ResolveServiceTarget(p PolicyDocumentV3, svc Service, enabledEgresses map[s
 	if ov.Egress != "" {
 		return ov.Egress
 	}
+	if svc.Ecosystem != "" && svc.Ecosystem != svc.ID {
+		if ecoOv, ok := p.ServiceOverrides[svc.Ecosystem]; ok {
+			if ecoOv.Target == "direct" || ecoOv.Egress == "direct" {
+				return "direct"
+			}
+			if ecoOv.Egress != "" && enabledEgresses[ecoOv.Egress] {
+				return ecoOv.Egress
+			}
+		}
+		ecoCardEgressID := CardEgressID(svc.Ecosystem)
+		if enabledEgresses[ecoCardEgressID] {
+			return ecoCardEgressID
+		}
+		if ecoOv, ok := p.ServiceOverrides[svc.Ecosystem]; ok {
+			if ecoOv.BaseTrunk == "direct" || ecoOv.BaseTrunk == "overseas" {
+				return ecoOv.BaseTrunk
+			}
+			if ecoOv.Egress != "" {
+				return ecoOv.Egress
+			}
+		}
+	}
 	return svc.DefaultEgress
 }
 

@@ -2274,3 +2274,126 @@ test("Universal Service Cards: fleet policy custom_services, temporary TTL telem
     store.close();
   }
 });
+
+test("signed rule-bundle distribution, ruleset mirror SHA-256 verification, rule_bundle_pin, and 3-state direct escape policy", async () => {
+  const { RuleBundleRegistry } = await import("../src/rule-bundle.js");
+  const registry = new RuleBundleRegistry("", "", false);
+  const mrsBytes = Buffer.from("MRS_TEST_BINARY_PAYLOAD");
+  const mrsSha = sha256(mrsBytes);
+
+  const makeBundleJson = (ver: string) =>
+    JSON.stringify({
+      schema: "opl-netfleet-rule-bundle.v1",
+      bundle_version: ver,
+      published_at: "2026-12-04T00:00:00Z",
+      min_netfleet_version: "0.9.60",
+      artifacts: {
+        base_policy_source: { rel_path: "policy-sources/base-v2.json", sha256: "a".repeat(64) },
+        rulesets_lock: { rel_path: "rulesets.lock.json", sha256: "b".repeat(64) },
+        probes: { rel_path: "probes.v1.json", sha256: "c".repeat(64) },
+        direct_cdn: { rel_path: "direct-cdn.v1.json", sha256: "d".repeat(64) },
+      },
+      payloads: {
+        base_policy_source: { bundle_version: 2, id: "base-v2" },
+        rulesets_lock: {
+          schema: "opl-netfleet-ruleset-lock.v1",
+          rulesets: [{ id: "game-platforms-download", url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9/geo/geosite/category-game-platforms-download.mrs", size_bytes: mrsBytes.length, sha256: mrsSha }],
+        },
+        probes: { schema: "opl-netfleet-probes.v1", probes: [] },
+        direct_cdn: { schema: "opl-netfleet-direct-cdn.v1", vip_ipv4: "198.19.254.254", http_redirects: [], ip_pools: [] },
+      },
+    });
+
+  registry.registerBundle(makeBundleJson("2026.12.04.1"), "untrusted comment: sig1\nRWRzaWcx\n");
+  registry.registerBundle(makeBundleJson("2026.12.05.1"), "untrusted comment: sig2\nRWRzaWcy\n");
+  registry.registerRuleset("game-platforms-download", mrsBytes);
+
+  const store = new SqliteStore(":memory:");
+  const httpApp = new CloudApp(store, {
+    authenticate: async (tok) => (tok === "owner-43" ? identity : null),
+  }, registry);
+  const server = createCloudServer(httpApp);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const req = (route: string, opts: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(origin + route, {
+        method: opts.method ?? "GET",
+        headers: {
+          ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+          ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      });
+
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-43", body: { id: "home", name: "Home" } })).status, 201);
+    const devToken = ((await (await req("/api/v1/sites/home/token", { method: "POST", token: "owner-43" })).json()) as { device_token: string }).device_token;
+
+    // 1. Heartbeat advertises latest desired_rule_bundle_version=2026.12.05.1 and 5s burst when router is on 2026.12.04.1.
+    const hb1 = await req("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: devToken,
+      body: {
+        ...heartbeat,
+        site_id: "home",
+        applied_rule_bundle_version: "2026.12.04.1",
+        rule_bundle_source: "bundled_seed",
+        direct_cdn_degraded_pools: ["xbox-cn-cdn"],
+      },
+    });
+    assert.equal(hb1.status, 200);
+    const hb1Body = (await hb1.json()) as { desired_rule_bundle_version: string; poll_interval_seconds: number };
+    assert.equal(hb1Body.desired_rule_bundle_version, "2026.12.05.1");
+    assert.equal(hb1Body.poll_interval_seconds, 5);
+
+    // 2. Agent pulls signed rule bundle & locked .mrs ruleset mirror; wrong sha256 is rejected 404.
+    const bundleResp = await req("/api/v1/agent/rule-bundle", { token: devToken });
+    assert.equal(bundleResp.status, 200);
+    assert.equal(((await bundleResp.json()) as { bundle_version: string }).bundle_version, "2026.12.05.1");
+
+    const mrsOk = await req(`/api/v1/agent/rulesets/game-platforms-download.mrs?sha256=${mrsSha}`, { token: devToken });
+    assert.equal(mrsOk.status, 200);
+    assert.deepEqual(Buffer.from(await mrsOk.arrayBuffer()), mrsBytes);
+
+    const mrsBad = await req(`/api/v1/agent/rulesets/game-platforms-download.mrs?sha256=${"0".repeat(64)}`, { token: devToken });
+    assert.equal(mrsBad.status, 404);
+
+    // 3. Fleet policy pins rule_bundle_pin=2026.12.04.1 + direct_cdn_opt=false + 3-state direct_mode="plain".
+    const saved = await req("/api/v1/policy", {
+      method: "PUT",
+      token: "owner-43",
+      body: {
+        ...fleetPolicyInput,
+        safety: {
+          block_proxy_quic: true,
+          tailscale_bypass: true,
+          direct_cdn_opt: false,
+          rule_bundle_pin: "2026.12.04.1",
+        },
+        service_overrides: {
+          xbox: { target: "direct", direct_mode: "plain" },
+          steam: { egress: "overseas" },
+        },
+      },
+    });
+    assert.equal(saved.status, 200);
+
+    const hbPinned = await req("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: devToken,
+      body: { ...heartbeat, site_id: "home", applied_policy_revision: 1, applied_rule_bundle_version: "2026.12.05.1" },
+    });
+    assert.equal(hbPinned.status, 200);
+    assert.equal(((await hbPinned.json()) as { desired_rule_bundle_version: string }).desired_rule_bundle_version, "2026.12.04.1");
+
+    const pinnedBundle = await req("/api/v1/agent/rule-bundle", { token: devToken });
+    assert.equal(pinnedBundle.status, 200);
+    assert.equal(((await pinnedBundle.json()) as { bundle_version: string }).bundle_version, "2026.12.04.1");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  }
+});

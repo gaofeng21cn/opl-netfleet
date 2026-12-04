@@ -81,6 +81,7 @@ cp -R /tmp/openwrt/files/usr/share/opl-netfleet/. /usr/share/opl-netfleet/
 [ ! -f /tmp/LICENSE ] || cp /tmp/LICENSE /usr/share/opl-netfleet/LICENSE.Apache-2.0
 cp /tmp/openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json /etc/opl-netfleet/policy-sources/base-v2.json
 cp /tmp/openwrt/files/etc/opl-netfleet/probes.v1.json /etc/opl-netfleet/probes.v1.json
+cp /tmp/openwrt/files/etc/opl-netfleet/direct-cdn.v1.json /etc/opl-netfleet/direct-cdn.v1.json
 cp /tmp/openwrt/files/etc/opl-netfleet/rulesets.lock.json /etc/opl-netfleet/rulesets.lock.json
 cp /tmp/runtime-rulesets/*.mrs /etc/opl-netfleet/rulesets/
 cp /tmp/runtime-rulesets/*.mrs /etc/opl-netfleet/native/run/rulesets/

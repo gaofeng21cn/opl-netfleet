@@ -23,6 +23,7 @@ var (
 	reBearer        = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	reCommandID     = regexp.MustCompile(`^[A-Za-z0-9_-]{6,64}$`)
 	reHex64         = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	reBundleVersion = regexp.MustCompile(`^\d{4}\.\d{2}\.\d{2}\.\d+$`)
 	reDNSLabel      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	reAlphaTLD      = regexp.MustCompile(`^[a-z]{2,63}$`)
 	reTOTP          = regexp.MustCompile(`^[0-9]{6,8}$`)
@@ -39,6 +40,7 @@ func ValidDeviceToken(v string) bool   { return reDeviceToken.MatchString(v) }
 func ValidBearer(v string) bool        { return len(v) > 0 && len(v) <= 4096 && reBearer.MatchString(v) }
 func ValidCommandID(v string) bool     { return reCommandID.MatchString(v) }
 func ValidHex64(v string) bool         { return reHex64.MatchString(v) }
+func ValidBundleVersion(v string) bool { return reBundleVersion.MatchString(v) }
 func ValidTOTP(v string) bool          { return reTOTP.MatchString(v) }
 
 func ValidOrigin(origin string, allowLoopbackHTTP bool) bool {

@@ -427,6 +427,26 @@ func ProjectHeartbeat(
 	if managedMode == "cloud" || managedMode == "local" {
 		payload.ManagedSubscriptionsMode = managedMode
 	}
+	if rbMap, ok := status["rule_bundle"].(map[string]any); ok {
+		if ver := str(rbMap["active_version"]); ValidBundleVersion(ver) {
+			payload.AppliedRuleBundleVersion = ver
+		}
+		if src := str(rbMap["source"]); src == "cloud" || src == "release_feed" || src == "bundled_seed" {
+			payload.RuleBundleSource = src
+		}
+	}
+	if dcMap, ok := status["direct_cdn"].(map[string]any); ok {
+		var degraded []string
+		for _, p := range sliceOfMaps(dcMap["pools"]) {
+			id := str(p["id"])
+			if str(p["state"]) == "degraded_fallback_dns" && ValidIdentifier(id) && len(degraded) < 32 {
+				degraded = append(degraded, id)
+			}
+		}
+		if len(degraded) > 0 {
+			payload.DirectCDNDegradedPools = degraded
+		}
+	}
 	return payload
 }
 
@@ -628,7 +648,19 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 	if safety, ok := cfgSnap["safety"].(map[string]any); ok {
 		blockQUIC, _ := safety["block_proxy_quic"].(bool)
 		tailscaleBypass, explicit := safety["tailscale_bypass"].(bool)
-		summary.Safety = &FleetPolicySafety{BlockProxyQUIC: blockQUIC, TailscaleBypass: !explicit || tailscaleBypass}
+		directCDNVal := true
+		if dc, dcExplicit := safety["direct_cdn_opt"].(bool); dcExplicit {
+			directCDNVal = dc
+		}
+		fps := &FleetPolicySafety{
+			BlockProxyQUIC:  blockQUIC,
+			TailscaleBypass: !explicit || tailscaleBypass,
+			DirectCDNOpt:    &directCDNVal,
+		}
+		if pin := str(safety["rule_bundle_pin"]); ValidBundleVersion(pin) {
+			fps.RuleBundlePin = &pin
+		}
+		summary.Safety = fps
 	}
 	summary.ServiceProbes = projectFleetProbes(cfgSnap["service_probes"])
 	return summary
@@ -859,6 +891,9 @@ func projectServiceOverrides(raw any) map[string]policy.ServiceOverride {
 		}
 		if ov.Target == "direct" {
 			clean.Target = "direct"
+			if ov.DirectMode == "plain" || ov.DirectMode == "smart" {
+				clean.DirectMode = ov.DirectMode
+			}
 		} else if ValidIdentifier(ov.Egress) {
 			clean.Egress = ov.Egress
 		}
@@ -869,7 +904,7 @@ func projectServiceOverrides(raw any) map[string]policy.ServiceOverride {
 		if len(ov.ExtraRules) > 0 {
 			clean.ExtraRules = append([]policy.RoutingRule(nil), ov.ExtraRules...)
 		}
-		if clean.Target != "" || clean.Egress != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
+		if clean.Target != "" || clean.Egress != "" || clean.DirectMode != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
 			out[sid] = clean
 		}
 	}

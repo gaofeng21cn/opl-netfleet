@@ -332,6 +332,28 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		t.Fatalf("expected github rule (%d) before microsoft rule (%d)", idxGH, idxMS)
 	}
 
+	// Verify Stage 1 CDN rules precede Storefront rules and inherit parent ecosystem overrides (F9).
+	idxCDN := slices.Index(compiled.Manifest.Rules, "RULE-SET,game-platforms-download,DIRECT")
+	idxStore := slices.Index(compiled.Manifest.Rules, "RULE-SET,steam-domain,DIRECT")
+	if idxCDN < 0 || idxStore < 0 || idxCDN >= idxStore {
+		t.Fatalf("expected CDN download ruleset (%d) to precede storefront ruleset (%d)", idxCDN, idxStore)
+	}
+	dnsMap, _ := compiled.Config["dns"].(map[string]any)
+	nsPol, _ := dnsMap["nameserver-policy"].(map[string]any)
+	if _, ok := nsPol["rule-set:game-platforms-download"]; !ok {
+		t.Fatalf("expected domestic DoH nameserver-policy for direct CDN ruleset, got %v", nsPol)
+	}
+
+	ecoPol := p
+	ecoPol.ServiceOverrides = map[string]policy.ServiceOverride{"steam": {Egress: "overseas"}}
+	ecoCompiled, err := Compile(CompileOptions{Policy: ecoPol, Base: base, BuiltinProbes: &builtin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(ecoCompiled.Manifest.Rules, "DOMAIN-SUFFIX,steamcontent.com,海外加速") {
+		t.Fatalf("expected parent ecosystem override to cascade to steam-cdn service, got rules=%v", ecoCompiled.Manifest.Rules)
+	}
+
 	disabled := false
 	p.Main.TailscaleBypass = &disabled
 	compiled, err = Compile(CompileOptions{Policy: p, Base: base, OutputDir: t.TempDir()})
