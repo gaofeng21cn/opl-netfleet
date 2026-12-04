@@ -522,9 +522,9 @@ func TestTwoStageProberHysteresisCircuitBreakerEscapeSwitchesAndZeroResidue(t *t
 	mgr.cfg.IPPools[1].CandidatesIPv4 = []string{"203.0.113.11", "203.0.113.12"}
 	mgr.mu.Unlock()
 	mu.Lock()
-	// Make 203.0.113.12 only ~2.5% faster than 203.0.113.11 (39ms vs 40ms dial after /4) -> well under 20% hysteresis margin.
-	candDelays["203.0.113.11"] = 160 * time.Millisecond
-	candDelays["203.0.113.12"] = 156 * time.Millisecond
+	// Make 203.0.113.12 only ~2% faster than 203.0.113.11 (98ms vs 100ms dial after /4) -> well under 20% hysteresis margin even under CI VM jitter.
+	candDelays["203.0.113.11"] = 400 * time.Millisecond
+	candDelays["203.0.113.12"] = 392 * time.Millisecond
 	mu.Unlock()
 	mgr.RunProbeRound(ctx)
 	mgr.mu.RLock()
