@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -448,5 +449,125 @@ func TestTwoStageProberHysteresisCircuitBreakerEscapeSwitchesAndZeroResidue(t *t
 	mgr.StopAndCleanup()
 	if _, err := os.Stat(rtPath); !os.IsNotExist(err) {
 		t.Fatalf("StopAndCleanup left residual runtime file %s", rtPath)
+	}
+}
+
+func TestRunProbeRoundAvoidsSpuriousReloadOnColdToDegradedNoop(t *testing.T) {
+	ctx := context.Background()
+	rtPath := filepath.Join(t.TempDir(), "direct-cdn-runtime.json")
+
+	var mu sync.Mutex
+	allFail := true
+
+	mgr := NewManager(ManagerOptions{
+		RuntimePath: rtPath,
+		ListenAddr:  "127.0.0.1:0",
+		DialContext: func(_ context.Context, _, address, _ string, _ time.Duration) (net.Conn, error) {
+			mu.Lock()
+			fail := allFail
+			mu.Unlock()
+			if fail {
+				return nil, errors.New("offline")
+			}
+			host, _, _ := net.SplitHostPort(address)
+			if host == "203.0.113.10" {
+				c1, c2 := net.Pipe()
+				go func() {
+					_, _ = io.ReadAll(c2)
+					_ = c2.Close()
+				}()
+				return c1, nil
+			}
+			return nil, errors.New("unreachable")
+		},
+	})
+	defer mgr.StopAndCleanup()
+
+	cfgRaw, _ := json.Marshal(Config{
+		Schema:  SchemaV1,
+		VIPIPv4: DefaultVIPIPv4,
+		HTTPRedirects: []HTTPRedirect{{
+			ID:           "redir-fallback",
+			Ecosystem:    "xbox",
+			SourceHosts:  []string{"assets1.xboxlive.com"},
+			TargetHost:   "assets1.xboxlive.cn",
+			FallbackHost: "assets1.xboxlive.com.edgesuite.net",
+			ProbeHead:    &ProbeHeadSpec{PoolID: "pool-xbox"},
+		}},
+		IPPools: []IPPool{{
+			ID:             "pool-xbox",
+			Ecosystem:      "xbox",
+			Domains:        []string{"assets1.xboxlive.cn"},
+			CandidatesIPv4: []string{"203.0.113.10"},
+			Probe:          PoolProbeSpec{Protocol: "tcp_rtt", Port: 443, TCPTimeoutMS: 200, TopK: 1},
+		}},
+	})
+	if err := mgr.UpdateConfig(cfgRaw); err != nil {
+		t.Fatal(err)
+	}
+	pol := policy.PolicyDocumentV3{Main: policy.Main{Enabled: true, DirectCDNOpt: boolPtr(true)}}
+	if err := mgr.ReconcilePolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cold -> degraded_fallback_dns with FallbackHost keeps identical overlay -> must NOT request reload.
+	if mgr.RunProbeRound(ctx) {
+		t.Fatal("expected cold->degraded_fallback_dns with unchanged overlay to return false")
+	}
+	rawStatus, _ := json.Marshal(mgr.StatusMap())
+	if !strings.Contains(string(rawStatus), "degraded_fallback_dns") {
+		t.Fatalf("expected degraded_fallback_dns in status, got %s", rawStatus)
+	}
+
+	// Degraded -> optimized changes overlay -> must return true.
+	mu.Lock()
+	allFail = false
+	mu.Unlock()
+	if !mgr.RunProbeRound(ctx) {
+		t.Fatal("expected degraded->optimized to return true")
+	}
+
+	// Optimized -> degraded_fallback_dns changes overlay (circuit breaker) -> must return true.
+	mu.Lock()
+	allFail = true
+	mu.Unlock()
+	if !mgr.RunProbeRound(ctx) {
+		t.Fatal("expected optimized->degraded_fallback_dns circuit breaker to return true")
+	}
+
+	// Redirect without FallbackHost shrinks active redirect list on cold->degraded -> must return true.
+	mgr2 := NewManager(ManagerOptions{
+		ListenAddr: "127.0.0.1:0",
+		DialContext: func(_ context.Context, _, _, _ string, _ time.Duration) (net.Conn, error) {
+			return nil, errors.New("offline")
+		},
+	})
+	defer mgr2.StopAndCleanup()
+	noFbRaw, _ := json.Marshal(Config{
+		Schema:  SchemaV1,
+		VIPIPv4: DefaultVIPIPv4,
+		HTTPRedirects: []HTTPRedirect{{
+			ID:          "redir-strict",
+			Ecosystem:   "xbox",
+			SourceHosts: []string{"assets1.xboxlive.com"},
+			TargetHost:  "assets1.xboxlive.cn",
+			ProbeHead:   &ProbeHeadSpec{PoolID: "pool-xbox"},
+		}},
+		IPPools: []IPPool{{
+			ID:             "pool-xbox",
+			Ecosystem:      "xbox",
+			Domains:        []string{"assets1.xboxlive.cn"},
+			CandidatesIPv4: []string{"203.0.113.10"},
+			Probe:          PoolProbeSpec{Protocol: "tcp_rtt", Port: 443, TCPTimeoutMS: 200, TopK: 1},
+		}},
+	})
+	if err := mgr2.UpdateConfig(noFbRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr2.ReconcilePolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr2.RunProbeRound(ctx) {
+		t.Fatal("expected active redirect deactivation without FallbackHost to return true")
 	}
 }
