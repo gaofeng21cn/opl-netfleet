@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -55,13 +56,17 @@ func (p ProbeHeadSpec) IsEnabled() bool {
 }
 
 type IPPool struct {
-	ID             string        `json:"id"`
-	Ecosystem      string        `json:"ecosystem,omitempty"`
-	Domains        []string      `json:"domains"`
-	SuppressAAAA   *bool         `json:"suppress_aaaa,omitempty"`
-	FallbackPoolID *string       `json:"fallback_pool_id,omitempty"`
-	CandidatesIPv4 []string      `json:"candidates_ipv4"`
-	Probe          PoolProbeSpec `json:"probe"`
+	ID                 string        `json:"id"`
+	Ecosystem          string        `json:"ecosystem,omitempty"`
+	Domains            []string      `json:"domains"`
+	DiscoveryDomains   []string      `json:"discovery_domains,omitempty"`
+	SeedDomains        []string      `json:"seed_domains,omitempty"`
+	DiscoveryResolvers []string      `json:"discovery_resolvers,omitempty"`
+	DNSResolvers       []string      `json:"dns_resolvers,omitempty"`
+	SuppressAAAA       *bool         `json:"suppress_aaaa,omitempty"`
+	FallbackPoolID     *string       `json:"fallback_pool_id,omitempty"`
+	CandidatesIPv4     []string      `json:"candidates_ipv4"`
+	Probe              PoolProbeSpec `json:"probe"`
 }
 
 func (p IPPool) ShouldSuppressAAAA() bool {
@@ -140,6 +145,41 @@ func ParseConfig(raw []byte) (Config, error) {
 			cleanDomains = append(cleanDomains, dn)
 		}
 		p.Domains = cleanDomains
+
+		discoveryDomains := append(append([]string(nil), p.DiscoveryDomains...), p.SeedDomains...)
+		cleanDiscoveryDomains := make([]string, 0, len(discoveryDomains))
+		seenDiscoveryDomains := map[string]bool{}
+		for _, d := range discoveryDomains {
+			dn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+			if dn == "" || strings.ContainsAny(dn, " /\t\r\n") {
+				return Config{}, fmt.Errorf("invalid_discovery_domain:%s", p.ID)
+			}
+			if !seenDiscoveryDomains[dn] {
+				seenDiscoveryDomains[dn] = true
+				cleanDiscoveryDomains = append(cleanDiscoveryDomains, dn)
+			}
+		}
+		p.DiscoveryDomains = cleanDiscoveryDomains
+		p.SeedDomains = nil
+
+		resolvers := append(append([]string(nil), p.DiscoveryResolvers...), p.DNSResolvers...)
+		if len(resolvers) == 0 && len(cleanDiscoveryDomains) > 0 {
+			resolvers = []string{"223.5.5.5:53", "119.29.29.29:53"}
+		}
+		cleanResolvers := make([]string, 0, len(resolvers))
+		seenResolvers := map[string]bool{}
+		for _, rawResolver := range resolvers {
+			resolver, err := normalizeDNSResolver(rawResolver)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid_discovery_resolver:%s:%w", p.ID, err)
+			}
+			if !seenResolvers[resolver] {
+				seenResolvers[resolver] = true
+				cleanResolvers = append(cleanResolvers, resolver)
+			}
+		}
+		p.DiscoveryResolvers = cleanResolvers
+		p.DNSResolvers = nil
 
 		cleanIPs := make([]string, 0, len(p.CandidatesIPv4))
 		for _, rawIP := range p.CandidatesIPv4 {
@@ -234,4 +274,29 @@ func normalizeHost(raw string) string {
 		return strings.Trim(h, "[]")
 	}
 	return strings.Trim(s, "[]")
+}
+
+func normalizeDNSResolver(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", errors.New("empty_resolver")
+	}
+	host := value
+	port := "53"
+	if parsedHost, parsedPort, err := net.SplitHostPort(value); err == nil {
+		host = parsedHost
+		port = parsedPort
+	} else if strings.Contains(value, ":") {
+		return "", errors.New("resolver_port_required")
+	}
+	host = strings.Trim(host, "[]")
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil {
+		return "", errors.New("resolver_must_be_ipv4")
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return "", errors.New("invalid_resolver_port")
+	}
+	return net.JoinHostPort(ip.To4().String(), strconv.Itoa(portNum)), nil
 }

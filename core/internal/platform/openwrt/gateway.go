@@ -59,6 +59,7 @@ type GatewayConfig struct {
 	SysctlBin   string
 	CgroupRoot  string
 	ProcRoot    string
+	HangGrace   time.Duration
 	Runner      CommandRunner
 }
 
@@ -82,12 +83,14 @@ func DefaultGatewayConfig() GatewayConfig {
 		SysctlBin:   "sysctl",
 		CgroupRoot:  "/sys/fs/cgroup",
 		ProcRoot:    "/proc",
+		HangGrace:   45 * time.Second,
 		Runner:      ExecRunner{},
 	}
 }
 
 type Gateway struct {
-	cfg GatewayConfig
+	cfg           GatewayConfig
+	watchInterval time.Duration
 }
 
 func NewGateway(cfg GatewayConfig) *Gateway {
@@ -146,10 +149,13 @@ func NewGateway(cfg GatewayConfig) *Gateway {
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = def.ProcRoot
 	}
+	if cfg.HangGrace <= 0 {
+		cfg.HangGrace = def.HangGrace
+	}
 	if cfg.Runner == nil {
 		cfg.Runner = ExecRunner{}
 	}
-	return &Gateway{cfg: cfg}
+	return &Gateway{cfg: cfg, watchInterval: 2 * time.Second}
 }
 
 type ownershipState struct {
@@ -255,6 +261,10 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 	}
 	delete(source, "netfleet-subscription-dns")
 
+	preservedSuccessPolicies := map[string]any{}
+	if g.uciBool(ctx, "mixin", "dns_nameserver_policy") {
+		preservedSuccessPolicies = collectSuccessNameserverPolicies(source)
+	}
 	replacements := map[string][][]string{
 		"authentication":                     {{"authentication"}},
 		"tun_dns_hijack":                     {{"tun", "dns-hijack"}},
@@ -316,6 +326,10 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 	}
 	compiler.ApplyMihomoDefaults(merged, true)
 	dnsMap, _ := merged["dns"].(map[string]any)
+	if dnsMap == nil {
+		dnsMap = map[string]any{}
+	}
+	preserveSuccessPoliciesForHosts(merged, preservedSuccessPolicies)
 	dnsEnable, _ := dnsMap["enable"].(bool)
 	dnsListen, _ := dnsMap["listen"].(string)
 	allowLAN, _ := merged["allow-lan"].(bool)
@@ -327,6 +341,9 @@ func (g *Gateway) RenderProfile(ctx context.Context) (map[string]any, error) {
 		nsPolicy = map[string]any{}
 	}
 	nsPolicy["+.health.opl-netfleet.invalid"] = "rcode://name_error"
+	for host, policyValue := range preservedSuccessPolicies {
+		nsPolicy[host] = policyValue
+	}
 	dnsMap["nameserver-policy"] = nsPolicy
 	if len(autoSubDNS) > 0 {
 		proxyPolicy, _ := dnsMap["proxy-server-nameserver-policy"].(map[string]any)
@@ -920,8 +937,16 @@ func (g *Gateway) Reconcile(ctx context.Context) (map[string]any, error) {
 
 func (g *Gateway) Watch(ctx context.Context) error {
 	lastReady := false
-	_, _ = g.Reconcile(ctx)
-	ticker := time.NewTicker(2 * time.Second)
+	var hangSince time.Time
+	initial := g.Status(ctx)
+	if !(boolVal(initial["core_running"]) && !boolVal(initial["ready"]) && boolVal(initial["attached"])) {
+		_, _ = g.Reconcile(ctx)
+	}
+	interval := g.watchInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -933,6 +958,20 @@ func (g *Gateway) Watch(ctx context.Context) error {
 			ready := boolVal(st["ready"])
 			attached := boolVal(st["attached"])
 			clean := boolVal(st["clean"])
+			if coreRun && !ready && attached {
+				if hangSince.IsZero() {
+					hangSince = time.Now()
+				}
+				if time.Since(hangSince) >= g.cfg.HangGrace {
+					if err := g.failOpenHungCore(ctx); err != nil {
+						return err
+					}
+					hangSince = time.Time{}
+					lastReady = false
+				}
+				continue
+			}
+			hangSince = time.Time{}
 			if (coreRun && !ready) || (!coreRun && (!clean || attached)) {
 				_, _ = g.Reconcile(ctx)
 				lastReady = boolVal(g.Status(ctx)["ready"])
@@ -941,6 +980,39 @@ func (g *Gateway) Watch(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func collectSuccessNameserverPolicies(source map[string]any) map[string]any {
+	out := map[string]any{}
+	dnsMap, _ := source["dns"].(map[string]any)
+	policies, _ := dnsMap["nameserver-policy"].(map[string]any)
+	for host, value := range policies {
+		if policyValue, ok := value.(string); ok && strings.EqualFold(strings.TrimSpace(policyValue), "rcode://success") {
+			out[host] = policyValue
+		}
+	}
+	return out
+}
+
+func preserveSuccessPoliciesForHosts(profile map[string]any, preserved map[string]any) {
+	hosts, _ := profile["hosts"].(map[string]any)
+	for host := range preserved {
+		if _, ok := hosts[host]; !ok {
+			delete(preserved, host)
+		}
+	}
+}
+
+func (g *Gateway) failOpenHungCore(ctx context.Context) error {
+	err := g.withLock(func() error {
+		cleanupErr := g.cleanupLocked(ctx)
+		_, stopErr := g.cfg.Runner.Run(ctx, "/etc/init.d/"+g.cfg.ServiceName, "stop")
+		return errors.Join(cleanupErr, stopErr)
+	})
+	if err != nil {
+		return fmt.Errorf("hung_core_fail_open_failed: %w", err)
+	}
+	return nil
 }
 
 func UnixHTTPClient(sockPath string, timeout time.Duration) *http.Client {

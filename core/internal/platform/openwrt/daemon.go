@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -47,29 +48,51 @@ type DaemonOptions struct {
 	DirectCDNAddr        string
 	DirectCDNRuntimePath string
 	GatewayCfg           *GatewayConfig
+	PollInterval         time.Duration
+	HealthCheckInterval  time.Duration
+	Layer1Timeout        time.Duration
 }
 
 // Daemon hosts the long-lived OpenWrt control plane on /var/run/opl-netfleet/netfleetd.sock.
 type Daemon struct {
-	opts       DaemonOptions
-	mu         sync.Mutex
-	plat       *Platform
-	rec        *reconciler.Reconciler
-	subs       *subscriptions.Manager
-	apiSrv     *api.Server
-	base       *policy.BaseBundle
-	probes     *prober.ProbePackage
-	ruleBundle *rulebundle.Manager
-	directCDN  *directcdn.Manager
-	health     *prober.HealthTable
-	manifest   *compiler.Manifest
-	slotPool   *prober.SlotPool
-	store      *policy.Store
-	pending    bool
-	lockFile   *os.File
-	httpSrv    *http.Server
-	listeners  []net.Listener
-	siteSync   *sitesync.Manager
+	opts         DaemonOptions
+	mu           sync.Mutex
+	bgMu         sync.Mutex
+	bgStateMu    sync.Mutex
+	activeCycles map[uint64]context.CancelFunc
+	cycleSeq     atomic.Uint64
+	generation   atomic.Uint64
+	plat         *Platform
+	rec          *reconciler.Reconciler
+	subs         *subscriptions.Manager
+	apiSrv       *api.Server
+	base         *policy.BaseBundle
+	probes       *prober.ProbePackage
+	ruleBundle   *rulebundle.Manager
+	directCDN    *directcdn.Manager
+	health       *prober.HealthTable
+	manifest     *compiler.Manifest
+	slotPool     *prober.SlotPool
+	store        *policy.Store
+	pending      atomic.Bool
+	lockFile     *os.File
+	httpSrv      *http.Server
+	listeners    []net.Listener
+	siteSync     *sitesync.Manager
+
+	runtimeHealth           *reconciler.RuntimeHealthMonitor
+	runtimeRecoveryAt       time.Time
+	runtimeRecoveryCooldown time.Duration
+	runtimeReady            func(context.Context) (bool, error)
+	runtimeNow              func() time.Time
+
+	healthStreaks    map[string]int
+	healthFailoverAt map[string]time.Time
+	healthProbe      func(context.Context, []prober.Node) (map[string]bool, error)
+	healthReselect   func(context.Context, uint64, string) error
+	healthNow        func() time.Time
+	healthCooldown   time.Duration
+	lastHealthCheck  time.Time
 }
 
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -156,16 +179,24 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 
 	siteSync := sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
 	d := &Daemon{
-		opts:       opts,
-		plat:       plat,
-		rec:        rec,
-		subs:       subs,
-		base:       basePtr,
-		probes:     probesPtr,
-		ruleBundle: rbMgr,
-		health:     prober.NewHealthTable(),
-		store:      policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
-		siteSync:   siteSync,
+		opts:                    opts,
+		plat:                    plat,
+		rec:                     rec,
+		subs:                    subs,
+		base:                    basePtr,
+		probes:                  probesPtr,
+		ruleBundle:              rbMgr,
+		health:                  prober.NewHealthTable(),
+		store:                   policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
+		siteSync:                siteSync,
+		runtimeHealth:           &reconciler.RuntimeHealthMonitor{},
+		runtimeRecoveryCooldown: 5 * time.Minute,
+		runtimeNow:              time.Now,
+		healthStreaks:           map[string]int{},
+		healthFailoverAt:        map[string]time.Time{},
+		healthNow:               time.Now,
+		healthCooldown:          5 * time.Minute,
+		activeCycles:            map[uint64]context.CancelFunc{},
 	}
 	dcAddr := opts.DirectCDNAddr
 	if dcAddr == "" {
@@ -187,14 +218,17 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		RuntimePath:   dcRuntimePath,
 		ListenAddr:    dcAddr,
 		OutboundIface: d.wanOutboundDevice,
+		BypassMark:    d.bypassFWMark,
 		OnStateChange: func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if p, _, err := d.store.Read(); err == nil && p.Main.Enabled && d.isRuntimeActive(ctx) {
-				_ = d.compileAndReloadLocked(ctx, p, true)
-			}
+			_ = d.runBackground(ctx, func(cycle context.Context, generation uint64) error {
+				p, _, err := d.store.Read()
+				if err != nil || !p.Main.Enabled || !d.isRuntimeActive(cycle) {
+					return nil
+				}
+				return d.compileAndReloadUnderBG(cycle, generation, p, true)
+			})
 		},
 	})
 	if len(directCDNRaw) > 0 {
@@ -220,14 +254,10 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		Mode:          "netfleet",
 		Cloud:         siteSync,
 		OnPolicyApply: func(ctx context.Context, p policy.PolicyDocumentV3) error {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			return d.compileAndReloadLocked(ctx, p, true)
+			return d.applyPolicyBackground(ctx, p)
 		},
 		OnSelect: func(ctx context.Context, egressID, region string, reconnect bool) error {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			return d.onSelectLocked(ctx, egressID, reconnect)
+			return d.selectBackground(ctx, egressID, reconnect)
 		},
 	})
 	if err != nil {
@@ -269,6 +299,20 @@ func (d *Daemon) applyLoadedBundleLocked(loaded rulebundle.Loaded) {
 	}
 }
 
+func (d *Daemon) bypassFWMark() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	raw := strings.TrimSpace(d.plat.Gateway.uciGet(ctx, "proxy", "bypass_fwmark", ""))
+	if raw == "" {
+		return ""
+	}
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
 func (d *Daemon) wanOutboundDevice() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
@@ -306,18 +350,62 @@ func (d *Daemon) Handler() http.Handler {
 	return mux
 }
 
+var unixUmaskMu sync.Mutex
+
+func listenPrivateUnixSocket(sockPath string) (net.Listener, error) {
+	dir := filepath.Dir(sockPath)
+	tmpSock := filepath.Join(dir, ".nf.sock")
+	if len(tmpSock) < 100 && tmpSock != sockPath {
+		_ = os.Remove(tmpSock)
+		if ln, err := net.Listen("unix", tmpSock); err == nil {
+			if ul, ok := ln.(*net.UnixListener); ok {
+				ul.SetUnlinkOnClose(false)
+			}
+			if cerr := os.Chmod(tmpSock, 0o600); cerr != nil {
+				ln.Close()
+				_ = os.Remove(tmpSock)
+				return nil, cerr
+			}
+			if rerr := os.Rename(tmpSock, sockPath); rerr != nil {
+				ln.Close()
+				_ = os.Remove(tmpSock)
+				return nil, rerr
+			}
+			return ln, nil
+		}
+	}
+	unixUmaskMu.Lock()
+	oldUmask := syscall.Umask(0o177)
+	ln, err := net.Listen("unix", sockPath)
+	syscall.Umask(oldUmask)
+	unixUmaskMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
 func (d *Daemon) Serve(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(d.opts.SocketPath), 0o700); err != nil {
 		return err
 	}
 	_ = os.Remove(d.opts.SocketPath)
-	ln, err := net.Listen("unix", d.opts.SocketPath)
+	ln, err := listenPrivateUnixSocket(d.opts.SocketPath)
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(d.opts.SocketPath, 0o600); err != nil {
+	if info, statErr := os.Stat(d.opts.SocketPath); statErr != nil {
 		ln.Close()
-		return err
+		_ = os.Remove(d.opts.SocketPath)
+		return statErr
+	} else if info.Mode().Perm() != 0o600 {
+		ln.Close()
+		_ = os.Remove(d.opts.SocketPath)
+		return fmt.Errorf("unix socket mode is %o, want 600", info.Mode().Perm())
 	}
 	srv := &http.Server{Handler: d.Handler()}
 	d.httpSrv = srv
@@ -349,6 +437,8 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	case <-ctx.Done():
 	case <-sigCh:
 	}
+	cancelBg()
+	d.cancelActiveCycles()
 	shCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shCtx)
@@ -363,64 +453,136 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	return nil
 }
 
+func (d *Daemon) cancelActiveCycles() {
+	d.bgStateMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(d.activeCycles))
+	for _, cancel := range d.activeCycles {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	d.bgStateMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (d *Daemon) now() time.Time {
+	if d.healthNow != nil {
+		return d.healthNow()
+	}
+	return time.Now()
+}
+
+func (d *Daemon) healthInterval() time.Duration {
+	if d.opts.HealthCheckInterval > 0 {
+		return d.opts.HealthCheckInterval
+	}
+	return 45 * time.Second
+}
+
+func (d *Daemon) currentGeneration() uint64 {
+	return d.generation.Load()
+}
+
+func (d *Daemon) applyPolicyBackground(ctx context.Context, p policy.PolicyDocumentV3) error {
+	return d.compileAndReloadBackground(ctx, d.currentGeneration(), p, true)
+}
+
+func (d *Daemon) runBackground(ctx context.Context, fn func(context.Context, uint64) error) error {
+	cycleCtx, cancel := context.WithCancel(ctx)
+	cycleID := d.cycleSeq.Add(1)
+	d.bgStateMu.Lock()
+	if d.activeCycles == nil {
+		d.activeCycles = map[uint64]context.CancelFunc{}
+	}
+	d.activeCycles[cycleID] = cancel
+	d.bgStateMu.Unlock()
+	defer func() {
+		cancel()
+		d.bgStateMu.Lock()
+		delete(d.activeCycles, cycleID)
+		d.bgStateMu.Unlock()
+	}()
+
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	if err := cycleCtx.Err(); err != nil {
+		return err
+	}
+	return fn(cycleCtx, d.currentGeneration())
+}
+
+func (d *Daemon) commitGeneration(generation uint64) error {
+	if d.generation.Load() != generation {
+		return context.Canceled
+	}
+	return nil
+}
+
 func (d *Daemon) reconcileStartupActive(ctx context.Context) {
 	if d.rec.Snapshot().Active {
 		return
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.manifest == nil || d.rec.Snapshot().Active || !d.isRuntimeActive(ctx) {
+	manifestReady := d.manifest != nil
+	d.mu.Unlock()
+	if !manifestReady || d.rec.Snapshot().Active || !d.isRuntimeActive(ctx) {
 		return
 	}
-	d.ensureRuntimeClientsLocked(ctx)
-	if p, _, err := d.store.Read(); err == nil && p.Main.Enabled {
-		_ = d.rec.HydrateFromLive(ctx, p, *d.manifest)
+	d.mu.Lock()
+	if d.manifest == nil {
+		d.mu.Unlock()
+		return
+	}
+	manifest := *d.manifest
+	p, _, err := d.store.Read()
+	if err == nil && p.Main.Enabled {
+		d.ensureRuntimeClientsLocked(ctx)
+	}
+	d.mu.Unlock()
+	if err == nil && p.Main.Enabled {
+		_ = d.rec.HydrateFromLive(ctx, p, manifest)
 	}
 }
 
 func (d *Daemon) automationLoop(ctx context.Context) {
-	pollTick := time.NewTicker(15 * time.Second)
+	pollEvery := d.opts.PollInterval
+	if pollEvery <= 0 {
+		pollEvery = 15 * time.Second
+	}
+	pollTick := time.NewTicker(pollEvery)
 	defer pollTick.Stop()
 	lastSelect := time.Time{}
 	lastRefresh := time.Time{}
 	lastBundleFeedCheck := time.Time{}
 	startup := true
 	for {
-		d.reconcileStartupActive(ctx)
-		d.mu.Lock()
-		d.expireTemporaryCardsLocked(ctx)
-		p, _, err := d.store.Read()
-		if err == nil && p.Main.Enabled && p.Automation.Enabled && d.manifest != nil && d.rec.Snapshot().Active {
-			selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
-			if lastSelect.IsZero() || time.Since(lastSelect) >= selEvery {
-				_ = d.runSelectionLocked(ctx)
-				lastSelect = time.Now()
-			}
-			if !startup && p.Automation.SubscriptionRefreshEnabled {
-				refEvery := time.Duration(maxInt(p.Automation.SubscriptionRefreshIntervalSeconds, 1800)) * time.Second
-				if lastRefresh.IsZero() || time.Since(lastRefresh) >= refEvery {
-					if _, err := d.refreshSubscriptionsLocked(ctx, ""); err != nil {
-						fmt.Fprintf(os.Stderr, "netfleetd: subscription refresh failed: %v\n", err)
-					}
-					lastRefresh = time.Now()
-				}
-			}
-		}
-		d.mu.Unlock()
+		_ = d.runBackground(ctx, func(cycle context.Context, generation uint64) error {
+			return d.automationCycle(cycle, generation, startup, &lastSelect, &lastRefresh)
+		})
 		if !startup {
 			if d.ruleBundle != nil && (d.siteSync == nil || !d.siteSync.Status(ctx).Connected) {
 				if lastBundleFeedCheck.IsZero() || time.Since(lastBundleFeedCheck) >= 12*time.Hour {
 					lastBundleFeedCheck = time.Now()
-					if feed := d.readReleaseFeed(); feed.URL != "" {
-						if changed, loaded, ferr := d.ruleBundle.SyncFromReleaseFeed(ctx, feed.URL, feed.AllowInsecure); ferr == nil && changed {
-							d.mu.Lock()
-							d.applyLoadedBundleLocked(loaded)
-							if curPol, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
-								_ = d.compileAndReloadLocked(ctx, curPol, true)
-							}
-							d.mu.Unlock()
+					_ = d.runBackground(ctx, func(cycle context.Context, generation uint64) error {
+						feed := d.readReleaseFeed()
+						if feed.URL == "" {
+							return nil
 						}
-					}
+						changed, loaded, ferr := d.ruleBundle.SyncFromReleaseFeed(cycle, feed.URL, feed.AllowInsecure)
+						if ferr != nil || !changed {
+							return nil
+						}
+						d.mu.Lock()
+						d.applyLoadedBundleLocked(loaded)
+						curPol, _, rerr := d.store.Read()
+						d.mu.Unlock()
+						if rerr == nil && d.isRuntimeActive(cycle) {
+							return d.compileAndReloadUnderBG(cycle, generation, curPol, true)
+						}
+						return nil
+					})
 				}
 			}
 			d.maybeAutoUpgrade(ctx)
@@ -432,6 +594,235 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 		case <-pollTick.C:
 		}
 	}
+}
+
+func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup bool, lastSelect, lastRefresh *time.Time) error {
+	d.reconcileStartupActive(ctx)
+	d.expireTemporaryCardsUnderBG(ctx, generation)
+
+	now := d.now()
+	d.mu.Lock()
+	p, _, err := d.store.Read()
+	manifestReady := d.manifest != nil
+	runtimeActive := d.rec.Snapshot().Active
+	healthInterval := d.healthInterval()
+	d.mu.Unlock()
+	if err != nil || !p.Main.Enabled {
+		d.resetRuntimeHealth()
+		return nil
+	}
+
+	if err := d.checkRuntimeHealth(ctx, generation, p); err != nil {
+		return err
+	}
+	if err := d.commitGeneration(generation); err != nil {
+		return err
+	}
+	if !manifestReady || !runtimeActive {
+		return nil
+	}
+	if p.Automation.Enabled {
+		selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
+		if lastSelect.IsZero() || now.Sub(*lastSelect) >= selEvery {
+			if err := d.runSelectionTargetUnderBG(ctx, generation, ""); err != nil {
+				return err
+			}
+			*lastSelect = d.now()
+		}
+		if !startup && p.Automation.SubscriptionRefreshEnabled {
+			refEvery := time.Duration(maxInt(p.Automation.SubscriptionRefreshIntervalSeconds, 1800)) * time.Second
+			if lastRefresh.IsZero() || now.Sub(*lastRefresh) >= refEvery {
+				if _, err := d.refreshSubscriptionsUnderBG(ctx, generation, ""); err != nil {
+					fmt.Fprintf(os.Stderr, "netfleetd: subscription refresh failed: %v\n", err)
+				}
+				*lastRefresh = d.now()
+			}
+		}
+	}
+	if lastHealth := d.lastHealthCheck; lastHealth.IsZero() || now.Sub(lastHealth) >= healthInterval {
+		d.lastHealthCheck = now
+		if err := d.checkActiveNodeHealth(ctx, generation); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Daemon) resetRuntimeHealth() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.runtimeHealth.Reset()
+}
+
+func (d *Daemon) checkRuntimeHealth(ctx context.Context, generation uint64, p policy.PolicyDocumentV3) error {
+	readyFn := d.runtimeReady
+	if readyFn == nil {
+		readyFn = d.plat.Ready
+	}
+	ready, _ := readyFn(ctx)
+	now := d.runtimeNow()
+	if now.IsZero() {
+		now = time.Now()
+	}
+	d.mu.Lock()
+	if !d.runtimeRecoveryAt.IsZero() && now.Sub(d.runtimeRecoveryAt) < d.runtimeRecoveryCooldown {
+		d.mu.Unlock()
+		return nil
+	}
+	trigger := d.runtimeHealth.Observe(ready, d.runtimeGraceLocked(p), now)
+	if trigger {
+		d.runtimeRecoveryAt = now
+	}
+	d.mu.Unlock()
+	if !trigger {
+		return nil
+	}
+	d.mu.Lock()
+	grace := d.runtimeGraceLocked(p)
+	d.mu.Unlock()
+	if err := d.commitGeneration(generation); err != nil {
+		return err
+	}
+	d.apiSrv.EmitEvent("runtime.recovery_triggered", "运行时连续未就绪，已触发恢复", map[string]any{
+		"grace_seconds": int(grace / time.Second),
+	})
+	ref := p.RecoveryProfile.Ref
+	if ref == "" {
+		ref = "file:Original.json"
+	}
+	err := d.rec.Recover(ctx, ref, "runtime_grace_exceeded")
+	if err != nil {
+		d.apiSrv.EmitEvent("runtime.recovery_failed", "运行时恢复失败", map[string]any{"error": err.Error()})
+		return err
+	}
+	return nil
+}
+
+func (d *Daemon) runtimeGraceLocked(p policy.PolicyDocumentV3) time.Duration {
+	seconds := p.Automation.RuntimeGraceSeconds
+	if seconds <= 0 {
+		seconds = 45
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) error {
+	d.mu.Lock()
+	routes := d.rec.Snapshot().Routes
+	manifest := d.manifest
+	if manifest == nil {
+		d.mu.Unlock()
+		return nil
+	}
+	man := *manifest
+	probeFn := d.healthProbe
+	d.mu.Unlock()
+
+	nodesByFull := map[string]compiler.ManifestNode{}
+	for _, n := range man.Nodes {
+		nodesByFull[compiler.NodeName(n.ProviderID, n.Name)] = n
+	}
+	leafEgress := map[string]string{}
+	activeNodes := map[string]prober.Node{}
+	for _, route := range routes {
+		if route.DataPath != "preferred" || route.SelectedLeaf == "" {
+			continue
+		}
+		leafEgress[route.SelectedLeaf] = route.EgressID
+		if _, exists := activeNodes[route.SelectedLeaf]; exists {
+			continue
+		}
+		mn, ok := nodesByFull[route.SelectedLeaf]
+		if !ok {
+			continue
+		}
+		activeNodes[route.SelectedLeaf] = prober.Node{
+			ProviderID: mn.ProviderID, Name: mn.Name, UID: mn.UID,
+			Server: mn.Server, RegionID: mn.RegionID, Role: mn.Role,
+			InUse: true,
+		}
+	}
+	if len(activeNodes) == 0 {
+		return nil
+	}
+	nodes := make([]prober.Node, 0, len(activeNodes))
+	for _, n := range activeNodes {
+		nodes = append(nodes, n)
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].UID < nodes[j].UID })
+
+	var results map[string]bool
+	var err error
+	if probeFn != nil {
+		results, err = probeFn(ctx, nodes)
+	} else {
+		results, err = d.probeActiveNodes(ctx, nodes)
+	}
+	if err != nil {
+		return err
+	}
+	type reselectTarget struct {
+		egressID string
+		leaf     string
+	}
+	var toReselect []reselectTarget
+	now := d.now()
+	d.mu.Lock()
+	for _, n := range nodes {
+		full := compiler.NodeName(n.ProviderID, n.Name)
+		egressID := leafEgress[full]
+		if results[full] {
+			d.healthStreaks[full] = 0
+			continue
+		}
+		d.healthStreaks[full]++
+		if d.healthStreaks[full] < 2 || egressID == "" {
+			continue
+		}
+		if last := d.healthFailoverAt[egressID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
+			continue
+		}
+		d.healthFailoverAt[egressID] = now
+		d.healthStreaks[full] = 0
+		toReselect = append(toReselect, reselectTarget{egressID: egressID, leaf: full})
+	}
+	d.mu.Unlock()
+
+	for _, item := range toReselect {
+		if cerr := d.commitGeneration(generation); cerr != nil {
+			return cerr
+		}
+		d.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发定向重选", map[string]any{
+			"egress_id": item.egressID, "leaf": item.leaf, "failures": 2,
+		})
+		if d.healthReselect != nil {
+			err = errors.Join(err, d.healthReselect(ctx, generation, item.egressID))
+		} else {
+			err = errors.Join(err, d.runSelectionTargetUnderBG(ctx, generation, item.egressID))
+		}
+	}
+	return err
+}
+
+func (d *Daemon) probeActiveNodes(ctx context.Context, nodes []prober.Node) (map[string]bool, error) {
+	client, err := d.plat.ControllerClient(ctx)
+	if err != nil || client == nil {
+		return nil, err
+	}
+	timeout := d.opts.Layer1Timeout
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	results := map[string]bool{}
+	table := prober.NewHealthTable()
+	_ = prober.RunLayer1(probeCtx, client.Client, client.BaseURL, nodes, prober.Layer1Config{
+		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Timeout: timeout,
+	}, table, func(sample prober.Sample) {
+		results[compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)] = sample.State == prober.Available
+	})
+	return results, nil
 }
 
 func (d *Daemon) handleOpenWrtRPC(w http.ResponseWriter, r *http.Request) {
@@ -492,54 +883,60 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		if err != nil {
 			return nil, err
 		}
+		d.mu.Lock()
+		baseCopy := d.base
+		d.mu.Unlock()
 		return map[string]any{
 			"valid":    true,
 			"revision": rev,
-			"changes":  api.DiffPolicies(cur, next, d.base),
+			"changes":  api.DiffPolicies(cur, next, baseCopy),
 		}, nil
 	case "config_save":
 		d.mu.Lock()
-		defer d.mu.Unlock()
 		reqRaw := extractRPCRequest(params, rawParams)
 		next, rev, err := d.apiSrv.MergeConfigMutation(reqRaw)
 		if err != nil {
+			d.mu.Unlock()
 			return nil, err
 		}
 		if _, err := d.store.Write(next, ""); err != nil {
+			d.mu.Unlock()
 			return nil, err
 		}
 		d.apiSrv.SetPolicyState(next, rev)
-		d.pending = true
+		d.pending.Store(true)
+		d.mu.Unlock()
 		return map[string]any{"saved": true, "revision": rev, "config": d.configPayload(ctx)}, nil
 	case "config_apply":
-		d.mu.Lock()
-		defer d.mu.Unlock()
+		d.bgMu.Lock()
+		defer d.bgMu.Unlock()
 		reqRaw := extractRPCRequest(params, rawParams)
 		next, rev, err := d.apiSrv.MergeConfigMutation(reqRaw)
 		if err != nil {
 			return nil, err
 		}
+		d.mu.Lock()
 		if _, err := d.store.Write(next, ""); err != nil {
+			d.mu.Unlock()
 			return nil, err
 		}
 		d.apiSrv.SetPolicyState(next, rev)
-		if err := d.compileAndReloadLocked(ctx, next, d.isRuntimeActive(ctx)); err != nil {
+		d.pending.Store(false)
+		d.mu.Unlock()
+		if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), next, d.isRuntimeActive(ctx)); err != nil {
 			return nil, err
 		}
-		d.pending = false
 		return map[string]any{"applied": true, "revision": rev, "config": d.configPayload(ctx)}, nil
 	case "service_card_set":
 		id, _ := params["id"].(string)
 		reqRaw := extractRPCRequest(params, rawParams)
 		return d.serviceCardSetAction(ctx, id, reqRaw)
 	case "compile":
-		d.mu.Lock()
-		defer d.mu.Unlock()
 		p, _, err := d.store.Read()
 		if err != nil {
 			return nil, err
 		}
-		if err := d.compileAndReloadLocked(ctx, p, false); err != nil {
+		if err := d.compileAndReloadBackground(ctx, d.currentGeneration(), p, false); err != nil {
 			return nil, err
 		}
 		return map[string]any{"compiled": true}, nil
@@ -568,18 +965,14 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		reconn, _ := params["reconnect"].(bool)
 		return d.selectRegionAction(ctx, eg, reg, reconn)
 	case "refresh":
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.refreshSubscriptionsLocked(ctx, "")
+		return d.refreshSubscriptionsBackground(ctx, d.currentGeneration(), "")
 	case "subscriptions_get":
 		return d.subscriptionsGet(ctx), nil
 	case "subscriptions_set":
 		return d.subscriptionsSet(ctx, extractRPCRequest(params, rawParams))
 	case "subscriptions_refresh":
 		id, _ := params["id"].(string)
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.refreshSubscriptionsLocked(ctx, id)
+		return d.refreshSubscriptionsBackground(ctx, d.currentGeneration(), id)
 	case "onboarding_get":
 		return d.onboardingGet(ctx), nil
 	case "onboarding_apply":
@@ -763,9 +1156,11 @@ func (d *Daemon) applyKernelBypassUCI(ctx context.Context, p policy.PolicyDocume
 	}
 
 	var baseServices []policy.Service
+	d.mu.Lock()
 	if d.base != nil {
 		baseServices = d.base.Services
 	}
+	d.mu.Unlock()
 	allDirectRules := append([]policy.RoutingRule(nil), p.RoutingRules...)
 	allDirectRules = append(allDirectRules, policy.DirectServiceCIDRs(p, baseServices)...)
 	wantV4, wantV6 := directBypassCIDRs(allDirectRules)
@@ -963,13 +1358,29 @@ func (d *Daemon) ensureRuntimeClientsLocked(ctx context.Context) {
 }
 
 func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocumentV3, hotReload bool) error {
-	if d.base == nil {
+	return d.compileAndReloadBackground(ctx, d.currentGeneration(), p, hotReload)
+}
+
+func (d *Daemon) compileAndReloadBackground(ctx context.Context, generation uint64, p policy.PolicyDocumentV3, hotReload bool) error {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	return d.compileAndReloadUnderBG(ctx, generation, p, hotReload)
+}
+
+func (d *Daemon) compileAndReloadUnderBG(ctx context.Context, generation uint64, p policy.PolicyDocumentV3, hotReload bool) error {
+	if err := d.commitGeneration(generation); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	baseCopy := d.base
+	prevManifest := d.manifest
+	d.mu.Unlock()
+	if baseCopy == nil {
 		return errors.New("base_bundle_missing")
 	}
 	profilePath := d.plat.CompiledProfilePath()
 	manifestPath := filepath.Join(d.plat.ProviderStageDir(), "manifest.json")
 	providerPattern := filepath.Join(d.plat.ProviderStageDir(), "provider-*.yaml")
-	prevManifest := d.manifest
 	prevFiles := map[string][]byte{}
 	var restoreBypass func(context.Context) error
 	var restoreLive func(context.Context) error
@@ -1011,9 +1422,11 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 		if restoreLive != nil {
 			restoreErr = errors.Join(restoreErr, restoreLive(rollbackCtx))
 		}
+		d.mu.Lock()
 		d.manifest = prevManifest
 		d.apiSrv.SetManifest(prevManifest)
 		d.ensureRuntimeClientsLocked(ctx)
+		d.mu.Unlock()
 		message := "配置热重载失败并已回滚"
 		if restoreErr != nil {
 			cause = errors.Join(cause, fmt.Errorf("restore compiled files: %w", restoreErr))
@@ -1024,7 +1437,7 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 		return cause
 	}
 
-	compiled, err := d.plat.Compile(ctx, p, *d.base)
+	compiled, err := d.plat.Compile(ctx, p, *baseCopy)
 	if err != nil {
 		if hotReload {
 			return rollbackCompiled(err)
@@ -1080,27 +1493,36 @@ func (d *Daemon) compileAndReloadLocked(ctx context.Context, p policy.PolicyDocu
 		}
 	}
 
+	if err := d.commitGeneration(generation); err != nil {
+		return err
+	}
+	d.mu.Lock()
 	d.manifest = &compiled.Manifest
 	d.apiSrv.SetManifest(d.manifest)
 	d.ensureRuntimeClientsLocked(ctx)
-	if hotReload {
-		_ = d.runSelectionLocked(ctx)
+	d.mu.Unlock()
+	if hotReload && d.rec.Snapshot().Active {
+		_ = d.runSelectionTargetUnderBG(ctx, generation, "")
 	}
 	return nil
 }
 
 func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	p, rev, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return nil, errors.New("policy_unreadable")
 	}
 	p.Main.Enabled = true
 	if nextRev, werr := d.store.Write(p, rev); werr == nil {
 		d.apiSrv.SetPolicyState(p, nextRev)
 	}
-	if err := d.compileAndReloadLocked(ctx, p, false); err != nil {
+	d.mu.Unlock()
+	generation := d.currentGeneration()
+	if err := d.compileAndReloadUnderBG(ctx, generation, p, false); err != nil {
 		return nil, err
 	}
 	if d.plat.BackendKind() == "native-mihomo" {
@@ -1111,29 +1533,40 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 	if err := d.plat.Start(ctx); err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
 	d.ensureRuntimeClientsLocked(ctx)
+	d.mu.Unlock()
 	if err := d.rec.SetRuntimeState(ctx, true, true, false); err != nil {
 		return nil, err
 	}
-	_ = d.runSelectionLocked(ctx)
+	_ = d.runSelectionTargetUnderBG(ctx, generation, "")
 	d.apiSrv.EmitEvent("runtime.enabled", "NetFleet 已启用", nil)
 	return map[string]any{"enabled": true, "status": d.statusPayload(ctx)}, nil
 }
 
 func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
+	d.generation.Add(1)
+	d.cancelActiveCycles()
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.runtimeHealth.Reset()
+	d.runtimeRecoveryAt = time.Time{}
+	d.mu.Unlock()
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	if d.directCDN != nil {
 		d.directCDN.StopAndCleanup()
 	}
-	if p, rev, err := d.store.Read(); err == nil {
+	d.mu.Lock()
+	p, rev, err := d.store.Read()
+	if err == nil {
 		p.Main.Enabled = false
 		if nextRev, werr := d.store.Write(p, rev); werr == nil {
 			d.apiSrv.SetPolicyState(p, nextRev)
 		}
-		if d.plat.BackendKind() == "native-mihomo" {
-			_, _ = d.syncKernelBypassUCI(ctx, p)
-		}
+	}
+	d.mu.Unlock()
+	if err == nil && d.plat.BackendKind() == "native-mihomo" {
+		_, _ = d.syncKernelBypassUCI(ctx, p)
 	}
 	if err := d.plat.Stop(ctx); err != nil {
 		return nil, err
@@ -1141,6 +1574,10 @@ func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
 	if err := d.rec.SetRuntimeState(ctx, false, false, true); err != nil {
 		return nil, err
 	}
+	d.mu.Lock()
+	d.runtimeHealth.Reset()
+	d.runtimeRecoveryAt = time.Time{}
+	d.mu.Unlock()
 	d.apiSrv.EmitEvent("runtime.disabled", "已停用 NetFleet 接管并恢复直连/原生状态", nil)
 	return map[string]any{"disabled": true, "clean": boolVal(d.plat.Gateway.Status(ctx)["clean"])}, nil
 }
@@ -1159,13 +1596,17 @@ func (d *Daemon) serviceCardSetAction(ctx context.Context, paramID string, reqRa
 	if id == "" {
 		id = strings.TrimSpace(body.ID)
 	}
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	cur, curRev, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return nil, errors.New("policy_unreadable")
 	}
 	if body.Revision != "" && curRev != "" && body.Revision != curRev {
+		d.mu.Unlock()
 		return nil, errors.New("config_revision_conflict")
 	}
 	var baseServices []policy.Service
@@ -1174,19 +1615,25 @@ func (d *Daemon) serviceCardSetAction(ctx context.Context, paramID string, reqRa
 	}
 	next, targetEg, err := policy.ApplyServiceCardMutation(cur, baseServices, id, body.ServiceCardMutation, time.Now().Unix())
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	rev, err := d.store.Write(next, "")
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
+	d.mu.Unlock()
+
 	active := d.isRuntimeActive(ctx)
-	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+	if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), next, active); err != nil {
+		d.mu.Lock()
 		_, _ = d.store.Write(cur, "")
+		d.mu.Unlock()
 		return nil, err
 	}
 	d.apiSrv.SetPolicyState(next, rev)
-	d.pending = false
+	d.pending.Store(false)
 	reconnect := body.Reconnect == nil || *body.Reconnect
 	if active && reconnect {
 		if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
@@ -1209,9 +1656,11 @@ func (d *Daemon) serviceCardSetAction(ctx context.Context, paramID string, reqRa
 	}, nil
 }
 
-func (d *Daemon) expireTemporaryCardsLocked(ctx context.Context) {
+func (d *Daemon) expireTemporaryCardsUnderBG(ctx context.Context, generation uint64) {
+	d.mu.Lock()
 	cur, _, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return
 	}
 	var baseServices []policy.Service
@@ -1220,15 +1669,21 @@ func (d *Daemon) expireTemporaryCardsLocked(ctx context.Context) {
 	}
 	next, expiredIDs, changed := policy.ExpireTemporaryOverrides(cur, baseServices, time.Now().Unix())
 	if !changed {
+		d.mu.Unlock()
 		return
 	}
 	rev, err := d.store.Write(next, "")
 	if err != nil {
+		d.mu.Unlock()
 		return
 	}
+	d.mu.Unlock()
+
 	active := d.isRuntimeActive(ctx)
-	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+	if err := d.compileAndReloadUnderBG(ctx, generation, next, active); err != nil {
+		d.mu.Lock()
 		_, _ = d.store.Write(cur, "")
+		d.mu.Unlock()
 		return
 	}
 	d.apiSrv.SetPolicyState(next, rev)
@@ -1246,13 +1701,14 @@ func (d *Daemon) expireTemporaryCardsLocked(ctx context.Context) {
 
 func (d *Daemon) selectAutoAction(ctx context.Context, egressID string) (map[string]any, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	p, rev, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	eg, ok := p.Egresses[egressID]
 	if !ok {
+		d.mu.Unlock()
 		return nil, errors.New("unknown egress")
 	}
 	eg.Mode = "automatic"
@@ -1260,12 +1716,14 @@ func (d *Daemon) selectAutoAction(ctx context.Context, egressID string) (map[str
 	p.Egresses[egressID] = eg
 	nextRev, err := d.store.Write(p, rev)
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
-	if d.manifest != nil && d.isRuntimeActive(ctx) {
-		_ = d.runSelectionTargetLocked(ctx, egressID)
-	}
 	d.apiSrv.SetPolicyState(p, nextRev)
+	d.mu.Unlock()
+	if d.manifest != nil && d.isRuntimeActive(ctx) {
+		_ = d.runSelectionTargetBackground(ctx, d.currentGeneration(), egressID)
+	}
 	d.apiSrv.EmitEvent("egress.auto", egressID, nil)
 	return map[string]any{"egress": egressID, "mode": "automatic"}, nil
 }
@@ -1275,19 +1733,22 @@ func (d *Daemon) selectRegionAction(ctx context.Context, egressID, region string
 		return nil, errors.New("region_required")
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	p, rev, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	eg, ok := p.Egresses[egressID]
 	if !ok {
+		d.mu.Unlock()
 		return nil, errors.New("unknown egress")
 	}
 	if _, ok := p.Regions[region]; !ok {
+		d.mu.Unlock()
 		return nil, errors.New("unknown region")
 	}
 	if eg.Scope != nil && eg.Scope.Regions != nil && !eg.Scope.Regions.Allows(region, true) {
+		d.mu.Unlock()
 		return nil, errors.New("region not permitted by egress scope")
 	}
 	eg.Mode = "manual"
@@ -1295,10 +1756,12 @@ func (d *Daemon) selectRegionAction(ctx context.Context, egressID, region string
 	p.Egresses[egressID] = eg
 	nextRev, err := d.store.Write(p, rev)
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
-	err = d.onSelectLocked(ctx, egressID, reconnect)
 	d.apiSrv.SetPolicyState(p, nextRev)
+	d.mu.Unlock()
+	err = d.selectBackground(ctx, egressID, reconnect)
 	if err != nil {
 		return nil, err
 	}
@@ -1307,15 +1770,36 @@ func (d *Daemon) selectRegionAction(ctx context.Context, egressID, region string
 }
 
 func (d *Daemon) onSelectLocked(ctx context.Context, egressID string, reconnect bool) error {
-	if d.manifest != nil && d.isRuntimeActive(ctx) {
-		if err := d.runSelectionTargetLocked(ctx, egressID); err != nil {
+	return d.selectBackground(ctx, egressID, reconnect)
+}
+
+func (d *Daemon) selectBackground(ctx context.Context, egressID string, reconnect bool) error {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	return d.selectUnderBG(ctx, d.currentGeneration(), egressID, reconnect)
+}
+
+func (d *Daemon) selectUnderBG(ctx context.Context, generation uint64, egressID string, reconnect bool) error {
+	if err := d.commitGeneration(generation); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	manifest := d.manifest
+	d.mu.Unlock()
+	if manifest != nil && d.isRuntimeActive(ctx) {
+		if err := d.runSelectionTargetUnderBG(ctx, generation, egressID); err != nil {
 			return err
 		}
 		if reconnect {
 			if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
-				for _, ru := range d.manifest.RouteUnits {
-					if ru.EgressID == egressID {
-						_, _ = mclient.CloseGroupConnections(ctx, []string{ru.Group})
+				d.mu.Lock()
+				curMan := d.manifest
+				d.mu.Unlock()
+				if curMan != nil {
+					for _, ru := range curMan.RouteUnits {
+						if ru.EgressID == egressID {
+							_, _ = mclient.CloseGroupConnections(ctx, []string{ru.Group})
+						}
 					}
 				}
 			}
@@ -1325,20 +1809,50 @@ func (d *Daemon) onSelectLocked(ctx context.Context, egressID string, reconnect 
 }
 
 func (d *Daemon) runSelectionLocked(ctx context.Context) error {
-	return d.runSelectionTargetLocked(ctx, "")
+	return d.runSelectionTargetBackground(ctx, d.currentGeneration(), "")
 }
 
 func (d *Daemon) runSelectionTargetLocked(ctx context.Context, targetEgressID string) error {
-	p, _, err := d.store.Read()
-	if err != nil || d.manifest == nil {
+	return d.runSelectionTargetBackground(ctx, d.currentGeneration(), targetEgressID)
+}
+
+func (d *Daemon) runSelectionBackground(ctx context.Context, generation uint64, targetEgressID string) error {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	return d.runSelectionTargetUnderBG(ctx, generation, targetEgressID)
+}
+
+func (d *Daemon) runSelectionTargetBackground(ctx context.Context, generation uint64, targetEgressID string) error {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	return d.runSelectionTargetUnderBG(ctx, generation, targetEgressID)
+}
+
+func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint64, targetEgressID string) error {
+	if err := d.commitGeneration(generation); err != nil {
 		return err
 	}
-	if d.slotPool == nil && len(d.manifest.Slots) > 0 {
-		d.ensureRuntimeClientsLocked(ctx)
+	p, _, err := d.store.Read()
+	if err != nil {
+		return err
 	}
+	d.mu.Lock()
+	if d.manifest == nil {
+		d.mu.Unlock()
+		return nil
+	}
+	manifest := *d.manifest
+	slotPool := d.slotPool
+	probesPkg := d.probes
+	if slotPool == nil && len(manifest.Slots) > 0 {
+		d.ensureRuntimeClientsLocked(ctx)
+		manifest = *d.manifest
+		slotPool = d.slotPool
+	}
+	d.mu.Unlock()
 	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.1.0"}
-	if d.probes != nil {
-		probes = *d.probes
+	if probesPkg != nil {
+		probes = *probesPkg
 	}
 	probes = prober.MergePackage(probes, p.ServiceProbes)
 	quota := map[string]string{}
@@ -1358,12 +1872,26 @@ func (d *Daemon) runSelectionTargetLocked(ctx context.Context, targetEgressID st
 		}
 	}
 	return d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
-		Policy: p, Manifest: *d.manifest, Probes: probes, Health: d.health, SlotPool: d.slotPool,
+		Policy: p, Manifest: manifest, Probes: probes, Health: d.health, SlotPool: slotPool,
 		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: prober.DefaultDebouncePolicy(),
+		Abort: func() bool { return d.currentGeneration() != generation },
 	})
 }
 
 func (d *Daemon) refreshSubscriptionsLocked(ctx context.Context, targetID string) (map[string]any, error) {
+	return d.refreshSubscriptionsBackground(ctx, d.currentGeneration(), targetID)
+}
+
+func (d *Daemon) refreshSubscriptionsBackground(ctx context.Context, generation uint64, targetID string) (map[string]any, error) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
+	return d.refreshSubscriptionsUnderBG(ctx, generation, targetID)
+}
+
+func (d *Daemon) refreshSubscriptionsUnderBG(ctx context.Context, generation uint64, targetID string) (map[string]any, error) {
+	if err := d.commitGeneration(generation); err != nil {
+		return nil, err
+	}
 	var ids []string
 	if targetID != "" {
 		ids = []string{targetID}
@@ -1389,7 +1917,7 @@ func (d *Daemon) refreshSubscriptionsLocked(ctx context.Context, targetID string
 	}
 	if reloaded {
 		if p, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
-			if err := d.compileAndReloadLocked(ctx, p, true); err != nil {
+			if err := d.compileAndReloadUnderBG(ctx, generation, p, true); err != nil {
 				return nil, err
 			}
 		}
@@ -1543,8 +2071,9 @@ func (d *Daemon) onboardingGet(ctx context.Context) map[string]any {
 }
 
 func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[string]any, error) {
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	var req struct {
 		Target        string                 `json:"target"`
 		Subscriptions []subscriptions.Source `json:"subscriptions"`
@@ -1555,6 +2084,7 @@ func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[
 		s.CachePath = filepath.Join(d.plat.SubscriptionsDir(), nonEmptyStr(s.Section, s.ID)+".yaml")
 		populateSubscriptionStats(&s, s.CachePath)
 		if err := d.subs.Upsert(s); err != nil {
+			d.mu.Unlock()
 			return nil, err
 		}
 	}
@@ -1575,15 +2105,19 @@ func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[
 	target := nonEmptyStr(req.Target, "openwrt")
 	doc, recognized, err := policy.SynthesizePolicy(target, "file:Original.json", inputs, nil, nil)
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	rev, err := d.store.Write(doc, "")
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	d.apiSrv.SetPolicyState(doc, rev)
-	if d.base != nil {
-		_ = d.compileAndReloadLocked(ctx, doc, false)
+	hasBase := d.base != nil
+	d.mu.Unlock()
+	if hasBase {
+		_ = d.compileAndReloadUnderBG(ctx, d.currentGeneration(), doc, false)
 	}
 	return map[string]any{"configured": true, "recognized": recognized, "revision": rev}, nil
 }
@@ -1624,7 +2158,7 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 		BackendName:   "Mihomo 核心",
 		OperatingMode: mode,
 		Active:        &active,
-		PendingApply:  d.pending,
+		PendingApply:  d.pending.Load(),
 		RuleRefresh:   true,
 		RuntimeExtras: map[string]any{
 			"mihomo_running":    coreRunning || active,
@@ -1645,7 +2179,7 @@ func (d *Daemon) configPayload(ctx context.Context) map[string]any {
 		BackendName:   "Mihomo 核心",
 		OperatingMode: "netfleet",
 		Active:        &active,
-		PendingApply:  d.pending,
+		PendingApply:  d.pending.Load(),
 		RuleRefresh:   true,
 	})
 }

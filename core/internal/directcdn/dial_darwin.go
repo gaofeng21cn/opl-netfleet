@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func newBoundDialer(timeout time.Duration, ifaceName string) *net.Dialer {
+func newBoundDialer(timeout time.Duration, ifaceName, _ string) *net.Dialer {
 	d := &net.Dialer{Timeout: timeout}
 	dev := strings.TrimSpace(ifaceName)
 	if dev == "" {

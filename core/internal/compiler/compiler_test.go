@@ -292,13 +292,17 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"RULE-SET,youtube-domain,海外加速",
 		"RULE-SET,apple-domain,DIRECT",
 		"RULE-SET,microsoft-domain,DIRECT",
-		"RULE-SET,steam-domain,DIRECT",
+		"RULE-SET,steam-domain,海外加速",
+		"RULE-SET,steam-cn-domain,DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,disney-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,openai-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,apple-intelligence-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,anthropic-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,ai-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,steam-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
 		"DOMAIN-SUFFIX,ts.net,DIRECT",
 		"AND,((NETWORK,udp),(SRC-PORT,40000)),DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,40000)),DIRECT",
@@ -334,7 +338,7 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 
 	// Verify Stage 1 CDN rules precede Storefront rules and inherit parent ecosystem overrides (F9).
 	idxCDN := slices.Index(compiled.Manifest.Rules, "RULE-SET,game-platforms-download,DIRECT")
-	idxStore := slices.Index(compiled.Manifest.Rules, "RULE-SET,steam-domain,DIRECT")
+	idxStore := slices.Index(compiled.Manifest.Rules, "RULE-SET,steam-domain,海外加速")
 	if idxCDN < 0 || idxStore < 0 || idxCDN >= idxStore {
 		t.Fatalf("expected CDN download ruleset (%d) to precede storefront ruleset (%d)", idxCDN, idxStore)
 	}
@@ -347,8 +351,27 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	}
 	dnsMap, _ := compiled.Config["dns"].(map[string]any)
 	nsPol, _ := dnsMap["nameserver-policy"].(map[string]any)
-	if _, ok := nsPol["rule-set:game-platforms-download"]; !ok {
-		t.Fatalf("expected domestic DoH nameserver-policy for direct CDN ruleset, got %v", nsPol)
+	if _, ok := nsPol["rule-set:steam-cn-domain,game-platforms-download"]; !ok {
+		t.Fatalf("expected domestic DoH nameserver-policy for Steam CN CDN ruleset, got %v", nsPol)
+	}
+	for _, domain := range []string{
+		"+.deepmind.google",
+		"+.deepmind.com",
+		"jules.google.com",
+		"+.labs.google",
+		"aisandbox-pa.googleapis.com",
+		"geller-pa.googleapis.com",
+		"+.githubcopilot.com",
+		"+.sora.com",
+		"+.chat.com",
+		"chatgpt.livekit.cloud",
+		"+.claude.com",
+		"+.claudeusercontent.com",
+	} {
+		got, ok := nsPol[domain].([]any)
+		if !ok || !slices.Equal(got, []any{"https://1.1.1.1/dns-query#海外加速", "https://8.8.8.8/dns-query#海外加速"}) {
+			t.Fatalf("expected proxy DoH policy for %s, got %v", domain, nsPol[domain])
+		}
 	}
 
 	ecoPol := p
@@ -371,6 +394,104 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		if strings.Contains(rule, "tailscale.com") || strings.Contains(rule, "ts.net") || strings.Contains(rule, "40000") {
 			t.Fatalf("tailscale-direct rules remained with bypass disabled: %s", rule)
 		}
+	}
+}
+
+func TestCompileSteamAndAIOtherRoutingAndQUICBoundary(t *testing.T) {
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Main.BlockProxyQUIC = true
+	compiled, err := Compile(CompileOptions{Policy: p, Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{
+		"RULE-SET,steam-domain,海外加速",
+		"RULE-SET,steam-cn-domain,DIRECT",
+		"RULE-SET,ai-domain,OpenAI",
+		"RULE-SET,apple-intelligence-domain,OpenAI",
+	} {
+		if !slices.Contains(compiled.Manifest.Rules, rule) {
+			t.Fatalf("missing rule %q", rule)
+		}
+	}
+	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,geolocation-non-cn)),REJECT") {
+		t.Fatalf("early geolocation-non-cn QUIC reject must not precede DIRECT services")
+	}
+	idxLastDirect := -1
+	for i, rule := range compiled.Manifest.Rules {
+		if strings.HasSuffix(rule, ",DIRECT") || strings.HasSuffix(rule, ",DIRECT,no-resolve") {
+			idxLastDirect = i
+		}
+	}
+	idxCatchAll := slices.Index(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
+	idxOverseasNonCN := slices.Index(compiled.Manifest.Rules, "RULE-SET,geolocation-non-cn,海外加速")
+	idxMatch := slices.Index(compiled.Manifest.Rules, "MATCH,海外加速")
+	if idxLastDirect < 0 || idxCatchAll < 0 || idxOverseasNonCN < 0 || idxMatch < 0 ||
+		!(idxLastDirect < idxCatchAll && idxCatchAll < idxOverseasNonCN && idxOverseasNonCN < idxMatch) {
+		t.Fatalf("expected DIRECT (%d) < catch-all QUIC REJECT (%d) < geolocation-non-cn (%d) < MATCH (%d)",
+			idxLastDirect, idxCatchAll, idxOverseasNonCN, idxMatch)
+	}
+
+	openai := p.Egresses["openai"]
+	openai.Enabled = false
+	p.Egresses["openai"] = openai
+	compiled, err = Compile(CompileOptions{Policy: p, Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(compiled.Manifest.Rules, "RULE-SET,ai-domain,海外加速") {
+		t.Fatalf("expected ai-other to fold into overseas when OpenAI is disabled")
+	}
+}
+
+func TestApplyMihomoDefaultsPreservesExplicitDNSAndSkipsDirectRules(t *testing.T) {
+	cfg := map[string]any{
+		"proxy-groups": []any{
+			map[string]any{"name": "海外加速", "type": "select", "proxies": []any{"DIRECT"}},
+		},
+		"rule-providers": map[string]any{
+			"apple-intelligence-domain": map[string]any{"type": "file"},
+			"steam-domain":              map[string]any{"type": "file"},
+		},
+		"rules": []any{
+			"DOMAIN,new-ai.example,OpenAI",
+			"DOMAIN-SUFFIX,direct.example,DIRECT",
+			"DOMAIN-SUFFIX,explicit.example,海外加速",
+			"RULE-SET,steam-domain,海外加速",
+			"MATCH,海外加速",
+		},
+		"dns": map[string]any{
+			"nameserver": []any{"https://223.5.5.5/dns-query"},
+			"nameserver-policy": map[string]any{
+				"explicit.example": "rcode://success",
+			},
+		},
+	}
+	ApplyMihomoDefaults(cfg, true)
+	dnsMap := cfg["dns"].(map[string]any)
+	nsPol := dnsMap["nameserver-policy"].(map[string]any)
+	overseasResolvers := []any{"https://1.1.1.1/dns-query#海外加速", "https://8.8.8.8/dns-query#海外加速"}
+	for _, domain := range []string{"new-ai.example", "+.explicit.example"} {
+		if got, ok := nsPol[domain].([]any); !ok || !slices.Equal(got, overseasResolvers) {
+			t.Fatalf("expected proxy DNS for %s, got %v", domain, nsPol[domain])
+		}
+	}
+	if nsPol["explicit.example"] != "rcode://success" {
+		t.Fatalf("explicit rcode policy was overwritten: %v", nsPol["explicit.example"])
+	}
+	if _, ok := nsPol["+.direct.example"]; ok {
+		t.Fatalf("direct domain received proxy DNS policy")
+	}
+	rsKey := "rule-set:apple-intelligence-domain,steam-domain"
+	if got, ok := nsPol[rsKey].([]any); !ok || !slices.Equal(got, overseasResolvers) {
+		t.Fatalf("expected overseas DNS for Apple Intelligence and Steam storefront, got %v", nsPol[rsKey])
 	}
 }
 

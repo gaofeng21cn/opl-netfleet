@@ -617,12 +617,12 @@ func (m *Manager) ApplySignedBundle(
 	defer os.RemoveAll(stageDir)
 
 	files := map[string][]byte{
-		"rule-bundle.v1.json":                   rawBundle,
-		"rule-bundle.v1.json.sig":               []byte(sigText),
+		"rule-bundle.v1.json":                           rawBundle,
+		"rule-bundle.v1.json.sig":                       []byte(sigText),
 		filepath.Join("policy-sources", "base-v2.json"): doc.Payloads.BasePolicySource,
-		"rulesets.lock.json":                    doc.Payloads.RulesetsLock,
-		"probes.v1.json":                        doc.Payloads.Probes,
-		"direct-cdn.v1.json":                    doc.Payloads.DirectCDN,
+		"rulesets.lock.json":                            doc.Payloads.RulesetsLock,
+		"probes.v1.json":                                doc.Payloads.Probes,
+		"direct-cdn.v1.json":                            doc.Payloads.DirectCDN,
 	}
 	for rel, content := range files {
 		dst := filepath.Join(stageDir, rel)

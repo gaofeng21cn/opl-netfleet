@@ -58,8 +58,15 @@ func (a *daemonCloudAdapter) RecentEvents() []sitesync.EventRecord {
 }
 
 func (a *daemonCloudAdapter) SyncSubscriptions(ctx context.Context, sources []sitesync.CloudSubscription, authoritative bool) error {
+	a.d.bgMu.Lock()
+	defer a.d.bgMu.Unlock()
 	a.d.mu.Lock()
-	defer a.d.mu.Unlock()
+	muLocked := true
+	defer func() {
+		if muLocked {
+			a.d.mu.Unlock()
+		}
+	}()
 
 	pkg := a.d.plat.Gateway.cfg.UCIPackage
 	if pkg == "" {
@@ -224,9 +231,14 @@ func (a *daemonCloudAdapter) SyncSubscriptions(ctx context.Context, sources []si
 			return werr
 		}
 		a.d.apiSrv.SetPolicyState(nextPol, nextRev)
-		if a.d.base != nil {
-			if cerr := a.d.compileAndReloadLocked(ctx, nextPol, a.d.isRuntimeActive(ctx)); cerr != nil {
+		hasBase := a.d.base != nil
+		a.d.mu.Unlock()
+		muLocked = false
+		if hasBase {
+			if cerr := a.d.compileAndReloadUnderBG(ctx, a.d.currentGeneration(), nextPol, a.d.isRuntimeActive(ctx)); cerr != nil {
+				a.d.mu.Lock()
 				rollbackSubs()
+				a.d.mu.Unlock()
 				return cerr
 			}
 		}
@@ -326,11 +338,13 @@ func (a *daemonCloudAdapter) SetServiceCard(ctx context.Context, id string, mut 
 }
 
 func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesync.CloudPolicyPatch) error {
+	a.d.bgMu.Lock()
+	defer a.d.bgMu.Unlock()
 	a.d.mu.Lock()
-	defer a.d.mu.Unlock()
 
 	cur, curRev, err := a.d.store.Read()
 	if err != nil {
+		a.d.mu.Unlock()
 		return errors.New("config_read_failed")
 	}
 	backup := cur
@@ -374,21 +388,28 @@ func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesyn
 
 	if a.d.base != nil {
 		if err := next.ValidateWithServices(a.d.base.Services); err != nil {
+			a.d.mu.Unlock()
 			return err
 		}
 	} else if err := next.Validate(); err != nil {
+		a.d.mu.Unlock()
 		return err
 	}
 
 	rev, err := a.d.store.Write(next, curRev)
 	if err != nil {
+		a.d.mu.Unlock()
 		return err
 	}
 	a.d.apiSrv.SetPolicyState(next, rev)
-	if a.d.base != nil && a.d.isRuntimeActive(ctx) {
-		if err := a.d.compileAndReloadLocked(ctx, next, true); err != nil {
+	hasBase := a.d.base != nil
+	a.d.mu.Unlock()
+	if hasBase && a.d.isRuntimeActive(ctx) {
+		if err := a.d.compileAndReloadUnderBG(ctx, a.d.currentGeneration(), next, true); err != nil {
+			a.d.mu.Lock()
 			_, _ = a.d.store.Write(backup, "")
 			a.d.apiSrv.SetPolicyState(backup, curRev)
+			a.d.mu.Unlock()
 			return err
 		}
 	}
@@ -398,11 +419,13 @@ func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesyn
 
 func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.FleetPolicy) error {
 	d := a.d
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	cur, curRev, err := d.store.Read()
 	if err != nil {
+		d.mu.Unlock()
 		return fmt.Errorf("read current policy: %w", err)
 	}
 	next := cur
@@ -531,20 +554,28 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 		services = d.base.Services
 	}
 	if err := next.ValidateWithServices(services); err != nil {
+		d.mu.Unlock()
 		return err
 	}
 	rev, err := d.store.Write(next, curRev)
 	if err != nil {
+		d.mu.Unlock()
 		return err
 	}
 	d.apiSrv.SetPolicyState(next, rev)
-	if d.base != nil && d.isRuntimeActive(ctx) {
-		if err := d.compileAndReloadLocked(ctx, next, true); err != nil {
+	hasBase := d.base != nil
+	d.mu.Unlock()
+	if hasBase && d.isRuntimeActive(ctx) {
+		if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), next, true); err != nil {
+			d.mu.Lock()
 			restored, restoreErr := d.store.Write(cur, rev)
+			if restoreErr == nil {
+				d.apiSrv.SetPolicyState(cur, restored)
+			}
+			d.mu.Unlock()
 			if restoreErr != nil {
 				return errors.Join(err, fmt.Errorf("restore fleet policy: %w", restoreErr))
 			}
-			d.apiSrv.SetPolicyState(cur, restored)
 			return err
 		}
 	}
@@ -561,11 +592,14 @@ func (a *daemonCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundl
 	if err != nil {
 		return err
 	}
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.applyLoadedBundleLocked(loaded)
-	if p, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
-		if cerr := d.compileAndReloadLocked(ctx, p, true); cerr != nil {
+	p, _, rerr := d.store.Read()
+	d.mu.Unlock()
+	if rerr == nil && d.isRuntimeActive(ctx) {
+		if cerr := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), p, true); cerr != nil {
 			return cerr
 		}
 	}
@@ -574,16 +608,12 @@ func (a *daemonCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundl
 }
 
 func (a *daemonCloudAdapter) RefreshSubscriptions(ctx context.Context) error {
-	a.d.mu.Lock()
-	defer a.d.mu.Unlock()
-	_, err := a.d.refreshSubscriptionsLocked(ctx, "")
+	_, err := a.d.refreshSubscriptionsBackground(ctx, a.d.currentGeneration(), "")
 	return err
 }
 
 func (a *daemonCloudAdapter) RunSelection(ctx context.Context) error {
-	a.d.mu.Lock()
-	defer a.d.mu.Unlock()
-	return a.d.runSelectionLocked(ctx)
+	return a.d.runSelectionBackground(ctx, a.d.currentGeneration(), "")
 }
 
 func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) error {
@@ -595,12 +625,15 @@ func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) err
 		_, err := a.d.disableAction(ctx)
 		return err
 	case "mihomo":
-		a.d.mu.Lock()
-		defer a.d.mu.Unlock()
+		a.d.generation.Add(1)
+		a.d.cancelActiveCycles()
+		a.d.bgMu.Lock()
+		defer a.d.bgMu.Unlock()
 		if a.d.directCDN != nil {
 			a.d.directCDN.StopAndCleanup()
 		}
 		ref := "file:Original.json"
+		a.d.mu.Lock()
 		if p, rev, err := a.d.store.Read(); err == nil {
 			if p.RecoveryProfile.Ref != "" {
 				ref = p.RecoveryProfile.Ref
@@ -610,6 +643,7 @@ func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) err
 				a.d.apiSrv.SetPolicyState(p, nextRev)
 			}
 		}
+		a.d.mu.Unlock()
 		if a.d.plat.BackendKind() == "native-mihomo" {
 			_, _ = a.d.plat.Runner.Run(ctx, a.d.plat.Gateway.cfg.UCIBin, "set", a.d.plat.Gateway.cfg.UCIPackage+".config.enabled=1")
 		}

@@ -224,11 +224,13 @@ func (d *Daemon) backupRestore(ctx context.Context, raw json.RawMessage) (map[st
 		return nil, fmt.Errorf("backup_invalid: %w", err)
 	}
 
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	prevPol, _, prevErr := d.store.Read()
 	nextRev, err := d.store.Write(nextPol, "")
 	if err != nil {
+		d.mu.Unlock()
 		return nil, err
 	}
 	for _, s := range req.Backup.Subscriptions {
@@ -237,13 +239,16 @@ func (d *Daemon) backupRestore(ctx context.Context, raw json.RawMessage) (map[st
 		_ = d.subs.Upsert(s)
 	}
 	d.apiSrv.SetPolicyState(nextPol, nextRev)
+	d.mu.Unlock()
 	if d.isRuntimeActive(ctx) {
-		if err := d.compileAndReloadLocked(ctx, nextPol, true); err != nil {
+		if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), nextPol, true); err != nil {
+			d.mu.Lock()
 			if prevErr == nil {
 				if rRev, werr := d.store.Write(prevPol, ""); werr == nil {
 					d.apiSrv.SetPolicyState(prevPol, rRev)
 				}
 			}
+			d.mu.Unlock()
 			return nil, err
 		}
 	}
