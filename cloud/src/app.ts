@@ -29,6 +29,7 @@ import {
   validFleetPolicyInput,
   validHeartbeat,
   validOptionalText,
+  validServiceCardActionPayload,
 } from "./heartbeat.js";
 import { writeFleetPolicy } from "./store.js";
 
@@ -1407,6 +1408,9 @@ export class CloudApp {
       if (kind === "select_exit") {
         return existing.payload?.egress_id !== payload?.egress_id;
       }
+      if (kind === "service_card_set") {
+        return existing.payload?.id !== payload?.id;
+      }
       return false;
     });
     pending.push(cmd);
@@ -1634,6 +1638,7 @@ export class CloudApp {
       kind !== "run_selection" &&
       kind !== "adopt_local_subscriptions" &&
       kind !== "select_exit" &&
+      kind !== "service_card_set" &&
       kind !== "set_mode"
     ) {
       return { status: 400, body: { error: "invalid_action" } };
@@ -1653,6 +1658,10 @@ export class CloudApp {
         (payload.mode !== "region" && payload.region_id !== undefined)
       ) {
         return { status: 400, body: { error: "invalid_exit_selection" } };
+      }
+    } else if (kind === "service_card_set") {
+      if (!payload || !validServiceCardActionPayload(payload)) {
+        return { status: 400, body: { error: "invalid_action" } };
       }
     } else if (kind === "set_mode") {
       if (

@@ -54,6 +54,7 @@ const calls = {
 	configValidate: declare({ object: 'opl-netfleet', method: 'config_validate', params: [ 'request' ] }),
 	configSave: declare({ object: 'opl-netfleet', method: 'config_save', params: [ 'request' ] }),
 	configApply: declare({ object: 'opl-netfleet', method: 'config_apply', params: [ 'request' ] }),
+	serviceCardSet: declare({ object: 'opl-netfleet', method: 'service_card_set', params: [ 'id', 'request' ] }),
 	enable: declare({ object: 'opl-netfleet', method: 'enable' }),
 	selectRegion: declare({ object: 'opl-netfleet', method: 'select_region', params: [ 'egress', 'region', 'reconnect' ] }),
 	selectAuto: declare({ object: 'opl-netfleet', method: 'select_auto', params: [ 'egress' ] }),
@@ -177,11 +178,25 @@ return baseclass.extend({
 	configApply: function(request) {
 		return withRpcTimeout(300, function() { return executeRequest('configApply', request); });
 	},
+	serviceCardSet: function(id, request) {
+		return withRpcTimeout(300, function() {
+			return calls.serviceCardSet(id, request || {}).then(function(response) {
+				if (!response || response.ok !== true) {
+					const error = new Error(response?.error || 'operation_failed');
+					error.detail = response?.detail || response?.result || null;
+					throw error;
+				}
+				return response.result;
+			}, function(error) {
+				throw annotateRpcError(error);
+			});
+		});
+	},
 	enable: function() {
 		return withRpcTimeout(300, function() { return execute('enable'); });
 	},
 	selectRegion: function(egress, region, reconnect) {
-		return withRpcTimeout(300, function() { return calls.selectRegion(egress, region, reconnect === true).then(function(response) {
+		return withRpcTimeout(300, function() { return calls.selectRegion(egress, region, reconnect !== false).then(function(response) {
 			if (!response || response.ok !== true) throw new Error(response?.error || 'operation_failed');
 			return response.result;
 		}); });

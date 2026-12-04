@@ -94,7 +94,18 @@ function egressQualification(snapshot: StatusSnapshot, egress: EgressStatus) {
   return snapshot.route_units.find(item => (ruId && item.id === ruId) || item.egress_id === egress.id)?.qualification;
 }
 
-export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion, onSelectAuto, onOpen, active, disabled = false }: {
+export function EgressPanel({
+  snapshot,
+  egress,
+  compact = false,
+  onChooseRegion,
+  onSelectAuto,
+  onConfigureCard,
+  onRestoreTrunk,
+  onOpen,
+  active,
+  disabled = false,
+}: {
   snapshot: StatusSnapshot;
   egress: EgressStatus;
   compact?: boolean;
@@ -102,6 +113,8 @@ export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion,
   active?: boolean;
   onChooseRegion?(): void;
   onSelectAuto?(): void;
+  onConfigureCard?(): void;
+  onRestoreTrunk?(): void;
   onOpen?(): void;
 }) {
   const attached = Boolean((active ?? snapshot.active) && snapshot.runtime.netfleet_present !== false);
@@ -109,6 +122,8 @@ export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion,
   const services = snapshot.services.filter(service => service.egress_id === egress.id);
   const relations = services.map(service => ({ service, rel: serviceRouteRelation(service, snapshot) }));
   const degradedCount = relations.filter(item => item.rel.degraded).length;
+  const boundCard = snapshot.service_cards?.find(card => card.card_egress_id === egress.id || card.id === egress.id);
+  const isTemporary = Boolean(egress.temporary || boundCard?.temporary);
   const selection = egress.user_mode === 'manual_region'
     ? `手动保持 ${regionName(snapshot, egress.manual_region_id || egress.region_id)}`
     : egress.mode === 'automatic' ? '自动选优' : '手动选择';
@@ -124,8 +139,24 @@ export function EgressPanel({ snapshot, egress, compact = false, onChooseRegion,
   const chooser = <button type="button" className="nf-button-secondary" disabled={disabled || !onChooseRegion || !egress.selectable_regions?.length} onClick={onChooseRegion}>指定地区</button>;
   return <article className={compact ? 'nf-egress-row' : 'nf-egress-panel'}>
     <div className="nf-egress-heading">
-      <div><h2>{egress.display_name || egress.id}</h2><p>{state}{qual ? ` · ${qualificationName(qual.state)}` : ''}</p></div>
+      <div>
+        <h2>
+          {egress.display_name || egress.id}
+          {isTemporary && <span className="nf-qual-pill is-warning">临时接管</span>}
+        </h2>
+        <p>{state}{qual ? ` · ${qualificationName(qual.state)}` : ''}</p>
+      </div>
       <div className="nf-egress-actions">
+        {isTemporary && onRestoreTrunk && (
+          <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onRestoreTrunk}>
+            {boundCard?.base_trunk === 'direct' ? '恢复直连' : '并回海外加速'}
+          </button>
+        )}
+        {boundCard && onConfigureCard && !compact && (
+          <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onConfigureCard}>
+            卡片策略
+          </button>
+        )}
         {onSelectAuto && egress.user_mode === 'manual_region' && <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onSelectAuto}>恢复自动选优</button>}
         {disabled && onOpen ? <button type="button" className="nf-button-secondary" onClick={onOpen}>查看详情</button> : chooser}
       </div>

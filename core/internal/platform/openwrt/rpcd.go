@@ -28,6 +28,7 @@ var rpcdSchema = map[string]any{
 	"config_validate":       map[string]any{"request": map[string]any{}},
 	"config_save":           map[string]any{"request": map[string]any{}},
 	"config_apply":          map[string]any{"request": map[string]any{}},
+	"service_card_set":      map[string]any{"id": "String", "request": map[string]any{}},
 	"compile":               map[string]any{},
 	"enable":                map[string]any{},
 	"select_auto":           map[string]any{"capability": "String", "egress": "String"},

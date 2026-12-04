@@ -403,8 +403,489 @@ function automation(controller) {
 	]);
 }
 
+const GUARDRAIL_IDS = {
+	'tailscale-direct': true,
+	'private-direct': true,
+	'cn-direct': true,
+	'overseas-default': true
+};
+
+const BUILTIN_CARD_DEFAULTS = {
+	gemini: { displayName: 'Gemini', order: 20, enabled: true, aiScope: true },
+	openai: { displayName: 'OpenAI', order: 25, enabled: true, aiScope: true },
+	claude: { displayName: 'Claude', order: 30, enabled: false, aiScope: true },
+	gmail: { displayName: 'Gmail', order: 40, enabled: true, aiScope: false },
+	disney: { displayName: 'Disney+', order: 50, enabled: true, aiScope: false },
+	netflix: { displayName: 'Netflix', order: 60, enabled: false, aiScope: false }
+};
+
+function cardEgressIdFor(serviceId) {
+	return serviceId === 'disney-plus' ? 'disney' : serviceId;
+}
+
+function presetTrunkFor(service) {
+	return (service.default_egress === 'direct' || service.business_group === 'direct') ? 'direct' : 'overseas';
+}
+
+function defaultAiExcludedRegions(regions) {
+	const ids = (regions || []).map(function(r) { return r.id; });
+	const out = [];
+	[ 'hong_kong', 'macau', 'russia' ].forEach(function(rid) {
+		if (ids.indexOf(rid) >= 0 && ids.length - out.length > 1) out.push(rid);
+	});
+	return out;
+}
+
+function cleanServiceOverride(overrides, serviceId) {
+	const ov = overrides[serviceId];
+	if (!ov) return;
+	if (!ov.egress && !ov.target && !ov.base_trunk && !ov.temporary && !ov.expires_at && !(ov.extra_rules && ov.extra_rules.length))
+		delete overrides[serviceId];
+}
+
+function buildDraftServiceCards(draft) {
+	const overrides = draft.service_overrides || {};
+	const egressMap = {};
+	(draft.egresses || []).forEach(function(eg) { egressMap[eg.id] = eg; });
+	const builtins = (draft.services || []).filter(function(svc) { return !GUARDRAIL_IDS[svc.id]; }).map(function(svc) {
+		const preset = presetTrunkFor(svc);
+		const ov = overrides[svc.id] || {};
+		const baseTrunk = (ov.base_trunk === 'direct' || ov.base_trunk === 'overseas') ? ov.base_trunk : preset;
+		const cardEgId = cardEgressIdFor(svc.id);
+		const cardEg = egressMap[cardEgId] || null;
+		const independent = Boolean(cardEg && cardEg.enabled && ov.target !== 'direct' && ov.egress !== 'direct' && ov.egress !== 'overseas');
+		const defState = BUILTIN_CARD_DEFAULTS[cardEgId];
+		const customized = baseTrunk !== preset || independent !== Boolean(defState && defState.enabled) || Boolean(ov.extra_rules && ov.extra_rules.length);
+		return {
+			id: svc.id,
+			display_name: svc.display_name || svc.id,
+			is_custom: false,
+			preset_trunk: preset,
+			base_trunk: baseTrunk,
+			card_egress_id: cardEgId,
+			card_egress: cardEg,
+			independent: independent,
+			temporary: Boolean((ov.temporary && ov.expires_at) || (cardEg && cardEg.temporary && cardEg.expires_at)),
+			customized: customized,
+			default_egress: svc.default_egress,
+			rules_count: (svc.rules || []).length,
+			extra_rules: ov.extra_rules || []
+		};
+	});
+	const customs = (draft.custom_services || []).map(function(cs) {
+		const trunk = cs.base_trunk === 'direct' ? 'direct' : 'overseas';
+		const ov = overrides[cs.id] || {};
+		const cardEg = egressMap[cs.id] || null;
+		const independent = Boolean(cardEg && cardEg.enabled && ov.target !== 'direct');
+		return {
+			id: cs.id,
+			display_name: cs.display_name || cs.id,
+			is_custom: true,
+			preset_trunk: trunk,
+			base_trunk: trunk,
+			card_egress_id: cs.id,
+			card_egress: cardEg,
+			independent: independent,
+			temporary: Boolean((ov.temporary && ov.expires_at) || (cardEg && cardEg.temporary && cardEg.expires_at)),
+			customized: false,
+			default_egress: trunk,
+			rules_count: (cs.rules || []).length,
+			custom_rules: cs.rules || []
+		};
+	});
+	return customs.concat(builtins);
+}
+
+function setDraftCardTrunk(draft, card, nextTrunk) {
+	draft.service_overrides = draft.service_overrides || {};
+	if (card.is_custom) {
+		const cs = (draft.custom_services || []).find(function(item) { return item.id === card.id; });
+		if (cs) cs.base_trunk = nextTrunk;
+	} else {
+		const ov = draft.service_overrides[card.id] || (draft.service_overrides[card.id] = {});
+		if (nextTrunk === card.preset_trunk && card.default_egress === nextTrunk) delete ov.base_trunk;
+		else ov.base_trunk = nextTrunk;
+		cleanServiceOverride(draft.service_overrides, card.id);
+	}
+	const eg = (draft.egresses || []).find(function(item) { return item.id === card.card_egress_id; });
+	if (eg) {
+		const hasOverseas = (draft.egresses || []).some(function(item) { return item.id === 'overseas' && item.enabled; });
+		eg.fallback_egress = nextTrunk === 'overseas' && hasOverseas ? 'overseas' : null;
+	}
+}
+
+function setDraftCardIndependent(draft, card, enableIndependent) {
+	draft.service_overrides = draft.service_overrides || {};
+	draft.egresses = draft.egresses || [];
+	const ov = draft.service_overrides[card.id] || (draft.service_overrides[card.id] = {});
+	delete ov.temporary;
+	delete ov.expires_at;
+	delete ov.target;
+	let eg = draft.egresses.find(function(item) { return item.id === card.card_egress_id; });
+	if (enableIndependent) {
+		const hasOverseas = draft.egresses.some(function(item) { return item.id === 'overseas' && item.enabled; });
+		if (!eg) {
+			const def = BUILTIN_CARD_DEFAULTS[card.card_egress_id];
+			const excl = def && def.aiScope ? defaultAiExcludedRegions(draft.regions) : [];
+			eg = {
+				id: card.card_egress_id,
+				display_name: def ? def.displayName : card.display_name,
+				display_order: def ? def.order : 75,
+				enabled: true,
+				mode: 'automatic',
+				scope: excl.length ? { regions: { exclude: excl } } : {},
+				fallback_egress: card.base_trunk === 'overseas' && hasOverseas ? 'overseas' : null
+			};
+			draft.egresses.push(eg);
+		} else {
+			eg.enabled = true;
+			delete eg.temporary;
+			delete eg.expires_at;
+			eg.fallback_egress = card.base_trunk === 'overseas' && hasOverseas ? 'overseas' : null;
+		}
+		if (card.default_egress !== card.card_egress_id) ov.egress = card.card_egress_id;
+		else delete ov.egress;
+	} else {
+		delete ov.egress;
+		if (!card.is_custom && card.default_egress !== card.base_trunk) {
+			ov.base_trunk = card.base_trunk;
+		}
+		if (eg) {
+			if (BUILTIN_CARD_DEFAULTS[card.card_egress_id]) {
+				eg.enabled = false;
+				eg.mode = 'automatic';
+				delete eg.manual_region;
+				delete eg.temporary;
+				delete eg.expires_at;
+			} else {
+				draft.egresses = removeById(draft.egresses, card.card_egress_id);
+			}
+		}
+	}
+	cleanServiceOverride(draft.service_overrides, card.id);
+}
+
+function resetDraftCardPreset(draft, card) {
+	if (card.is_custom) return;
+	if (draft.service_overrides) delete draft.service_overrides[card.id];
+	const def = BUILTIN_CARD_DEFAULTS[card.card_egress_id];
+	const hasOverseas = (draft.egresses || []).some(function(item) { return item.id === 'overseas' && item.enabled; });
+	let eg = (draft.egresses || []).find(function(item) { return item.id === card.card_egress_id; });
+	if (def) {
+		const excl = def.aiScope ? defaultAiExcludedRegions(draft.regions) : [];
+		const restored = {
+			id: card.card_egress_id,
+			display_name: def.displayName,
+			display_order: def.order,
+			enabled: def.enabled,
+			mode: 'automatic',
+			scope: excl.length ? { regions: { exclude: excl } } : {},
+			fallback_egress: hasOverseas ? 'overseas' : null
+		};
+		if (eg) Object.assign(eg, restored);
+		else draft.egresses.push(restored);
+	} else if (eg) {
+		draft.egresses = removeById(draft.egresses, card.card_egress_id);
+	}
+}
+
+function openCardRulesModal(controller, card) {
+	const isCustom = card.is_custom;
+	let displayName = card.display_name || card.id;
+	let rules = clone(isCustom ? (card.custom_rules || []) : (card.extra_rules || []));
+	let newKind = 'domain_suffix';
+	let newVal = '';
+	const kinds = [[ 'domain_suffix', '域名后缀' ], [ 'ip_cidr', 'IP 网段' ]];
+	const body = E('div', { 'class': 'netfleet-native' });
+
+	function renderModal() {
+		const ruleRows = rules.map(function(rule, idx) {
+			return E('tr', {}, [
+				E('td', {}, select(rule.kind, kinds, function(ev) { rules[idx].kind = ev.target.value; renderModal(); })),
+				E('td', {}, E('input', { 'class': 'cbi-input-text', 'type': 'text', 'value': rule.value, 'change': function(ev) { rules[idx].value = ev.target.value.trim(); } })),
+				E('td', {}, compactButton('移除', function() { rules.splice(idx, 1); renderModal(); }, true))
+			]);
+		});
+		body.replaceChildren(
+			isCustom ? fieldRow('显示名称', null, E('input', {
+				'class': 'cbi-input-text', 'type': 'text', 'value': displayName,
+				'input': function(ev) { displayName = ev.target.value; }
+			})) : E('p', { 'class': 'netfleet-muted' }, '内置卡片已自带官方规则集（' + String(card.rules_count) + ' 条源规则）；你可在此追加专属域名后缀或 IP 网段，随该卡片一并切换底座或地区。'),
+			E('div', { 'class': 'netfleet-config-table' }, [
+				E('table', {}, [
+					E('thead', {}, E('tr', {}, [ E('th', {}, '匹配类型'), E('th', {}, '匹配内容'), E('th', {}, '操作') ])),
+					E('tbody', {}, ruleRows.length ? ruleRows : [ E('tr', {}, E('td', { 'colspan': 3 }, isCustom ? '请至少添加 1 条匹配规则' : '暂无补充规则')) ])
+				])
+			]),
+			E('div', { 'class': 'netfleet-inline-add' }, [
+				select(newKind, kinds, function(ev) { newKind = ev.target.value; }),
+				E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': newKind === 'domain_suffix' ? 'example.com' : '203.0.113.0/24', 'value': newVal, 'input': function(ev) { newVal = ev.target.value.trim(); } }),
+				compactButton('添加匹配项', function() {
+					if (!newVal) return;
+					rules.push({ kind: newKind, value: newVal });
+					newVal = '';
+					renderModal();
+				})
+			]),
+			E('div', { 'class': 'right netfleet-modal-actions' }, [
+				E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'),
+				' ',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() {
+					if (isCustom && (!displayName.trim() || !rules.length)) {
+						ui.addNotification(null, E('p', {}, '自建业务卡片需要填写名称并至少保留一条规则。'), 'warning');
+						return;
+					}
+					ui.hideModal();
+					update(controller, function(next) {
+						if (isCustom) {
+							const target = (next.custom_services || []).find(function(item) { return item.id === card.id; });
+							if (target) {
+								target.display_name = displayName.trim();
+								target.rules = clone(rules);
+							}
+							const eg = (next.egresses || []).find(function(item) { return item.id === card.card_egress_id; });
+							if (eg) eg.display_name = displayName.trim();
+						} else {
+							next.service_overrides = next.service_overrides || {};
+							const ov = next.service_overrides[card.id] || (next.service_overrides[card.id] = {});
+							if (rules.length) ov.extra_rules = clone(rules);
+							else delete ov.extra_rules;
+							cleanServiceOverride(next.service_overrides, card.id);
+						}
+					});
+				} }, '保存规则到草稿')
+			])
+		);
+	}
+	renderModal();
+	ui.showModal('卡片规则 · ' + (card.display_name || card.id), [ body ]);
+}
+
+function openCreateCustomCardModal(controller) {
+	let id = '';
+	let displayName = '';
+	let baseTrunk = 'overseas';
+	let independent = false;
+	let rawRules = '';
+	const body = E('div', { 'class': 'netfleet-native' });
+
+	function renderModal() {
+		body.replaceChildren(
+			fieldRow('卡片 ID', '小写字母、数字与连字符，如 parsec-lab 或 nas-remote。', E('input', {
+				'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'parsec-lab', 'value': id,
+				'input': function(ev) { id = ev.target.value.trim().toLowerCase(); }
+			})),
+			fieldRow('显示名称', null, E('input', {
+				'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'Parsec 串流', 'value': displayName,
+				'input': function(ev) { displayName = ev.target.value; }
+			})),
+			fieldRow('默认归属底座', '未开启独立分流时，流量默认走该底座。', select(baseTrunk, [
+				[ 'direct', '固定直连（不经代理）' ],
+				[ 'overseas', '海外加速（默认代理兜底）' ]
+			], function(ev) { baseTrunk = ev.target.value; })),
+			fieldRow('创建后立即独立选路', '勾选后将同时生成 1:1 专属策略组，可单独指定地区。', checkbox(independent, independent ? '立即独立选路' : '先跟随默认底座', function(ev) {
+				independent = ev.target.checked;
+				renderModal();
+			})),
+			fieldRow('域名后缀 / IP 网段', '每行一条，自动识别域名后缀（如 parsec.app）或 CIDR（如 198.51.100.0/24）。', E('textarea', {
+				'class': 'netfleet-list-input', 'rows': 5, 'placeholder': 'parsec.app\nparsecusercontent.com\n198.51.100.0/24',
+				'input': function(ev) { rawRules = ev.target.value; }
+			}, rawRules)),
+			E('div', { 'class': 'right netfleet-modal-actions' }, [
+				E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'),
+				' ',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() {
+					const cleanId = id.trim().toLowerCase();
+					const cleanName = displayName.trim();
+					if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(cleanId) || ['direct', 'overseas', 'disney'].indexOf(cleanId) >= 0 || GUARDRAIL_IDS[cleanId]) {
+						ui.addNotification(null, E('p', {}, '请填写合法的卡片 ID（小写字母、数字或连字符）。'), 'warning');
+						return;
+					}
+					const draft = controller.configDraft;
+					if ((draft.services || []).some(function(s) { return s.id === cleanId; }) || (draft.custom_services || []).some(function(s) { return s.id === cleanId; })) {
+						ui.addNotification(null, E('p', {}, '该卡片 ID 已存在，请更换。'), 'warning');
+						return;
+					}
+					const parsed = rawRules.split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean).map(function(line) {
+						return line.indexOf('/') >= 0 ? { kind: 'ip_cidr', value: line } : { kind: 'domain_suffix', value: line.replace(/^\.+/, '') };
+					});
+					if (!cleanName || !parsed.length) {
+						ui.addNotification(null, E('p', {}, '请填写显示名称并至少输入一行域名后缀或 IP 网段。'), 'warning');
+						return;
+					}
+					ui.hideModal();
+					update(controller, function(next) {
+						next.custom_services = (next.custom_services || []).concat([{
+							id: cleanId,
+							display_name: cleanName,
+							base_trunk: baseTrunk,
+							rules: parsed
+						}]);
+						if (independent) {
+							setDraftCardIndependent(next, {
+								id: cleanId, display_name: cleanName, is_custom: true,
+								base_trunk: baseTrunk, card_egress_id: cleanId, default_egress: baseTrunk
+							}, true);
+						}
+					});
+				} }, '创建业务卡片')
+			])
+		);
+	}
+	renderModal();
+	ui.showModal('新建业务卡片', [ body ]);
+}
+
 function routing(controller) {
 	const draft = controller.configDraft;
+	const filterState = controller._cardWorkbenchState || (controller._cardWorkbenchState = { tab: 'all', query: '', expanded: {} });
+	const allCards = buildDraftServiceCards(draft);
+	const counts = {
+		all: allCards.length,
+		direct: allCards.filter(function(c) { return c.base_trunk === 'direct'; }).length,
+		overseas: allCards.filter(function(c) { return c.base_trunk === 'overseas'; }).length,
+		active: allCards.filter(function(c) { return c.independent; }).length,
+		custom: allCards.filter(function(c) { return c.is_custom; }).length
+	};
+	const filteredCards = allCards.filter(function(card) {
+		if (filterState.tab === 'direct' && card.base_trunk !== 'direct') return false;
+		if (filterState.tab === 'overseas' && card.base_trunk !== 'overseas') return false;
+		if (filterState.tab === 'active' && !card.independent) return false;
+		if (filterState.tab === 'custom' && !card.is_custom) return false;
+		if (filterState.query) {
+			const q = filterState.query.toLocaleLowerCase();
+			if (!String(card.display_name || '').toLocaleLowerCase().includes(q) && !String(card.id).toLocaleLowerCase().includes(q))
+				return false;
+		}
+		return true;
+	});
+
+	const filterTabs = [
+		[ 'all', '全部 (' + counts.all + ')' ],
+		[ 'direct', '直连底座 (' + counts.direct + ')' ],
+		[ 'overseas', '海外底座 (' + counts.overseas + ')' ],
+		[ 'active', '已独立选路 (' + counts.active + ')' ],
+		[ 'custom', '自建 (' + counts.custom + ')' ]
+	].map(function(entry) {
+		return E('button', {
+			'type': 'button',
+			'aria-current': filterState.tab === entry[0] ? 'page' : null,
+			'click': function() { filterState.tab = entry[0]; controller.redraw(); }
+		}, entry[1]);
+	});
+
+	const cardItems = filteredCards.map(function(card) {
+		const regionsList = visibleRegions(controller);
+		const eg = card.card_egress;
+		const expanded = Boolean(card.independent && filterState.expanded[card.id]);
+		const probeCount = ((draft.builtin_service_probes || []).filter(function(p) { return p.service === card.id; }).length) +
+			((draft.service_probes || []).filter(function(p) { return p.kind !== 'builtin' && p.service === card.id; }).length);
+
+		const badges = [];
+		if (card.is_custom) badges.push(E('span', { 'class': 'netfleet-pill is-accent' }, '自建卡片'));
+		else if (card.base_trunk !== card.preset_trunk) badges.push(E('span', { 'class': 'netfleet-pill is-accent' }, '已改底座（预设：' + (card.preset_trunk === 'direct' ? '直连' : '海外') + '）'));
+		if (card.temporary) badges.push(E('span', { 'class': 'netfleet-pill is-warning' }, '临时接管中'));
+		if (card.extra_rules && card.extra_rules.length) badges.push(E('span', { 'class': 'netfleet-pill' }, '+' + card.extra_rules.length + ' 条补充规则'));
+		if (probeCount > 0) badges.push(E('span', { 'class': 'netfleet-pill' }, probeCount + ' 项资格探针'));
+
+		const trunkToggle = E('div', { 'class': 'netfleet-seg-group is-compact', 'role': 'group', 'aria-label': card.display_name + ' 默认底座' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'netfleet-seg-btn' + (card.base_trunk === 'direct' ? ' is-active' : ''),
+				'click': function() { update(controller, function(next) { setDraftCardTrunk(next, card, 'direct'); }); }
+			}, '固定直连'),
+			E('button', {
+				'type': 'button',
+				'class': 'netfleet-seg-btn' + (card.base_trunk === 'overseas' ? ' is-active' : ''),
+				'click': function() { update(controller, function(next) { setDraftCardTrunk(next, card, 'overseas'); }); }
+			}, '海外加速')
+		]);
+
+		const activationToggle = E('div', { 'class': 'netfleet-seg-group is-compact', 'role': 'group', 'aria-label': card.display_name + ' 策略状态' }, [
+			E('button', {
+				'type': 'button',
+				'class': 'netfleet-seg-btn' + (!card.independent ? ' is-active' : ''),
+				'click': function() { update(controller, function(next) { setDraftCardIndependent(next, card, false); }); }
+			}, '跟随底座'),
+			E('button', {
+				'type': 'button',
+				'class': 'netfleet-seg-btn' + (card.independent ? ' is-active' : ''),
+				'click': function() {
+					filterState.expanded[card.id] = true;
+					update(controller, function(next) { setDraftCardIndependent(next, card, true); });
+				}
+			}, '独立选路')
+		]);
+
+		const rowActions = [
+			card.independent ? compactButton(expanded ? '收起地区' : '地区范围', function() {
+				filterState.expanded[card.id] = !expanded;
+				controller.redraw();
+			}) : null,
+			compactButton(card.is_custom ? ('编辑规则 (' + card.rules_count + ')') : '补充规则', function() {
+				openCardRulesModal(controller, card);
+			}),
+			!card.is_custom && card.customized ? compactButton('恢复预设', function() {
+				update(controller, function(next) { resetDraftCardPreset(next, card); });
+			}) : null,
+			card.is_custom ? compactButton('删除', function() {
+				update(controller, function(next) {
+					next.custom_services = removeById(next.custom_services || [], card.id);
+					if (next.service_overrides) delete next.service_overrides[card.id];
+					next.egresses = removeById(next.egresses || [], card.card_egress_id);
+					next.service_probes = (next.service_probes || []).filter(function(p) { return p.service !== card.id; });
+				});
+			}, true) : null
+		].filter(Boolean);
+
+		let detailDrawer = null;
+		if (expanded && eg) {
+			detailDrawer = E('div', { 'class': 'netfleet-card-workbench-drawer' }, [
+				E('span', { 'class': 'netfleet-muted' }, '允许参与选优的地区（未勾选地区不会分配给该卡片；无合格节点时回退至' + (card.base_trunk === 'overseas' ? '海外加速 → 直连' : '固定直连') + '）：'),
+				E('div', { 'class': 'netfleet-region-checks' }, regionsList.map(function(region) {
+					const scope = eg.scope || {};
+					const rScope = scope.regions || {};
+					const checked = !(rScope.exclude || []).includes(region.id) && (!rScope.allow || rScope.allow.indexOf(region.id) >= 0);
+					return checkbox(checked, regionalDisplayName(region.flag, region.display_name), function(ev) {
+						update(controller, function(next) {
+							const target = (next.egresses || []).find(function(item) { return item.id === card.card_egress_id; });
+							if (!target) return;
+							target.scope = target.scope || {};
+							target.scope.regions = target.scope.regions || {};
+							const s = target.scope.regions;
+							if (ev.target.checked) {
+								if (Array.isArray(s.allow) && s.allow.indexOf(region.id) < 0) s.allow.push(region.id);
+								const excl = (s.exclude || []).filter(function(id) { return id !== region.id; });
+								if (excl.length) s.exclude = excl; else delete s.exclude;
+							} else if (Array.isArray(s.allow)) {
+								s.allow = s.allow.filter(function(id) { return id !== region.id; });
+							} else {
+								const excl = s.exclude || [];
+								if (excl.indexOf(region.id) < 0) s.exclude = excl.concat([ region.id ]);
+							}
+						});
+					});
+				}))
+			]);
+		}
+
+		return E('div', { 'class': 'netfleet-card-workbench-row' + (card.independent ? ' is-independent' : '') }, [
+			E('div', { 'class': 'netfleet-card-workbench-main' }, [
+				E('div', { 'class': 'netfleet-card-workbench-title' }, [
+					E('strong', {}, card.display_name),
+					E('small', {}, card.id),
+					badges.length ? E('div', { 'class': 'netfleet-card-badges' }, badges) : null
+				].filter(Boolean)),
+				E('div', { 'class': 'netfleet-card-workbench-controls' }, [
+					E('div', { 'class': 'netfleet-card-control-col' }, [ E('small', {}, '默认底座'), trunkToggle ]),
+					E('div', { 'class': 'netfleet-card-control-col' }, [ E('small', {}, '策略状态'), activationToggle ]),
+					E('div', { 'class': 'netfleet-inline-actions netfleet-card-row-actions' }, rowActions)
+				])
+			]),
+			detailDrawer
+		].filter(Boolean));
+	});
+
 	let suffix = '';
 	let kind = 'domain_suffix';
 	let egress = draft.egresses[0] ? draft.egresses[0].id : '';
@@ -435,7 +916,22 @@ function routing(controller) {
 		]);
 	});
 	return E('section', {}, [
-		sectionHeading('业务规则', '按域名后缀或 IP 网段指定出口，也可设为直连。按表格顺序首次匹配；重叠规则把更具体的匹配放在前面。'),
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			sectionHeading('业务卡片库', '统一设置每项业务的默认归属底座（固定直连 / 海外加速）与是否启用独立选路；未激活卡片零策略组开销，也可新建自定义业务卡片。'),
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-action', 'click': function() { openCreateCustomCardModal(controller); } }, '+ 新建业务卡片')
+		]),
+		E('div', { 'class': 'netfleet-card-workbench-toolbar' }, [
+			E('nav', { 'class': 'netfleet-subtabs', 'aria-label': '业务卡片筛选' }, filterTabs),
+			E('input', {
+				'type': 'search', 'class': 'cbi-input-text netfleet-card-search', 'placeholder': '搜索业务名称或 ID…',
+				'value': filterState.query || '',
+				'input': function(ev) { filterState.query = ev.target.value; controller.redraw(); }
+			})
+		]),
+		E('div', { 'class': 'netfleet-card-workbench-list' }, cardItems.length ? cardItems : [
+			E('p', { 'class': 'netfleet-empty-note' }, '没有匹配的业务卡片。')
+		]),
+		sectionHeading('自定义单条分流规则', '针对零散域名后缀或 IP 网段直接指定出口或直连。按表格顺序首次匹配；成组业务建议上方「新建业务卡片」。'),
 		E('div', { 'class': 'netfleet-config-table netfleet-routing-table' }, [
 			E('table', {}, [ E('thead', {}, E('tr', {}, [ E('th', {}, '匹配类型'), E('th', {}, '匹配内容'), E('th', {}, '使用出口'), E('th', {}, '操作') ])), E('tbody', {}, rows) ])
 		]),
@@ -720,6 +1216,7 @@ function request(config, projection = config) {
 		regions: regions,
 		egresses: egresses,
 		service_overrides: clone(config.service_overrides || {}),
+		custom_services: clone(config.custom_services || []),
 		...(config.policy_source.kind === "profile" ? { legacy_bindings: clone(config.legacy_bindings || {}) } : {}),
 		routing_rules: clone(config.routing_rules || []),
 		service_probes: clone(config.service_probes || []),
@@ -833,7 +1330,7 @@ function changeText(change, controller) {
 	const labels = {
 		enabled: '启用状态', role: '故障层级', billing: '计费方式', mode: '运行方式', display_name: '显示名称',
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
-		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '服务出口', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
+		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '业务卡片与服务出口', custom_services: '自建业务卡片', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',
 		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', tailscale_bypass: 'Tailscale 直连例外', block_proxy_quic: '拦截代理 QUIC', region_switch_margin_ms: '地区切换门槛',
 		leaf_switch_margin_ms: '节点切换门槛', runtime_grace_seconds: '运行失联保护', latency_url: '测速地址',

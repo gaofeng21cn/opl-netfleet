@@ -318,7 +318,7 @@ const productController = {
 		}
 		else content = overviewPage(this.status, this.events, function(target) {
 			self.context.navigate(target);
-		});
+		}, this);
 		if (content && this.currentView === 'overview') content.splice(2, 0, operatingModeControls(this));
 		if (content && this.currentView !== 'components' && this.currentView !== 'config')
 			if (content) content.unshift(managed.operationNode(this, 'selection'), managed.operationNode(this, 'subscription'));
@@ -681,7 +681,7 @@ const productController = {
 		let egress = egresses.find(function(item) { return item.id === egressId; }) || egresses[0];
 		if (!egress) return;
 		let region = regionId || egress.manual_region_id || egress.region_id;
-		let reconnect = false;
+		let reconnect = true;
 		const details = E('div');
 		const submit = E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() {
 			if (regionChoiceBlocked(self, egress, region) || !(egress.selectable_regions || []).includes(region)) return;
@@ -707,6 +707,188 @@ const productController = {
 		render();
 		ui.showModal('指定地区', [ E('div', { 'class': 'netfleet-native netfleet-region-dialog' }, [details,
 			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'), ' ', submit ]) ]) ]);
+	},
+
+	restoreServiceCardTrunk: function(cardId) {
+		const self = this;
+		if (!cardId || this.busy || !this.liveDataReady || this.context?.readOnly) return Promise.resolve();
+		return managed.runConfiguration(this, function() {
+			return netfleet.serviceCardSet(cardId, { activation: 'follow_trunk', reconnect: true });
+		}).then(function() {
+			if (!self.context?.signal?.aborted) self.configDraft = null;
+		});
+	},
+
+	openServiceCardModal: function(cardId) {
+		const self = this;
+		if (!cardId || this.busy || !this.liveDataReady || this.context?.readOnly) return;
+		const cards = this.status.service_cards || [];
+		const svcFallback = (this.status.services || []).find(function(item) { return item.id === cardId; });
+		const card = cards.find(function(item) { return item.id === cardId; }) || (svcFallback ? {
+			id: svcFallback.id,
+			display_name: svcFallback.display_name || svcFallback.id,
+			preset_trunk: (svcFallback.egress_id === 'direct' || svcFallback.business_group === 'direct') ? 'direct' : 'overseas',
+			base_trunk: (svcFallback.egress_id === 'direct' || svcFallback.business_group === 'direct') ? 'direct' : 'overseas',
+			trunk_customized: false,
+			activation: (svcFallback.egress_id && svcFallback.egress_id !== 'direct' && svcFallback.egress_id !== 'overseas') ? 'permanent' : 'follow_trunk',
+			target_mode: 'auto',
+			selectable_regions: (this.status.regions || []).map(function(r) { return r.id; })
+		} : null);
+		if (!card) return;
+
+		const allRegions = (this.status.regions || []).map(function(item) { return item.id; });
+		const permRegions = (card.selectable_regions && card.selectable_regions.length) ? card.selectable_regions : allRegions;
+		let baseTrunk = card.base_trunk === 'direct' ? 'direct' : 'overseas';
+		let activation = card.activation || 'follow_trunk';
+		if (card.activation === 'follow_trunk') {
+			activation = 'temporary';
+		}
+		let targetMode = card.target_mode && card.target_mode !== 'follow_trunk' ? card.target_mode : (allRegions.length ? 'region' : 'auto');
+		let region = card.manual_region_id || card.region_id || permRegions[0] || allRegions[0] || '';
+		let ttlSeconds = 7200;
+		let reconnect = true;
+
+		const details = E('div', { 'class': 'netfleet-card-modal-body' });
+		const submit = E('button', { 'type': 'button', 'class': 'btn cbi-button-action', 'click': function() {
+			const payload = {
+				base_trunk: baseTrunk,
+				activation: activation,
+				reconnect: reconnect
+			};
+			if (activation !== 'follow_trunk') {
+				payload.target_mode = targetMode;
+				if (targetMode === 'region') payload.region = region;
+				if (activation === 'temporary') payload.ttl_seconds = Number(ttlSeconds) || 7200;
+			}
+			return managed.runConfiguration(self, function() {
+				return netfleet.serviceCardSet(card.id, payload);
+			}).then(function() {
+				if (!self.context?.signal?.aborted) self.configDraft = null;
+			});
+		} }, '应用卡片策略');
+
+		const resetBtn = (!card.is_custom && (card.trunk_customized || card.activation !== 'follow_trunk'))
+			? E('button', { 'type': 'button', 'class': 'btn', 'click': function() {
+				return managed.runConfiguration(self, function() {
+					return netfleet.serviceCardSet(card.id, { reset_preset: true, reconnect: true });
+				}).then(function() {
+					if (!self.context?.signal?.aborted) self.configDraft = null;
+				});
+			} }, '恢复出厂预设')
+			: null;
+
+		const jumpBtn = E('button', { 'type': 'button', 'class': 'netfleet-inline-link', 'click': function() {
+			ui.hideModal();
+			self.configSection = 'routing';
+			self.context.navigate('config');
+		} }, '前往业务卡片库精细配置 →');
+
+		function render() {
+			const regionPool = activation === 'permanent' ? permRegions : allRegions;
+			if (targetMode === 'direct' && activation === 'permanent') targetMode = 'auto';
+			if (targetMode === 'region' && regionPool.length && !regionPool.includes(region)) region = regionPool[0];
+			const presetLabel = card.preset_trunk === 'direct' ? '固定直连' : '海外加速';
+
+			const modeButtons = [
+				[ 'temporary', '临时接管（到期自动归位）' ],
+				[ 'permanent', '长期独立分流' ],
+				[ 'follow_trunk', '跟随默认底座' ]
+			].map(function(entry) {
+				return E('button', {
+					'type': 'button',
+					'class': 'netfleet-seg-btn' + (activation === entry[0] ? ' is-active' : ''),
+					'click': function() { activation = entry[0]; render(); }
+				}, entry[1]);
+			});
+
+			const targetOptions = [
+				[ 'region', '锁定指定地区' ],
+				[ 'auto', '海外自动选优（探针 + 延迟）' ]
+			].concat(activation === 'temporary' && baseTrunk === 'overseas' ? [ [ 'direct', '临时强制直连' ] ] : []);
+			if (!targetOptions.some(function(o) { return o[0] === targetMode; })) targetMode = targetOptions[0][0];
+
+			const children = [
+				E('p', { 'class': 'netfleet-selection-note' },
+					'出厂预设底座：' + presetLabel + (card.is_custom ? '（自建业务卡片）' : '') + ' · 切换后自动清理旧连接，立即走新路径。'),
+				E('div', { 'class': 'netfleet-choice-field' }, [
+					E('span', {}, '默认底座'),
+					E('div', { 'class': 'netfleet-seg-group' }, [
+						[ 'direct', '固定直连' ],
+						[ 'overseas', '海外加速' ]
+					].map(function(entry) {
+						return E('button', {
+							'type': 'button',
+							'class': 'netfleet-seg-btn' + (baseTrunk === entry[0] ? ' is-active' : ''),
+							'click': function() { baseTrunk = entry[0]; render(); }
+						}, entry[1]);
+					}))
+				]),
+				E('div', { 'class': 'netfleet-choice-field' }, [
+					E('span', {}, '策略状态'),
+					E('div', { 'class': 'netfleet-seg-group is-three' }, modeButtons)
+				])
+			];
+
+			if (activation !== 'follow_trunk') {
+				children.push(E('label', { 'class': 'netfleet-choice-field' }, [
+					E('span', {}, '目标选路'),
+					E('select', { 'change': function(ev) { targetMode = ev.target.value; render(); } }, targetOptions.map(function(opt) {
+						return E('option', { 'value': opt[0], 'selected': opt[0] === targetMode ? true : null }, opt[1]);
+					}))
+				]));
+				if (targetMode === 'region') {
+					children.push(E('label', { 'class': 'netfleet-choice-field' }, [
+						E('span', {}, '目标地区'),
+						E('select', { 'change': function(ev) { region = ev.target.value; render(); } }, regionPool.map(function(id) {
+							return E('option', { 'value': id, 'selected': id === region ? true : null }, regionName(self.status, id));
+						}))
+					]));
+				}
+				if (activation === 'temporary') {
+					children.push(E('div', { 'class': 'netfleet-choice-field' }, [
+						E('span', {}, '持续时长'),
+						E('div', { 'class': 'netfleet-seg-group is-four' }, [
+							[ 1800, '30 分钟' ],
+							[ 7200, '2 小时' ],
+							[ 28800, '8 小时' ],
+							[ 86400, '24 小时' ]
+						].map(function(entry) {
+							return E('button', {
+								'type': 'button',
+								'class': 'netfleet-seg-btn' + (Number(ttlSeconds) === entry[0] ? ' is-active' : ''),
+								'click': function() { ttlSeconds = entry[0]; render(); }
+							}, entry[1]);
+						}))
+					]));
+				}
+			} else {
+				children.push(E('p', { 'class': 'netfleet-muted' },
+					'当前将关闭独立策略组并静默归入「' + (baseTrunk === 'direct' ? '固定直连' : '海外加速') + '」，组内探针自动休眠。'));
+			}
+
+			children.push(
+				E('label', { 'class': 'netfleet-check' }, [
+					E('input', { 'type': 'checkbox', 'checked': reconnect ? true : null, 'change': function(ev) { reconnect = ev.target.checked; } }),
+					E('span', {}, '立即断开此业务已有旧连接，使新策略即刻生效')
+				]),
+				E('div', { 'class': 'netfleet-card-modal-foot' }, [ jumpBtn ])
+			);
+			details.replaceChildren(...children);
+			submit.disabled = activation !== 'follow_trunk' && targetMode === 'region' && !region;
+		}
+		render();
+		ui.showModal('业务卡片 · ' + (card.display_name || card.id), [
+			E('div', { 'class': 'netfleet-native netfleet-region-dialog netfleet-card-dialog' }, [
+				details,
+				E('div', { 'class': 'right netfleet-modal-actions' }, [
+					resetBtn,
+					resetBtn ? ' ' : null,
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, '取消'),
+					' ',
+					submit
+				].filter(Boolean))
+			])
+		]);
 	},
 
 	selectAuto: function(egressId) {

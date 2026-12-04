@@ -25,6 +25,7 @@ type PolicyDocumentV3 struct {
 	ProviderRegions  map[string][]ProviderRegion `json:"provider_regions"`
 	Egresses         map[string]Egress           `json:"egresses"`
 	ServiceOverrides map[string]ServiceOverride  `json:"service_overrides,omitempty"`
+	CustomServices   []CustomService             `json:"custom_services,omitempty"`
 	LegacyBindings   map[string]LegacyBinding    `json:"legacy_bindings,omitempty"`
 	RoutingRules     []RoutingRule               `json:"routing_rules,omitempty"`
 	Selection        Selection                   `json:"selection,omitempty"`
@@ -109,12 +110,25 @@ type Egress struct {
 	// ManualRegion is accepted by the v3 runtime contract although older JSON
 	// schemas omitted it. It is intentionally preserved as an optional field.
 	ManualRegion string                     `json:"manual_region,omitempty"`
+	Temporary    bool                       `json:"temporary,omitempty"`
+	ExpiresAt    *int64                     `json:"expires_at,omitempty"`
 	Extra        map[string]json.RawMessage `json:"-"`
 }
 type ServiceOverride struct {
-	Egress string                     `json:"egress,omitempty"`
-	Target string                     `json:"target,omitempty"`
-	Extra  map[string]json.RawMessage `json:"-"`
+	Egress     string                     `json:"egress,omitempty"`
+	Target     string                     `json:"target,omitempty"`
+	BaseTrunk  string                     `json:"base_trunk,omitempty"`
+	Temporary  bool                       `json:"temporary,omitempty"`
+	ExpiresAt  *int64                     `json:"expires_at,omitempty"`
+	ExtraRules []RoutingRule              `json:"extra_rules,omitempty"`
+	Extra      map[string]json.RawMessage `json:"-"`
+}
+type CustomService struct {
+	ID          string                     `json:"id"`
+	DisplayName string                     `json:"display_name"`
+	BaseTrunk   string                     `json:"base_trunk"`
+	Rules       []RoutingRule              `json:"rules"`
+	Extra       map[string]json.RawMessage `json:"-"`
 }
 type LegacyBinding struct {
 	Egress string                     `json:"egress"`
@@ -201,7 +215,7 @@ func (p *PolicyDocumentV3) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
-	known := map[string]bool{"schema_version": true, "main": true, "policy_source": true, "recovery_profile": true, "providers": true, "regions": true, "provider_regions": true, "egresses": true, "service_overrides": true, "legacy_bindings": true, "routing_rules": true, "selection": true, "automation": true, "checks": true, "evidence": true, "fail_open": true, "service_probes": true}
+	known := map[string]bool{"schema_version": true, "main": true, "policy_source": true, "recovery_profile": true, "providers": true, "regions": true, "provider_regions": true, "egresses": true, "service_overrides": true, "custom_services": true, "legacy_bindings": true, "routing_rules": true, "selection": true, "automation": true, "checks": true, "evidence": true, "fail_open": true, "service_probes": true}
 	a.Extra = make(map[string]json.RawMessage)
 	for k, v := range raw {
 		if !known[k] {
@@ -366,9 +380,23 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 		}
 	}
 	for id, override := range p.ServiceOverrides {
+		if IsGuardrailService(id) {
+			return fmt.Errorf("service_overrides.%s cannot override system guardrail", id)
+		}
 		if override.Egress != "" {
 			if _, ok := p.Egresses[override.Egress]; !ok {
 				return fmt.Errorf("service_overrides.%s unknown egress %q", id, override.Egress)
+			}
+		}
+		if override.Target != "" && override.Target != "direct" {
+			return fmt.Errorf("service_overrides.%s target must be direct", id)
+		}
+		if override.BaseTrunk != "" && override.BaseTrunk != "direct" && override.BaseTrunk != "overseas" {
+			return fmt.Errorf("service_overrides.%s invalid base_trunk %q", id, override.BaseTrunk)
+		}
+		for ri, r := range override.ExtraRules {
+			if _, err := normalizeCardRule(r); err != nil {
+				return fmt.Errorf("service_overrides.%s.extra_rules[%d]: %w", id, ri, err)
 			}
 		}
 	}
@@ -399,12 +427,43 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 			}
 		}
 	}
+	if len(p.CustomServices) > 64 {
+		return fmt.Errorf("custom_services cannot exceed 64")
+	}
 	if len(p.ServiceProbes) > 16 {
 		return fmt.Errorf("service_probes cannot exceed 16")
 	}
 	known := map[string]bool{}
 	for _, s := range services {
 		known[s.ID] = true
+	}
+	seenCustom := map[string]bool{}
+	for i, cs := range p.CustomServices {
+		if !customServiceIDPattern.MatchString(cs.ID) {
+			return fmt.Errorf("custom_services[%d] invalid id %q", i, cs.ID)
+		}
+		if cs.ID == "overseas" || cs.ID == "direct" || cs.ID == "disney" || IsGuardrailService(cs.ID) {
+			return fmt.Errorf("custom_services[%d] id %q is reserved", i, cs.ID)
+		}
+		if seenCustom[cs.ID] || known[cs.ID] {
+			return fmt.Errorf("custom_services[%d] duplicate id %q", i, cs.ID)
+		}
+		if strings.TrimSpace(cs.DisplayName) == "" {
+			return fmt.Errorf("custom_services[%d] display_name is required", i)
+		}
+		if cs.BaseTrunk != "direct" && cs.BaseTrunk != "overseas" {
+			return fmt.Errorf("custom_services[%d] base_trunk must be direct or overseas", i)
+		}
+		if len(cs.Rules) == 0 {
+			return fmt.Errorf("custom_services[%d] requires at least one rule", i)
+		}
+		for ri, r := range cs.Rules {
+			if _, err := normalizeCardRule(r); err != nil {
+				return fmt.Errorf("custom_services[%d].rules[%d]: %w", i, ri, err)
+			}
+		}
+		seenCustom[cs.ID] = true
+		known[cs.ID] = true
 	}
 	probeIDs := map[string]bool{}
 	for _, s := range p.ServiceProbes {

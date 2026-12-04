@@ -2098,3 +2098,179 @@ test("device:enroll grant enrolls headless device and accepts Go sitesync heartb
   );
   assert.equal(hb.status, 200);
 });
+
+test("Universal Service Cards: fleet policy custom_services, temporary TTL telemetry, and service_card_set actions", async () => {
+  const { validHeartbeat, validFleetPolicyInput, validServiceCardActionPayload } = await import("../src/heartbeat.js");
+  const { resolveSiteServiceCards, formatRemainingTTL, importFleetPolicyFromSite } = await import("../src/web/api.js");
+
+  assert.equal(formatRemainingTTL(3660), "剩余 1 小时 1 分");
+  assert.equal(formatRemainingTTL(30), "即将恢复");
+
+  assert.equal(
+    validServiceCardActionPayload({
+      id: "xbox",
+      activation: "temporary",
+      target_mode: "region",
+      region: "japan",
+      ttl_seconds: 7200,
+      reconnect: true,
+    }),
+    true,
+  );
+  // Guardrails cannot be mutated via service_card_set
+  assert.equal(
+    validServiceCardActionPayload({
+      id: "tailscale-direct",
+      activation: "temporary",
+      ttl_seconds: 3600,
+    }),
+    false,
+  );
+
+  const policyWithCards = {
+    ...fleetPolicyInput,
+    egresses: {
+      ...fleetPolicyInput.egresses,
+      "corp-gitlab": {
+        display_name: "公司 GitLab",
+        display_order: 78,
+        enabled: true,
+        mode: "automatic" as const,
+      },
+    },
+    service_overrides: {
+      xbox: {
+        base_trunk: "overseas" as const,
+        extra_rules: [{ kind: "domain_suffix" as const, value: "xboxservices.com" }],
+      },
+      "corp-gitlab": {
+        egress: "corp-gitlab",
+      },
+    },
+    custom_services: [
+      {
+        id: "corp-gitlab",
+        display_name: "公司 GitLab",
+        base_trunk: "direct" as const,
+        rules: [
+          { kind: "domain_suffix" as const, value: "gitlab.corp.example" },
+          { kind: "ip_cidr" as const, value: "198.51.100.0/24" },
+        ],
+      },
+    ],
+  };
+  assert.equal(validFleetPolicyInput(policyWithCards), true);
+
+  const store = new SqliteStore(":memory:");
+  const app = new CloudApp(store, admin);
+  const auth = new Headers({ authorization: "Bearer approved" });
+  try {
+    assert.equal((await app.createSite(auth, { id: "home", name: "Home" })).status, 201);
+    const token = (await app.rotateToken(auth, "home")).body.device_token as string;
+    const device = new Headers({ authorization: `Bearer ${token}` });
+
+    const saved = await app.updatePolicy(auth, policyWithCards);
+    assert.equal(saved.status, 200);
+    const savedPolicy = (saved.body as { policy: FleetPolicy }).policy;
+    assert.equal(savedPolicy.custom_services?.length, 1);
+    assert.equal(savedPolicy.custom_services?.[0].id, "corp-gitlab");
+    assert.equal(savedPolicy.service_overrides?.xbox.base_trunk, "overseas");
+
+    // Dispatch two service_card_set commands for same card id -> deduplicated to latest
+    const act1 = await app.dispatchSiteAction(auth, "home", {
+      kind: "service_card_set",
+      payload: { id: "xbox", activation: "temporary", target_mode: "auto", ttl_seconds: 1800, reconnect: true },
+    });
+    assert.equal(act1.status, 200);
+    const act2 = await app.dispatchSiteAction(auth, "home", {
+      kind: "service_card_set",
+      payload: { id: "xbox", activation: "temporary", target_mode: "region", region: "japan", ttl_seconds: 7200, reconnect: true },
+    });
+    assert.equal(act2.status, 200);
+    const cmdId = (act2.body as { command: { id: string } }).command.id;
+
+    const expUnix = Math.floor(Date.now() / 1000) + 7100;
+    const hbPayload = {
+      ...heartbeat,
+      site_id: "home",
+      mode: "netfleet",
+      applied_policy_revision: savedPolicy.revision,
+      egresses: [
+        { id: "overseas", display_name: "海外加速", enabled: true, state: "normal", data_path: "preferred" },
+        { id: "xbox", display_name: "Xbox", enabled: true, temporary: true, expires_at: expUnix, state: "normal", data_path: "preferred", region_id: "japan", region_name: "🇯🇵 日本" },
+      ],
+      service_cards: [
+        {
+          id: "xbox",
+          display_name: "Xbox",
+          is_custom: false,
+          preset_trunk: "direct" as const,
+          base_trunk: "direct" as const,
+          trunk_customized: false,
+          activation: "temporary" as const,
+          temporary: true,
+          expires_at: expUnix,
+          remaining_seconds: 7100,
+          egress_id: "xbox",
+          card_egress_id: "xbox",
+          target_mode: "region" as const,
+          manual_region_id: "japan",
+          selectable_regions: ["japan", "singapore"],
+          state: "normal",
+          data_path: "preferred",
+          selected_egress_id: "xbox",
+          region_id: "japan",
+          region_name: "🇯🇵 日本",
+          rtt_ms: 48,
+        },
+      ],
+      policy_summary: {
+        revision: "b".repeat(64),
+        providers: [],
+        egresses: [
+          { id: "overseas", display_name: "海外加速", enabled: true, mode: "automatic" as const, region_ids: [] },
+          { id: "xbox", display_name: "Xbox", enabled: true, mode: "manual" as const, region_ids: ["japan"] },
+        ],
+        services: [],
+        business_groups: [],
+        service_overrides: {
+          xbox: { egress: "xbox", temporary: true, expires_at: expUnix },
+          steam: { base_trunk: "overseas" as const },
+        },
+        custom_services: policyWithCards.custom_services,
+        routing_rules: [],
+        automation: fleetPolicyInput.automation,
+      },
+    };
+    assert.equal(validHeartbeat(hbPayload), true);
+    const hbRes = await app.heartbeat(device, hbPayload);
+    assert.equal(hbRes.status, 200);
+    const pending = (hbRes.body as { pending_commands: { id: string; kind: string }[] }).pending_commands;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].id, cmdId);
+
+    // Acknowledge service_card_set receipt
+    const ack = await app.commandReceipt(device, {
+      id: cmdId,
+      kind: "service_card_set",
+      ok: true,
+      detail: { service_id: "xbox", activation: "temporary" },
+      finished_at: new Date().toISOString(),
+    });
+    assert.equal(ack.status, 200);
+
+    const overview = (await app.overview(auth)).body as { sites: Parameters<typeof importFleetPolicyFromSite>[0][] };
+    const homeSite = overview.sites[0];
+    const resolvedCards = resolveSiteServiceCards(homeSite.snapshot?.latest);
+    assert.equal(resolvedCards.length, 1);
+    assert.equal(resolvedCards[0].activation, "temporary");
+
+    // Importing Fleet Policy from site skips transient temporary overrides while keeping permanent base_trunk & custom_services
+    const imported = importFleetPolicyFromSite(homeSite);
+    assert.equal(imported.service_overrides?.xbox, undefined);
+    assert.equal(imported.service_overrides?.steam?.base_trunk, "overseas");
+    assert.equal(imported.custom_services?.[0]?.id, "corp-gitlab");
+  } finally {
+    store.close();
+  }
+});

@@ -177,7 +177,32 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
   </section>;
 }
 
+const GUARDRAIL_IDS = new Set(['tailscale-direct', 'private-direct', 'cn-direct', 'overseas-default']);
+const BUILTIN_CARD_DEFAULTS: Record<string, { displayName: string; order: number; enabled: boolean; aiScope: boolean }> = {
+  gemini: { displayName: 'Gemini', order: 20, enabled: true, aiScope: true },
+  openai: { displayName: 'OpenAI', order: 25, enabled: true, aiScope: true },
+  claude: { displayName: 'Claude', order: 30, enabled: false, aiScope: true },
+  gmail: { displayName: 'Gmail', order: 40, enabled: true, aiScope: false },
+  disney: { displayName: 'Disney+', order: 50, enabled: true, aiScope: false },
+  netflix: { displayName: 'Netflix', order: 60, enabled: false, aiScope: false },
+};
+const cardEgressIdFor = (serviceId: string) => (serviceId === 'disney-plus' ? 'disney' : serviceId);
+const presetTrunkFor = (svc: ConfigDraft['services'][number]): 'direct' | 'overseas' =>
+  svc.default_egress === 'direct' || svc.business_group === 'direct' ? 'direct' : 'overseas';
+
 export function RoutingSection({ draft, onChange }: SectionProps) {
+  const [cardTab, setCardTab] = useState<'all' | 'direct' | 'overseas' | 'active' | 'custom'>('all');
+  const [cardQuery, setCardQuery] = useState('');
+  const [expandedScopeId, setExpandedScopeId] = useState<string | null>(null);
+  const [editingRulesId, setEditingRulesId] = useState<string | null>(null);
+  const [ruleInput, setRuleInput] = useState('');
+  const [ruleKind, setRuleKind] = useState<'domain_suffix' | 'ip_cidr'>('domain_suffix');
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [newCardId, setNewCardId] = useState('');
+  const [newCardName, setNewCardName] = useState('');
+  const [newCardTrunk, setNewCardTrunk] = useState<'direct' | 'overseas'>('overseas');
+  const [newCardRules, setNewCardRules] = useState('');
+
   const [value, setValue] = useState('');
   const [kind, setKind] = useState<RoutingRuleDraft['kind']>('domain_suffix');
   const [egress, setEgress] = useState('');
@@ -187,20 +212,397 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
     : { kind: rule.kind, value: rule.value, egress: target };
   const options = <><option value="__direct">直连</option>{draft.egresses.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</>;
   const kinds = <><option value="domain_suffix">域名后缀</option><option value="ip_cidr">IP 网段</option></>;
+
+  const overrideMap = new Map(draft.serviceOverrides.map(ov => [ov.service, ov]));
+  const egressMap = new Map(draft.egresses.map(eg => [eg.id, eg]));
+  const hasOverseas = draft.egresses.some(eg => eg.id === 'overseas' && eg.enabled);
+
+  const allCards = [
+    ...draft.customServices.map(cs => {
+      const cardEg = egressMap.get(cs.id);
+      const ov = overrideMap.get(cs.id);
+      const independent = Boolean(cardEg?.enabled && ov?.target !== 'direct');
+      return {
+        id: cs.id,
+        displayName: cs.display_name,
+        isCustom: true,
+        presetTrunk: cs.base_trunk,
+        baseTrunk: cs.base_trunk,
+        cardEgressId: cs.id,
+        cardEgress: cardEg,
+        independent,
+        temporary: Boolean(ov?.temporary || cardEg?.temporary),
+        customized: false,
+        defaultEgress: cs.base_trunk,
+        rules: cs.rules,
+      };
+    }),
+    ...draft.services.filter(svc => !GUARDRAIL_IDS.has(svc.id)).map(svc => {
+      const preset = presetTrunkFor(svc);
+      const ov = overrideMap.get(svc.id);
+      const baseTrunk: 'direct' | 'overseas' = ov?.base_trunk === 'direct' || ov?.base_trunk === 'overseas' ? ov.base_trunk : preset;
+      const cardEgId = cardEgressIdFor(svc.id);
+      const cardEg = egressMap.get(cardEgId);
+      const independent = Boolean(cardEg?.enabled && ov?.target !== 'direct' && ov?.egress !== 'direct' && ov?.egress !== 'overseas');
+      const def = BUILTIN_CARD_DEFAULTS[cardEgId];
+      const customized = baseTrunk !== preset || independent !== Boolean(def?.enabled) || Boolean(ov?.extra_rules?.length);
+      return {
+        id: svc.id,
+        displayName: svc.display_name,
+        isCustom: false,
+        presetTrunk: preset,
+        baseTrunk,
+        cardEgressId: cardEgId,
+        cardEgress: cardEg,
+        independent,
+        temporary: Boolean(ov?.temporary || cardEg?.temporary),
+        customized,
+        defaultEgress: svc.default_egress,
+        rules: ov?.extra_rules ?? [],
+      };
+    }),
+  ];
+
+  const filteredCards = allCards.filter(card => {
+    if (cardTab === 'direct' && card.baseTrunk !== 'direct') return false;
+    if (cardTab === 'overseas' && card.baseTrunk !== 'overseas') return false;
+    if (cardTab === 'active' && !card.independent) return false;
+    if (cardTab === 'custom' && !card.isCustom) return false;
+    if (cardQuery.trim()) {
+      const q = cardQuery.trim().toLowerCase();
+      if (!card.displayName.toLowerCase().includes(q) && !card.id.toLowerCase().includes(q)) return false;
+    }
+    return true;
+  });
+
+  const setCardTrunk = (card: typeof allCards[number], nextTrunk: 'direct' | 'overseas') => {
+    const nextEgresses = draft.egresses.map(eg =>
+      eg.id === card.cardEgressId
+        ? { ...eg, fallbackEgress: nextTrunk === 'overseas' && hasOverseas ? 'overseas' : null }
+        : eg,
+    );
+    if (card.isCustom) {
+      onChange({
+        ...draft,
+        egresses: nextEgresses,
+        customServices: draft.customServices.map(cs => cs.id === card.id ? { ...cs, base_trunk: nextTrunk } : cs),
+      });
+      return;
+    }
+    const rest = draft.serviceOverrides.filter(item => item.service !== card.id);
+    const cur = overrideMap.get(card.id) || { service: card.id };
+    const nextOv = { ...cur };
+    if (nextTrunk === card.presetTrunk && card.defaultEgress === nextTrunk) delete nextOv.base_trunk;
+    else nextOv.base_trunk = nextTrunk;
+    if (nextOv.egress || nextOv.target || nextOv.base_trunk || nextOv.extra_rules?.length) rest.push(nextOv);
+    onChange({ ...draft, egresses: nextEgresses, serviceOverrides: rest });
+  };
+
+  const setCardIndependent = (card: typeof allCards[number], enable: boolean) => {
+    const restOv = draft.serviceOverrides.filter(item => item.service !== card.id);
+    const cur = { ...(overrideMap.get(card.id) || { service: card.id }) };
+    delete cur.temporary;
+    delete cur.expires_at;
+    delete cur.target;
+    let nextEgresses = draft.egresses.slice();
+    const existingIdx = nextEgresses.findIndex(eg => eg.id === card.cardEgressId);
+
+    if (enable) {
+      const def = BUILTIN_CARD_DEFAULTS[card.cardEgressId];
+      const allRegionIds = draft.regions.map(r => r.id);
+      const aiExcl = def?.aiScope ? ['hong_kong', 'macau', 'russia'].filter(id => allRegionIds.includes(id) && allRegionIds.length > 1) : [];
+      if (existingIdx >= 0) {
+        nextEgresses[existingIdx] = {
+          ...nextEgresses[existingIdx],
+          enabled: true,
+          temporary: false,
+          expiresAt: null,
+          fallbackEgress: card.baseTrunk === 'overseas' && hasOverseas ? 'overseas' : null,
+        };
+      } else {
+        nextEgresses.push({
+          id: card.cardEgressId,
+          displayName: def ? def.displayName : card.displayName,
+          displayOrder: def ? def.order : 75,
+          enabled: true,
+          mode: 'automatic',
+          regionIds: allRegionIds.filter(id => !aiExcl.includes(id)),
+          scope: aiExcl.length ? { regions: { exclude: aiExcl } } : {},
+          fallbackEgress: card.baseTrunk === 'overseas' && hasOverseas ? 'overseas' : null,
+        });
+      }
+      if (card.defaultEgress !== card.cardEgressId) cur.egress = card.cardEgressId;
+      else delete cur.egress;
+      setExpandedScopeId(card.id);
+    } else {
+      delete cur.egress;
+      if (!card.isCustom && card.defaultEgress !== card.baseTrunk) cur.base_trunk = card.baseTrunk;
+      if (existingIdx >= 0) {
+        if (BUILTIN_CARD_DEFAULTS[card.cardEgressId]) {
+          nextEgresses[existingIdx] = { ...nextEgresses[existingIdx], enabled: false, mode: 'automatic', manualRegion: undefined, temporary: false, expiresAt: null };
+        } else {
+          nextEgresses = nextEgresses.filter(eg => eg.id !== card.cardEgressId);
+        }
+      }
+    }
+    if (cur.egress || cur.target || cur.base_trunk || cur.extra_rules?.length) restOv.push(cur);
+    onChange({ ...draft, egresses: nextEgresses, serviceOverrides: restOv });
+  };
+
+  const resetCardPreset = (card: typeof allCards[number]) => {
+    const restOv = draft.serviceOverrides.filter(item => item.service !== card.id);
+    const def = BUILTIN_CARD_DEFAULTS[card.cardEgressId];
+    const allRegionIds = draft.regions.map(r => r.id);
+    let nextEgresses = draft.egresses.filter(eg => eg.id !== card.cardEgressId);
+    if (def) {
+      const aiExcl = def.aiScope ? ['hong_kong', 'macau', 'russia'].filter(id => allRegionIds.includes(id) && allRegionIds.length > 1) : [];
+      nextEgresses.push({
+        id: card.cardEgressId,
+        displayName: def.displayName,
+        displayOrder: def.order,
+        enabled: def.enabled,
+        mode: 'automatic',
+        regionIds: allRegionIds.filter(id => !aiExcl.includes(id)),
+        scope: aiExcl.length ? { regions: { exclude: aiExcl } } : {},
+        fallbackEgress: hasOverseas ? 'overseas' : null,
+      });
+    }
+    onChange({ ...draft, egresses: nextEgresses, serviceOverrides: restOv });
+  };
+
   return <section className="nf-config-section">
-    <SectionHeading title="服务与业务规则" description="服务目录决定业务分组和默认出口，服务覆写与下方规则可调整目标。出口及回退策略统一管理。" />
-    <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>分组</th><th>服务</th><th>目标出口</th></tr></thead><tbody>{draft.services.map(service => {
-      const override = draft.serviceOverrides.find(item => item.service === service.id);
-      const target = override?.target === 'direct' ? '__direct' : override?.egress || service.default_egress;
-      return <tr key={service.id}><td>{draft.businessGroups.find(item => item.id === service.business_group)?.display_name || service.business_group}</td><td>{service.display_name}</td><td><select aria-label={`${service.display_name} 目标出口`} value={target} onChange={event => {
-        const choice = event.target.value;
-        const serviceOverrides = draft.serviceOverrides.filter(item => item.service !== service.id);
-        if (choice === '__direct') serviceOverrides.push({ service: service.id, target: 'direct' });
-        else if (choice !== service.default_egress) serviceOverrides.push({ service: service.id, egress: choice });
-        onChange({ ...draft, serviceOverrides });
-      }}><option value="__direct">直连</option>{draft.egresses.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select></td></tr>;
-    })}</tbody></table></div>
-    <SectionHeading title="自定义匹配规则" description="为域名后缀或 IPv4 / IPv6 网段指定出口或直连，按列表顺序匹配。" />
+    <div className="nf-card-workbench-head">
+      <SectionHeading title="业务卡片库" description="统一设置每项业务的默认归属底座（固定直连 / 海外加速）与是否启用独立选路；未激活卡片零额外策略组开销。" />
+      <button type="button" className="nf-button-primary" onClick={() => setCreatingCard(v => !v)}>
+        <Plus aria-hidden="true" />{creatingCard ? '收起新建' : '新建业务卡片'}
+      </button>
+    </div>
+
+    {creatingCard && (
+      <div className="nf-card-create-box">
+        <strong>新建自定义业务卡片</strong>
+        <div className="nf-inline-add">
+          <input aria-label="新卡片 ID" value={newCardId} placeholder="稳定 ID，如 parsec-lab" onChange={event => setNewCardId(event.target.value.trim().toLowerCase())} />
+          <input aria-label="新卡片显示名称" value={newCardName} placeholder="显示名称，如 Parsec 串流" onChange={event => setNewCardName(event.target.value)} />
+          <select aria-label="新卡片默认底座" value={newCardTrunk} onChange={event => setNewCardTrunk(event.target.value as 'direct' | 'overseas')}>
+            <option value="overseas">默认归属：海外加速</option>
+            <option value="direct">默认归属：固定直连</option>
+          </select>
+        </div>
+        <textarea
+          aria-label="新卡片匹配规则"
+          rows={3}
+          value={newCardRules}
+          placeholder="每行一条域名后缀（如 parsec.app）或 CIDR（如 198.51.100.0/24）"
+          onChange={event => setNewCardRules(event.target.value)}
+        />
+        <div className="nf-inline-actions">
+          <button type="button" className="nf-button-secondary" onClick={() => setCreatingCard(false)}>取消</button>
+          <button
+            type="button"
+            className="nf-button-primary"
+            disabled={
+              !/^[a-z0-9][a-z0-9-]{0,47}$/.test(newCardId) ||
+              ['direct', 'overseas', 'disney'].includes(newCardId) ||
+              GUARDRAIL_IDS.has(newCardId) ||
+              draft.services.some(s => s.id === newCardId) ||
+              draft.customServices.some(s => s.id === newCardId) ||
+              !newCardName.trim() ||
+              !newCardRules.trim()
+            }
+            onClick={() => {
+              const parsed = newCardRules
+                .split(/\r?\n/)
+                .map(line => line.trim())
+                .filter(Boolean)
+                .map(line => (line.includes('/') ? { kind: 'ip_cidr' as const, value: line } : { kind: 'domain_suffix' as const, value: line.replace(/^\.+/, '') }));
+              if (!parsed.length) return;
+              onChange({
+                ...draft,
+                customServices: [...draft.customServices, { id: newCardId, display_name: newCardName.trim(), base_trunk: newCardTrunk, rules: parsed }],
+              });
+              setNewCardId('');
+              setNewCardName('');
+              setNewCardRules('');
+              setCreatingCard(false);
+            }}
+          >
+            添加到草稿
+          </button>
+        </div>
+      </div>
+    )}
+
+    <div className="nf-card-workbench-head">
+      <nav className="nf-subtabs" aria-label="业务卡片筛选">
+        {([
+          ['all', `全部 (${allCards.length})`],
+          ['direct', `直连底座 (${allCards.filter(c => c.baseTrunk === 'direct').length})`],
+          ['overseas', `海外底座 (${allCards.filter(c => c.baseTrunk === 'overseas').length})`],
+          ['active', `已独立选路 (${allCards.filter(c => c.independent).length})`],
+          ['custom', `自建 (${allCards.filter(c => c.isCustom).length})`],
+        ] as const).map(([id, label]) => (
+          <button key={id} type="button" aria-current={cardTab === id ? 'page' : undefined} onClick={() => setCardTab(id)}>{label}</button>
+        ))}
+      </nav>
+      <input
+        type="search"
+        aria-label="搜索业务卡片"
+        placeholder="搜索业务名称或 ID…"
+        value={cardQuery}
+        onChange={event => setCardQuery(event.target.value)}
+      />
+    </div>
+
+    <div className="nf-card-workbench-list">
+      {filteredCards.map(card => {
+        const scopeOpen = card.independent && expandedScopeId === card.id;
+        const rulesOpen = editingRulesId === card.id;
+        return <article key={card.id} className={`nf-card-workbench-item${card.independent ? ' is-independent' : ''}`}>
+          <div className="nf-card-workbench-row">
+            <div className="nf-card-workbench-title">
+              <strong>{card.displayName}</strong>
+              <small>{card.id}</small>
+              <div className="nf-card-workbench-badges">
+                {card.isCustom && <span className="nf-qual-pill is-accent">自建卡片</span>}
+                {!card.isCustom && card.baseTrunk !== card.presetTrunk && <span className="nf-qual-pill is-accent">已改底座（预设：{card.presetTrunk === 'direct' ? '直连' : '海外'}）</span>}
+                {card.temporary && <span className="nf-qual-pill is-warning">临时接管中</span>}
+                {!card.isCustom && card.rules.length > 0 && <span className="nf-qual-pill is-muted">+{card.rules.length} 条补充规则</span>}
+              </div>
+            </div>
+
+            <div className="nf-card-workbench-controls">
+              <div className="nf-card-control-col">
+                <small>默认底座</small>
+                <div className="nf-segmented" role="group" aria-label={`${card.displayName} 默认底座`}>
+                  <button type="button" className={card.baseTrunk === 'direct' ? 'is-active' : ''} onClick={() => setCardTrunk(card, 'direct')}>固定直连</button>
+                  <button type="button" className={card.baseTrunk === 'overseas' ? 'is-active' : ''} onClick={() => setCardTrunk(card, 'overseas')}>海外加速</button>
+                </div>
+              </div>
+
+              <div className="nf-card-control-col">
+                <small>策略状态</small>
+                <div className="nf-segmented" role="group" aria-label={`${card.displayName} 策略状态`}>
+                  <button type="button" className={!card.independent ? 'is-active' : ''} onClick={() => setCardIndependent(card, false)}>跟随底座</button>
+                  <button type="button" className={card.independent ? 'is-active' : ''} onClick={() => setCardIndependent(card, true)}>独立选路</button>
+                </div>
+              </div>
+
+              <div className="nf-inline-actions">
+                {card.independent && (
+                  <button type="button" className="nf-button-secondary" onClick={() => setExpandedScopeId(scopeOpen ? null : card.id)}>
+                    {scopeOpen ? '收起地区' : '地区范围'}
+                  </button>
+                )}
+                <button type="button" className="nf-button-secondary" onClick={() => setEditingRulesId(rulesOpen ? null : card.id)}>
+                  {card.isCustom ? `规则 (${card.rules.length})` : '补充规则'}
+                </button>
+                {!card.isCustom && card.customized && (
+                  <button type="button" className="nf-button-secondary" onClick={() => resetCardPreset(card)}>恢复预设</button>
+                )}
+                {card.isCustom && (
+                  <button
+                    type="button"
+                    className="nf-icon-button"
+                    title="删除自建卡片"
+                    aria-label={`删除 ${card.displayName}`}
+                    onClick={() => onChange({
+                      ...draft,
+                      customServices: draft.customServices.filter(cs => cs.id !== card.id),
+                      serviceOverrides: draft.serviceOverrides.filter(ov => ov.service !== card.id),
+                      egresses: draft.egresses.filter(eg => eg.id !== card.cardEgressId),
+                      serviceProbes: draft.serviceProbes.filter(p => p.service !== card.id),
+                    })}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {scopeOpen && card.cardEgress && (
+            <div className="nf-card-workbench-drawer">
+              <small className="nf-management-note">允许参与该业务选优的地区（无可用候选时回退至{card.baseTrunk === 'overseas' ? '海外加速 → 直连' : '固定直连'}）：</small>
+              <div className="nf-region-checks">
+                {draft.regions.map(region => (
+                  <label key={region.id}>
+                    <input
+                      type="checkbox"
+                      checked={card.cardEgress!.regionIds.includes(region.id)}
+                      onChange={event => {
+                        const regionIds = event.target.checked
+                          ? [...card.cardEgress!.regionIds, region.id]
+                          : card.cardEgress!.regionIds.filter(id => id !== region.id);
+                        const scope = { ...(card.cardEgress!.scope || {}), regions: { ...(card.cardEgress!.scope?.regions || {}), allow: regionIds, exclude: undefined } };
+                        onChange({ ...draft, egresses: replaceAt(draft.egresses, card.cardEgressId, { regionIds, scope }) });
+                      }}
+                    />
+                    {regionalDisplayName(region.displayName)}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {rulesOpen && (
+            <div className="nf-card-workbench-drawer">
+              <div className="nf-trunk-capsule-list">
+                {card.rules.length > 0 ? card.rules.map((rule, rIdx) => (
+                  <span key={`${rule.kind}-${rule.value}-${rIdx}`} className="nf-card-capsule">
+                    {rule.kind === 'ip_cidr' ? 'CIDR' : '域名'}：{rule.value}
+                    <button
+                      type="button"
+                      className="nf-inline-link"
+                      onClick={() => {
+                        const nextRules = card.rules.filter((_, idx) => idx !== rIdx);
+                        if (card.isCustom) {
+                          if (!nextRules.length) return;
+                          onChange({ ...draft, customServices: draft.customServices.map(cs => cs.id === card.id ? { ...cs, rules: nextRules } : cs) });
+                        } else {
+                          const restOv = draft.serviceOverrides.filter(ov => ov.service !== card.id);
+                          const cur = { ...(overrideMap.get(card.id) || { service: card.id }) };
+                          if (nextRules.length) cur.extra_rules = nextRules;
+                          else delete cur.extra_rules;
+                          if (cur.egress || cur.target || cur.base_trunk || cur.extra_rules?.length) restOv.push(cur);
+                          onChange({ ...draft, serviceOverrides: restOv });
+                        }
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )) : <small className="nf-trunk-capsule-hint">暂无额外补充规则</small>}
+              </div>
+              <div className="nf-inline-add nf-rule-add">
+                <select aria-label="卡片规则类型" value={ruleKind} onChange={event => setRuleKind(event.target.value as 'domain_suffix' | 'ip_cidr')}>{kinds}</select>
+                <input aria-label="卡片规则内容" value={ruleInput} placeholder={ruleKind === 'domain_suffix' ? 'example.com' : '203.0.113.0/24'} onChange={event => setRuleInput(event.target.value.trim())} />
+                <button
+                  type="button"
+                  disabled={!ruleInput}
+                  onClick={() => {
+                    const nextRules = [...card.rules, { kind: ruleKind, value: ruleInput }];
+                    if (card.isCustom) {
+                      onChange({ ...draft, customServices: draft.customServices.map(cs => cs.id === card.id ? { ...cs, rules: nextRules } : cs) });
+                    } else {
+                      const restOv = draft.serviceOverrides.filter(ov => ov.service !== card.id);
+                      const cur = { ...(overrideMap.get(card.id) || { service: card.id }), extra_rules: nextRules };
+                      restOv.push(cur);
+                      onChange({ ...draft, serviceOverrides: restOv });
+                    }
+                    setRuleInput('');
+                  }}
+                >
+                  <Plus aria-hidden="true" />追加规则
+                </button>
+              </div>
+            </div>
+          )}
+        </article>;
+      })}
+    </div>
+
+    <SectionHeading title="自定义匹配规则" description="为单条域名后缀或 IPv4 / IPv6 网段直接指定出口或直连，按列表顺序匹配。" />
     <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>类型</th><th>匹配内容</th><th>使用出口</th><th>操作</th></tr></thead><tbody>{draft.routingRules.map((rule, index) => <tr key={index}>
       <td><select aria-label={`规则 ${index + 1} 类型`} value={rule.kind} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? { ...item, kind: event.target.value as RoutingRuleDraft['kind'] } : item) })}>{kinds}</select></td>
       <td><input aria-label={`规则 ${index + 1} 匹配内容`} value={rule.value} onChange={event => onChange({ ...draft, routingRules: draft.routingRules.map((item, at) => at === index ? { ...item, value: event.target.value.trim() } : item) })} /></td>

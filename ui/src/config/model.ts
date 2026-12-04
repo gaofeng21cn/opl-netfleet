@@ -1,4 +1,4 @@
-import type { BuiltinServiceProbeConfig, DeviceConfigSnapshot, ServiceProbeConfig, StatusSnapshot } from '../types';
+import type { BuiltinServiceProbeConfig, CustomServiceConfig, CustomServiceRule, DeviceConfigSnapshot, ServiceProbeConfig, StatusSnapshot } from '../types';
 
 export type ConfigSectionId = 'foundation' | 'network' | 'providers' | 'regions' | 'exits' | 'routing' | 'automation' | 'safety' | 'files';
 
@@ -33,8 +33,12 @@ export interface RegionOption { id: string; code: string; displayName: string; d
 export interface EgressDraft {
   id: string;
   displayName: string;
+  displayOrder?: number;
   enabled: boolean;
   mode: 'automatic' | 'manual';
+  manualRegion?: string;
+  temporary?: boolean;
+  expiresAt?: number | null;
   regionIds: string[];
   fallbackEgress?: string | null;
   scope?: DeviceConfigSnapshot["egresses"][number]["scope"];
@@ -43,7 +47,15 @@ export interface EgressDraft {
 }
 
 export interface RoutingRuleDraft { kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }
-export interface ServiceOverrideDraft { service: string; egress?: string; target?: 'direct' }
+export interface ServiceOverrideDraft {
+  service: string;
+  egress?: string;
+  target?: 'direct';
+  base_trunk?: 'direct' | 'overseas';
+  temporary?: boolean;
+  expires_at?: number | null;
+  extra_rules?: CustomServiceRule[];
+}
 
 export interface ConfigDraft {
   backend: string;
@@ -55,6 +67,7 @@ export interface ConfigDraft {
   policySource: { kind: 'bundle' | 'profile'; ref: string; displayName: string };
   policySourceOptions: Array<{ kind: 'bundle' | 'profile'; ref: string; displayName: string }>;
   services: DeviceConfigSnapshot['services'];
+  customServices: CustomServiceConfig[];
   businessGroups: DeviceConfigSnapshot['business_groups'];
   recoveryProfile: { ref: string; displayName: string };
   recoveryProfileOptions: Array<{ ref: string; displayName: string }>;
@@ -105,6 +118,7 @@ export function configChanges(before: ConfigDraft, after: ConfigDraft): string[]
     }
   }
   if (different(before.routingRules, after.routingRules)) result.push(`业务规则已修改：${before.routingRules.length} 条 → ${after.routingRules.length} 条`);
+  if (different(before.customServices, after.customServices)) result.push(`自建业务卡片已修改：${before.customServices.length} 项 → ${after.customServices.length} 项`);
   if (different(before.serviceOverrides, after.serviceOverrides)) result.push('服务出口已修改');
   if (different(before.serviceProbes, after.serviceProbes)) result.push(`业务实测探针已修改：${before.serviceProbes.length} 条 → ${after.serviceProbes.length} 条`);
   if (different(before.platformFeatures, after.platformFeatures)) result.push('平台能力已修改');
@@ -130,6 +144,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     policySource: { kind: config.policy_source.kind, ref: config.policy_source.ref, displayName: config.policy_source.display_name },
     policySourceOptions: config.policy_source_options.map((item) => ({ kind: item.kind, ref: item.ref, displayName: item.display_name })),
     services: config.services.map(item => ({ ...item, rules: item.rules.slice() })),
+    customServices: (config.custom_services ?? []).map(item => ({ ...item, rules: item.rules.map(rule => ({ ...rule })) })),
     businessGroups: config.business_groups.map(item => ({ ...item, service_ids: item.service_ids.slice() })),
     recoveryProfile: { ref: config.recovery_profile.ref, displayName: config.recovery_profile.display_name },
     recoveryProfileOptions: config.recovery_profile_options.map((item) => ({ ref: item.ref, displayName: item.display_name })),
@@ -149,13 +164,24 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       availablePaths: status.regions.find((item) => item.id === region.id)?.available_count,
     })),
     regionOptions: config.region_options.map((item) => ({ id: item.id, code: item.code, displayName: item.display_name, displayOrder: item.display_order })),
-    egresses: config.egresses.map((egress) => ({
-      id: egress.id, displayName: egress.display_name, enabled: egress.enabled, mode: egress.mode,
-      regionIds: egress.scope?.regions?.allow?.slice() || config.regions.map(item => item.id),
-      scope: egress.scope, fallbackEgress: egress.fallback_egress,
-      regionSwitchMarginMs: egress.region_switch_margin_ms, leafSwitchMarginMs: egress.leaf_switch_margin_ms,
+    egresses: config.egresses.map((egress) => {
+      const excluded = egress.scope?.regions?.exclude || [];
+      const allowed = egress.scope?.regions?.allow;
+      const allIds = config.regions.map(item => item.id);
+      const regionIds = allowed ? allowed.slice() : allIds.filter(id => !excluded.includes(id));
+      return {
+        id: egress.id, displayName: egress.display_name, displayOrder: egress.display_order, enabled: egress.enabled, mode: egress.mode,
+        manualRegion: egress.manual_region, temporary: egress.temporary, expiresAt: egress.expires_at,
+        regionIds,
+        scope: egress.scope, fallbackEgress: egress.fallback_egress,
+        regionSwitchMarginMs: egress.region_switch_margin_ms, leafSwitchMarginMs: egress.leaf_switch_margin_ms,
+      };
+    }),
+    serviceOverrides: Object.entries(config.service_overrides).map(([service, value]) => ({
+      service,
+      ...value,
+      ...(value.extra_rules ? { extra_rules: value.extra_rules.map(rule => ({ ...rule })) } : {}),
     })),
-    serviceOverrides: Object.entries(config.service_overrides).map(([service, value]) => ({ service, ...value })),
     routingRules: config.routing_rules.map((item) => ({ ...item })),
     serviceProbes: (config.service_probes ?? []).map((item) => ({
       ...item,
@@ -193,6 +219,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     policySource: { kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v2', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' },
     policySourceOptions: [{ kind: status.policy_source?.kind === 'profile' ? 'profile' : 'bundle', ref: status.policy_source?.ref || 'bundle:base-v2', displayName: status.policy_source?.kind === 'profile' ? '沿用当前配置' : 'NetFleet 内置基础策略' }],
     services: status.services.map(item => ({ id: item.id, display_name: item.display_name || item.id, business_group: item.business_group, default_egress: item.egress_id, rules: [] })),
+    customServices: (status.custom_services ?? []).map(item => ({ ...item, rules: item.rules.map(rule => ({ ...rule })) })),
     businessGroups: status.business_groups.map(item => ({ ...item, service_ids: item.service_ids.slice() })),
     recoveryProfile: { ref: status.recovery_profile || '', displayName: status.recovery_profile_display_name || '当前原生配置' },
     recoveryProfileOptions: [{ ref: status.recovery_profile || '', displayName: status.recovery_profile_display_name || '当前原生配置' }],
@@ -223,8 +250,11 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
     egresses: status.egresses.map((egress) => ({
       id: egress.id,
       displayName: egress.display_name || egress.id,
+      displayOrder: egress.display_order,
       enabled: egress.enabled,
       mode: egressMode(egress.mode),
+      temporary: egress.temporary,
+      expiresAt: egress.expires_at,
       regionIds: visibleRegions.map((region) => region.id).filter((id) => !((egress.scope?.regions as { exclude?: string[] } | undefined)?.exclude || []).includes(id)),
       scope: egress.scope as EgressDraft['scope'],
       fallbackEgress: egress.fallback_egress,
@@ -267,12 +297,19 @@ export function validateConfigDraft(draft: ConfigDraft): string[] {
   if (draft.routingRules.some((rule) => rule.kind === 'domain_suffix' && (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])$/.test(rule.value) || !rule.value.includes('.')))) errors.push('域名规则必须是纯域名后缀。');
   if (draft.routingRules.some((rule) => rule.kind === 'ip_cidr' && !validCidr(rule.value))) errors.push('IP 规则必须是有效的 IPv4 或 IPv6 CIDR。');
   if (draft.routingRules.some((rule) => rule.target === 'direct' ? Boolean(rule.egress) : !draft.egresses.some((item) => item.id === rule.egress))) errors.push('每条规则需要选择一个有效出口或直连。');
+  for (const cs of draft.customServices) {
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(cs.id) || ['direct', 'overseas', 'disney'].includes(cs.id)) errors.push(`自建卡片 ID 无效：${cs.id || '空'}`);
+    if (!cs.display_name.trim() || !cs.rules.length) errors.push(`自建卡片 ${cs.id} 需要显示名称与至少一条规则。`);
+    if (cs.rules.some(rule => rule.kind === 'domain_suffix' ? (!/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])$/.test(rule.value) || !rule.value.includes('.')) : !validCidr(rule.value))) {
+      errors.push(`自建卡片 ${cs.display_name || cs.id} 包含格式无效的域名后缀或 CIDR。`);
+    }
+  }
   if (draft.serviceProbes.length > 16) errors.push('最多支持 16 条业务实测探针。');
   const probeIds = new Set<string>();
   for (const probe of draft.serviceProbes) {
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(probe.id) || probeIds.has(probe.id)) errors.push(`探针 ID 无效或重复：${probe.id || '空'}`);
     probeIds.add(probe.id);
-    if (!draft.services.some((item) => item.id === probe.service)) errors.push(`探针 ${probe.id} 必须关联有效服务。`);
+    if (!draft.services.some((item) => item.id === probe.service) && !draft.customServices.some((item) => item.id === probe.service)) errors.push(`探针 ${probe.id} 必须关联有效服务。`);
     if (probe.kind === 'http') {
       if (!probe.url?.startsWith('https://')) errors.push(`HTTPS 探针 ${probe.id} 必须使用 https:// 地址。`);
       const codes = Array.isArray(probe.expected_status) ? probe.expected_status : [probe.expected_status];

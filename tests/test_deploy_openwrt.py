@@ -119,10 +119,14 @@ def platform_uci_fixture(profile: str) -> dict[str, str]:
 class DeployOpenWrtTests(unittest.TestCase):
     _fast_tools_dir: tempfile.TemporaryDirectory | None = None
     _fast_tools_bin: Path | None = None
+    _head_commit: str | None = None
+    _head_tree: str | None = None
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls._head_commit = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT, text=True).strip()
+        cls._head_tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip()
         go_bin = shutil.which("go")
         if not go_bin:
             return
@@ -397,12 +401,434 @@ class DeployOpenWrtTests(unittest.TestCase):
                     }
                 }
 
+
+                func copyTree(src, dst string) error {
+                    return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+                        if err != nil {
+                            return err
+                        }
+                        rel, err := filepath.Rel(src, p)
+                        if err != nil || rel == "." {
+                            return err
+                        }
+                        target := filepath.Join(dst, rel)
+                        if info.IsDir() {
+                            return os.MkdirAll(target, 0o755)
+                        }
+                        if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+                            return err
+                        }
+                        raw, err := os.ReadFile(p)
+                        if err != nil {
+                            return err
+                        }
+                        return os.WriteFile(target, raw, info.Mode().Perm())
+                    })
+                }
+
+                func runUcode(args []string) int {
+                    if len(args) >= 3 && args[0] == "-" {
+                        _, _ = io.ReadAll(os.Stdin)
+                        lRaw, err1 := os.ReadFile(args[1])
+                        rRaw, err2 := os.ReadFile(args[2])
+                        if err1 != nil || err2 != nil {
+                            return 1
+                        }
+                        var left, right any
+                        if json.Unmarshal(lRaw, &left) != nil || json.Unmarshal(rRaw, &right) != nil {
+                            return 1
+                        }
+                        lb, _ := json.Marshal(left)
+                        rb, _ := json.Marshal(right)
+                        if bytes.Equal(lb, rb) {
+                            return 0
+                        }
+                    }
+                    return 1
+                }
+
+                func runCurl(args []string) int {
+                    state := os.Getenv("FAKE_STATE")
+                    b, _ := json.Marshal(args)
+                    f, err := os.OpenFile(filepath.Join(state, "curl-args.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+                    if err == nil {
+                        _, _ = f.Write(append(b, '\n'))
+                        _ = f.Close()
+                    }
+                    for _, a := range args {
+                        if a == "http://127.0.0.1/ubus" {
+                            if _, err := os.Stat(filepath.Join(state, "uhttpd-stale")); err == nil {
+                                fmt.Println(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Object not found"}}`)
+                            } else if _, err := os.Stat(filepath.Join(state, "session-granted")); err != nil {
+                                fmt.Println(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Access denied"}}`)
+                            } else {
+                                fmt.Println(`{"jsonrpc":"2.0","id":1,"result":[0,{}]}`)
+                            }
+                            return 0
+                        }
+                    }
+                    for _, a := range args {
+                        if strings.Contains(a, "127.0.0.1:9090/configs") {
+                            if os.Getenv("FAKE_PROXY_RUNTIME") == "1" {
+                                fmt.Println(`{"mixed-port":7890}`)
+                                return 0
+                            }
+                            return 1
+                        }
+                    }
+                    outIdx := -1
+                    for i, a := range args {
+                        if a == "-o" && i+1 < len(args) {
+                            outIdx = i + 1
+                            break
+                        }
+                    }
+                    if outIdx < 0 {
+                        return 0
+                    }
+                    outPath := args[outIdx]
+                    name := strings.TrimSuffix(filepath.Base(outPath), ".tmp")
+                    src := filepath.Join(os.Getenv("FAKE_RULESET_SOURCE"), name)
+                    raw, err := os.ReadFile(src)
+                    if err != nil {
+                        return 1
+                    }
+                    if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+                        return 1
+                    }
+                    if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+                        return 1
+                    }
+                    return 0
+                }
+
+                func runPkgInstall(isOpkg bool, args []string) int {
+                    if !isOpkg && len(args) == 1 && args[0] == "--print-arch" {
+                        arch := os.Getenv("FAKE_APK_ARCH")
+                        if arch == "" {
+                            arch = "aarch64"
+                        }
+                        fmt.Println(arch)
+                        return 0
+                    }
+                    want := "add"
+                    if isOpkg {
+                        want = "install"
+                    }
+                    found := false
+                    for _, a := range args {
+                        if a == want {
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        return 1
+                    }
+                    source := os.Getenv("FAKE_PACKAGE_CANDIDATE")
+                    root := os.Getenv("OPL_NETFLEET_DEPLOY_ROOT")
+                    _ = os.Remove(filepath.Join(root, "usr/bin/netfleetd"))
+                    _ = os.Remove(filepath.Join(root, "etc/init.d/opl-netfleet-core"))
+                    for _, d := range []string{
+                        "etc/opl-netfleet/policy-sources",
+                        "www/luci-static/resources/netfleet",
+                        "www/luci-static/resources/view/netfleet",
+                    } {
+                        _ = os.RemoveAll(filepath.Join(root, d))
+                    }
+                    if err := copyTree(source, root); err != nil {
+                        return 1
+                    }
+                    var pkgs []string
+                    for _, a := range args {
+                        if isOpkg {
+                            if strings.HasSuffix(a, ".ipk") {
+                                pkgs = append(pkgs, filepath.Base(a))
+                            }
+                        } else if strings.HasSuffix(a, ".apk") || strings.HasSuffix(a, ".ipk") {
+                            pkgs = append(pkgs, filepath.Base(a))
+                        }
+                    }
+                    line := strings.Join(pkgs, " ")
+                    if isOpkg {
+                        line = "opkg:" + line
+                    }
+                    f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), "package-actions"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+                    if err == nil {
+                        _, _ = f.WriteString(line + "\n")
+                        _ = f.Close()
+                    }
+                    return 0
+                }
+
+                func runUbus(args []string) int {
+                    state := os.Getenv("FAKE_STATE")
+                    if len(args) >= 3 && args[0] == "call" && args[1] == "session" && args[2] == "create" {
+                        fmt.Println(`{"ubus_rpc_session":"0123456789abcdef0123456789abcdef"}`)
+                        return 0
+                    }
+                    if len(args) >= 4 && args[0] == "call" && args[1] == "session" && args[2] == "grant" {
+                        var payload map[string]any
+                        if json.Unmarshal([]byte(args[3]), &payload) == nil && payload["scope"] == "ubus" {
+                            if objs, ok := payload["objects"].([]any); ok && len(objs) == 1 {
+                                if pair, ok := objs[0].([]any); ok && len(pair) == 2 && pair[0] == "luci" && pair[1] == "getFeatures" {
+                                    _ = os.WriteFile(filepath.Join(state, "session-granted"), []byte("1\n"), 0o644)
+                                }
+                            }
+                        }
+                        fmt.Println("{}")
+                        return 0
+                    }
+                    if len(args) >= 3 && args[0] == "call" && args[1] == "session" && args[2] == "destroy" {
+                        _ = os.Remove(filepath.Join(state, "session-granted"))
+                        fmt.Println("{}")
+                        return 0
+                    }
+                    if len(args) == 3 && args[0] == "call" && args[1] == "system" && args[2] == "board" {
+                        if _, err := os.Stat(filepath.Join(state, "ubus-unavailable")); err == nil {
+                            return 1
+                        }
+                        fmt.Println("{}")
+                        return 0
+                    }
+                    if len(args) == 3 && args[0] == "-v" && args[1] == "list" && args[2] == "luci" {
+                        if _, err := os.Stat(filepath.Join(state, "luci-missing")); err == nil {
+                            return 1
+                        }
+                        fmt.Println("'luci' @fixture")
+                        fmt.Println("\t\"getFeatures\":{}")
+                        return 0
+                    }
+                    if len(args) != 3 || args[0] != "-v" || args[1] != "list" || args[2] != "opl-netfleet" {
+                        return 1
+                    }
+                    if _, err := os.Stat(filepath.Join(state, "rpcd-registered")); err != nil {
+                        return 1
+                    }
+                    root := os.Getenv("OPL_NETFLEET_DEPLOY_ROOT")
+                    if _, err := os.ReadFile(filepath.Join(root, "usr/libexec/rpcd/opl-netfleet")); err != nil {
+                        return 1
+                    }
+                    if _, err := os.Stat(filepath.Join(state, "rpcd-stale")); err == nil {
+                        fmt.Println("'opl-netfleet' @fixture")
+                        fmt.Println("\t\"status\":{}")
+                        fmt.Println("\t\"disable\":{}")
+                        return 0
+                    }
+                    if _, err := os.Stat(filepath.Join(state, "rpcd-legacy")); err == nil {
+                        fmt.Println("'opl-netfleet' @fixture")
+                        for _, m := range []string{"status", "events", "enable", "select_auto", "refresh", "disable"} {
+                            fmt.Printf("\t%q:{}\n", m)
+                        }
+                        return 0
+                    }
+                    fmt.Println("'opl-netfleet' @fixture")
+                    for _, m := range []string{
+                        "status", "events", "connections", "probe", "config_get", "config_validate", "config_save",
+                        "config_apply", "enable", "select_auto", "refresh", "disable",
+                    } {
+                        fmt.Printf("\t%q:{}\n", m)
+                    }
+                    return 0
+                }
+
+                func runFakeNetfleetd(args []string) int {
+                    if len(args) < 3 {
+                        return 2
+                    }
+                    tag := args[0]
+                    selfPath := args[1]
+                    rest := args[2:]
+                    if len(rest) == 0 || rest[0] != "action" {
+                        return 2
+                    }
+                    rest = rest[1:]
+                    if len(rest) >= 2 && rest[0] == "--state-dir" {
+                        rest = rest[2:]
+                    }
+                    if len(rest) == 0 {
+                        return 2
+                    }
+                    action := rest[0]
+                    rest = rest[1:]
+
+                    state := os.Getenv("FAKE_STATE")
+                    uciPath := os.Getenv("FAKE_UCI_FILE")
+                    loadUCI := func() map[string]any {
+                        raw, _ := os.ReadFile(uciPath)
+                        m := map[string]any{}
+                        _ = json.Unmarshal(raw, &m)
+                        return m
+                    }
+                    saveUCI := func(m map[string]any) {
+                        b, _ := json.Marshal(m)
+                        _ = os.WriteFile(uciPath, append(b, '\n'), 0o644)
+                    }
+                    profileValue := func() string {
+                        v, _ := loadUCI()["config.profile"].(string)
+                        return v
+                    }
+                    setProfile := func(v string) {
+                        m := loadUCI()
+                        m["config.profile"] = v
+                        saveUCI(m)
+                    }
+
+                    profile := profileValue()
+                    active := "file:OPL-NetFleet.json"
+                    legacyActive := "file:opl-netfleet/mvp.json"
+                    isNetfleet := profile == active || profile == legacyActive
+                    base := "subscription:base"
+
+                    f, err := os.OpenFile(filepath.Join(state, "actions"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+                    if err == nil {
+                        _, _ = f.WriteString(action + "\n")
+                        _ = f.Close()
+                    }
+                    emit := func(ok bool, res map[string]any, errCode string, detail any) int {
+                        out := map[string]any{"ok": ok, "action": action}
+                        if ok {
+                            if res == nil {
+                                res = map[string]any{}
+                            }
+                            out["result"] = res
+                        } else {
+                            if errCode == "" {
+                                errCode = action + "_failed"
+                            }
+                            out["error"] = errCode
+                            if detail != nil {
+                                out["detail"] = detail
+                            }
+                        }
+                        b, _ := json.Marshal(out)
+                        fmt.Println(string(b))
+                        if ok {
+                            return 0
+                        }
+                        return 1
+                    }
+
+                    failAction := os.Getenv("FAKE_FAIL_ACTION")
+                    if os.Getenv("FAKE_REJECT_CANDIDATE_PREFLIGHT") == "1" && strings.Contains(filepath.ToSlash(selfPath), "/payload/") && (action == "status" || action == "probe") {
+                        return emit(false, nil, "policy_unreadable", nil)
+                    }
+                    switch action {
+                    case "validate-schema":
+                        return emit(true, map[string]any{"policy_schema": 3}, "", nil)
+                    case "validate":
+                        return emit(true, map[string]any{"would_generate": true}, "", nil)
+                    case "status":
+                        return emit(true, map[string]any{
+                            "active":  isNetfleet,
+                            "profile": profile,
+                            "runtime": map[string]any{
+                                "netfleet_present":     isNetfleet,
+                                "mihomo_running":       true,
+                                "controller_available": true,
+                            },
+                        }, "", nil)
+                    case "probe":
+                        _, failNative := os.Stat(filepath.Join(state, "fail-native-probe"))
+                        if failNative == nil && profile == base {
+                            return emit(false, nil, "protected_probe_failed", nil)
+                        }
+                        _, failFinal := os.Stat(filepath.Join(state, "fail-final-probe"))
+                        _, enabledOnce := os.Stat(filepath.Join(state, "enabled-once"))
+                        if failFinal == nil && enabledOnce == nil {
+                            return emit(false, nil, "protected_probe_failed", nil)
+                        }
+                        return emit(true, map[string]any{"count": 2}, "", nil)
+                    case "disable":
+                        if failAction == "disable" {
+                            return emit(false, nil, "disable_failed", nil)
+                        }
+                        setProfile(base)
+                        _ = os.Remove(filepath.Join(state, "prepared"))
+                        _, failNative := os.Stat(filepath.Join(state, "fail-native-probe"))
+                        nativeOk := failNative != nil
+                        return emit(true, map[string]any{
+                            "state":            "native_profile",
+                            "business_ok":      nativeOk,
+                            "protected_probes": map[string]any{"ok": nativeOk},
+                        }, "", nil)
+                    case "compile":
+                        if failAction == "compile" {
+                            return emit(false, nil, "compile_failed", nil)
+                        }
+                        _ = os.WriteFile(filepath.Join(state, "prepared"), []byte("1\n"), 0o644)
+                        return emit(true, map[string]any{"state": "staged"}, "", nil)
+                    case "prepare-recovery":
+                        expected := ""
+                        if len(rest) > 0 {
+                            expected = rest[0]
+                        }
+                        if profile != expected {
+                            return emit(false, nil, "profile_precondition_stale", nil)
+                        }
+                        if failAction == "prepare-recovery" {
+                            if os.Getenv("FAKE_DROP_UBUS_ON_FAILURE") == "1" {
+                                _ = os.WriteFile(filepath.Join(state, "ubus-unavailable"), []byte("1\n"), 0o644)
+                            }
+                            return emit(false, nil, "recovery_profile_unhealthy", nil)
+                        }
+                        if failAction == "prepare-recovery-unexpected" {
+                            return emit(false, nil, "unexpected_error", map[string]any{
+                                "unexpected_stacktrace": []any{map[string]any{"line": 321}, map[string]any{"line": 97}},
+                            })
+                        }
+                        m := loadUCI()
+                        m["config.enabled"] = "1"
+                        saveUCI(m)
+                        setProfile(base)
+                        return emit(true, map[string]any{"profile": base, "business_ok": true}, "", nil)
+                    case "restore-recovery":
+                        target := ""
+                        if len(rest) > 0 {
+                            target = rest[0]
+                        }
+                        setProfile(target)
+                        return emit(true, map[string]any{"profile": target, "business_ok": true}, "", nil)
+                    case "enable":
+                        if failAction == "enable" {
+                            setProfile(base)
+                            return emit(false, nil, "enable_failed", nil)
+                        }
+                        if _, err := os.Stat(filepath.Join(state, "prepared")); err != nil {
+                            return emit(false, nil, "staged_input_stale", nil)
+                        }
+                        target := active
+                        if tag == "old" {
+                            target = legacyActive
+                        }
+                        setProfile(target)
+                        _ = os.WriteFile(filepath.Join(state, "enabled-once"), []byte("1\n"), 0o644)
+                        return emit(true, map[string]any{"state": "active", "protected_probes": map[string]any{"ok": true}}, "", nil)
+                    default:
+                        return emit(false, nil, "unknown_action", nil)
+                    }
+                }
+
                 func main() {
-                    switch filepath.Base(os.Args[0]) {
+                    name := filepath.Base(os.Args[0])
+                    if name == "fast-tools" && len(os.Args) >= 2 && os.Args[1] == "fake-netfleetd" {
+                        os.Exit(runFakeNetfleetd(os.Args[2:]))
+                    }
+                    switch name {
                     case "jsonfilter":
                         os.Exit(runJSONFilter(os.Args[1:]))
                     case "uci":
                         os.Exit(runUCI(os.Args[1:]))
+                    case "ucode":
+                        os.Exit(runUcode(os.Args[1:]))
+                    case "curl":
+                        os.Exit(runCurl(os.Args[1:]))
+                    case "apk":
+                        os.Exit(runPkgInstall(false, os.Args[1:]))
+                    case "opkg":
+                        os.Exit(runPkgInstall(true, os.Args[1:]))
+                    case "ubus":
+                        os.Exit(runUbus(os.Args[1:]))
                     default:
                         os.Exit(2)
                     }
@@ -410,8 +836,12 @@ class DeployOpenWrtTests(unittest.TestCase):
                 """
             ).lstrip()
         )
+        (Path(tmp_dir.name) / "go.mod").write_text("module fasttools\n\ngo 1.22\n")
+        go_env = {**os.environ, "GOCACHE": "/tmp/netfleet-test-gocache", "GOPATH": "/tmp/netfleet-test-gopath", "GO111MODULE": "on"}
         res = subprocess.run(
-            [go_bin, "build", "-o", str(bin_path), str(src_path)],
+            [go_bin, "build", "-o", str(bin_path), "main.go"],
+            cwd=tmp_dir.name,
+            env=go_env,
             capture_output=True,
             text=True,
             check=False,
@@ -440,9 +870,9 @@ class DeployOpenWrtTests(unittest.TestCase):
         delivery_model: str = "direct-binary",
     ) -> Path:
         if commit is None:
-            commit = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT, text=True).strip()
+            commit = self._head_commit or subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], cwd=ROOT, text=True).strip()
         if tree is None:
-            tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip()
+            tree = self._head_tree or subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT, text=True).strip()
         release = directory / "release"
         payload = directory / "payload"
         release.mkdir(parents=True, exist_ok=True)
@@ -912,6 +1342,8 @@ class DeployOpenWrtTests(unittest.TestCase):
         return True
 
     def _fake_netfleetd_script(self, tag: str) -> str:
+        if self._fast_tools_bin is not None:
+            return f"#!/bin/sh\n# fake-netfleetd: {tag}\nexec '{self._fast_tools_bin}' fake-netfleetd '{tag}' \"$0\" \"$@\"\n"
         return textwrap.dedent(
             f"""
             #!/usr/bin/env python3
@@ -1045,7 +1477,8 @@ class DeployOpenWrtTests(unittest.TestCase):
     def _write_fake_commands(self):
         self._write_executable("sleep", "#!/bin/sh\nexit 0\n")
         self._write_executable("mihomo", "#!/bin/sh\nexit 0\n")
-        self._write_executable(
+        if not self._link_fast_tool("curl"):
+          self._write_executable(
             "curl",
             r"""
             #!/usr/bin/env python3
@@ -1196,7 +1629,8 @@ class DeployOpenWrtTests(unittest.TestCase):
                     sys.exit(1)
                 """,
             )
-        self._write_executable(
+        if not self._link_fast_tool("ucode"):
+          self._write_executable(
             "ucode",
             r"""
             #!/usr/bin/env python3
@@ -1237,7 +1671,8 @@ class DeployOpenWrtTests(unittest.TestCase):
             echo 'default via 192.0.2.1 dev wan'
             """,
         )
-        self._write_executable(
+        if not self._link_fast_tool("apk"):
+          self._write_executable(
             "apk",
             r"""
             #!/usr/bin/env python3
@@ -1273,7 +1708,8 @@ class DeployOpenWrtTests(unittest.TestCase):
                 stream.write(" ".join(package_names) + "\n")
             """,
         )
-        self._write_executable(
+        if not self._link_fast_tool("opkg"):
+          self._write_executable(
             "opkg",
             r"""
             #!/usr/bin/env python3
@@ -1306,7 +1742,8 @@ class DeployOpenWrtTests(unittest.TestCase):
                 stream.write("opkg:" + " ".join(package_names) + "\n")
             """,
         )
-        self._write_executable(
+        if not self._link_fast_tool("ubus"):
+          self._write_executable(
             "ubus",
             r"""
             #!/usr/bin/env python3

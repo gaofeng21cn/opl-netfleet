@@ -1005,6 +1005,39 @@ func (m *Manager) executeCommand(ctx context.Context, cfg *Config, adapter Devic
 			return false, err.Error(), nil
 		}
 		return true, "", map[string]any{"egress_id": egressID, "mode": mode}
+	case "service_card_set":
+		sca, ok := adapter.(ServiceCardAdapter)
+		if !ok {
+			return false, "unsupported_command", nil
+		}
+		id := str(cmd.Payload["id"])
+		if id == "" {
+			id = str(cmd.Payload["service_id"])
+		}
+		if !ValidIdentifier(id) {
+			return false, "invalid_service_id", nil
+		}
+		raw, err := json.Marshal(cmd.Payload)
+		if err != nil {
+			return false, "invalid_service_card_payload", nil
+		}
+		var mut policy.ServiceCardMutation
+		if json.Unmarshal(raw, &mut) != nil {
+			return false, "invalid_service_card_payload", nil
+		}
+		if mut.TargetMode == "" {
+			mut.TargetMode = str(cmd.Payload["target"])
+		}
+		if mut.Region == "" {
+			mut.Region = str(cmd.Payload["region_id"])
+		}
+		if rt, ok := cmd.Payload["reset_trunk"].(bool); ok && rt && mut.BaseTrunk == "" {
+			mut.BaseTrunk = "preset"
+		}
+		if err := sca.SetServiceCard(ctx, id, mut); err != nil {
+			return false, err.Error(), nil
+		}
+		return true, "", map[string]any{"service_id": id, "activation": mut.Activation}
 	case "apply_policy":
 		raw, err := json.Marshal(cmd.Payload)
 		if err != nil {

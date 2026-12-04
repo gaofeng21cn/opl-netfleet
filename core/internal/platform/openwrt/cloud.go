@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
@@ -315,6 +316,15 @@ func (a *daemonCloudAdapter) SelectExit(ctx context.Context, egressID, mode, reg
 	}
 }
 
+func (a *daemonCloudAdapter) SetServiceCard(ctx context.Context, id string, mut policy.ServiceCardMutation) error {
+	raw, err := json.Marshal(mut)
+	if err != nil {
+		return err
+	}
+	_, err = a.d.serviceCardSetAction(ctx, id, raw)
+	return err
+}
+
 func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesync.CloudPolicyPatch) error {
 	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
@@ -433,26 +443,38 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 		})
 	}
 	next.RoutingRules = append([]policy.RoutingRule{}, fp.RoutingRules...)
+	nowUnix := time.Now().Unix()
+	if fp.CustomServices != nil {
+		next.CustomServices = append([]policy.CustomService(nil), fp.CustomServices...)
+	}
 	if fp.ServiceOverrides != nil {
 		filtered := make(map[string]policy.ServiceOverride, len(fp.ServiceOverrides))
 		for _, sid := range policy.SortedIDs(fp.ServiceOverrides) {
 			ov := fp.ServiceOverrides[sid]
-			if !sitesync.ValidIdentifier(sid) {
+			if !sitesync.ValidIdentifier(sid) || policy.IsGuardrailService(sid) {
 				continue
+			}
+			clean := policy.ServiceOverride{}
+			if ov.BaseTrunk == "direct" || ov.BaseTrunk == "overseas" {
+				clean.BaseTrunk = ov.BaseTrunk
+			}
+			if len(ov.ExtraRules) > 0 {
+				clean.ExtraRules = append([]policy.RoutingRule(nil), ov.ExtraRules...)
 			}
 			if ov.Target == "direct" || ov.Egress == "direct" {
-				filtered[sid] = policy.ServiceOverride{Target: "direct"}
-				continue
+				clean.Target = "direct"
+			} else if _, ok := next.Egresses[ov.Egress]; ok {
+				clean.Egress = ov.Egress
 			}
-			if _, ok := next.Egresses[ov.Egress]; ok {
-				filtered[sid] = policy.ServiceOverride{Egress: ov.Egress}
+			if clean.Target != "" || clean.Egress != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
+				filtered[sid] = clean
 			}
 		}
 		next.ServiceOverrides = filtered
 	} else if len(next.ServiceOverrides) > 0 {
 		pruned := make(map[string]policy.ServiceOverride, len(next.ServiceOverrides))
 		for sid, ov := range next.ServiceOverrides {
-			if ov.Target == "direct" {
+			if ov.Target == "direct" || ov.Egress == "" {
 				pruned[sid] = ov
 				continue
 			}
@@ -461,6 +483,31 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 			}
 		}
 		next.ServiceOverrides = pruned
+	}
+	// Preserve unexpired local temporary Service Card overrides across routine FleetPolicy syncs.
+	for sid, curOv := range cur.ServiceOverrides {
+		if !curOv.Temporary || curOv.ExpiresAt == nil || *curOv.ExpiresAt <= nowUnix {
+			continue
+		}
+		mergedOv := next.ServiceOverrides[sid]
+		mergedOv.Temporary = true
+		mergedOv.ExpiresAt = curOv.ExpiresAt
+		mergedOv.Target = curOv.Target
+		mergedOv.Egress = curOv.Egress
+		if curOv.Egress != "" {
+			if curEg, ok := cur.Egresses[curOv.Egress]; ok {
+				if curEg.FallbackEgress != nil {
+					if _, hasFB := next.Egresses[*curEg.FallbackEgress]; !hasFB || !next.Egresses[*curEg.FallbackEgress].Enabled {
+						curEg.FallbackEgress = nil
+					}
+				}
+				next.Egresses[curOv.Egress] = curEg
+			}
+		}
+		if next.ServiceOverrides == nil {
+			next.ServiceOverrides = map[string]policy.ServiceOverride{}
+		}
+		next.ServiceOverrides[sid] = mergedOv
 	}
 	next.Main.BlockProxyQUIC = fp.Safety.BlockProxyQUIC
 	next.Main.TailscaleBypass = &fp.Safety.TailscaleBypass

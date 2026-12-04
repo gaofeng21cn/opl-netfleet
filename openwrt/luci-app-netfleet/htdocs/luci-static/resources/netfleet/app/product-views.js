@@ -491,52 +491,214 @@ function overviewLink(label, target, navigate) {
 	}, label);
 }
 
-function directTrunkBar(status, expandable) {
-	const directServices = (status.services || []).filter(function(item) { return item.egress_id === 'direct'; });
-	const tags = directServices.length
-		? directServices.slice(0, 5).map(function(item) { return item.display_name || item.id; })
-		: [ '国内域名 / IP', 'Tailscale 直连例外', 'Apple / Microsoft / 游戏等直连生态' ];
-	const extraCount = directServices.length > 5 ? directServices.length - 5 : 0;
-	const tagNodes = tags.map(function(label) {
-		return E('span', { 'class': 'netfleet-trunk-tag' }, label);
+const GUARDRAIL_SERVICE_IDS = {
+	'tailscale-direct': true,
+	'private-direct': true,
+	'cn-direct': true,
+	'overseas-default': true
+};
+
+function cardEgressIdForService(serviceId) {
+	return serviceId === 'disney-plus' ? 'disney' : serviceId;
+}
+
+function serviceCardsFromStatus(status) {
+	if (Array.isArray(status && status.service_cards) && status.service_cards.length)
+		return status.service_cards;
+	const enabledMap = {};
+	(status && status.egresses || []).forEach(function(eg) {
+		if (eg && eg.enabled) enabledMap[eg.id] = true;
 	});
+	return (status && status.services || []).filter(function(svc) {
+		return svc && !GUARDRAIL_SERVICE_IDS[svc.id];
+	}).map(function(svc) {
+		const baseTrunk = (svc.egress_id === 'direct' || svc.business_group === 'direct') ? 'direct' : 'overseas';
+		const cardEgId = cardEgressIdForService(svc.id);
+		const active = Boolean(svc.egress_id && svc.egress_id !== 'direct' && svc.egress_id !== 'overseas' && !svc.folded_to_egress_id && enabledMap[svc.egress_id]);
+		return Object.assign({}, svc, {
+			id: svc.id,
+			display_name: svc.display_name || svc.id,
+			is_custom: false,
+			preset_trunk: baseTrunk,
+			base_trunk: baseTrunk,
+			trunk_customized: false,
+			activation: active ? 'permanent' : 'follow_trunk',
+			temporary: false,
+			expires_at: null,
+			remaining_seconds: null,
+			card_egress_id: cardEgId,
+			target_mode: active ? 'auto' : 'follow_trunk'
+		});
+	});
+}
+
+function formatRemainingTTL(item) {
+	if (!item) return '';
+	let sec = finite(item.remaining_seconds) ? Number(item.remaining_seconds) : null;
+	if (sec === null && finite(item.expires_at))
+		sec = Math.max(0, Number(item.expires_at) - Math.floor(Date.now() / 1000));
+	if (sec === null) return '临时接管';
+	if (sec <= 60) return '剩余 <1 分钟';
+	if (sec >= 3600) {
+		const h = Math.floor(sec / 3600);
+		const m = Math.floor((sec % 3600) / 60);
+		return '剩余 ' + String(h) + ' 小时' + (m > 0 ? ' ' + String(m) + ' 分' : '');
+	}
+	return '剩余 ' + String(Math.ceil(sec / 60)) + ' 分钟';
+}
+
+function renderServiceCapsule(card, controller) {
+	const label = (card.display_name || card.id) + (card.trunk_customized ? ' · 已改底座' : card.is_custom ? ' · 自建' : '');
+	const interactive = Boolean(controller && typeof controller.openServiceCardModal === 'function' && !controller.context?.readOnly);
+	if (!interactive) {
+		return E('span', { 'class': 'netfleet-trunk-tag' + (card.trunk_customized ? ' is-customized' : '') }, label);
+	}
+	return E('button', {
+		'type': 'button',
+		'class': 'netfleet-trunk-tag is-clickable' + (card.trunk_customized ? ' is-customized' : ''),
+		'title': '点击临时切换地区或调整归属底座',
+		'click': function(ev) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			controller.openServiceCardModal(card.id);
+		}
+	}, label);
+}
+
+function directTrunkBar(status, expandable, controller) {
+	const hasCards = Array.isArray(status && status.service_cards) && status.service_cards.length > 0;
+	const cards = serviceCardsFromStatus(status);
+	const followingDirect = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'direct' && c.activation === 'follow_trunk'; })
+		: (status.services || []).filter(function(item) { return item.egress_id === 'direct' && !GUARDRAIL_SERVICE_IDS[item.id]; });
+	const activeDirectCards = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'direct' && c.activation !== 'follow_trunk'; })
+		: [];
+
+	const visibleCapsules = expandable ? followingDirect : followingDirect.slice(0, 6);
+	const extraCount = !expandable && followingDirect.length > 6 ? followingDirect.length - 6 : 0;
+	const tagNodes = visibleCapsules.length
+		? visibleCapsules.map(function(item) { return renderServiceCapsule(item, controller); })
+		: [ '国内域名 / IP', 'Tailscale 直连例外', 'Apple / Microsoft / 游戏等直连生态' ].map(function(label) {
+			return E('span', { 'class': 'netfleet-trunk-tag' }, label);
+		});
 	if (extraCount > 0)
 		tagNodes.push(E('span', { 'class': 'netfleet-trunk-tag is-muted' }, '+' + String(extraCount) + ' 项'));
+
+	const headRight = [ E('span', { 'class': 'netfleet-pill is-ok' }, '正常直通') ];
+	if (controller && typeof controller.openServiceCardModal === 'function' && followingDirect.length) {
+		headRight.unshift(E('span', { 'class': 'netfleet-muted netfleet-capsule-hint' }, '点击胶囊可临时切区'));
+	}
 	const head = E('div', { 'class': 'netfleet-direct-trunk' }, [
 		E('div', { 'class': 'netfleet-trunk-title' }, [
 			E('strong', {}, '固定直连'),
 			E('span', { 'class': 'netfleet-trunk-badge is-neutral' }, '主干 1 · 不经代理')
 		]),
 		E('div', { 'class': 'netfleet-trunk-tags' }, tagNodes),
-		E('span', { 'class': 'netfleet-pill is-ok' }, '正常直通')
+		E('div', { 'class': 'netfleet-trunk-right' }, headRight)
 	]);
-	if (!expandable || !directServices.length)
-		return head;
-	return E('details', { 'class': 'netfleet-direct-trunk-details' }, [
-		E('summary', {}, head),
-		E('div', { 'class': 'netfleet-direct-trunk-list' }, directServices.map(function(item) {
-			return E('span', { 'class': 'netfleet-trunk-tag' }, item.display_name || item.id);
-		}))
+
+	let trunkNode = head;
+	if (expandable && followingDirect.length > 6) {
+		trunkNode = E('details', { 'class': 'netfleet-direct-trunk-details' }, [
+			E('summary', {}, head),
+			E('div', { 'class': 'netfleet-direct-trunk-list' }, followingDirect.map(function(item) {
+				return renderServiceCapsule(item, controller);
+			}))
+		]);
+	}
+
+	if (!activeDirectCards.length)
+		return trunkNode;
+
+	const directOverrideRows = activeDirectCards.map(function(card) {
+		const eg = byId(status.egresses, card.egress_id || card.card_egress_id);
+		const qual = eg ? egressQualification(status, eg) : card.qualification;
+		const qualText = qual ? qualificationName(qual.state) : '无需探针';
+		const ttlText = card.temporary ? formatRemainingTTL(card) : null;
+		const canAct = Boolean(controller && !controller.context?.readOnly && controller.liveDataReady && !controller.busy);
+		return E('tr', {}, [
+			E('td', {}, [
+				controller && typeof controller.openServiceCardModal === 'function'
+					? E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { controller.openServiceCardModal(card.id); } }, card.display_name || card.id)
+					: E('strong', {}, card.display_name || card.id),
+				' ',
+				E('span', { 'class': 'netfleet-pill ' + (card.temporary ? 'is-warning' : 'is-accent') }, card.temporary ? ('临时 · ' + ttlText) : '长期独立')
+			]),
+			E('td', {}, eg ? currentRegion(status, eg) : (card.region_id ? regionName(status, card.region_id) : '自动')),
+			E('td', {}, eg ? currentProvider(status, eg) : (card.provider_id ? providerName(status, card.provider_id) : '自动')),
+			E('td', {}, delay(eg ? eg.delay_ms : card.delay_ms)),
+			E('td', { 'class': (eg ? eg.state : card.state) === 'normal' ? 'is-ok' : 'is-warning' }, (eg ? pathHealthLabel(eg, status) : '正常') + ' · ' + qualText),
+			E('td', { 'class': 'netfleet-inline-actions' }, [
+				controller && typeof controller.restoreServiceCardTrunk === 'function'
+					? E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-compact-button', 'disabled': !canAct || null, 'click': function() { controller.restoreServiceCardTrunk(card.id); } }, '恢复直连')
+					: E('span', {}, eg ? modeName(eg) : '独立分流')
+			])
+		]);
+	});
+
+	return E('div', { 'class': 'netfleet-direct-trunk-group' }, [
+		trunkNode,
+		E('div', { 'class': 'netfleet-special-subset netfleet-direct-subset' }, [
+			E('div', { 'class': 'netfleet-special-subset-head' }, [
+				E('strong', {}, '↳ 独立接管子集'),
+				E('span', { 'class': 'netfleet-muted' }, '从固定直连剥离 · 已激活 ' + String(activeDirectCards.length) + ' 项（到期或点击「恢复直连」即刻归位）')
+			]),
+			simpleTable([ '业务卡片', '当前地区', '当前机场', '当前延迟', '状态与资格', '操作' ], directOverrideRows, '未开启直连卡片独立接管', 'netfleet-overview-exit-table netfleet-special-table')
+		])
 	]);
 }
 
-function overviewExitSummary(status, navigate) {
+function overviewExitSummary(status, navigate, controller) {
 	const allEgresses = status.egresses || [];
 	const enabled = allEgresses.filter(function(item) { return item.enabled; });
 	const overseas = enabled.find(function(item) { return item.id === 'overseas'; }) || enabled[0] || null;
-	const specialAll = allEgresses.filter(function(item) { return !overseas || item.id !== overseas.id; });
+	const hasCards = Array.isArray(status && status.service_cards) && status.service_cards.length > 0;
+	const cards = serviceCardsFromStatus(status);
+	const directOwnedEgressIds = new Set(
+		cards.filter(function(c) { return c.base_trunk === 'direct' && c.activation !== 'follow_trunk'; })
+			.map(function(c) { return c.egress_id || c.card_egress_id; })
+			.filter(Boolean)
+	);
+	const followingOverseas = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'overseas' && c.activation === 'follow_trunk'; })
+		: [];
+	const forcedDirectOverseas = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'overseas' && c.activation !== 'follow_trunk' && c.target_mode === 'direct'; })
+		: [];
+	const cardByEgressId = {};
+	cards.forEach(function(c) {
+		if (c.card_egress_id) cardByEgressId[c.card_egress_id] = c;
+		if (c.egress_id && c.egress_id !== 'overseas' && c.egress_id !== 'direct') cardByEgressId[c.egress_id] = c;
+	});
+
+	const specialAll = allEgresses.filter(function(item) {
+		return (!overseas || item.id !== overseas.id) && !directOwnedEgressIds.has(item.id);
+	});
 	const specialEnabled = specialAll.filter(function(item) { return item.enabled; });
-	const disabled = allEgresses.filter(function(item) { return !item.enabled; });
+	const disabled = allEgresses.filter(function(item) { return !item.enabled && !directOwnedEgressIds.has(item.id); });
+
+	const headingActions = [ overviewLink('查看详情', 'exits', navigate) ];
+	if (controller && controller.context && typeof controller.context.navigate === 'function') {
+		headingActions.unshift(E('button', {
+			'class': 'btn cbi-button netfleet-summary-link',
+			'type': 'button',
+			'click': function() {
+				controller.configSection = 'routing';
+				controller.context.navigate('config');
+			}
+		}, '管理业务卡片'));
+	}
 
 	const children = [
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('div', {}, [
 				E('h3', {}, '出口态势'),
-				E('div', { 'class': 'cbi-section-descr' }, '固定直连与海外加速两大主干；特殊规则为从海外加速按需剥离的独立分流子集')
+				E('div', { 'class': 'cbi-section-descr' }, '固定直连与海外加速两大主干；点击任意业务胶囊可临时切区或调整默认归属底座')
 			]),
-			overviewLink('查看详情', 'exits', navigate)
+			E('div', { 'class': 'netfleet-inline-actions' }, headingActions)
 		]),
-		directTrunkBar(status, false)
+		directTrunkBar(status, false, controller)
 	];
 
 	if (!overseas) {
@@ -560,6 +722,13 @@ function overviewExitSummary(status, navigate) {
 		])
 	]);
 
+	const overseasCapsulesRow = followingOverseas.length
+		? E('div', { 'class': 'netfleet-overseas-capsules' }, [
+			E('span', { 'class': 'netfleet-muted' }, '归属本底座（点击独立分流）：'),
+			E('div', { 'class': 'netfleet-trunk-tags' }, followingOverseas.map(function(c) { return renderServiceCapsule(c, controller); }))
+		])
+		: null;
+
 	const specialRows = specialEnabled.map(function(egress) {
 		const qual = egressQualification(status, egress);
 		const qualText = qual ? qualificationName(qual.state) : '无需探针';
@@ -568,22 +737,61 @@ function overviewExitSummary(status, navigate) {
 			overseas.provider_id && egress.provider_id === overseas.provider_id &&
 			egress.data_path !== 'fallback' && egress.data_path !== 'direct'
 		);
+		const card = cardByEgressId[egress.id];
+		const isTemp = Boolean(egress.temporary || (card && card.temporary));
+		const ttlLabel = isTemp ? formatRemainingTTL(card || egress) : '';
+		const canAct = Boolean(controller && !controller.context?.readOnly && controller.liveDataReady && !controller.busy);
+		const modeCell = isTemp && controller && typeof controller.restoreServiceCardTrunk === 'function' && card
+			? E('span', { 'class': 'netfleet-inline-actions' }, [
+				E('span', { 'class': 'netfleet-pill is-warning' }, ttlLabel),
+				E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-compact-button', 'disabled': !canAct || null, 'click': function() { controller.restoreServiceCardTrunk(card.id); } }, '并回海外加速')
+			])
+			: modeName(egress);
 		return E('tr', {}, [
-			E('td', {}, E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(egress))),
+			E('td', {}, [
+				E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() {
+					if (card && controller && typeof controller.openServiceCardModal === 'function') controller.openServiceCardModal(card.id);
+					else navigate('exits');
+				} }, egressName(egress))
+			]),
 			E('td', {}, currentRegion(status, egress)),
 			E('td', {}, sameAsTrunk
 				? [ currentProvider(status, egress), ' ', E('span', { 'class': 'netfleet-pill is-muted' }, '与主干同路') ]
 				: currentProvider(status, egress)),
 			E('td', {}, delay(egress.delay_ms)),
 			E('td', { 'class': egress.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(egress, status) + ' · ' + qualText),
-			E('td', {}, modeName(egress))
+			E('td', {}, modeCell)
 		]);
 	});
 
+	forcedDirectOverseas.forEach(function(card) {
+		const canAct = Boolean(controller && !controller.context?.readOnly && controller.liveDataReady && !controller.busy);
+		specialRows.push(E('tr', {}, [
+			E('td', {}, E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() {
+				if (controller && typeof controller.openServiceCardModal === 'function') controller.openServiceCardModal(card.id);
+				else navigate('exits');
+			} }, card.display_name || card.id)),
+			E('td', {}, '强制直连'),
+			E('td', {}, '不经过机场'),
+			E('td', {}, '—'),
+			E('td', { 'class': 'is-ok' }, '直连生效 · 无需探针'),
+			E('td', {}, controller && typeof controller.restoreServiceCardTrunk === 'function'
+				? E('span', { 'class': 'netfleet-inline-actions' }, [
+					E('span', { 'class': 'netfleet-pill is-warning' }, formatRemainingTTL(card)),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-compact-button', 'disabled': !canAct || null, 'click': function() { controller.restoreServiceCardTrunk(card.id); } }, '并回海外加速')
+				])
+				: '临时直连')
+		]));
+	});
+
+	const activeCount = specialEnabled.length + forcedDirectOverseas.length;
+	const totalCount = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'overseas'; }).length
+		: specialAll.length;
 	const subsetChildren = [
 		E('div', { 'class': 'netfleet-special-subset-head' }, [
 			E('strong', {}, '↳ 特殊规则子集'),
-			E('span', { 'class': 'netfleet-muted' }, '从海外加速按需剥离 · 已启用 ' + String(specialEnabled.length) + ' / ' + String(specialAll.length))
+			E('span', { 'class': 'netfleet-muted' }, '从海外加速按需剥离 · 已启用 ' + String(activeCount) + ' / ' + String(totalCount))
 		])
 	];
 	if (specialRows.length) {
@@ -597,8 +805,9 @@ function overviewExitSummary(status, navigate) {
 
 	children.push(E('div', { 'class': 'netfleet-overseas-trunk' }, [
 		overseasHead,
+		overseasCapsulesRow,
 		E('div', { 'class': 'netfleet-special-subset' }, subsetChildren)
-	]));
+	].filter(Boolean)));
 	return E('div', { 'class': 'cbi-section netfleet-overview-exits' }, children);
 }
 
@@ -804,8 +1013,37 @@ function egressPanel(status, egress, controller) {
 		? '服务归属与探针明细（' + services.length + ' 项服务' + (summaryInfo.degradedCount > 0 ? ' · ' + summaryInfo.degradedCount + ' 项已回退' : '') + '）'
 		: '服务归属与探针明细';
 	const healthClass = egress.state === 'normal' ? 'is-ok' : (egress.state === 'pending' || egress.state === 'unknown_grace' ? '' : 'is-warning');
+	const cards = Array.isArray(status && status.service_cards) ? status.service_cards : [];
+	const boundCard = cards.find(function(c) { return c.card_egress_id === egress.id || c.id === egress.id; }) || null;
+	const isTemp = Boolean(egress.temporary || (boundCard && boundCard.temporary));
+	const canAct = Boolean(controller && !controller.context?.readOnly && controller.liveDataReady && !controller.busy);
+	const titleNodes = [ egressName(egress) ];
+	if (isTemp) {
+		titleNodes.push(' ', E('span', { 'class': 'netfleet-pill is-warning' }, '临时接管 · ' + formatRemainingTTL(boundCard || egress)));
+	}
+	const actionNodes = [];
+	if (boundCard && controller && typeof controller.restoreServiceCardTrunk === 'function' && isTemp) {
+		actionNodes.push(E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'disabled': !canAct || null,
+			'click': function() { controller.restoreServiceCardTrunk(boundCard.id); }
+		}, boundCard.base_trunk === 'direct' ? '恢复直连' : '并回海外加速'));
+	}
+	if (boundCard && controller && typeof controller.openServiceCardModal === 'function') {
+		actionNodes.push(E('button', {
+			'type': 'button',
+			'class': 'btn cbi-button',
+			'disabled': !canAct || null,
+			'click': function() { controller.openServiceCardModal(boundCard.id); }
+		}, '卡片策略'));
+	}
+	actionNodes.push(regionChoiceButton(controller, egress));
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
-		E('div', { 'class': 'netfleet-exit-heading' }, [ E('div', {}, [ E('h3', {}, egressName(egress)), E('p', {}, reasonText(status, egress, summaryInfo)) ]), regionChoiceButton(controller, egress) ]),
+		E('div', { 'class': 'netfleet-exit-heading' }, [
+			E('div', {}, [ E('h3', {}, titleNodes), E('p', {}, reasonText(status, egress, summaryInfo)) ]),
+			E('div', { 'class': 'netfleet-inline-actions' }, actionNodes)
+		]),
 		E('div', { 'class': 'netfleet-exit-current' }, [
 			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前路径'), E('dd', {}, [ E('span', {}, route(status, egress).join(' · ')), pathNote ? E('small', {}, pathNote) : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '当前延迟'), E('dd', {}, delay(egress.delay_ms)) ]),
@@ -819,8 +1057,8 @@ function egressPanel(status, egress, controller) {
 	].filter(Boolean));
 }
 
-function overviewPage(status, events, navigate) {
-	return [ statusSummary(status), overviewExitSummary(status, navigate) ].concat(overviewDigest(status, events, navigate));
+function overviewPage(status, events, navigate, controller) {
+	return [ statusSummary(status), overviewExitSummary(status, navigate, controller) ].concat(overviewDigest(status, events, navigate));
 }
 
 function seconds(value) {
@@ -834,16 +1072,38 @@ function seconds(value) {
 }
 
 function exitsPage(status, controller) {
-	const content = [ directTrunkBar(status, true) ];
+	const content = [ directTrunkBar(status, true, controller) ];
 	const allEgresses = status.egresses || [];
 	const enabled = allEgresses.filter(function(item) { return item.enabled; });
 	const overseas = enabled.find(function(item) { return item.id === 'overseas'; }) || null;
-	const specialEnabled = enabled.filter(function(item) { return !overseas || item.id !== overseas.id; });
-	const specialTotal = allEgresses.filter(function(item) { return item.id !== 'overseas'; }).length;
-	const disabled = allEgresses.filter(function(item) { return !item.enabled; });
+	const hasCards = Array.isArray(status && status.service_cards) && status.service_cards.length > 0;
+	const cards = serviceCardsFromStatus(status);
+	const directOwnedEgressIds = new Set(
+		cards.filter(function(c) { return c.base_trunk === 'direct' && c.activation !== 'follow_trunk'; })
+			.map(function(c) { return c.egress_id || c.card_egress_id; })
+			.filter(Boolean)
+	);
+	const followingOverseas = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'overseas' && c.activation === 'follow_trunk'; })
+		: [];
+	const specialEnabled = enabled.filter(function(item) {
+		return (!overseas || item.id !== overseas.id) && !directOwnedEgressIds.has(item.id);
+	});
+	const specialTotal = hasCards
+		? cards.filter(function(c) { return c.base_trunk === 'overseas'; }).length
+		: allEgresses.filter(function(item) { return item.id !== 'overseas'; }).length;
+	const disabled = allEgresses.filter(function(item) { return !item.enabled && !directOwnedEgressIds.has(item.id); });
 	if (overseas) {
 		const primary = egressPanel(status, overseas, controller);
 		primary.classList.add('is-trunk-primary');
+		if (followingOverseas.length) {
+			const capsuleStrip = E('div', { 'class': 'netfleet-overseas-capsules' }, [
+				E('span', { 'class': 'netfleet-muted' }, '归属本底座（点击胶囊可临时切区或开启独立分流）：'),
+				E('div', { 'class': 'netfleet-trunk-tags' }, followingOverseas.map(function(c) { return renderServiceCapsule(c, controller); }))
+			]);
+			if (typeof primary.appendChild === 'function') primary.appendChild(capsuleStrip);
+			else if (Array.isArray(primary.children)) primary.children.push(capsuleStrip);
+		}
 		content.push(primary);
 	}
 	if (specialEnabled.length || disabled.length) {

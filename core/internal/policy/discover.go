@@ -17,7 +17,7 @@ type RegionTemplate struct {
 var DefaultRegionTemplates = []RegionTemplate{
 	{ID: "hong_kong", Flag: "🇭🇰", DisplayName: "香港", Order: 10, Regex: `(?i)(?:香港|hong\s*kong|\bhk\b|🇭🇰)`},
 	{ID: "macau", Flag: "🇲🇴", DisplayName: "澳门", Order: 15, Regex: `(?i)(?:澳门|澳門|macau|macao|\bmo\b|🇲🇴)`},
-	{ID: "taiwan", Flag: "🇹🇼", DisplayName: "台湾", Order: 20, Regex: `(?i)(?:台湾|台灣|taiwan|\btw\b|🇹🇼)`},
+	{ID: "taiwan", Flag: "🇨🇳", DisplayName: "台湾", Order: 20, Regex: `(?i)(?:台湾|台灣|taiwan|\btw\b|🇹🇼)`},
 	{ID: "japan", Flag: "🇯🇵", DisplayName: "日本", Order: 30, Regex: `(?i)(?:日本|japan|tokyo|osaka|\bjp\b|🇯🇵)`},
 	{ID: "singapore", Flag: "🇸🇬", DisplayName: "新加坡", Order: 40, Regex: `(?i)(?:新加坡|狮城|singapore|\bsg\b|🇸🇬)`},
 	{ID: "usa", Flag: "🇺🇸", DisplayName: "美国", Order: 50, Regex: `(?i)(?:美国|美國|united\s*states|america|\bus\b|\busa\b|los\s*angeles|san\s*jose|seattle|🇺🇸)`},
@@ -201,6 +201,7 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 	}
 	if existing != nil {
 		doc.ServiceOverrides = existing.ServiceOverrides
+		doc.CustomServices = existing.CustomServices
 		doc.RoutingRules = existing.RoutingRules
 		if existing.RecoveryProfile.Ref != "" {
 			doc.RecoveryProfile = existing.RecoveryProfile

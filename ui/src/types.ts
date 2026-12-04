@@ -142,6 +142,76 @@ export interface EgressStatus {
   selectable_regions?: string[];
   region_switch_margin_ms?: number;
   leaf_switch_margin_ms?: number;
+  temporary?: boolean;
+  expires_at?: number | null;
+  delay_ms?: number | null;
+  qualification?: Qualification;
+}
+
+export interface CustomServiceRule {
+  kind: 'domain_suffix' | 'ip_cidr';
+  value: string;
+}
+
+export interface CustomServiceConfig {
+  id: string;
+  display_name: string;
+  base_trunk: 'direct' | 'overseas';
+  rules: CustomServiceRule[];
+}
+
+export interface ServiceCardMutationRequest {
+  revision?: string;
+  display_name?: string;
+  rules?: CustomServiceRule[];
+  extra_rules?: CustomServiceRule[];
+  has_extra_rules?: boolean;
+  delete?: boolean;
+  reset_preset?: boolean;
+  base_trunk?: 'direct' | 'overseas' | 'preset';
+  activation?: 'follow_trunk' | 'temporary' | 'permanent';
+  target_mode?: 'auto' | 'region' | 'direct';
+  region?: string;
+  ttl_seconds?: number;
+  allow_regions?: string[];
+  exclude_regions?: string[];
+  reconnect?: boolean;
+}
+
+export interface ServiceCardStatus {
+  id: string;
+  display_name: string;
+  is_custom: boolean;
+  preset_trunk: 'direct' | 'overseas';
+  base_trunk: 'direct' | 'overseas';
+  trunk_customized: boolean;
+  activation: 'follow_trunk' | 'temporary' | 'permanent';
+  temporary: boolean;
+  expires_at?: number | null;
+  remaining_seconds?: number | null;
+  egress_id: string;
+  card_egress_id: string;
+  shared_egress_id?: string | null;
+  target_mode: 'follow_trunk' | 'auto' | 'region' | 'direct';
+  manual_region_id?: string | null;
+  allow_regions: string[];
+  exclude_regions: string[];
+  selectable_regions: string[];
+  rules: string[];
+  custom_rules: CustomServiceRule[];
+  extra_rules: CustomServiceRule[];
+  folded_to_egress_id?: string | null;
+  route_unit_id?: string | null;
+  probe_ids?: string[];
+  state?: string;
+  data_path?: string;
+  selected_egress_id?: string | null;
+  selected_route_unit_id?: string | null;
+  selected_group?: string | null;
+  selected_leaf?: string | null;
+  provider_id?: string | null;
+  region_id?: string | null;
+  role?: 'primary' | 'reserve' | null;
   delay_ms?: number | null;
   qualification?: Qualification;
 }
@@ -275,9 +345,11 @@ export interface DeviceConfigSnapshot {
   regions: Array<{ id: string; flag?: string | null; display_name: string; display_order?: number | null; mode: 'automatic' | 'manual_only' }>;
   region_options: Array<{ id: string; code: string; display_name: string; display_order: number }>;
   services: Array<{ id: string; display_name: string; business_group: string; default_egress: string; rules: string[] }>;
+  service_cards?: ServiceCardStatus[];
+  custom_services?: CustomServiceConfig[];
   business_groups: BusinessGroupStatus[];
-  egresses: Array<{ id: string; display_name: string; display_order?: number; enabled: boolean; mode: 'automatic' | 'manual'; scope?: { regions?: { allow?: string[]; exclude?: string[]; manual_only?: string[] }; [key: string]: unknown }; fallback_egress?: string | null; region_switch_margin_ms?: number; leaf_switch_margin_ms?: number }>;
-  service_overrides: Record<string, { egress?: string; target?: 'direct' }>;
+  egresses: Array<{ id: string; display_name: string; display_order?: number; enabled: boolean; mode: 'automatic' | 'manual'; manual_region?: string; temporary?: boolean; expires_at?: number | null; scope?: { regions?: { allow?: string[]; exclude?: string[]; manual_only?: string[] }; [key: string]: unknown }; fallback_egress?: string | null; region_switch_margin_ms?: number; leaf_switch_margin_ms?: number }>;
+  service_overrides: Record<string, { egress?: string; target?: 'direct'; base_trunk?: 'direct' | 'overseas'; temporary?: boolean; expires_at?: number | null; extra_rules?: CustomServiceRule[] }>;
   routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }>;
   service_probes?: ServiceProbeConfig[];
   builtin_service_probes?: BuiltinServiceProbeConfig[];
@@ -377,6 +449,8 @@ export interface StatusSnapshot {
   egresses: EgressStatus[];
   route_units: RouteUnitStatus[];
   services: ServiceStatus[];
+  service_cards?: ServiceCardStatus[];
+  custom_services?: CustomServiceConfig[];
   business_groups: BusinessGroupStatus[];
   providers: Provider[];
   regions: Region[];
@@ -473,6 +547,7 @@ export interface NetFleetClient {
   diagnostics(): Promise<DiagnosticsSnapshot>;
   enable(): Promise<unknown>;
   selectAuto(egress: string): Promise<unknown>;
+  setServiceCard?(id: string, request: ServiceCardMutationRequest): Promise<unknown>;
   serviceProbe?(service?: string): Promise<ServiceHealthSummary>;
   refresh(): Promise<unknown>;
   disable(): Promise<unknown>;

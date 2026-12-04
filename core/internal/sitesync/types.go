@@ -68,6 +68,7 @@ type FleetPolicy struct {
 	UpdatedAt        string                            `json:"updated_at,omitempty"`
 	Egresses         map[string]FleetPolicyEgress      `json:"egresses"`
 	ServiceOverrides map[string]policy.ServiceOverride `json:"service_overrides,omitempty"`
+	CustomServices   []policy.CustomService            `json:"custom_services,omitempty"`
 	ServiceProbes    []FleetPolicyProbe                `json:"service_probes"`
 	Safety           FleetPolicySafety                 `json:"safety"`
 	RoutingRules     []policy.RoutingRule              `json:"routing_rules"`
@@ -203,6 +204,12 @@ type DeviceAdapter interface {
 	SetMode(ctx context.Context, targetMode string) error
 }
 
+// ServiceCardAdapter is an optional extension implemented by DeviceAdapter hosts
+// that support remote Service Card activation/trunk mutations from NetFleet Cloud.
+type ServiceCardAdapter interface {
+	SetServiceCard(ctx context.Context, id string, mut policy.ServiceCardMutation) error
+}
+
 // EventRecord is a minimal event summary consumed by heartbeat event mapping.
 type EventRecord struct {
 	Action string `json:"action"`
@@ -240,6 +247,7 @@ type HeartbeatPayload struct {
 	Mode                     string                   `json:"mode"`
 	RouteUnits               []HeartbeatRouteUnit     `json:"route_units"`
 	Services                 []HeartbeatService       `json:"services"`
+	ServiceCards             []HeartbeatServiceCard   `json:"service_cards,omitempty"`
 	Egresses                 []HeartbeatEgress        `json:"egresses"`
 	BusinessGroups           []HeartbeatBusinessGroup `json:"business_groups"`
 	Selection                HeartbeatSelection       `json:"selection"`
@@ -252,6 +260,36 @@ type HeartbeatPayload struct {
 	PolicySummary            *PolicySummary           `json:"policy_summary,omitempty"`
 	CommandReceipts          []CommandReceipt         `json:"command_receipts,omitempty"`
 	ManagedSubscriptionsMode string                   `json:"managed_subscriptions_mode,omitempty"`
+}
+
+type HeartbeatServiceCard struct {
+	ID                string                  `json:"id"`
+	DisplayName       string                  `json:"display_name,omitempty"`
+	IsCustom          bool                    `json:"is_custom"`
+	PresetTrunk       string                  `json:"preset_trunk"`
+	BaseTrunk         string                  `json:"base_trunk"`
+	TrunkCustomized   bool                    `json:"trunk_customized"`
+	Activation        string                  `json:"activation"`
+	Temporary         bool                    `json:"temporary"`
+	ExpiresAt         *int64                  `json:"expires_at,omitempty"`
+	RemainingSeconds  *int64                  `json:"remaining_seconds,omitempty"`
+	EgressID          string                  `json:"egress_id,omitempty"`
+	CardEgressID      string                  `json:"card_egress_id,omitempty"`
+	SharedEgressID    string                  `json:"shared_egress_id,omitempty"`
+	TargetMode        string                  `json:"target_mode"`
+	ManualRegionID    string                  `json:"manual_region_id,omitempty"`
+	SelectableRegions []string                `json:"selectable_regions,omitempty"`
+	State             string                  `json:"state,omitempty"`
+	DataPath          string                  `json:"data_path,omitempty"`
+	SelectedEgressID  string                  `json:"selected_egress_id,omitempty"`
+	ProviderID        string                  `json:"provider_id,omitempty"`
+	ProviderName      string                  `json:"provider_name,omitempty"`
+	RegionID          string                  `json:"region_id,omitempty"`
+	RegionName        string                  `json:"region_name,omitempty"`
+	NodeID            string                  `json:"node_id,omitempty"`
+	NodeName          string                  `json:"node_name,omitempty"`
+	RTTMS             *int                    `json:"rtt_ms,omitempty"`
+	Qualification     *HeartbeatQualification `json:"qualification,omitempty"`
 }
 
 type HeartbeatQualification struct {
@@ -309,6 +347,8 @@ type HeartbeatEgress struct {
 	DisplayOrder        *int                    `json:"display_order,omitempty"`
 	Mode                string                  `json:"mode,omitempty"`
 	Enabled             *bool                   `json:"enabled,omitempty"`
+	Temporary           *bool                   `json:"temporary,omitempty"`
+	ExpiresAt           *int64                  `json:"expires_at,omitempty"`
 	FallbackEgress      string                  `json:"fallback_egress,omitempty"`
 	RouteUnitIDs        []string                `json:"route_unit_ids,omitempty"`
 	DefaultRouteUnitID  string                  `json:"default_route_unit_id,omitempty"`
@@ -429,6 +469,7 @@ type PolicySummary struct {
 	Services         []PolicySummaryService            `json:"services"`
 	BusinessGroups   []PolicySummaryBusinessGroup      `json:"business_groups"`
 	ServiceOverrides map[string]policy.ServiceOverride `json:"service_overrides,omitempty"`
+	CustomServices   []policy.CustomService            `json:"custom_services,omitempty"`
 	RoutingRules     []PolicySummaryRoutingRule        `json:"routing_rules"`
 	Automation       PolicySummaryAutomation           `json:"automation"`
 	Safety           *FleetPolicySafety                `json:"safety,omitempty"`
