@@ -798,4 +798,31 @@
 .nf-probe-empty { display: block; margin-top: 3px; color: var(--nf-muted); font-size: 11px; }
 .nf-route-col { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .nf-route-col small { color: var(--nf-muted); font-size: 11px; }
+
+.nf-segmented.is-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.nf-segmented.is-four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.nf-trunk-block { display: grid; gap: 8px; margin-bottom: 10px; }
+.nf-trunk-capsule-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); }
+.nf-trunk-capsule-head { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nf-trunk-capsule-hint { color: var(--nf-muted); font-size: 12px; }
+.nf-trunk-capsule-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 1 1 260px; }
+.nf-card-capsule { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-control); background: var(--nf-soft); color: var(--nf-text); font-size: 12px; font-weight: 500; }
+.nf-app button.nf-card-capsule:hover:not(:disabled) { border-color: var(--nf-accent-border); background: var(--nf-accent-soft); color: var(--nf-accent); }
+.nf-card-capsule.is-customized { border-color: var(--nf-accent-border); }
+.nf-trunk-subset { margin-left: 18px; padding-left: 12px; border-left: 2px solid var(--nf-border); display: grid; gap: 6px; }
+.nf-trunk-subset-head { font-size: 12px; color: var(--nf-muted); }
+.nf-card-dialog-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--nf-border); }
+.nf-card-workbench-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
+.nf-card-workbench-list { display: grid; gap: 10px; margin-bottom: 22px; }
+.nf-card-workbench-item { border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); padding: 12px 14px; display: grid; gap: 10px; }
+.nf-card-workbench-item.is-independent { border-left: 3px solid var(--nf-accent); }
+.nf-card-workbench-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; }
+.nf-card-workbench-title { display: grid; gap: 3px; min-width: 170px; flex: 1 1 180px; }
+.nf-card-workbench-title small { color: var(--nf-muted); font-size: 11px; }
+.nf-card-workbench-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.nf-card-workbench-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.nf-card-control-col { display: grid; gap: 4px; }
+.nf-card-control-col > small { color: var(--nf-muted); font-size: 11px; font-weight: 600; }
+.nf-card-workbench-drawer { padding-top: 10px; border-top: 1px solid var(--nf-border); display: grid; gap: 10px; }
+.nf-card-create-box { padding: 14px; margin-bottom: 16px; border: 1px solid var(--nf-accent-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); display: grid; gap: 12px; }
 @media (max-width: 760px) { .nf-exit-current { grid-template-columns: repeat(2,minmax(0,1fr)); } }

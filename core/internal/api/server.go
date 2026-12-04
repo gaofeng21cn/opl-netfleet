@@ -247,7 +247,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[0] == "egresses" && parts[2] == "select" && r.Method == http.MethodPost:
 		s.selectRegion(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "egresses" && parts[2] == "auto" && r.Method == http.MethodPost:
-		s.autoRegion(w, parts[1])
+		s.autoRegion(w, r, parts[1])
+	case r.Method == http.MethodPost && path == "service-cards":
+		s.mutateServiceCard(w, r, "")
+	case len(parts) == 2 && parts[0] == "service-cards" && r.Method == http.MethodPost:
+		s.mutateServiceCard(w, r, parts[1])
 	case len(parts) == 2 && parts[0] == "subscriptions" && r.Method == http.MethodDelete:
 		s.deleteSubscription(w, parts[1])
 	case r.Method == http.MethodGet && path == "extensions":
@@ -469,7 +473,14 @@ func (s *Server) selectRegion(w http.ResponseWriter, r *http.Request, id string)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "region": req.Region}})
 }
 
-func (s *Server) autoRegion(w http.ResponseWriter, id string) {
+func (s *Server) autoRegion(w http.ResponseWriter, r *http.Request, id string) {
+	var req struct {
+		Reconnect *bool  `json:"reconnect,omitempty"`
+		Revision  string `json:"revision,omitempty"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
 	s.mu.RLock()
 	e, ok := s.current.Egresses[id]
 	cur := s.current
@@ -479,18 +490,28 @@ func (s *Server) autoRegion(w http.ResponseWriter, id string) {
 		write(w, http.StatusNotFound, Envelope{OK: false, Error: "unknown egress"})
 		return
 	}
+	expectedRev := curRev
+	if req.Revision != "" {
+		expectedRev = req.Revision
+	}
 	e.ManualRegion = ""
 	e.Mode = "automatic"
 	next := clonePolicyWithEgress(cur, id, e)
-	rev, err := s.store.Write(next, curRev)
+	rev, err := s.store.Write(next, expectedRev)
 	if err != nil {
 		write(w, http.StatusConflict, Envelope{OK: false, Error: err.Error()})
 		return
 	}
+	reconn := req.Reconnect != nil && *req.Reconnect
+	var selErr error
 	if s.onSelect != nil {
-		_ = s.onSelect(context.Background(), id, "", false)
+		selErr = s.onSelect(r.Context(), id, "", reconn)
 	}
 	s.SetPolicyState(next, rev)
+	if selErr != nil {
+		write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &rev, Error: selErr.Error()})
+		return
+	}
 	s.emit("egress.auto", id, nil)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "mode": "automatic"}})
 }

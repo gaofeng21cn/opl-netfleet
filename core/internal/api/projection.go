@@ -44,6 +44,7 @@ type ConfigMutationRequest struct {
 	ProviderRegions  map[string][]policy.ProviderRegion `json:"provider_regions,omitempty"`
 	Egresses         map[string]ConfigEgressEdit        `json:"egresses,omitempty"`
 	ServiceOverrides map[string]policy.ServiceOverride  `json:"service_overrides,omitempty"`
+	CustomServices   []policy.CustomService             `json:"custom_services,omitempty"`
 	RoutingRules     []policy.RoutingRule               `json:"routing_rules,omitempty"`
 	ServiceProbes    []policy.ServiceProbe              `json:"service_probes,omitempty"`
 	Automation       *policy.Automation                 `json:"automation,omitempty"`
@@ -66,8 +67,12 @@ type ConfigRegionEdit struct {
 
 type ConfigEgressEdit struct {
 	DisplayName          string        `json:"display_name"`
+	DisplayOrder         *int          `json:"display_order,omitempty"`
 	Enabled              bool          `json:"enabled"`
 	Mode                 string        `json:"mode"`
+	ManualRegion         *string       `json:"manual_region,omitempty"`
+	Temporary            *bool         `json:"temporary,omitempty"`
+	ExpiresAt            *int64        `json:"expires_at,omitempty"`
 	Scope                *policy.Scope `json:"scope,omitempty"`
 	FallbackEgress       *string       `json:"fallback_egress,omitempty"`
 	RegionSwitchMarginMS *int          `json:"region_switch_margin_ms,omitempty"`
@@ -554,6 +559,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"selectable_regions":      selectable,
 			"region_switch_margin_ms": regMargin,
 			"leaf_switch_margin_ms":   leafMargin,
+			"temporary":               eg.Temporary,
+			"expires_at":              eg.ExpiresAt,
 			"qualification":           egQual,
 		})
 	}
@@ -788,9 +795,18 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		regionsOut = append(regionsOut, row)
 	}
 
+	nowUnix := time.Now().Unix()
+	customServicesStatus := p.CustomServices
+	if customServicesStatus == nil {
+		customServicesStatus = []policy.CustomService{}
+	}
 	servicesOut := []map[string]any{}
 	businessGroupsOut := []map[string]any{}
-	if base != nil {
+	if base != nil || len(p.CustomServices) > 0 {
+		var baseServices []policy.Service
+		if base != nil {
+			baseServices = base.Services
+		}
 		enabledEgressSet := make(map[string]bool, len(p.Egresses))
 		for eid, eg := range p.Egresses {
 			if eg.Enabled {
@@ -798,19 +814,10 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			}
 		}
 		groupServices := map[string][]string{}
-		for _, svc := range base.Services {
+		for _, svc := range policy.EffectiveServices(p, baseServices) {
 			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			targetEgress := svc.DefaultEgress
+			targetEgress := policy.ResolveServiceTarget(p, svc, enabledEgressSet)
 			targetDirect := targetEgress == "direct"
-			if ov, ok := p.ServiceOverrides[svc.ID]; ok {
-				if ov.Target == "direct" {
-					targetDirect = true
-					targetEgress = "direct"
-				} else if ov.Egress != "" {
-					targetEgress = ov.Egress
-					targetDirect = targetEgress == "direct"
-				}
-			}
 
 			rs := serviceToUnit[svc.ID]
 			ru := unitByID[rs.ID]
@@ -1044,6 +1051,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"egresses":                      egressesOut,
 		"route_units":                   routeUnitsOut,
 		"services":                      servicesOut,
+		"service_cards":                 buildServiceCardsProjection(p, base, servicesOut, nowUnix),
+		"custom_services":               customServicesStatus,
 		"business_groups":               businessGroupsOut,
 		"providers":                     providersOut,
 		"regions":                       regionsOut,
@@ -1179,9 +1188,20 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		if eg.LeafSwitchMarginMS > 0 {
 			row["leaf_switch_margin_ms"] = eg.LeafSwitchMarginMS
 		}
+		if eg.Temporary {
+			row["temporary"] = true
+			row["expires_at"] = eg.ExpiresAt
+		}
+		if eg.ManualRegion != "" {
+			row["manual_region"] = eg.ManualRegion
+		}
 		egressesOut = append(egressesOut, row)
 	}
 
+	customServicesOut := p.CustomServices
+	if customServicesOut == nil {
+		customServicesOut = []policy.CustomService{}
+	}
 	overrides := p.ServiceOverrides
 	if overrides == nil {
 		overrides = map[string]policy.ServiceOverride{}
@@ -1259,6 +1279,8 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		"regions":                  regionsOut,
 		"region_options":           regionOpts,
 		"services":                 servicesOut,
+		"service_cards":            buildServiceCardsProjection(p, base, nil, time.Now().Unix()),
+		"custom_services":          customServicesOut,
 		"business_groups":          bgsOut,
 		"egresses":                 egressesOut,
 		"service_overrides":        overrides,
@@ -1378,8 +1400,25 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		for id, edit := range req.Egresses {
 			prev := cur.Egresses[id]
 			prev.DisplayName = nonEmptyString(edit.DisplayName, prev.DisplayName)
+			if edit.DisplayOrder != nil {
+				prev.DisplayOrder = *edit.DisplayOrder
+			}
 			prev.Enabled = edit.Enabled
 			prev.Mode = nonEmptyString(edit.Mode, nonEmptyString(prev.Mode, "automatic"))
+			if edit.ManualRegion != nil {
+				prev.ManualRegion = strings.TrimSpace(*edit.ManualRegion)
+			} else if prev.Mode == "automatic" {
+				prev.ManualRegion = ""
+			}
+			if edit.Temporary != nil {
+				prev.Temporary = *edit.Temporary
+			}
+			if edit.ExpiresAt != nil {
+				exp := *edit.ExpiresAt
+				prev.ExpiresAt = &exp
+			} else if edit.Temporary != nil && !*edit.Temporary {
+				prev.ExpiresAt = nil
+			}
 			if edit.Scope != nil {
 				prev.Scope = edit.Scope
 			}
@@ -1396,6 +1435,9 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 	}
 	if req.ServiceOverrides != nil {
 		next.ServiceOverrides = req.ServiceOverrides
+	}
+	if req.CustomServices != nil {
+		next.CustomServices = req.CustomServices
 	}
 	if req.RoutingRules != nil {
 		next.RoutingRules = req.RoutingRules
@@ -1566,6 +1608,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if !reflect.DeepEqual(cur.ServiceOverrides, next.ServiceOverrides) {
 		add("routing", "", "service_overrides", len(cur.ServiceOverrides), len(next.ServiceOverrides))
+	}
+	if !reflect.DeepEqual(cur.CustomServices, next.CustomServices) {
+		add("routing", "", "custom_services", len(cur.CustomServices), len(next.CustomServices))
 	}
 	if !reflect.DeepEqual(cur.RoutingRules, next.RoutingRules) {
 		add("routing", "", "routing_rules", len(cur.RoutingRules), len(next.RoutingRules))

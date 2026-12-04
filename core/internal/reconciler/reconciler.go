@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -259,6 +260,128 @@ func (c *MihomoClient) CloseGroupConnections(ctx context.Context, groups []strin
 				ids = append(ids, conn.ID)
 				break
 			}
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := c.CloseConnections(ctx, ids); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+// CloseStaleGroupConnections evicts active connections belonging to group whose
+// proxy chain does not route through keepLeaf (for example, connections still
+// pinned to a previous node or to a fallback trunk such as 海外加速 -> Gemini).
+// When keepLeaf is empty, all connections in group are closed.
+func (c *MihomoClient) CloseStaleGroupConnections(ctx context.Context, group, keepLeaf string) (int, error) {
+	if strings.TrimSpace(group) == "" {
+		return 0, nil
+	}
+	conns, err := c.GetConnections(ctx)
+	if err != nil {
+		return 0, err
+	}
+	ids := []string{}
+	for _, conn := range conns {
+		inGroup := false
+		onKeep := false
+		for _, chain := range conn.Chains {
+			if chain == group {
+				inGroup = true
+			}
+			if keepLeaf != "" && chain == keepLeaf {
+				onKeep = true
+			}
+		}
+		if inGroup && (keepLeaf == "" || !onKeep) {
+			ids = append(ids, conn.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := c.CloseConnections(ctx, ids); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+type parsedCIDREntry struct {
+	net       *net.IPNet
+	canonical string
+}
+
+// CloseConnectionsMatchingPayloads evicts active connections matching a service's
+// rule-set names, domain suffixes/exact domains, or IP CIDRs when a service card
+// switches trunks or activates/deactivates an override. Connections already routed
+// through keepGroup (when non-empty) are preserved.
+func (c *MihomoClient) CloseConnectionsMatchingPayloads(ctx context.Context, ruleSets, domains, cidrs []string, keepGroup string) (int, error) {
+	if len(ruleSets) == 0 && len(domains) == 0 && len(cidrs) == 0 {
+		return 0, nil
+	}
+	conns, err := c.GetConnections(ctx)
+	if err != nil {
+		return 0, err
+	}
+	rsSet := make(map[string]bool, len(ruleSets))
+	for _, rs := range ruleSets {
+		if s := strings.ToLower(strings.TrimSpace(rs)); s != "" {
+			rsSet[s] = true
+		}
+	}
+	normDomains := make([]string, 0, len(domains))
+	for _, d := range domains {
+		if s := policy.NormalizeDomainSuffix(d); s != "" {
+			normDomains = append(normDomains, s)
+		}
+	}
+	var parsedNets []parsedCIDREntry
+	for _, raw := range cidrs {
+		if _, ipNet, perr := net.ParseCIDR(strings.TrimSpace(raw)); perr == nil && ipNet != nil {
+			parsedNets = append(parsedNets, parsedCIDREntry{net: ipNet, canonical: strings.ToLower(ipNet.String())})
+		}
+	}
+
+	ids := []string{}
+	for _, conn := range conns {
+		if keepGroup != "" && containsString(conn.Chains, keepGroup) {
+			continue
+		}
+		payload := strings.ToLower(strings.TrimSpace(conn.RulePayload))
+		matched := payload != "" && rsSet[payload]
+		if !matched && len(normDomains) > 0 {
+			host := strings.ToLower(strings.TrimSpace(conn.Destination))
+			if host == "" && conn.Metadata != nil {
+				host, _ = conn.Metadata["host"].(string)
+				host = strings.ToLower(strings.TrimSpace(host))
+			}
+			for _, dom := range normDomains {
+				if payload == dom || host == dom || strings.HasSuffix(host, "."+dom) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched && len(parsedNets) > 0 {
+			var dstIPStr string
+			if conn.Metadata != nil {
+				dstIPStr, _ = conn.Metadata["destinationIP"].(string)
+			}
+			if dstIPStr == "" {
+				dstIPStr = conn.Destination
+			}
+			parsedIP := net.ParseIP(strings.TrimSpace(dstIPStr))
+			for _, n := range parsedNets {
+				if payload == n.canonical || (parsedIP != nil && n.net.Contains(parsedIP)) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			ids = append(ids, conn.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -1215,6 +1338,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					return err
 				}
 			}
+			if client != nil && (opts.TargetEgressID != "" || (prev.State != "" && prev.State != "normal")) {
+				_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, full)
+			}
 			_ = r.applyRouteResult(ctx, RouteState{
 				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
 				SelectedGroup: ru.Group, SelectedLeaf: full,
@@ -1233,6 +1359,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			if client != nil {
 				_ = client.Select(ctx, ru.Group, target)
+				if prev.SelectedLeaf != "" {
+					_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, target)
+				}
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, fbGroup, "DIRECT")
 		}
@@ -1392,6 +1521,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					return err
 				}
 			}
+			if client != nil && (prev.SelectedLeaf != full || prev.State != "normal" || opts.TargetEgressID != "") {
+				_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, full)
+			}
 			rounds := 0
 			if chosenVerdict == prober.Unknown && sawUnknownInUse {
 				rounds = unknownRounds
@@ -1418,12 +1550,18 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				if err := client.Select(ctx, ru.Group, fbGroup); err != nil {
 					return err
 				}
+				if prev.SelectedLeaf != "" {
+					_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, fbGroup)
+				}
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, fbGroup, "DIRECT")
 		} else {
 			if client != nil {
 				if err := client.Select(ctx, ru.Group, "DIRECT"); err != nil {
 					return err
+				}
+				if prev.SelectedLeaf != "" {
+					_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, "DIRECT")
 				}
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")

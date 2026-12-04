@@ -17,7 +17,7 @@ const empty = (): Catalog => ({ sites: {}, subscriptions: {} });
 export function writeFleetPolicy(
   store: Store,
   ownerId: string,
-  { egresses, service_overrides, service_probes, safety, routing_rules, automation }: FleetPolicyInput,
+  { egresses, service_overrides, custom_services, service_probes, safety, routing_rules, automation }: FleetPolicyInput,
 ) {
   return store.change(ownerId, (catalog) => {
     const now = Date.now();
@@ -26,6 +26,7 @@ export function writeFleetPolicy(
       updated_at: new Date(now).toISOString(),
       egresses,
       ...(service_overrides !== undefined ? { service_overrides } : {}),
+      ...(custom_services !== undefined ? { custom_services } : {}),
       service_probes,
       safety,
       routing_rules,

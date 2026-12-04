@@ -17,7 +17,11 @@ spec.loader.exec_module(mirror)
 class MirrorTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.server = mirror.ThreadingHTTPServer(('127.0.0.1', 0), mirror.Handler)
+        try:
+            self.server = mirror.ThreadingHTTPServer(('127.0.0.1', 0), mirror.Handler)
+        except PermissionError as exc:
+            self.directory.cleanup()
+            self.skipTest(f'loopback bind unavailable in sandbox: {exc}')
         self.server.cache_root = Path(self.directory.name)
         self.server.release_prefix = '/releases/25.12.5/'
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)

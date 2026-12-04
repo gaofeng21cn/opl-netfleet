@@ -9,8 +9,8 @@ import {
 import type { RemoteCommandKind, RoutingRule } from "../contracts.js";
 import {
   BUILTIN_PROBE_CATALOG,
+  BUILTIN_SERVICE_CARDS_CATALOG,
   COMMON_FLEET_REGIONS,
-  DIRECT_ECOSYSTEM_CATALOG,
   classifySite,
   createRecommendedFleetPolicy,
   effectiveEgressQualification,
@@ -24,6 +24,7 @@ import {
   formatReceiptTime,
   formatRegionName,
   formatRelativeTime,
+  formatRemainingTTL,
   formatRuleKind,
   formatQualification,
   formatRouteState,
@@ -39,6 +40,7 @@ import {
   importFleetPolicyFromSite,
   isPolicySynced,
   policyEgresses,
+  resolveSiteServiceCards,
   routingRuleEgress,
   isRevisionSynced,
   rttTier,
@@ -46,10 +48,14 @@ import {
   shouldShowSiteId,
   siteHealthLabel,
   siteMedianRtt,
+  type CustomService,
+  type CustomServiceRule,
   type FleetPolicy,
   type FleetPolicyEgress,
   type FleetPolicyInput,
   type FleetPolicyProbe,
+  type FleetServiceOverride,
+  type HeartbeatServiceCard,
   type Site,
   type SiteConfigPatch,
   type SiteFilter,
@@ -60,6 +66,7 @@ import {
   BrandMark,
   IconAlert,
   IconCheck,
+  IconClose,
   IconEdit,
   IconEye,
   IconGlobe,
@@ -223,13 +230,17 @@ function SiteEgressCluster({
   const latest = site.snapshot?.latest;
   const enabled = heartbeatEnabledEgresses(latest);
   const disabled = heartbeatDisabledEgresses(latest);
+  const cards = resolveSiteServiceCards(latest);
   if (!enabled.length) return <span className="muted">—</span>;
 
   const overseas = enabled.find((c) => c.id === "overseas") ?? enabled[0];
   const specialEnabled = enabled.filter((c) => c.id !== overseas.id);
   const pinnedSet = new Set(pinnedIds);
   const pinnedSpecial = specialEnabled.filter((c) => pinnedSet.has(c.id));
-  const totalSpecialCount = specialEnabled.length + disabled.length;
+  const totalCardCount = cards.length || specialEnabled.length + disabled.length;
+  const foldedOverseasNames = cards
+    .filter((c) => c.base_trunk === "overseas" && c.activation === "follow_trunk")
+    .map((c) => c.display_name || c.id);
 
   const statusTone = (cap: (typeof enabled)[number]) => {
     if (cap.state === "fallback_degraded" || cap.state === "direct_degraded" || cap.state === "unavailable") {
@@ -262,11 +273,12 @@ function SiteEgressCluster({
           key={cap.id}
           type="button"
           className="exit-pinned-chip"
-          title={`${cap.name || cap.id}（已置顶）${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
+          title={`${cap.name || cap.id}（已置顶${cap.temporary ? ` · ${formatRemainingTTL(undefined, cap.expires_at)}` : ""}）${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
           onClick={() => onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })}
         >
           <IconPin pinned />
           <strong>{cap.name || cap.id}</strong>
+          {cap.temporary && <span className="ttl-pill-badge">⏱</span>}
           {(cap.region_name || cap.region) && (
             <span> · {formatRegionName(cap.region_name, cap.region)}</span>
           )}
@@ -276,7 +288,7 @@ function SiteEgressCluster({
         </button>
       ))}
 
-      {(specialEnabled.length > 0 || disabled.length > 0) && (
+      {(specialEnabled.length > 0 || disabled.length > 0 || cards.length > 0) && (
         <div
           className="rule-cluster-wrap"
           onMouseEnter={() => setOpen(true)}
@@ -291,14 +303,14 @@ function SiteEgressCluster({
           <div
             className="rule-icon-cluster"
             role="group"
-            aria-label={`${site.name} 已加载特殊规则（${specialEnabled.length} / ${totalSpecialCount}）`}
+            aria-label={`${site.name} 已独立选路业务卡片（${specialEnabled.length} / ${totalCardCount}）`}
           >
             {specialEnabled.map((cap) => (
               <button
                 key={cap.id}
                 type="button"
                 className={pinnedSet.has(cap.id) ? "rule-icon-btn is-pinned" : "rule-icon-btn"}
-                aria-label={`${cap.name || cap.id}：${formatRegionName(cap.region_name, cap.region)}${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
+                aria-label={`${cap.name || cap.id}${cap.temporary ? `（${formatRemainingTTL(undefined, cap.expires_at)}）` : ""}：${formatRegionName(cap.region_name, cap.region)}${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
                 onClick={() => onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })}
               >
                 <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
@@ -307,17 +319,17 @@ function SiteEgressCluster({
             ))}
             {specialEnabled.length === 0 && (
               <span className="mono-xs muted" style={{ padding: "0 4px" }}>
-                0/{totalSpecialCount} 特例
+                0/{totalCardCount} 独立
               </span>
             )}
           </div>
 
           {open && (
-            <div className="rule-popover" role="dialog" aria-label={`${site.name} 特殊规则路由详情`}>
+            <div className="rule-popover" role="dialog" aria-label={`${site.name} 业务卡片路由详情`}>
               <div className="rule-popover-head">
-                <strong>{site.name} · 已加载特殊规则子集</strong>
+                <strong>{site.name} · 已独立选路业务卡片</strong>
                 <span className="mono-xs muted tabular">
-                  {specialEnabled.length} / {totalSpecialCount}
+                  {specialEnabled.length} / {totalCardCount}
                 </span>
               </div>
               {specialEnabled.length > 0 ? (
@@ -340,6 +352,11 @@ function SiteEgressCluster({
                         >
                           <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
                           <span className="rule-popover-name">{cap.name || cap.id}</span>
+                          {cap.temporary && (
+                            <span className="ttl-pill-badge">
+                              ⏱ {formatRemainingTTL(undefined, cap.expires_at)}
+                            </span>
+                          )}
                           <span className="rule-popover-route">
                             → {regionLabel}
                             {nodeLabel ? ` · ${nodeLabel}` : ""}
@@ -366,12 +383,13 @@ function SiteEgressCluster({
                 </ul>
               ) : (
                 <p className="mono-xs muted" style={{ margin: 0 }}>
-                  当前未开启独立特殊规则，全部海外流量均走「海外加速」。
+                  当前未开启独立选路，全部业务卡片均跟随各自归属底座。
                 </p>
               )}
-              {disabled.length > 0 && (
+              {foldedOverseasNames.length > 0 && (
                 <div className="rule-popover-foot">
-                  未加载（默认走海外加速）：{disabled.map((d) => d.display_name || d.id).join("、")}
+                  跟随海外加速：{foldedOverseasNames.slice(0, 8).join("、")}
+                  {foldedOverseasNames.length > 8 ? ` 等 ${foldedOverseasNames.length} 项` : ""}
                 </div>
               )}
             </div>
@@ -1082,6 +1100,40 @@ export function SiteDetailView({
   const [ruleSearch, setRuleSearch] = useState("");
   const [ruleTargetFilter, setRuleTargetFilter] = useState("all");
   const [configError, setConfigError] = useState("");
+  const [quickCard, setQuickCard] = useState<HeartbeatServiceCard | null>(null);
+
+  const siteServiceCards = useMemo(() => resolveSiteServiceCards(latest), [latest]);
+  const directFoldedCards = useMemo(
+    () => siteServiceCards.filter((c) => c.base_trunk === "direct" && c.activation === "follow_trunk"),
+    [siteServiceCards],
+  );
+  const directActiveCards = useMemo(
+    () => siteServiceCards.filter((c) => c.base_trunk === "direct" && c.activation !== "follow_trunk"),
+    [siteServiceCards],
+  );
+  const overseasFoldedCards = useMemo(
+    () => siteServiceCards.filter((c) => c.base_trunk === "overseas" && c.activation === "follow_trunk"),
+    [siteServiceCards],
+  );
+  const overseasDirectOverrideCards = useMemo(
+    () =>
+      siteServiceCards.filter(
+        (c) => c.base_trunk === "overseas" && c.activation !== "follow_trunk" && c.target_mode === "direct",
+      ),
+    [siteServiceCards],
+  );
+  const cardByEgressId = useMemo(() => {
+    const map = new Map<string, HeartbeatServiceCard>();
+    for (const c of siteServiceCards) {
+      if (c.activation !== "follow_trunk" && c.egress_id && c.egress_id !== "direct" && c.egress_id !== "overseas") {
+        map.set(c.egress_id, c);
+      }
+      if (c.activation !== "follow_trunk" && c.card_egress_id && !map.has(c.card_egress_id)) {
+        map.set(c.card_egress_id, c);
+      }
+    }
+    return map;
+  }, [siteServiceCards]);
 
   useEffect(() => {
     setDirtySections({
@@ -1106,6 +1158,7 @@ export function SiteDetailView({
     setRuleSearch("");
     setRuleTargetFilter("all");
     setConfigError("");
+    setQuickCard(null);
     const firstEgress = policyEgresses(latest)[0]?.id;
     setNewRuleTarget(firstEgress || "direct");
   }, [site.id]);
@@ -1628,33 +1681,173 @@ export function SiteDetailView({
         >
           {tab === "exits" && (
             <div className="detail-stack">
-              <div className="direct-trunk-strip" role="region" aria-label="固定直连主干">
-                <div className="direct-trunk-left">
-                  <strong>固定直连</strong>
-                  <span className="trunk-pill-badge is-neutral">主干 1 · 不经代理</span>
+              <div className="direct-trunk-group" role="region" aria-label="固定直连主干与下属业务卡片">
+                <div className="direct-trunk-strip">
+                  <div className="direct-trunk-left">
+                    <strong>固定直连</strong>
+                    <span className="trunk-pill-badge is-neutral">底座 1 · 不经代理</span>
+                  </div>
+                  <div className="trunk-tag-list">
+                    <span className="exit-chip" title="系统锁定护栏">国内域名 / IP</span>
+                    <span className="exit-chip" title="系统锁定护栏">局域网私有网段</span>
+                    <span className="exit-chip" title="系统锁定护栏">Tailscale 直连例外</span>
+                    {directFoldedCards.map((card) => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        disabled={busy}
+                        className={
+                          card.trunk_customized
+                            ? "trunk-capsule-btn is-custom-trunk"
+                            : "trunk-capsule-btn"
+                        }
+                        title={`点击临时切区（如美服/日服）或修改「${card.display_name || card.id}」归属底座`}
+                        onClick={() => setQuickCard(card)}
+                      >
+                        <span>{card.display_name || card.id}</span>
+                        <span className="muted mono-xs">▾</span>
+                      </button>
+                    ))}
+                  </div>
+                  <span className="status-pill is-online">正常直通</span>
                 </div>
-                <div className="trunk-tag-list">
-                  <span className="exit-chip">国内域名 / IP</span>
-                  <span className="exit-chip">Tailscale 直连例外</span>
-                  <span className="exit-chip">Apple / Microsoft / 游戏直连生态</span>
-                </div>
-                <span className="status-pill is-online">正常直通</span>
+
+                {directActiveCards.length > 0 && (
+                  <div className="direct-subcards-nested">
+                    {directActiveCards.map((card) => {
+                      const regionLabel = card.region_name || card.region_id
+                        ? formatRegionName(card.region_name, card.region_id)
+                        : card.manual_region_id
+                          ? formatRegionName(undefined, card.manual_region_id)
+                          : "自动选优";
+                      const nodeLabel = sanitizeNodeName(card.node_name);
+                      return (
+                        <div
+                          key={card.id}
+                          className={
+                            card.temporary
+                              ? "direct-subcard-row is-temporary"
+                              : "direct-subcard-row"
+                          }
+                        >
+                          <div className="inline-actions">
+                            <strong>↳ {card.display_name || card.id}</strong>
+                            {card.temporary ? (
+                              <span className="ttl-pill-badge">
+                                ⏱ {formatRemainingTTL(card.remaining_seconds, card.expires_at)}
+                              </span>
+                            ) : (
+                              <span className="trunk-pill-badge is-accent">常驻借道海外</span>
+                            )}
+                            <span className="muted">
+                              当前出口：{regionLabel}
+                              {nodeLabel ? ` · ${nodeLabel}` : ""}
+                              {card.rtt_ms != null ? ` (${card.rtt_ms} ms)` : ""}
+                            </span>
+                          </div>
+                          <div className="inline-actions">
+                            <button
+                              type="button"
+                              className="btn secondary btn-sm"
+                              disabled={busy}
+                              onClick={() => setQuickCard(card)}
+                            >
+                              调整策略
+                            </button>
+                            <button
+                              type="button"
+                              className="btn primary btn-sm"
+                              disabled={busy}
+                              onClick={() =>
+                                void onDispatchAction(site.id, "service_card_set", {
+                                  id: card.id,
+                                  activation: "follow_trunk",
+                                  reconnect: true,
+                                })
+                              }
+                            >
+                              恢复直连
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="subpanel">
                 <div className="subpanel-head">
                   <div>
                     <div className="subpanel-title-row">
-                      <h3 id="exits-table-heading">海外加速主干与已剥离特殊规则子集</h3>
+                      <h3 id="exits-table-heading">海外加速底座与独立选路业务卡片</h3>
                       <span className="count-badge tabular">
                         {heartbeatEnabledEgresses(latest).length}
                       </span>
                     </div>
                     <p className="muted">
-                      海外加速为默认总兜底主干，下方特殊规则为按需剥离的独立子集；点击右侧下拉框可临时锁区。
+                      海外加速为默认总兜底主干；点击任意跟随胶囊可 2 步完成临时切区（到期自动归位）或常驻独立选优。
                     </p>
                   </div>
                 </div>
+                {overseasFoldedCards.length > 0 && (
+                  <div className="direct-trunk-strip" style={{ background: "var(--bg-subtle)" }}>
+                    <span className="mono-xs muted">跟随海外加速（点击临时切区或剥离）：</span>
+                    <div className="trunk-tag-list">
+                      {overseasFoldedCards.map((card) => (
+                        <button
+                          key={card.id}
+                          type="button"
+                          disabled={busy}
+                          className={
+                            card.trunk_customized
+                              ? "trunk-capsule-btn is-custom-trunk"
+                              : "trunk-capsule-btn"
+                          }
+                          title={`点击调整「${card.display_name || card.id}」选路或临时强制直连`}
+                          onClick={() => setQuickCard(card)}
+                        >
+                          <span>{card.display_name || card.id}</span>
+                          <span className="muted mono-xs">▾</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {overseasDirectOverrideCards.map((card) => (
+                  <div key={card.id} className="direct-subcard-row is-temporary">
+                    <div className="inline-actions">
+                      <strong>↳ {card.display_name || card.id}</strong>
+                      <span className="ttl-pill-badge">
+                        ⏱ 临时强制直连 · {formatRemainingTTL(card.remaining_seconds, card.expires_at)}
+                      </span>
+                    </div>
+                    <div className="inline-actions">
+                      <button
+                        type="button"
+                        className="btn secondary btn-sm"
+                        disabled={busy}
+                        onClick={() => setQuickCard(card)}
+                      >
+                        调整策略
+                      </button>
+                      <button
+                        type="button"
+                        className="btn primary btn-sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void onDispatchAction(site.id, "service_card_set", {
+                            id: card.id,
+                            activation: "follow_trunk",
+                            reconnect: true,
+                          })
+                        }
+                      >
+                        并回海外加速
+                      </button>
+                    </div>
+                  </div>
+                ))}
                 {heartbeatEnabledEgresses(latest).length ? (
                   <div
                     tabIndex={0}
@@ -1665,7 +1858,7 @@ export function SiteDetailView({
                     <table className="data-table is-compact">
                       <thead>
                         <tr>
-                          <th scope="col">出口分组</th>
+                          <th scope="col">出口 / 业务卡片</th>
                           <th scope="col">选路方式</th>
                           <th scope="col">当前地区</th>
                           <th scope="col">承接机场</th>
@@ -1680,6 +1873,8 @@ export function SiteDetailView({
                       <tbody>
                         {heartbeatEnabledEgresses(latest).map((cap) => {
                           const isTrunk = cap.id === "overseas";
+                          const linkedCard = !isTrunk ? cardByEgressId.get(cap.id) : undefined;
+                          const isTemp = Boolean(cap.temporary || linkedCard?.temporary);
                           const tier = rttTier(cap.rtt_ms);
                           const currentSel = draftExits[cap.id] ?? { mode: "automatic" };
                           const selectVal =
@@ -1694,8 +1889,13 @@ export function SiteDetailView({
                             (r) => r.available_count === 0,
                           );
                           const egQual = effectiveEgressQualification(cap, latest);
+                          const rowClass = isTrunk
+                            ? "egress-row-trunk"
+                            : isTemp
+                              ? "egress-row-temporary"
+                              : undefined;
                           return (
-                            <tr key={cap.id} className={isTrunk ? "egress-row-trunk" : undefined}>
+                            <tr key={cap.id} className={rowClass}>
                               <th scope="row" className="sticky-col">
                                 <button
                                   type="button"
@@ -1712,12 +1912,21 @@ export function SiteDetailView({
                                     {isTrunk ? cap.name || cap.id : `↳ ${cap.name || cap.id}`}
                                     {isTrunk && (
                                       <span className="trunk-pill-badge is-accent" style={{ marginLeft: "6px" }}>
-                                        主干 2 · 默认总兜底
+                                        底座 2 · 默认总兜底
+                                      </span>
+                                    )}
+                                    {isTemp && (
+                                      <span className="ttl-pill-badge" style={{ marginLeft: "6px" }}>
+                                        ⏱ {formatRemainingTTL(linkedCard?.remaining_seconds, linkedCard?.expires_at ?? cap.expires_at)}
                                       </span>
                                     )}
                                   </span>
                                   <span className="mono-xs muted">
-                                    {isTrunk ? formatEgressDataPath(cap, latest) : `特殊规则子集 · ${formatEgressDataPath(cap, latest)}`}
+                                    {isTrunk
+                                      ? formatEgressDataPath(cap, latest)
+                                      : linkedCard?.base_trunk === "direct"
+                                        ? `直连底座借道海外 · ${formatEgressDataPath(cap, latest)}`
+                                        : `独立选路子集 · ${formatEgressDataPath(cap, latest)}`}
                                   </span>
                                 </button>
                               </th>
@@ -1763,57 +1972,86 @@ export function SiteDetailView({
                                 </span>
                               </td>
                               <td data-label="目标切换" className="col-right">
-                                <select
-                                  aria-label={`修改 ${cap.name || cap.id} 出口模式`}
-                                  className="compact-select"
-                                  value={selectVal}
-                                  disabled={busy}
-                                  onChange={(event) => {
-                                    const raw = event.target.value;
-                                    setDirtySections((prev) => ({
-                                      ...prev,
-                                      exits: true,
-                                    }));
-                                    if (raw === "automatic") {
-                                      setDraftExits((prev) => ({
+                                <div className="inline-actions" style={{ justifyContent: "flex-end" }}>
+                                  <select
+                                    aria-label={`修改 ${cap.name || cap.id} 出口模式`}
+                                    className="compact-select"
+                                    value={selectVal}
+                                    disabled={busy}
+                                    onChange={(event) => {
+                                      const raw = event.target.value;
+                                      setDirtySections((prev) => ({
                                         ...prev,
-                                        [cap.id]: { mode: raw },
+                                        exits: true,
                                       }));
-                                    } else if (raw.startsWith("region:")) {
-                                      setDraftExits((prev) => ({
-                                        ...prev,
-                                        [cap.id]: {
-                                          mode: "region",
-                                          region_id: raw.slice(7),
-                                        },
-                                      }));
-                                    }
-                                  }}
-                                >
-                                  <option value="automatic">自动选优</option>
-                                  {usableRegions.length > 0 && (
-                                    <optgroup label="可用地区">
-                                      {usableRegions.map((r) => (
-                                        <option key={r.id} value={`region:${r.id}`}>
-                                          指定地区：{formatRegionName(r.name, r.id)}
-                                        </option>
-                                      ))}
-                                    </optgroup>
+                                      if (raw === "automatic") {
+                                        setDraftExits((prev) => ({
+                                          ...prev,
+                                          [cap.id]: { mode: raw },
+                                        }));
+                                      } else if (raw.startsWith("region:")) {
+                                        setDraftExits((prev) => ({
+                                          ...prev,
+                                          [cap.id]: {
+                                            mode: "region",
+                                            region_id: raw.slice(7),
+                                          },
+                                        }));
+                                      }
+                                    }}
+                                  >
+                                    <option value="automatic">自动选优</option>
+                                    {usableRegions.length > 0 && (
+                                      <optgroup label="可用地区">
+                                        {usableRegions.map((r) => (
+                                          <option key={r.id} value={`region:${r.id}`}>
+                                            指定地区：{formatRegionName(r.name, r.id)}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {emptyRegions.length > 0 && (
+                                      <optgroup label="暂无可用节点">
+                                        {emptyRegions.map((r) => (
+                                          <option
+                                            key={r.id}
+                                            value={`region:${r.id}`}
+                                            disabled={selectVal !== `region:${r.id}`}
+                                          >
+                                            指定地区：{formatRegionName(r.name, r.id)}（无节点）
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                  </select>
+                                  {linkedCard && (
+                                    <button
+                                      type="button"
+                                      className="btn secondary btn-sm"
+                                      disabled={busy}
+                                      title="调整业务卡片激活方式或默认归属底座"
+                                      onClick={() => setQuickCard(linkedCard)}
+                                    >
+                                      策略
+                                    </button>
                                   )}
-                                  {emptyRegions.length > 0 && (
-                                    <optgroup label="暂无可用节点">
-                                      {emptyRegions.map((r) => (
-                                        <option
-                                          key={r.id}
-                                          value={`region:${r.id}`}
-                                          disabled={selectVal !== `region:${r.id}`}
-                                        >
-                                          指定地区：{formatRegionName(r.name, r.id)}（无节点）
-                                        </option>
-                                      ))}
-                                    </optgroup>
+                                  {linkedCard && isTemp && (
+                                    <button
+                                      type="button"
+                                      className="btn primary btn-sm"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        void onDispatchAction(site.id, "service_card_set", {
+                                          id: linkedCard.id,
+                                          activation: "follow_trunk",
+                                          reconnect: true,
+                                        })
+                                      }
+                                    >
+                                      {linkedCard.base_trunk === "direct" ? "恢复直连" : "并回海外"}
+                                    </button>
                                   )}
-                                </select>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1824,81 +2062,72 @@ export function SiteDetailView({
                 ) : (
                   <p className="muted-copy">最近一次心跳暂未上报启用的出口分组。</p>
                 )}
-                {heartbeatDisabledEgresses(latest).length > 0 && (
-                  <p className="fleet-folded-note">
-                    已关闭并入海外加速：
-                    {heartbeatDisabledEgresses(latest)
-                      .map((eg) => eg.display_name || eg.id)
-                      .join("、")}
-                    （流量直接归入「海外加速」，对应探针自动休眠）
-                  </p>
-                )}
-                {(latest?.services?.length ?? 0) > 0 && (
+                {siteServiceCards.length > 0 && (
                   <details className="inspector-section">
                     <summary className="fleet-collapsible-head">
-                      <span>三大分组服务归属与实际链路（{latest?.services?.length ?? 0} 项）</span>
+                      <span>全部业务卡片归属底座与实际路由（{siteServiceCards.length} 项）</span>
                       <span className="mono-xs muted">点击展开对比</span>
                     </summary>
                     <div className="table-wrapper" style={{ marginTop: "10px" }}>
                       <table className="data-table is-compact">
                         <thead>
                           <tr>
-                            <th scope="col">服务</th>
-                            <th scope="col">三大分组</th>
-                            <th scope="col">配置归属</th>
+                            <th scope="col">业务卡片</th>
+                            <th scope="col">默认底座</th>
+                            <th scope="col">激活状态</th>
                             <th scope="col">当前实际出口</th>
                             <th scope="col">资格状态</th>
+                            <th scope="col" className="col-right">操作</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {(latest?.services ?? []).map((service) => {
+                          {siteServiceCards.map((card) => {
                             const egresses = heartbeatEgresses(latest);
-                            const businessGroup = latest?.business_groups?.find(
-                              (group) => group.id === service.business_group,
-                            );
-                            const configuredEgress = service.egress_id
-                              ? egresses.find((egress) => egress.id === service.egress_id)
-                              : undefined;
-                            const foldedTarget = service.folded_to_egress_id
-                              ? egresses.find((egress) => egress.id === service.folded_to_egress_id)
-                              : undefined;
-                            const selectedId =
-                              service.selected_egress_id ?? service.folded_to_egress_id ?? service.egress_id;
+                            const selectedId = card.selected_egress_id ?? card.egress_id;
                             const selectedEgress = selectedId
-                              ? egresses.find((egress) => egress.id === selectedId)
+                              ? egresses.find((eg) => eg.id === selectedId)
                               : undefined;
                             const actualPath =
-                              service.egress_id === "direct" || selectedId === "direct"
+                              card.target_mode === "direct" || selectedId === "direct" || (card.activation === "follow_trunk" && card.base_trunk === "direct")
                                 ? "固定直连"
-                                : selectedEgress?.display_name || selectedId || "待确认";
-                            const routeState = service.folded_to_egress_id
-                              ? `已折叠并入 ${foldedTarget?.display_name || service.folded_to_egress_id}`
-                              : service.state === "fallback_degraded"
-                                ? "已回退"
-                                : service.state === "direct_degraded"
-                                  ? "直连降级"
-                                  : service.state === "unknown_grace"
-                                    ? "等待探针确认"
-                                    : service.state === "inactive"
-                                      ? "尚未启用"
-                                      : null;
+                                : selectedEgress?.display_name || selectedId || "海外加速";
                             return (
-                              <tr key={service.id}>
-                                <th scope="row">{service.display_name || service.id}</th>
-                                <td>{businessGroup?.display_name || service.business_group || "—"}</td>
+                              <tr key={card.id}>
+                                <th scope="row">
+                                  {card.display_name || card.id}
+                                  {card.is_custom && (
+                                    <span className="trunk-pill-badge is-neutral" style={{ marginLeft: "6px" }}>自建</span>
+                                  )}
+                                </th>
                                 <td>
-                                  {service.egress_id === "direct"
-                                    ? "固定直连"
-                                    : configuredEgress?.display_name || configuredEgress?.id || service.egress_id || "—"}
+                                  {card.base_trunk === "direct" ? "固定直连" : "海外加速"}
+                                  {card.trunk_customized && <span className="cell-sub muted">已偏离出厂预设</span>}
+                                </td>
+                                <td>
+                                  {card.activation === "temporary"
+                                    ? `临时接管（${formatRemainingTTL(card.remaining_seconds, card.expires_at)}）`
+                                    : card.activation === "permanent"
+                                      ? "常驻独立选路"
+                                      : "跟随默认底座"}
                                 </td>
                                 <td>
                                   {actualPath}
-                                  {routeState && <span className="cell-sub muted">{routeState}</span>}
+                                  {card.region_name && <span className="cell-sub muted">{formatRegionName(card.region_name, card.region_id)}</span>}
                                 </td>
                                 <td>
-                                  {service.egress_id === "direct" || service.folded_to_egress_id
-                                    ? "无需探针"
-                                    : formatQualification(service.qualification?.state)}
+                                  {card.activation === "follow_trunk" || actualPath === "固定直连"
+                                    ? "无需独立探针"
+                                    : formatQualification(card.qualification?.state)}
+                                </td>
+                                <td className="col-right">
+                                  <button
+                                    type="button"
+                                    className="btn secondary btn-sm"
+                                    disabled={busy}
+                                    onClick={() => setQuickCard(card)}
+                                  >
+                                    调整
+                                  </button>
                                 </td>
                               </tr>
                             );
@@ -2730,7 +2959,236 @@ export function SiteDetailView({
           </div>
         </div>
       )}
+
+      {quickCard && (
+        <CloudServiceCardModal
+          card={quickCard}
+          regions={availableRegions}
+          busy={busy}
+          onClose={() => setQuickCard(null)}
+          onSubmit={async (payload) => {
+            const ok = await onDispatchAction(site.id, "service_card_set", payload);
+            if (ok) setQuickCard(null);
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+const TTL_PRESETS: { seconds: number; label: string }[] = [
+  { seconds: 1800, label: "30 分钟" },
+  { seconds: 7200, label: "2 小时" },
+  { seconds: 28800, label: "8 小时" },
+  { seconds: 86400, label: "24 小时" },
+];
+
+function CloudServiceCardModal({
+  card,
+  regions,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  card: HeartbeatServiceCard;
+  regions: { id: string; name: string; available_count?: number }[];
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (payload: Record<string, unknown>) => Promise<void>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [baseTrunk, setBaseTrunk] = useState<"direct" | "overseas">(card.base_trunk);
+  const [activation, setActivation] = useState<"follow_trunk" | "temporary" | "permanent">(
+    card.activation === "follow_trunk" ? "temporary" : card.activation,
+  );
+  const [ttlSeconds, setTtlSeconds] = useState(7200);
+  const [targetChoice, setTargetChoice] = useState<string>(() => {
+    if (card.target_mode === "direct") return "direct";
+    if (card.target_mode === "region" && (card.manual_region_id || card.region_id)) {
+      return `region:${card.manual_region_id || card.region_id}`;
+    }
+    return "auto";
+  });
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (el && !el.open) el.showModal();
+  }, []);
+
+  const usableRegions = useMemo(
+    () => regions.filter((r) => r.available_count == null || r.available_count > 0),
+    [regions],
+  );
+
+  async function handleConfirm(event: FormEvent) {
+    event.preventDefault();
+    const payload: Record<string, unknown> = {
+      id: card.id,
+      activation,
+      reconnect: true,
+    };
+    if (baseTrunk !== card.base_trunk) {
+      payload.base_trunk = baseTrunk;
+    }
+    if (activation !== "follow_trunk") {
+      if (activation === "temporary") {
+        payload.ttl_seconds = ttlSeconds;
+      }
+      if (targetChoice === "direct") {
+        payload.target_mode = "direct";
+      } else if (targetChoice.startsWith("region:")) {
+        payload.target_mode = "region";
+        payload.region = targetChoice.slice(7);
+      } else {
+        payload.target_mode = "auto";
+      }
+    }
+    await onSubmit(payload);
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="modal"
+      onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) onClose();
+      }}
+    >
+      <div className="modal-head">
+        <div>
+          <h2>业务卡片策略 · {card.display_name || card.id}</h2>
+          <span className="mono-xs muted">
+            出厂预设底座：{card.preset_trunk === "direct" ? "固定直连" : "海外加速"} · 切换后自动清理已有旧连接
+          </span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="关闭" onClick={onClose}>
+          <IconClose />
+        </button>
+      </div>
+      <form className="modal-body" onSubmit={(e) => void handleConfirm(e)}>
+        <div className="field-group">
+          <label>1. 默认归属底座（不激活独立选路时的日常去向）</label>
+          <div className="segmented-group" role="group" aria-label="默认归属底座">
+            <button
+              type="button"
+              className={baseTrunk === "direct" ? "seg-btn is-active" : "seg-btn"}
+              onClick={() => setBaseTrunk("direct")}
+            >
+              固定直连
+            </button>
+            <button
+              type="button"
+              className={baseTrunk === "overseas" ? "seg-btn is-active" : "seg-btn"}
+              onClick={() => setBaseTrunk("overseas")}
+            >
+              海外加速
+            </button>
+          </div>
+        </div>
+
+        <div className="field-group">
+          <label>2. 本站点当前激活模式</label>
+          <div className="cloud-quick-choice-grid" role="radiogroup" aria-label="激活模式">
+            <button
+              type="button"
+              className={activation === "follow_trunk" ? "cloud-quick-choice is-active" : "cloud-quick-choice"}
+              onClick={() => setActivation("follow_trunk")}
+            >
+              <strong>跟随默认底座</strong>
+              <span className="mono-xs muted">
+                日常走{baseTrunk === "direct" ? "固定直连" : "海外加速"}，探针休眠
+              </span>
+            </button>
+            <button
+              type="button"
+              className={activation === "temporary" ? "cloud-quick-choice is-active" : "cloud-quick-choice"}
+              onClick={() => setActivation("temporary")}
+            >
+              <strong>临时接管 (TTL)</strong>
+              <span className="mono-xs muted">到期自动恢复到底座，无需手动关</span>
+            </button>
+            <button
+              type="button"
+              className={activation === "permanent" ? "cloud-quick-choice is-active" : "cloud-quick-choice"}
+              onClick={() => {
+                setActivation("permanent");
+                if (targetChoice === "direct") setTargetChoice("auto");
+              }}
+            >
+              <strong>常驻独立选路</strong>
+              <span className="mono-xs muted">保留独立策略组与专属探针</span>
+            </button>
+          </div>
+        </div>
+
+        {activation === "temporary" && (
+          <div className="field-group">
+            <label>临时有效时长（到期后 15 秒内自动归位并重连）</label>
+            <div className="preset-pills" role="group" aria-label="临时有效时长">
+              {TTL_PRESETS.map((item) => (
+                <button
+                  key={item.seconds}
+                  type="button"
+                  className={ttlSeconds === item.seconds ? "preset-pill is-active" : "preset-pill"}
+                  onClick={() => setTtlSeconds(item.seconds)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activation !== "follow_trunk" && (
+          <div className="field-group">
+            <label htmlFor="cloud-card-target">目标出口 / 国家地区</label>
+            <select
+              id="cloud-card-target"
+              className="compact-select"
+              value={targetChoice}
+              onChange={(e) => setTargetChoice(e.target.value)}
+            >
+              <option value="auto">海外自动选优（按资格与最低延迟）</option>
+              {usableRegions.map((reg) => (
+                <option key={reg.id} value={`region:${reg.id}`}>
+                  指定地区：{formatRegionName(reg.name, reg.id)}
+                </option>
+              ))}
+              {activation === "temporary" && baseTrunk === "overseas" && (
+                <option value="direct">临时强制直连（不经代理）</option>
+              )}
+            </select>
+          </div>
+        )}
+
+        <div className="modal-actions">
+          {!card.is_custom && (card.trunk_customized || card.activation !== "follow_trunk") && (
+            <button
+              type="button"
+              className="btn secondary"
+              style={{ marginRight: "auto" }}
+              disabled={busy}
+              onClick={() =>
+                void onSubmit({
+                  id: card.id,
+                  reset_preset: true,
+                  reconnect: true,
+                })
+              }
+            >
+              恢复出厂预设
+            </button>
+          )}
+          <button type="button" className="btn secondary" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? "下发中…" : "立即下发"}
+          </button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
@@ -2739,6 +3197,46 @@ function toggleRegionFilter(list: string[] | undefined, regionId: string): strin
   if (cur.has(regionId)) cur.delete(regionId);
   else cur.add(regionId);
   return [...cur];
+}
+
+function normalizeFleetPolicyForCompare(input: FleetPolicyInput): string {
+  const cleanOverrides: Record<string, FleetServiceOverride> = {};
+  for (const key of Object.keys(input.service_overrides ?? {}).sort()) {
+    const ov = input.service_overrides?.[key];
+    if (ov && (ov.base_trunk || ov.egress || ov.target || (ov.extra_rules && ov.extra_rules.length > 0))) {
+      cleanOverrides[key] = ov;
+    }
+  }
+  return JSON.stringify({
+    egresses: input.egresses,
+    service_overrides: cleanOverrides,
+    custom_services: input.custom_services ?? [],
+    service_probes: input.service_probes,
+    safety: input.safety,
+    routing_rules: input.routing_rules,
+    automation: input.automation,
+  });
+}
+
+type CardFilterTab = "all" | "direct" | "overseas" | "independent" | "custom";
+
+function parseQuickRulesText(raw: string): CustomServiceRule[] {
+  const items = raw
+    .split(/[\r\n,，;；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const out: CustomServiceRule[] = [];
+  const seen = new Set<string>();
+  for (const token of items) {
+    const kind: "domain_suffix" | "ip_cidr" = token.includes("/") ? "ip_cidr" : "domain_suffix";
+    const cleaned = kind === "domain_suffix" ? token.replace(/^\.+/, "").toLowerCase() : token;
+    const key = `${kind}:${cleaned}`;
+    if (cleaned && !/\s/.test(cleaned) && !seen.has(key)) {
+      seen.add(key);
+      out.push({ kind, value: cleaned });
+    }
+  }
+  return out;
 }
 
 export function FleetPolicyView({
@@ -2754,17 +3252,17 @@ export function FleetPolicyView({
   onSavePolicy: (input: FleetPolicyInput) => Promise<boolean>;
   onOpenSite: (siteId: string) => void;
 }) {
-  const serverJson = useMemo(() => {
-    if (!policy) return "";
-    const { revision: _r, updated_at: _u, ...rest } = policy;
-    return JSON.stringify({ ...rest, service_overrides: rest.service_overrides ?? {} });
-  }, [policy]);
+  const serverComparable = useMemo(
+    () => (policy ? normalizeFleetPolicyForCompare(policy) : ""),
+    [policy],
+  );
 
   const initialInput = useMemo<FleetPolicyInput>(() => {
     if (policy) {
       return {
         egresses: structuredClone(policy.egresses),
         service_overrides: structuredClone(policy.service_overrides ?? {}),
+        custom_services: structuredClone(policy.custom_services ?? []),
         service_probes: structuredClone(policy.service_probes),
         safety: { ...policy.safety },
         routing_rules: policy.routing_rules.map((r) => ({ ...r })),
@@ -2777,6 +3275,16 @@ export function FleetPolicyView({
 
   const [draft, setDraft] = useState<FleetPolicyInput>(initialInput);
   const [dirty, setDirty] = useState(false);
+  const [cardFilter, setCardFilter] = useState<CardFilterTab>("all");
+  const [cardSearch, setCardSearch] = useState("");
+  const [newCardOpen, setNewCardOpen] = useState(false);
+  const [newCardId, setNewCardId] = useState("");
+  const [newCardName, setNewCardName] = useState("");
+  const [newCardTrunk, setNewCardTrunk] = useState<"direct" | "overseas">("overseas");
+  const [newCardIndependent, setNewCardIndependent] = useState(false);
+  const [newCardRulesText, setNewCardRulesText] = useState("");
+  const [extraRuleInputs, setExtraRuleInputs] = useState<Record<string, string>>({});
+
   const [ruleSearch, setRuleSearch] = useState("");
   const [newRuleKind, setNewRuleKind] = useState<"domain_suffix" | "ip_cidr">("domain_suffix");
   const [newRuleVal, setNewRuleVal] = useState("");
@@ -2801,8 +3309,8 @@ export function FleetPolicyView({
 
   const hasChanges = useMemo(() => {
     if (!policy) return true;
-    return JSON.stringify(draft) !== serverJson;
-  }, [draft, policy, serverJson]);
+    return normalizeFleetPolicyForCompare(draft) !== serverComparable;
+  }, [draft, policy, serverComparable]);
 
   function updateDraft(updater: (prev: FleetPolicyInput) => FleetPolicyInput) {
     setFormError("");
@@ -2823,15 +3331,271 @@ export function FleetPolicyView({
     }));
   }
 
-  function setEcosystemOverride(serviceId: string, target: "direct" | "overseas") {
+  function setCardBaseTrunk(cardId: string, nextTrunk: "direct" | "overseas") {
     updateDraft((prev) => {
-      const next = { ...(prev.service_overrides ?? {}) };
-      if (target === "direct") {
-        delete next[serviceId];
-      } else {
-        next[serviceId] = { egress: "overseas" };
+      const customList = [...(prev.custom_services ?? [])];
+      const cIdx = customList.findIndex((c) => c.id === cardId);
+      const meta = BUILTIN_SERVICE_CARDS_CATALOG.find((b) => b.id === cardId);
+      const cardEgId = meta?.cardEgressId ?? cardId;
+      const nextEgresses = { ...prev.egresses };
+      if (nextEgresses[cardEgId]) {
+        const eg = { ...nextEgresses[cardEgId] };
+        if (nextTrunk === "overseas") {
+          eg.fallback_egress = "overseas";
+        } else {
+          delete eg.fallback_egress;
+        }
+        nextEgresses[cardEgId] = eg;
       }
-      return { ...prev, service_overrides: next };
+      if (cIdx >= 0) {
+        customList[cIdx] = { ...customList[cIdx], base_trunk: nextTrunk };
+        return { ...prev, egresses: nextEgresses, custom_services: customList };
+      }
+      const nextOv = { ...(prev.service_overrides ?? {}) };
+      const cur = { ...(nextOv[cardId] ?? {}) };
+      delete cur.target;
+      if (meta && nextTrunk === meta.presetTrunk && meta.defaultEgress === nextTrunk) {
+        delete cur.base_trunk;
+      } else {
+        cur.base_trunk = nextTrunk;
+      }
+      if (cur.egress === "overseas" && meta?.presetTrunk === "direct") {
+        delete cur.egress;
+      }
+      if (!cur.base_trunk && !cur.egress && !cur.target && !(cur.extra_rules?.length)) {
+        delete nextOv[cardId];
+      } else {
+        nextOv[cardId] = cur;
+      }
+      return { ...prev, egresses: nextEgresses, service_overrides: nextOv };
+    });
+  }
+
+  function setCardIndependent(cardId: string, independent: boolean) {
+    updateDraft((prev) => {
+      const meta = BUILTIN_SERVICE_CARDS_CATALOG.find((b) => b.id === cardId);
+      const customItem = (prev.custom_services ?? []).find((c) => c.id === cardId);
+      const cardEgId = meta?.cardEgressId ?? cardId;
+      const label = customItem?.display_name ?? meta?.label ?? cardId;
+      const ov = { ...(prev.service_overrides?.[cardId] ?? {}) };
+      const effTrunk: "direct" | "overseas" =
+        customItem?.base_trunk ??
+        (ov.base_trunk === "direct" || ov.base_trunk === "overseas"
+          ? ov.base_trunk
+          : ov.egress === "overseas" && meta?.presetTrunk === "direct"
+            ? "overseas"
+            : meta?.presetTrunk ?? "overseas");
+
+      const nextEgresses = { ...prev.egresses };
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+
+      if (independent) {
+        const existing = nextEgresses[cardEgId];
+        const nextEg: FleetPolicyEgress = existing
+          ? { ...existing, enabled: true }
+          : {
+              display_name: label,
+              display_order: meta?.displayOrder ?? 78,
+              enabled: true,
+              mode: "automatic",
+              ...(meta?.aiScope ? { exclude_regions: ["hong_kong", "macau", "russia"] } : {}),
+            };
+        if (effTrunk === "overseas") {
+          nextEg.fallback_egress = "overseas";
+        } else {
+          delete nextEg.fallback_egress;
+        }
+        nextEgresses[cardEgId] = nextEg;
+        delete ov.target;
+        if (!meta || meta.defaultEgress !== cardEgId) {
+          ov.egress = cardEgId;
+        } else {
+          delete ov.egress;
+        }
+      } else {
+        if (nextEgresses[cardEgId]) {
+          const builtinPrimary = ["gemini", "openai", "claude", "gmail", "disney", "netflix"].includes(cardEgId);
+          const referenced = prev.routing_rules.some((r) => r.egress === cardEgId);
+          if (builtinPrimary || referenced) {
+            nextEgresses[cardEgId] = { ...nextEgresses[cardEgId], enabled: false };
+          } else {
+            delete nextEgresses[cardEgId];
+          }
+        }
+        delete ov.egress;
+        delete ov.target;
+        if (meta && meta.defaultEgress !== effTrunk) {
+          ov.base_trunk = effTrunk;
+        }
+      }
+
+      if (!ov.base_trunk && !ov.egress && !ov.target && !(ov.extra_rules?.length)) {
+        delete nextOvMap[cardId];
+      } else {
+        nextOvMap[cardId] = ov;
+      }
+      return { ...prev, egresses: nextEgresses, service_overrides: nextOvMap };
+    });
+  }
+
+  function resetBuiltinCardPreset(cardId: string) {
+    const meta = BUILTIN_SERVICE_CARDS_CATALOG.find((b) => b.id === cardId);
+    if (!meta) return;
+    updateDraft((prev) => {
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+      delete nextOvMap[cardId];
+      const nextEgresses = { ...prev.egresses };
+      const builtinPrimary = ["gemini", "openai", "claude", "gmail", "disney", "netflix"].includes(meta.cardEgressId);
+      if (builtinPrimary) {
+        nextEgresses[meta.cardEgressId] = {
+          display_name: meta.label,
+          display_order: meta.displayOrder,
+          enabled: meta.defaultIndependent,
+          mode: "automatic",
+          fallback_egress: "overseas",
+          ...(meta.aiScope ? { exclude_regions: ["hong_kong", "macau", "russia"] } : {}),
+        };
+      } else if (!prev.routing_rules.some((r) => r.egress === meta.cardEgressId)) {
+        delete nextEgresses[meta.cardEgressId];
+      } else if (nextEgresses[meta.cardEgressId]) {
+        nextEgresses[meta.cardEgressId] = { ...nextEgresses[meta.cardEgressId], enabled: false };
+      }
+      return { ...prev, egresses: nextEgresses, service_overrides: nextOvMap };
+    });
+  }
+
+  function addCardExtraRules(cardId: string, isCustom: boolean) {
+    const raw = (extraRuleInputs[cardId] ?? "").trim();
+    if (!raw) return;
+    const parsed = parseQuickRulesText(raw);
+    if (!parsed.length) {
+      setFormError("请填写合法的域名后缀（如 example.com）或 IP CIDR（如 10.0.0.0/8）。");
+      return;
+    }
+    updateDraft((prev) => {
+      if (isCustom) {
+        const list = (prev.custom_services ?? []).map((cs) => {
+          if (cs.id !== cardId) return cs;
+          const merged = [...cs.rules];
+          for (const r of parsed) {
+            if (!merged.some((x) => x.kind === r.kind && x.value === r.value)) merged.push(r);
+          }
+          return { ...cs, rules: merged.slice(0, 64) };
+        });
+        return { ...prev, custom_services: list };
+      }
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+      const cur = { ...(nextOvMap[cardId] ?? {}) };
+      const merged = [...(cur.extra_rules ?? [])];
+      for (const r of parsed) {
+        if (!merged.some((x) => x.kind === r.kind && x.value === r.value)) merged.push(r);
+      }
+      cur.extra_rules = merged.slice(0, 64);
+      nextOvMap[cardId] = cur;
+      return { ...prev, service_overrides: nextOvMap };
+    });
+    setExtraRuleInputs((prev) => ({ ...prev, [cardId]: "" }));
+  }
+
+  function removeCardRule(cardId: string, isCustom: boolean, ruleIdx: number) {
+    updateDraft((prev) => {
+      if (isCustom) {
+        const target = (prev.custom_services ?? []).find((c) => c.id === cardId);
+        if (target && target.rules.length <= 1) {
+          setFormError("自建业务卡片至少需保留 1 条匹配规则。");
+          return prev;
+        }
+        return {
+          ...prev,
+          custom_services: (prev.custom_services ?? []).map((cs) =>
+            cs.id === cardId ? { ...cs, rules: cs.rules.filter((_, i) => i !== ruleIdx) } : cs,
+          ),
+        };
+      }
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+      const cur = { ...(nextOvMap[cardId] ?? {}) };
+      const filtered = (cur.extra_rules ?? []).filter((_, i) => i !== ruleIdx);
+      if (filtered.length > 0) cur.extra_rules = filtered;
+      else delete cur.extra_rules;
+      if (!cur.base_trunk && !cur.egress && !cur.target && !(cur.extra_rules?.length)) {
+        delete nextOvMap[cardId];
+      } else {
+        nextOvMap[cardId] = cur;
+      }
+      return { ...prev, service_overrides: nextOvMap };
+    });
+  }
+
+  function createCustomServiceCard(event: FormEvent) {
+    event.preventDefault();
+    const id = newCardId.trim().toLowerCase();
+    const name = newCardName.trim() || id;
+    if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(id)) {
+      setFormError("业务卡片标识须为 2–32 位小写字母、数字或连字符（如 corp-gitlab）。");
+      return;
+    }
+    if (
+      id === "overseas" ||
+      id === "direct" ||
+      id === "disney" ||
+      BUILTIN_SERVICE_CARDS_CATALOG.some((b) => b.id === id) ||
+      (draft.custom_services ?? []).some((c) => c.id === id)
+    ) {
+      setFormError(`业务卡片标识「${id}」已被占用，请更换。`);
+      return;
+    }
+    const rules = parseQuickRulesText(newCardRulesText);
+    if (rules.length === 0) {
+      setFormError("请至少填写 1 条域名后缀（如 gitlab.company.com）或 IP CIDR。");
+      return;
+    }
+    updateDraft((prev) => {
+      const nextCustom: CustomService = {
+        id,
+        display_name: name,
+        base_trunk: newCardTrunk,
+        rules: rules.slice(0, 64),
+      };
+      const nextEgresses = { ...prev.egresses };
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+      if (newCardIndependent) {
+        nextEgresses[id] = {
+          display_name: name,
+          display_order: 78,
+          enabled: true,
+          mode: "automatic",
+          ...(newCardTrunk === "overseas" ? { fallback_egress: "overseas" } : {}),
+        };
+        nextOvMap[id] = { egress: id };
+      }
+      return {
+        ...prev,
+        egresses: nextEgresses,
+        service_overrides: nextOvMap,
+        custom_services: [...(prev.custom_services ?? []), nextCustom],
+      };
+    });
+    setNewCardId("");
+    setNewCardName("");
+    setNewCardRulesText("");
+    setNewCardIndependent(false);
+    setNewCardOpen(false);
+  }
+
+  function deleteCustomServiceCard(cardId: string) {
+    updateDraft((prev) => {
+      const nextEgresses = { ...prev.egresses };
+      delete nextEgresses[cardId];
+      const nextOvMap = { ...(prev.service_overrides ?? {}) };
+      delete nextOvMap[cardId];
+      return {
+        ...prev,
+        egresses: nextEgresses,
+        service_overrides: nextOvMap,
+        custom_services: (prev.custom_services ?? []).filter((c) => c.id !== cardId),
+        service_probes: prev.service_probes.filter((p) => p.service !== cardId),
+        routing_rules: prev.routing_rules.filter((r) => r.egress !== cardId),
+      };
     });
   }
 
@@ -2857,6 +3621,76 @@ export function FleetPolicyView({
       return { ...prev, service_probes: next };
     });
   }
+
+  const allUnifiedCards = useMemo(() => {
+    const builtins = BUILTIN_SERVICE_CARDS_CATALOG.map((b) => {
+      const ov = draft.service_overrides?.[b.id];
+      const baseTrunk: "direct" | "overseas" =
+        ov?.base_trunk === "direct" || ov?.base_trunk === "overseas"
+          ? ov.base_trunk
+          : ov?.egress === "overseas" && b.presetTrunk === "direct"
+            ? "overseas"
+            : ov?.target === "direct" && b.presetTrunk === "overseas"
+              ? "direct"
+              : b.presetTrunk;
+      const eg = draft.egresses[b.cardEgressId];
+      const independent = Boolean(eg?.enabled) && ov?.target !== "direct";
+      const extraRules = ov?.extra_rules ?? [];
+      const modified =
+        baseTrunk !== b.presetTrunk ||
+        independent !== b.defaultIndependent ||
+        extraRules.length > 0;
+      return {
+        id: b.id,
+        label: b.label,
+        summary: b.summary,
+        cardEgressId: b.cardEgressId,
+        isCustom: false,
+        presetTrunk: b.presetTrunk,
+        baseTrunk,
+        independent,
+        egress: eg,
+        rules: extraRules,
+        modified,
+      };
+    });
+    const customs = (draft.custom_services ?? []).map((cs) => {
+      const eg = draft.egresses[cs.id];
+      const independent = Boolean(eg?.enabled);
+      return {
+        id: cs.id,
+        label: cs.display_name,
+        summary: `自建业务卡片 · ${cs.rules.length} 条匹配规则`,
+        cardEgressId: cs.id,
+        isCustom: true,
+        presetTrunk: cs.base_trunk,
+        baseTrunk: cs.base_trunk,
+        independent,
+        egress: eg,
+        rules: cs.rules,
+        modified: false,
+      };
+    });
+    return [...customs, ...builtins];
+  }, [draft.custom_services, draft.egresses, draft.service_overrides]);
+
+  const filteredUnifiedCards = useMemo(() => {
+    const needle = cardSearch.trim().toLowerCase();
+    return allUnifiedCards.filter((card) => {
+      if (cardFilter === "direct" && card.baseTrunk !== "direct") return false;
+      if (cardFilter === "overseas" && card.baseTrunk !== "overseas") return false;
+      if (cardFilter === "independent" && !card.independent) return false;
+      if (cardFilter === "custom" && !card.isCustom) return false;
+      if (!needle) return true;
+      const rulesStr = card.rules.map((r) => r.value).join(" ").toLowerCase();
+      return (
+        card.label.toLowerCase().includes(needle) ||
+        card.id.toLowerCase().includes(needle) ||
+        card.summary.toLowerCase().includes(needle) ||
+        rulesStr.includes(needle)
+      );
+    });
+  }, [allUnifiedCards, cardFilter, cardSearch]);
 
   const builtinIds = useMemo(() => new Set(BUILTIN_PROBE_CATALOG.map((b) => b.id)), []);
   const customProbes = useMemo(
@@ -2981,7 +3815,7 @@ export function FleetPolicyView({
         <div>
           <h1>统一策略控制面</h1>
           <p className="muted">
-            在一个地方维护全网路由器的出口分组、业务探针、Tailscale/QUIC 网络能力、统一分流规则与自动化参数；保存后所有站点自动对齐收敛，不改变单站订阅子集与临时锁区。
+            统一管理全网路由器的通用业务卡片（归属底座、是否常驻独立选路、补充规则与自建卡片）、探针门禁与全局网络护栏；保存后自动对齐全部站点，且保留各站本地未到期的临时切区。
           </p>
         </div>
         <div className="header-actions">
@@ -3064,25 +3898,66 @@ export function FleetPolicyView({
         </div>
       )}
 
-      <section className="panel" aria-labelledby="fleet-overseas-heading">
+      <section className="panel" aria-labelledby="fleet-cards-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="fleet-overseas-heading">海外加速与特殊规则子集</h2>
-            <span className="trunk-pill-badge is-accent">主干 2 · 默认总兜底</span>
+            <h2 id="fleet-cards-heading">通用业务卡片库</h2>
             <span className="count-badge tabular">
-              {egressEntries.filter(([id, eg]) => id !== "overseas" && eg.enabled).length} / {egressEntries.filter(([id]) => id !== "overseas").length} 项特例已剥离
+              {allUnifiedCards.filter((c) => c.independent).length} 独立 / 共 {allUnifiedCards.length} 项
             </span>
           </div>
-          <span className="mono-xs muted">
-            除固定直连外，所有海外流量默认走「海外加速」；下方特殊规则按需剥离独立选优，关闭即并回海外加速
-          </span>
+          <div className="toolbar-controls">
+            <div className="filter-pills" role="group" aria-label="筛选业务卡片">
+              {(
+                [
+                  ["all", "全部"],
+                  ["direct", "直连底座"],
+                  ["overseas", "海外底座"],
+                  ["independent", "已独立选路"],
+                  ["custom", "自建"],
+                ] as [CardFilterTab, string][]
+              ).map(([tabId, label]) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  className={cardFilter === tabId ? "pill-btn is-active" : "pill-btn"}
+                  aria-pressed={cardFilter === tabId}
+                  onClick={() => setCardFilter(tabId)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="search-input-wrap">
+              <IconSearch />
+              <label htmlFor="fleet-card-search" className="sr-only">
+                搜索业务卡片
+              </label>
+              <input
+                id="fleet-card-search"
+                type="search"
+                value={cardSearch}
+                onChange={(e) => setCardSearch(e.target.value)}
+                placeholder="搜索服务名、标识或域名…"
+              />
+            </div>
+            <button
+              type="button"
+              className="btn primary btn-sm"
+              disabled={busy}
+              onClick={() => setNewCardOpen((prev) => !prev)}
+            >
+              <IconPlus />
+              <span>{newCardOpen ? "收起新建" : "新建业务卡片"}</span>
+            </button>
+          </div>
         </div>
 
-        <div className="fleet-form-section">
+        <div className="fleet-form-section" style={{ borderBottom: "1px solid var(--border)" }}>
           {draft.egresses.overseas && (
             <div className="fleet-region-scope" style={{ borderTop: "none", paddingTop: 0 }}>
               <span className="field-hint">
-                海外加速主干排除国家/地区（默认全地区可用，无门禁只追最低延迟）
+                <strong>海外加速总兜底主干</strong> · 排除国家/地区（跟随「海外加速」底座的卡片与未命中流量均走此主干，只追最低延迟）
               </span>
               <div className="preset-pills" role="group" aria-label="海外加速 地区范围">
                 {COMMON_FLEET_REGIONS.map((reg) => {
@@ -3110,123 +3985,295 @@ export function FleetPolicyView({
           )}
         </div>
 
-        <div className="fleet-special-nested" aria-labelledby="fleet-special-heading">
-          <div className="fleet-special-nested-head">
-            <h3 id="fleet-special-heading">↳ 特殊规则子集（从海外加速按需剥离 · 1:1 扁平选优）</h3>
-            <span className="mono-xs muted">
-              开启后对应独立策略组与探针门禁；关闭即隐藏、探针自动休眠并合并至上方「海外加速」
-            </span>
-          </div>
-          <div className="fleet-egress-grid">
-            {egressEntries
-              .filter(([id]) => id !== "overseas")
-              .map(([id, egress]) => {
-                const excluded = new Set(egress.exclude_regions ?? []);
-                const groupProbes = BUILTIN_PROBE_CATALOG.filter((item) => item.egressGroup === id);
-                return (
-                  <article
-                    key={id}
-                    className={egress.enabled ? "fleet-egress-card" : "fleet-egress-card is-disabled"}
+        {newCardOpen && (
+          <form className="cloud-new-card-form" onSubmit={createCustomServiceCard}>
+            <div className="subpanel-head">
+              <strong>新建自定义业务卡片</strong>
+              <span className="mono-xs muted">
+                自建卡片可自由设定默认归属底座（直连/海外），并随时切换独立选路或单站临时切区
+              </span>
+            </div>
+            <div className="form-grid-2">
+              <div className="field-group">
+                <label htmlFor="new-card-id">卡片唯一标识（小写字母/数字/连字符）</label>
+                <input
+                  id="new-card-id"
+                  value={newCardId}
+                  onChange={(e) => setNewCardId(e.target.value)}
+                  placeholder="例如 corp-gitlab 或 dmm-game"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="new-card-name">显示名称</label>
+                <input
+                  id="new-card-name"
+                  value={newCardName}
+                  onChange={(e) => setNewCardName(e.target.value)}
+                  placeholder="例如 公司 GitLab / DMM 游戏"
+                />
+              </div>
+              <div className="field-group">
+                <label>默认归属底座</label>
+                <div className="cloud-card-seg">
+                  <button
+                    type="button"
+                    className={newCardTrunk === "direct" ? "is-active" : ""}
+                    onClick={() => setNewCardTrunk("direct")}
                   >
-                    <div className="fleet-egress-head">
-                      <div>
-                        <h3>{egress.display_name}</h3>
-                        <span className="mono-xs muted">
-                          {egress.enabled
-                            ? `已剥离 · 候选耗尽时回退至 ${draft.egresses[egress.fallback_egress || "overseas"]?.display_name || "海外加速"}`
-                            : "已关闭 · 流量自动并入上方「海外加速」，探针休眠"}
-                        </span>
-                      </div>
-                      <label className="fleet-switch-label">
-                        <input
-                          type="checkbox"
-                          className="native-switch"
-                          checked={egress.enabled}
-                          disabled={busy}
-                          aria-label={`启用 ${egress.display_name}`}
-                          onChange={(event) => updateEgress(id, { enabled: event.target.checked })}
-                          {...({ switch: "" } as Record<string, string>)}
-                        />
-                        <span>{egress.enabled ? "已开启" : "已关闭"}</span>
-                      </label>
-                    </div>
+                    固定直连
+                  </button>
+                  <button
+                    type="button"
+                    className={newCardTrunk === "overseas" ? "is-active" : ""}
+                    onClick={() => setNewCardTrunk("overseas")}
+                  >
+                    海外加速
+                  </button>
+                </div>
+              </div>
+              <div className="field-group">
+                <label>初始选路方式</label>
+                <label className="check-field" style={{ marginTop: "4px" }}>
+                  <input
+                    type="checkbox"
+                    checked={newCardIndependent}
+                    onChange={(e) => setNewCardIndependent(e.target.checked)}
+                  />
+                  <span>创建后立即开启「常驻独立选路」</span>
+                </label>
+              </div>
+            </div>
+            <div className="field-group">
+              <label htmlFor="new-card-rules">域名后缀或 IP CIDR（支持换行或逗号分隔）</label>
+              <textarea
+                id="new-card-rules"
+                value={newCardRulesText}
+                onChange={(e) => setNewCardRulesText(e.target.value)}
+                placeholder={"gitlab.example.com\n198.51.100.0/24"}
+              />
+            </div>
+            <div className="inline-actions" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn secondary btn-sm" onClick={() => setNewCardOpen(false)}>
+                取消
+              </button>
+              <button type="submit" className="btn primary btn-sm" disabled={busy}>
+                创建卡片
+              </button>
+            </div>
+          </form>
+        )}
 
-                    <div className="fleet-region-scope">
-                      <span className="field-hint">
-                        排除国家/地区（未选表示全地区参与，按实测解锁与延迟选优）
-                      </span>
-                      <div className="preset-pills" role="group" aria-label={`${egress.display_name} 地区范围`}>
-                        {COMMON_FLEET_REGIONS.map((reg) => {
-                          const active = excluded.has(reg.id);
-                          return (
-                            <button
-                              key={reg.id}
-                              type="button"
-                              disabled={!egress.enabled || busy}
-                              className={active ? "preset-pill is-active" : "preset-pill"}
-                              aria-pressed={active}
-                              onClick={() =>
-                                updateEgress(id, {
-                                  exclude_regions: toggleRegionFilter(egress.exclude_regions, reg.id),
-                                })
+        <div className="cloud-card-grid">
+          {filteredUnifiedCards.map((card) => {
+            const excluded = new Set(card.egress?.exclude_regions ?? []);
+            const groupProbes = BUILTIN_PROBE_CATALOG.filter(
+              (item) => item.egressGroup === card.cardEgressId || item.service === card.id,
+            );
+            return (
+              <article
+                key={card.id}
+                className={card.independent ? "cloud-service-card is-independent" : "cloud-service-card"}
+              >
+                <div className="cloud-service-card-head">
+                  <div>
+                    <h3>
+                      <span>{card.label}</span>
+                      {card.isCustom && <span className="trunk-pill-badge is-neutral">自建</span>}
+                      {!card.isCustom && card.baseTrunk !== card.presetTrunk && (
+                        <span className="trunk-pill-badge is-accent">底座已改</span>
+                      )}
+                      {card.independent && <span className="trunk-pill-badge is-accent">独立选路</span>}
+                    </h3>
+                    <span className="mono-xs muted">{card.summary}</span>
+                  </div>
+                  {card.isCustom ? (
+                    <button
+                      type="button"
+                      className="btn danger-outline btn-sm"
+                      disabled={busy}
+                      onClick={() => deleteCustomServiceCard(card.id)}
+                    >
+                      删除
+                    </button>
+                  ) : card.modified ? (
+                    <button
+                      type="button"
+                      className="btn secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => resetBuiltinCardPreset(card.id)}
+                    >
+                      恢复预设
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="cloud-card-controls-row">
+                  <span className="mono-xs muted">默认底座</span>
+                  <div className="cloud-card-seg" role="group" aria-label={`${card.label} 默认底座`}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={card.baseTrunk === "direct" ? "is-active" : ""}
+                      onClick={() => setCardBaseTrunk(card.id, "direct")}
+                    >
+                      固定直连
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={card.baseTrunk === "overseas" ? "is-active" : ""}
+                      onClick={() => setCardBaseTrunk(card.id, "overseas")}
+                    >
+                      海外加速
+                    </button>
+                  </div>
+                </div>
+
+                <div className="cloud-card-controls-row">
+                  <span className="mono-xs muted">日常选路</span>
+                  <div className="cloud-card-seg" role="group" aria-label={`${card.label} 激活模式`}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={!card.independent ? "is-active" : ""}
+                      onClick={() => setCardIndependent(card.id, false)}
+                    >
+                      跟随底座
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      className={card.independent ? "is-active" : ""}
+                      onClick={() => setCardIndependent(card.id, true)}
+                    >
+                      独立选路
+                    </button>
+                  </div>
+                </div>
+
+                {card.independent && card.egress && (
+                  <div className="fleet-region-scope">
+                    <span className="field-hint">
+                      排除国家/地区（候选耗尽回退至{card.baseTrunk === "overseas" ? "海外加速 → 直连" : "固定直连"}）
+                    </span>
+                    <div className="preset-pills" role="group" aria-label={`${card.label} 地区范围`}>
+                      {COMMON_FLEET_REGIONS.map((reg) => {
+                        const active = excluded.has(reg.id);
+                        return (
+                          <button
+                            key={reg.id}
+                            type="button"
+                            disabled={busy}
+                            className={active ? "preset-pill is-active" : "preset-pill"}
+                            aria-pressed={active}
+                            onClick={() =>
+                              updateEgress(card.cardEgressId, {
+                                exclude_regions: toggleRegionFilter(card.egress?.exclude_regions, reg.id),
+                              })
+                            }
+                          >
+                            排除 {reg.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {card.independent && groupProbes.length > 0 && (
+                  <div className="fleet-inline-probes">
+                    {groupProbes.map((item) => {
+                      const entry = draft.service_probes.find((p) => p.id === item.id);
+                      const enabled = entry ? entry.enabled : item.defaultEnabled;
+                      const mode = entry ? entry.mode : item.defaultMode;
+                      return (
+                        <div key={item.id} className="fleet-inline-probe-row">
+                          <div className="fleet-inline-probe-meta">
+                            <strong>{item.label}</strong>
+                            <div className="mono-xs muted">{item.summary}</div>
+                          </div>
+                          <div className="fleet-inline-probe-controls">
+                            <select
+                              className="compact-select"
+                              aria-label={`${item.label} 运行方式`}
+                              value={mode}
+                              disabled={busy}
+                              onChange={(event) =>
+                                toggleProbe(item, enabled, event.target.value as "required" | "advisory")
                               }
                             >
-                              排除 {reg.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                              <option value="required">必填门禁</option>
+                              <option value="advisory">仅监测</option>
+                            </select>
+                            <label className="fleet-switch-label">
+                              <input
+                                type="checkbox"
+                                className="native-switch"
+                                checked={enabled}
+                                disabled={busy}
+                                aria-label={`启用 ${item.label}`}
+                                onChange={(event) => toggleProbe(item, event.target.checked, mode)}
+                                {...({ switch: "" } as Record<string, string>)}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
-                    {groupProbes.length > 0 && (
-                      <div className="fleet-inline-probes">
-                        {groupProbes.map((item) => {
-                          const entry = draft.service_probes.find((p) => p.id === item.id);
-                          const enabled = entry ? entry.enabled : item.defaultEnabled;
-                          const mode = entry ? entry.mode : item.defaultMode;
-                          return (
-                            <div key={item.id} className="fleet-inline-probe-row">
-                              <div className="fleet-inline-probe-meta">
-                                <strong>{item.label}</strong>
-                                <div className="mono-xs muted">{item.summary}</div>
-                              </div>
-                              <div className="fleet-inline-probe-controls">
-                                {!egress.enabled && (
-                                  <span className="rev-pill is-pending">休眠中</span>
-                                )}
-                                <select
-                                  className="compact-select"
-                                  aria-label={`${item.label} 运行方式`}
-                                  value={mode}
-                                  disabled={busy}
-                                  onChange={(event) =>
-                                    toggleProbe(item, enabled, event.target.value as "required" | "advisory")
-                                  }
-                                >
-                                  <option value="required">必填门禁</option>
-                                  <option value="advisory">仅监测</option>
-                                </select>
-                                <label className="fleet-switch-label">
-                                  <input
-                                    type="checkbox"
-                                    className="native-switch"
-                                    checked={enabled}
-                                    disabled={busy}
-                                    aria-label={`启用 ${item.label}`}
-                                    onChange={(event) => toggleProbe(item, event.target.checked, mode)}
-                                    {...({ switch: "" } as Record<string, string>)}
-                                  />
-                                </label>
-                              </div>
-                            </div>
-                          );
-                        })}
+                <details className="advanced-box">
+                  <summary>
+                    <span>
+                      {card.isCustom ? "匹配规则" : "补充域名 / IP 规则"}
+                      {card.rules.length > 0 ? ` (${card.rules.length})` : ""}
+                    </span>
+                  </summary>
+                  <div className="advanced-body cloud-card-rules-box">
+                    {card.rules.length > 0 && (
+                      <div className="trunk-tag-list">
+                        {card.rules.map((r, rIdx) => (
+                          <span key={`${r.kind}-${r.value}-${rIdx}`} className="exit-chip">
+                            <code>{r.value}</code>{" "}
+                            <button
+                              type="button"
+                              className="btn-inline-link"
+                              disabled={busy}
+                              aria-label={`移除规则 ${r.value}`}
+                              onClick={() => removeCardRule(card.id, card.isCustom, rIdx)}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
                       </div>
                     )}
-                  </article>
-                );
-              })}
-          </div>
+                    <div className="input-with-action">
+                      <input
+                        value={extraRuleInputs[card.id] ?? ""}
+                        onChange={(e) =>
+                          setExtraRuleInputs((prev) => ({ ...prev, [card.id]: e.target.value }))
+                        }
+                        placeholder="输入域名后缀或 CIDR，逗号分隔"
+                      />
+                      <button
+                        type="button"
+                        className="btn secondary btn-sm"
+                        disabled={busy}
+                        onClick={() => addCardExtraRules(card.id, card.isCustom)}
+                      >
+                        添加
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              </article>
+            );
+          })}
         </div>
 
         <div className="fleet-form-section" style={{ borderTop: "1px solid var(--border)" }}>
@@ -3341,14 +4388,11 @@ export function FleetPolicyView({
             onChange={(event) => setNewProbeService(event.target.value)}
           >
             <option value="overseas-default">其余海外（海外加速）</option>
-            <option value="github">GitHub（海外加速）</option>
-            <option value="ai-other">其他 AI 服务</option>
-            <option value="gemini">Gemini</option>
-            <option value="openai">OpenAI</option>
-            <option value="claude">Claude</option>
-            <option value="gmail">Gmail</option>
-            <option value="disney-plus">Disney+</option>
-            <option value="netflix">Netflix</option>
+            {allUnifiedCards.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.label}
+              </option>
+            ))}
           </select>
           <select
             aria-label="运行策略"
@@ -3409,10 +4453,10 @@ export function FleetPolicyView({
         <section className="panel" aria-labelledby="fleet-direct-heading">
           <div className="panel-toolbar">
             <div className="panel-title-group">
-              <h2 id="fleet-direct-heading">固定直连与全局网络能力</h2>
-              <span className="trunk-pill-badge is-neutral">主干 1 · 不经代理</span>
+              <h2 id="fleet-direct-heading">系统防失联护栏与底层网络能力</h2>
+              <span className="trunk-pill-badge is-neutral">全局安全开关</span>
             </div>
-            <span className="mono-xs muted">直连生态绝不消耗机场流量、不参与测速</span>
+            <span className="mono-xs muted">国内/内网/组网流量硬件级旁路保护</span>
           </div>
           <div className="fleet-form-section">
             <div className="fleet-toggle-row">
@@ -3464,42 +4508,6 @@ export function FleetPolicyView({
                 />
                 <span>{draft.safety.block_proxy_quic ? "已开启" : "已关闭"}</span>
               </label>
-            </div>
-            <div className="table-wrapper">
-              <table className="data-table is-compact">
-                <thead>
-                  <tr>
-                    <th scope="col">默认直连生态</th>
-                    <th scope="col">说明</th>
-                    <th scope="col" className="col-right">路由去向</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {DIRECT_ECOSYSTEM_CATALOG.map((eco) => {
-                    const current = draft.service_overrides?.[eco.id]?.egress === "overseas" ? "overseas" : "direct";
-                    return (
-                      <tr key={eco.id}>
-                        <th scope="row">{eco.label}</th>
-                        <td className="muted">{eco.summary}</td>
-                        <td className="col-right">
-                          <select
-                            className="compact-select"
-                            aria-label={`${eco.label} 路由去向`}
-                            value={current}
-                            disabled={busy}
-                            onChange={(event) =>
-                              setEcosystemOverride(eco.id, event.target.value as "direct" | "overseas")
-                            }
-                          >
-                            <option value="direct">固定直连（默认）</option>
-                            <option value="overseas">改走海外加速</option>
-                          </select>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
             </div>
           </div>
         </section>
@@ -3587,7 +4595,7 @@ export function FleetPolicyView({
       <section className="panel" aria-labelledby="fleet-rules-heading">
         <div className="panel-toolbar">
           <div className="panel-title-group">
-            <h2 id="fleet-rules-heading">全网统一分流规则</h2>
+            <h2 id="fleet-rules-heading">全网补充单条分流规则</h2>
             <span className="count-badge tabular">{draft.routing_rules.length}</span>
           </div>
           <search>

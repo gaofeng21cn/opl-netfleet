@@ -121,6 +121,8 @@
               "display_order": { "type": "integer" },
               "enabled": { "type": "boolean" },
               "mode": { "type": "string", "enum": ["automatic", "manual"] },
+              "temporary": { "type": "boolean" },
+              "expires_at": { "type": ["integer", "null"] },
               "fallback_egress": { "type": ["string", "null"] },
               "region_switch_margin_ms": { "type": "integer", "minimum": 0 },
               "leaf_switch_margin_ms": { "type": "integer", "minimum": 0 },
@@ -144,8 +146,46 @@
           "additionalProperties": {
             "type": "object",
             "properties": {
+              "base_trunk": { "type": "string", "enum": ["direct", "overseas"] },
               "egress": { "type": "string" },
-              "target": { "type": "string", "const": "direct" }
+              "target": { "type": "string", "const": "direct" },
+              "temporary": { "type": "boolean" },
+              "expires_at": { "type": ["integer", "null"] },
+              "extra_rules": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "value"],
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["domain_suffix", "ip_cidr"] },
+                    "value": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "custom_services": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "display_name", "base_trunk", "rules"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "display_name": { "type": "string", "minLength": 1 },
+              "base_trunk": { "type": "string", "enum": ["direct", "overseas"] },
+              "rules": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "value"],
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["domain_suffix", "ip_cidr"] },
+                    "value": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
             }
           }
         },
@@ -304,6 +344,8 @@
         "egresses": { "type": "array", "items": { "type": "object" } },
         "route_units": { "type": "array", "items": { "$ref": "#/$defs/RouteUnitStatus" } },
         "services": { "type": "array", "items": { "type": "object" } },
+        "service_cards": { "type": "array", "items": { "type": "object" } },
+        "custom_services": { "type": "array", "items": { "type": "object" } },
         "business_groups": { "type": "array", "items": { "type": "object" } },
         "providers": { "type": "array", "items": { "type": "object" } },
         "regions": { "type": "array", "items": { "type": "object" } },
@@ -358,6 +400,8 @@
     "GET /v1/status": { "response": "Envelope<StatusSnapshot>" },
     "POST /v1/egresses/{id}/select": { "request": "SelectRegionRequest", "response": "Envelope" },
     "POST /v1/egresses/{id}/auto": { "response": "Envelope" },
+    "POST /v1/service-cards": { "response": "Envelope" },
+    "POST /v1/service-cards/{id}": { "response": "Envelope" },
     "GET /v1/subscriptions": { "response": "Envelope" },
     "POST /v1/subscriptions": { "response": "Envelope" },
     "DELETE /v1/subscriptions/{id}": { "response": "Envelope" },

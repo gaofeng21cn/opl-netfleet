@@ -42,6 +42,7 @@
           "onboarding_apply",
           "config_save",
           "config_apply",
+          "service_card_set",
           "enable",
           "select_auto",
           "select_region",

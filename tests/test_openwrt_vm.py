@@ -75,7 +75,11 @@ ssh() {
                        if isinstance(node, ast.ClassDef) and node.name == 'Handler')
         scope = dict(http=http, json=json, time=time, urlsplit=urlsplit, parse_qs=parse_qs)
         exec(compile(ast.Module(body=[handler], type_ignores=[]), '<vm-probe-handler>', 'exec'), scope)
-        with http.server.ThreadingHTTPServer(('127.0.0.1', 0), scope['Handler']) as server:
+        try:
+            server_cm = http.server.ThreadingHTTPServer(('127.0.0.1', 0), scope['Handler'])
+        except PermissionError as exc:
+            self.skipTest(f'loopback bind unavailable in sandbox: {exc}')
+        with server_cm as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
             thread.start()
             try:

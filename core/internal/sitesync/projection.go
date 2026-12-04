@@ -23,6 +23,7 @@ var (
 	validCmdKinds   = map[string]bool{
 		"adopt_local_subscriptions": true,
 		"select_exit":               true,
+		"service_card_set":          true,
 		"apply_policy":              true,
 		"refresh_subscriptions":     true,
 		"run_selection":             true,
@@ -245,6 +246,12 @@ func ProjectHeartbeat(
 		if en, ok := item["enabled"].(bool); ok {
 			eg.Enabled = &en
 		}
+		if tmp, ok := item["temporary"].(bool); ok && tmp {
+			eg.Temporary = &tmp
+		}
+		if exp, ok := nonNegInt64Val(item["expires_at"]); ok && exp > 0 {
+			eg.ExpiresAt = &exp
+		}
 		if fb := str(item["fallback_egress"]); ValidIdentifier(fb) {
 			eg.FallbackEgress = fb
 		}
@@ -402,6 +409,7 @@ func ProjectHeartbeat(
 		Mode:               mode,
 		RouteUnits:         routeUnitsOut,
 		Services:           servicesOut,
+		ServiceCards:       projectServiceCards(status["service_cards"], providerNames, regionNames, token),
 		Egresses:           egressesOut,
 		BusinessGroups:     bgOut,
 		Selection:          sel,
@@ -479,7 +487,7 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 
 	egresses := make([]PolicySummaryEgress, 0)
 	for _, e := range sliceOfMaps(cfgSnap["egresses"]) {
-		if len(egresses) >= 32 {
+		if len(egresses) >= 64 {
 			break
 		}
 		id := str(e["id"])
@@ -613,6 +621,7 @@ func buildPolicySummary(cfgSnap, status map[string]any, egressSelectable map[str
 		Services:         services,
 		BusinessGroups:   bgs,
 		ServiceOverrides: projectServiceOverrides(cfgSnap["service_overrides"]),
+		CustomServices:   projectCustomServices(cfgSnap["custom_services"]),
 		RoutingRules:     rules,
 		Automation:       auto,
 	}
@@ -844,12 +853,157 @@ func projectServiceOverrides(raw any) map[string]policy.ServiceOverride {
 			continue
 		}
 		ov := src[sid]
-		switch {
-		case ov.Target == "direct":
-			out[sid] = policy.ServiceOverride{Target: "direct"}
-		case ValidIdentifier(ov.Egress):
-			out[sid] = policy.ServiceOverride{Egress: ov.Egress}
+		clean := policy.ServiceOverride{}
+		if ov.BaseTrunk == "direct" || ov.BaseTrunk == "overseas" {
+			clean.BaseTrunk = ov.BaseTrunk
 		}
+		if ov.Target == "direct" {
+			clean.Target = "direct"
+		} else if ValidIdentifier(ov.Egress) {
+			clean.Egress = ov.Egress
+		}
+		if ov.Temporary && ov.ExpiresAt != nil {
+			clean.Temporary = true
+			clean.ExpiresAt = ov.ExpiresAt
+		}
+		if len(ov.ExtraRules) > 0 {
+			clean.ExtraRules = append([]policy.RoutingRule(nil), ov.ExtraRules...)
+		}
+		if clean.Target != "" || clean.Egress != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
+			out[sid] = clean
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func projectCustomServices(raw any) []policy.CustomService {
+	if raw == nil {
+		return nil
+	}
+	src, ok := raw.([]policy.CustomService)
+	if !ok {
+		data, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(data, &src) != nil {
+			return nil
+		}
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]policy.CustomService, 0, len(src))
+	for _, cs := range src {
+		if len(out) >= 64 || !ValidIdentifier(cs.ID) {
+			continue
+		}
+		if cs.BaseTrunk != "direct" && cs.BaseTrunk != "overseas" {
+			continue
+		}
+		dname := SanitizeDisplayText(cs.DisplayName, 80)
+		if dname == "" || len(cs.Rules) == 0 {
+			continue
+		}
+		out = append(out, policy.CustomService{
+			ID:          cs.ID,
+			DisplayName: dname,
+			BaseTrunk:   cs.BaseTrunk,
+			Rules:       append([]policy.RoutingRule(nil), cs.Rules...),
+		})
+	}
+	return out
+}
+
+func projectServiceCards(raw any, providerNames, regionNames map[string]string, token string) []HeartbeatServiceCard {
+	items := sliceOfMaps(raw)
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]HeartbeatServiceCard, 0, len(items))
+	for _, item := range items {
+		if len(out) >= 128 {
+			break
+		}
+		id := str(item["id"])
+		if !ValidIdentifier(id) {
+			continue
+		}
+		preset := str(item["preset_trunk"])
+		if preset != "direct" && preset != "overseas" {
+			preset = "overseas"
+		}
+		base := str(item["base_trunk"])
+		if base != "direct" && base != "overseas" {
+			base = preset
+		}
+		act := str(item["activation"])
+		if act != "follow_trunk" && act != "temporary" && act != "permanent" {
+			act = "follow_trunk"
+		}
+		tm := str(item["target_mode"])
+		if tm != "follow_trunk" && tm != "auto" && tm != "region" && tm != "direct" {
+			tm = "follow_trunk"
+		}
+		isCustom, _ := item["is_custom"].(bool)
+		trunkCustom, _ := item["trunk_customized"].(bool)
+		temp, _ := item["temporary"].(bool)
+		card := HeartbeatServiceCard{
+			ID:                id,
+			DisplayName:       SanitizeDisplayText(firstNonEmpty(str(item["display_name"]), id), 120),
+			IsCustom:          isCustom,
+			PresetTrunk:       preset,
+			BaseTrunk:         base,
+			TrunkCustomized:   trunkCustom,
+			Activation:        act,
+			Temporary:         temp,
+			TargetMode:        tm,
+			SelectableRegions: filterIdentifiers(sliceOfStrings(item["selectable_regions"]), 64),
+			Qualification:     sanitizeQualification(item["qualification"]),
+		}
+		if exp, ok := nonNegInt64Val(item["expires_at"]); ok && exp > 0 {
+			card.ExpiresAt = &exp
+		}
+		if rem, ok := nonNegInt64Val(item["remaining_seconds"]); ok {
+			card.RemainingSeconds = &rem
+		}
+		if eid := str(item["egress_id"]); ValidIdentifier(eid) {
+			card.EgressID = eid
+		}
+		if ceid := str(item["card_egress_id"]); ValidIdentifier(ceid) {
+			card.CardEgressID = ceid
+		}
+		if seid := str(item["shared_egress_id"]); ValidIdentifier(seid) {
+			card.SharedEgressID = seid
+		}
+		if mrid := str(item["manual_region_id"]); ValidIdentifier(mrid) {
+			card.ManualRegionID = mrid
+		}
+		if st := str(item["state"]); validRouteState[st] {
+			card.State = st
+		}
+		if dp := str(item["data_path"]); validDataPath[dp] {
+			card.DataPath = dp
+		}
+		if selEg := str(item["selected_egress_id"]); ValidIdentifier(selEg) {
+			card.SelectedEgressID = selEg
+		}
+		if pid := str(item["provider_id"]); ValidIdentifier(pid) {
+			card.ProviderID = pid
+			card.ProviderName = providerNames[pid]
+		}
+		if rid := str(item["region_id"]); ValidIdentifier(rid) {
+			card.RegionID = rid
+			card.RegionName = regionNames[rid]
+		}
+		if leaf := SanitizeDisplayText(str(item["selected_leaf"]), 120); leaf != "" {
+			card.NodeName = leaf
+			card.NodeID = nodeHash(token, leaf)
+		}
+		if ms, ok := boundedRTT(item["delay_ms"], item["rtt_ms"]); ok {
+			card.RTTMS = &ms
+		}
+		out = append(out, card)
 	}
 	if len(out) == 0 {
 		return nil

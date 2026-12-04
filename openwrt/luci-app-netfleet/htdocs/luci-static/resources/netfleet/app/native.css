@@ -2136,3 +2136,174 @@
 		padding-left: 10px;
 	}
 }
+
+/* Universal Service Card capsules, quick modal, and 4-in-1 config workbench */
+.netfleet-native .netfleet-trunk-right {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.netfleet-native .netfleet-capsule-hint {
+	font-size: 12px;
+}
+.netfleet-native .netfleet-trunk-tag.is-clickable {
+	cursor: pointer;
+	font: inherit;
+	font-size: 12.5px;
+	padding: 3px 10px;
+	min-height: 28px;
+	transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.netfleet-native .netfleet-trunk-tag.is-clickable:hover {
+	border-color: var(--nf-accent);
+	background: var(--nf-accent-soft);
+	color: var(--nf-accent);
+}
+.netfleet-native .netfleet-trunk-tag.is-customized {
+	border-color: var(--nf-accent);
+}
+.netfleet-native .netfleet-direct-trunk-group {
+	margin-bottom: 14px;
+}
+.netfleet-native .netfleet-direct-subset {
+	margin: 8px 0 14px 24px;
+}
+.netfleet-native .netfleet-overseas-capsules {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	padding: 10px 18px;
+	border-bottom: 1px solid var(--nf-border-subtle);
+	background: var(--nf-surface);
+}
+.netfleet-native .netfleet-seg-group {
+	display: inline-grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	border: 1px solid var(--nf-border);
+	border-radius: var(--nf-radius-control);
+	background: var(--nf-surface-muted);
+	overflow: hidden;
+}
+.netfleet-native .netfleet-seg-group.is-three {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.netfleet-native .netfleet-seg-group.is-four {
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.netfleet-native .netfleet-seg-btn {
+	min-height: 36px;
+	padding: 0 12px;
+	border: 0;
+	border-right: 1px solid var(--nf-border-subtle);
+	background: transparent;
+	color: var(--nf-text);
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.netfleet-native .netfleet-seg-group.is-compact .netfleet-seg-btn {
+	min-height: 32px;
+	padding: 0 10px;
+	font-size: 12.5px;
+}
+.netfleet-native .netfleet-seg-btn:last-child {
+	border-right: 0;
+}
+.netfleet-native .netfleet-seg-btn.is-active {
+	background: var(--nf-accent);
+	color: #fff;
+}
+.netfleet-native .netfleet-card-modal-foot {
+	margin-top: 10px;
+	padding-top: 10px;
+	border-top: 1px solid var(--nf-border-subtle);
+}
+.netfleet-native .netfleet-modal-actions {
+	display: flex;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 16px;
+}
+.netfleet-native .netfleet-card-workbench-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 16px;
+	margin: 12px 0 14px;
+}
+.netfleet-native .netfleet-card-workbench-toolbar .netfleet-subtabs {
+	margin-bottom: 0;
+	border-bottom: 0;
+	padding-bottom: 0;
+}
+.netfleet-native .netfleet-card-search {
+	max-width: 240px;
+}
+.netfleet-native .netfleet-card-workbench-list {
+	display: grid;
+	gap: 10px;
+	margin-bottom: 26px;
+}
+.netfleet-native .netfleet-card-workbench-row {
+	border: 1px solid var(--nf-border);
+	border-radius: var(--nf-radius-surface);
+	background: var(--nf-surface);
+	padding: 12px 16px;
+}
+.netfleet-native .netfleet-card-workbench-row.is-independent {
+	border-left: 3px solid var(--nf-accent);
+}
+.netfleet-native .netfleet-card-workbench-main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px 18px;
+}
+.netfleet-native .netfleet-card-workbench-title {
+	display: grid;
+	gap: 3px;
+	min-width: 180px;
+	flex: 1 1 200px;
+}
+.netfleet-native .netfleet-card-workbench-title small {
+	color: var(--nf-muted);
+	font-size: 12px;
+}
+.netfleet-native .netfleet-card-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 3px;
+}
+.netfleet-native .netfleet-card-workbench-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 10px 14px;
+}
+.netfleet-native .netfleet-card-control-col {
+	display: grid;
+	gap: 4px;
+}
+.netfleet-native .netfleet-card-control-col > small {
+	color: var(--nf-muted);
+	font-size: 11.5px;
+	font-weight: 600;
+}
+.netfleet-native .netfleet-card-row-actions {
+	margin-top: 0;
+}
+.netfleet-native .netfleet-card-workbench-drawer {
+	margin-top: 12px;
+	padding-top: 12px;
+	border-top: 1px solid var(--nf-border-subtle);
+	display: grid;
+	gap: 8px;
+}

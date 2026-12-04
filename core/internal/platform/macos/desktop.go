@@ -389,13 +389,15 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			a.stateMu.RLock()
-			running := a.state.Scheduler.Running && a.state.Mode == "netfleet" && !a.closing
+			isNetfleet := a.state.Mode == "netfleet" && !a.closing
+			running := a.state.Scheduler.Running && isNetfleet
 			a.stateMu.RUnlock()
-			if !running {
+			if !isNetfleet {
 				continue
 			}
 			a.actionMu.Lock()
-			if a.manifest != nil && a.core.Status(ctx)["running"] == true && a.slotPool != nil {
+			a.expireTemporaryCardsLocked(ctx)
+			if running && a.manifest != nil && a.core.Status(ctx)["running"] == true && a.slotPool != nil {
 				_ = a.runSelectionLocked(ctx)
 			}
 			a.actionMu.Unlock()
@@ -644,6 +646,12 @@ func (a *DesktopApp) dispatchAction(ctx context.Context, input map[string]any) (
 		return a.configMutationAction(ctx, input["request"], false)
 	case "config-apply":
 		return a.configMutationAction(ctx, input["request"], true)
+	case "service-card-set":
+		reqObj := input["request"]
+		if reqObj == nil {
+			reqObj = input
+		}
+		return a.serviceCardSetAction(ctx, stringVal(input["id"]), reqObj)
 	case "backup-export":
 		return a.backupExport()
 	case "backup-restore":
@@ -1492,6 +1500,104 @@ func (a *DesktopApp) configMutationAction(ctx context.Context, rawReq any, hotAp
 		"saved":  true,
 		"config": a.apiSrv.BuildDeviceConfigSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", Active: &active}),
 	}, nil
+}
+
+func (a *DesktopApp) serviceCardSetAction(ctx context.Context, paramID string, rawReq any) (map[string]any, error) {
+	var body struct {
+		ID string `json:"id,omitempty"`
+		policy.ServiceCardMutation
+	}
+	if rawReq != nil {
+		b, err := json.Marshal(rawReq)
+		if err != nil || json.Unmarshal(b, &body) != nil {
+			return nil, errors.New("service_card_request_unreadable")
+		}
+	}
+	id := strings.TrimSpace(paramID)
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	store := policy.NewStore(a.policyPath)
+	cur, curRev, err := store.Read()
+	if err != nil {
+		return nil, errors.New("policy_unreadable")
+	}
+	if body.Revision != "" && curRev != "" && body.Revision != curRev {
+		return nil, errors.New("config_revision_conflict")
+	}
+	var baseServices []policy.Service
+	if a.base != nil {
+		baseServices = a.base.Services
+	}
+	next, targetEg, err := policy.ApplyServiceCardMutation(cur, baseServices, id, body.ServiceCardMutation, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	rev, err := store.Write(next, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := a.applyCompiledPolicy(ctx, next, true); err != nil {
+		_, _ = store.Write(cur, "")
+		return nil, err
+	}
+	a.apiSrv.SetPolicyState(next, rev)
+	st := a.snapshotState()
+	active := st.Mode == "netfleet" && boolVal(a.core.Status(ctx)["running"])
+	reconnect := body.Reconnect == nil || *body.Reconnect
+	if active && reconnect && st.Ports.Controller > 0 {
+		mclient := &reconciler.MihomoClient{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Controller), Secret: st.ControllerSecret}
+		api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, id)
+	}
+	a.apiSrv.EmitEvent("service_card.updated", fmt.Sprintf("业务卡片 %s 已更新", id), map[string]any{
+		"service_id": id,
+		"activation": body.Activation,
+		"base_trunk": body.BaseTrunk,
+		"egress_id":  targetEg,
+	})
+	return map[string]any{
+		"applied":    true,
+		"revision":   rev,
+		"service_id": id,
+		"egress_id":  targetEg,
+		"status":     a.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", OperatingMode: st.Mode, Active: &active}),
+		"config":     a.apiSrv.BuildDeviceConfigSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", Active: &active}),
+	}, nil
+}
+
+func (a *DesktopApp) expireTemporaryCardsLocked(ctx context.Context) {
+	store := policy.NewStore(a.policyPath)
+	cur, _, err := store.Read()
+	if err != nil {
+		return
+	}
+	var baseServices []policy.Service
+	if a.base != nil {
+		baseServices = a.base.Services
+	}
+	next, expiredIDs, changed := policy.ExpireTemporaryOverrides(cur, baseServices, time.Now().Unix())
+	if !changed {
+		return
+	}
+	rev, err := store.Write(next, "")
+	if err != nil {
+		return
+	}
+	if err := a.applyCompiledPolicy(ctx, next, true); err != nil {
+		_, _ = store.Write(cur, "")
+		return
+	}
+	a.apiSrv.SetPolicyState(next, rev)
+	st := a.snapshotState()
+	if st.Mode == "netfleet" && boolVal(a.core.Status(ctx)["running"]) && st.Ports.Controller > 0 {
+		mclient := &reconciler.MihomoClient{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Controller), Secret: st.ControllerSecret}
+		for _, sid := range expiredIDs {
+			api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, sid)
+		}
+	}
+	for _, sid := range expiredIDs {
+		a.apiSrv.EmitEvent("service_card.expired", sid+" 临时规则到期已自动归位", map[string]any{"service_id": sid})
+	}
 }
 
 func (a *DesktopApp) backupExport() (map[string]any, error) {

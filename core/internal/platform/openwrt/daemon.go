@@ -267,6 +267,7 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 	for {
 		d.reconcileStartupActive(ctx)
 		d.mu.Lock()
+		d.expireTemporaryCardsLocked(ctx)
 		p, _, err := d.store.Read()
 		if err == nil && p.Main.Enabled && p.Automation.Enabled && d.manifest != nil && d.rec.Snapshot().Active {
 			selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
@@ -391,6 +392,10 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		}
 		d.pending = false
 		return map[string]any{"applied": true, "revision": rev, "config": d.configPayload(ctx)}, nil
+	case "service_card_set":
+		id, _ := params["id"].(string)
+		reqRaw := extractRPCRequest(params, rawParams)
+		return d.serviceCardSetAction(ctx, id, reqRaw)
 	case "compile":
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -621,7 +626,13 @@ func (d *Daemon) applyKernelBypassUCI(ctx context.Context, p policy.PolicyDocume
 		}
 	}
 
-	wantV4, wantV6 := directBypassCIDRs(p.RoutingRules)
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	allDirectRules := append([]policy.RoutingRule(nil), p.RoutingRules...)
+	allDirectRules = append(allDirectRules, policy.DirectServiceCIDRs(p, baseServices)...)
+	wantV4, wantV6 := directBypassCIDRs(allDirectRules)
 	for _, spec := range []struct {
 		suffix string
 		want   []string
@@ -950,6 +961,105 @@ func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
 	}
 	d.apiSrv.EmitEvent("runtime.disabled", "已停用 NetFleet 接管并恢复直连/原生状态", nil)
 	return map[string]any{"disabled": true, "clean": boolVal(d.plat.Gateway.Status(ctx)["clean"])}, nil
+}
+
+func (d *Daemon) serviceCardSetAction(ctx context.Context, paramID string, reqRaw json.RawMessage) (map[string]any, error) {
+	var body struct {
+		ID string `json:"id,omitempty"`
+		policy.ServiceCardMutation
+	}
+	if len(reqRaw) > 0 {
+		if err := json.Unmarshal(reqRaw, &body); err != nil {
+			return nil, fmt.Errorf("service_card_request_unreadable: %w", err)
+		}
+	}
+	id := strings.TrimSpace(paramID)
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur, curRev, err := d.store.Read()
+	if err != nil {
+		return nil, errors.New("policy_unreadable")
+	}
+	if body.Revision != "" && curRev != "" && body.Revision != curRev {
+		return nil, errors.New("config_revision_conflict")
+	}
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	next, targetEg, err := policy.ApplyServiceCardMutation(cur, baseServices, id, body.ServiceCardMutation, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	rev, err := d.store.Write(next, "")
+	if err != nil {
+		return nil, err
+	}
+	active := d.isRuntimeActive(ctx)
+	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+		_, _ = d.store.Write(cur, "")
+		return nil, err
+	}
+	d.apiSrv.SetPolicyState(next, rev)
+	d.pending = false
+	reconnect := body.Reconnect == nil || *body.Reconnect
+	if active && reconnect {
+		if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
+			api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, id)
+		}
+	}
+	d.apiSrv.EmitEvent("service_card.updated", id, map[string]any{
+		"service_id": id,
+		"activation": body.Activation,
+		"base_trunk": body.BaseTrunk,
+		"egress_id":  targetEg,
+	})
+	return map[string]any{
+		"applied":    true,
+		"revision":   rev,
+		"service_id": id,
+		"egress_id":  targetEg,
+		"status":     d.statusPayload(ctx),
+		"config":     d.configPayload(ctx),
+	}, nil
+}
+
+func (d *Daemon) expireTemporaryCardsLocked(ctx context.Context) {
+	cur, _, err := d.store.Read()
+	if err != nil {
+		return
+	}
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	next, expiredIDs, changed := policy.ExpireTemporaryOverrides(cur, baseServices, time.Now().Unix())
+	if !changed {
+		return
+	}
+	rev, err := d.store.Write(next, "")
+	if err != nil {
+		return
+	}
+	active := d.isRuntimeActive(ctx)
+	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+		_, _ = d.store.Write(cur, "")
+		return
+	}
+	d.apiSrv.SetPolicyState(next, rev)
+	if active {
+		if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
+			for _, sid := range expiredIDs {
+				api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, sid)
+			}
+		}
+	}
+	for _, sid := range expiredIDs {
+		d.apiSrv.EmitEvent("service_card.expired", sid+" 临时规则到期已自动归位", map[string]any{"service_id": sid})
+	}
 }
 
 func (d *Daemon) selectAutoAction(ctx context.Context, egressID string) (map[string]any, error) {

@@ -9,8 +9,8 @@
 所有界面（OpenWrt LuCI、macOS Desktop、Cloud Sync）与 CLI/验收测试均消费统一、强类型版本化的 **Control API v1**（Unix Socket HTTP `/v1/*`，契约见 `core/contracts/control-api-v1.schema.json`），不再允许直接耦合内部文件格式、直接调用平台脚本或提交动态模块路径。三类叶子数据更新与管理遵守[模块与叶子扩展](extensions.md)。私有配置读取需要管理权限；写入绑定新鲜配置 revision，校验、预览、提交和实际生效分别回读。
 
 关键接口端点按职责分为四组：
-- **只读投影与诊断**：`GET /v1/health`、`GET /v1/status`、`GET /v1/events`、`GET /v1/connections`、`GET /v1/policy`、`GET /v1/subscriptions`；
-- **运行控制与选路**：`POST /v1/probe`、`POST /v1/service-probe`、`POST /v1/compile`、`POST /v1/enable`、`POST /v1/disable`、`POST /v1/egresses/{id}/select`、`POST /v1/select-auto`、`POST /v1/subscriptions/refresh`；
+- **只读投影与诊断**：`GET /v1/health`、`GET /v1/status`（含 `service_cards` 通用业务卡片投影与临时接管剩余 TTL）、`GET /v1/events`、`GET /v1/connections`、`GET /v1/policy`、`GET /v1/subscriptions`；
+- **运行控制与选路**：`POST /v1/probe`、`POST /v1/service-probe`、`POST /v1/compile`、`POST /v1/enable`、`POST /v1/disable`、`POST /v1/egresses/{id}/select`、`POST /v1/select-auto`、`POST /v1/service-cards`、`POST /v1/service-cards/{id}`、`POST /v1/subscriptions/refresh`；
 - **配置、接入与维护**：`POST /v1/config/validate`、`POST /v1/config/apply`、`POST /v1/onboarding/discover`、`POST /v1/onboarding/apply`、`POST /v1/network/*`、`POST /v1/maintenance/*`；
 - **云配对与同步**：`GET /v1/cloud`、`POST /v1/cloud/enroll`、`POST /v1/cloud/bind`、`POST /v1/cloud/sync`、`POST /v1/cloud/adopt`、`POST /v1/cloud/disconnect`。
 
