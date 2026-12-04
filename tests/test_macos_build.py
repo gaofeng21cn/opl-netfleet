@@ -93,6 +93,14 @@ class MacOSBuildIdentityTests(unittest.TestCase):
             builder.validate_sparkle_plist({**checked_in, "SUPublicEDKey": "AAAA"})
         with self.assertRaisesRegex(RuntimeError, "SUAutomaticallyUpdate"):
             builder.validate_sparkle_plist({**checked_in, "SUAutomaticallyUpdate": True})
+        with self.assertRaisesRegex(RuntimeError, "SUAllowsAutomaticUpdates"):
+            builder.validate_sparkle_plist({**checked_in, "SUAllowsAutomaticUpdates": True})
+        with self.assertRaisesRegex(RuntimeError, "CFBundleAllowMixedLocalizations"):
+            builder.validate_sparkle_plist({**checked_in, "CFBundleAllowMixedLocalizations": False})
+        with self.assertRaisesRegex(RuntimeError, "CFBundleDevelopmentRegion"):
+            builder.validate_sparkle_plist({**checked_in, "CFBundleDevelopmentRegion": ""})
+        with self.assertRaisesRegex(RuntimeError, "CFBundleLocalizations"):
+            builder.validate_sparkle_plist({**checked_in, "CFBundleLocalizations": ["en"]})
         with self.assertRaisesRegex(RuntimeError, "CFBundleVersion"):
             builder.validate_sparkle_plist({**checked_in, "CFBundleVersion": "0"})
 

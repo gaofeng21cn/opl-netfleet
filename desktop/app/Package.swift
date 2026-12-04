@@ -11,7 +11,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
-        .package(url: "https://github.com/gaofeng21cn/opl-mac-menubar-kit", from: "0.1.0")
+        .package(url: "https://github.com/gaofeng21cn/opl-mac-menubar-kit", from: "0.2.0")
     ],
     targets: [
         .executableTarget(

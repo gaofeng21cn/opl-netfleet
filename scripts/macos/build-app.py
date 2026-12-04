@@ -65,6 +65,16 @@ def validate_sparkle_plist(info):
         raise RuntimeError("Info.plist must enable SUEnableAutomaticChecks")
     if info.get("SUAutomaticallyUpdate") is not False:
         raise RuntimeError("Info.plist must set SUAutomaticallyUpdate=false")
+    if info.get("SUAllowsAutomaticUpdates") is not False:
+        raise RuntimeError("Info.plist must set SUAllowsAutomaticUpdates=false")
+    if info.get("CFBundleAllowMixedLocalizations") is not True:
+        raise RuntimeError("Info.plist must set CFBundleAllowMixedLocalizations=true")
+    region = info.get("CFBundleDevelopmentRegion")
+    if not isinstance(region, str) or not region.strip():
+        raise RuntimeError("Info.plist must declare a non-empty CFBundleDevelopmentRegion")
+    localizations = info.get("CFBundleLocalizations")
+    if not isinstance(localizations, list) or not {"zh-Hans", "zh_CN", "en"}.issubset(localizations):
+        raise RuntimeError("Info.plist CFBundleLocalizations must include zh-Hans, zh_CN, and en")
     if not re.fullmatch(r"[1-9][0-9]*", str(info.get("CFBundleVersion", ""))):
         raise RuntimeError(f"CFBundleVersion must be a positive integer, got {info.get('CFBundleVersion')!r}")
     pub_key = info.get("SUPublicEDKey")

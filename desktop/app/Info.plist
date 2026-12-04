@@ -10,6 +10,19 @@
 	<string>OPL NetFleet</string>
 	<key>CFBundleDisplayName</key>
 	<string>OPL NetFleet</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>zh_CN</string>
+		<string>zh-Hant</string>
+		<string>zh_TW</string>
+		<string>zh_HK</string>
+		<string>en</string>
+	</array>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
 	<key>CFBundleIconFile</key>
 	<string>NetFleet.icns</string>
 	<key>CFBundlePackageType</key>
@@ -30,6 +43,8 @@
 		<true/>
 	</dict>
 	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
