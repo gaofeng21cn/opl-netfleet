@@ -31,6 +31,7 @@ const nav = (surface: VocabularySurface): NavigationItem[] => pagesFor(surface).
 
 interface ShellProps {
   platform?: 'openwrt' | 'desktop';
+  nativeChrome?: boolean;
   view: ViewId;
   onViewChange(view: ViewId): void;
   preview?: PreviewControls;
@@ -53,6 +54,7 @@ interface ShellProps {
 
 export function Shell({
   platform = 'openwrt',
+  nativeChrome = false,
   view,
   onViewChange,
   preview,
@@ -72,6 +74,17 @@ export function Shell({
   children,
   notice,
 }: ShellProps) {
+  if (platform === 'desktop' && nativeChrome) {
+    return (
+      <div className="nf-app nf-desktop nf-native-chrome">
+        <div className="nf-stage">
+          <main className="nf-main">{children}</main>
+          {notice}
+        </div>
+      </div>
+    );
+  }
+
   const items = nav(platform === 'desktop' ? 'desktop' : 'openwrt');
   const dragProps = platform === 'desktop' && onWindowDrag ? {
     onMouseDown: (event: React.MouseEvent<HTMLElement>) => {
@@ -87,10 +100,14 @@ export function Shell({
   return (
     <div className={`nf-app${platform === 'desktop' ? ' nf-desktop' : ''}`}>
       <aside className="nf-sidebar">
-        <div className="nf-brand" {...dragProps}>
-          {platform === 'desktop' ? <img src="/logo.png" alt="" className="nf-brand-logo" /> : <Network aria-hidden="true" />}
-          <span><strong>OPL</strong> NetFleet</span>
-        </div>
+        {platform !== 'desktop' ? (
+          <div className="nf-brand">
+            <Network aria-hidden="true" />
+            <span><strong>OPL</strong> NetFleet</span>
+          </div>
+        ) : (
+          <div className="nf-sidebar-top-spacer" {...dragProps} aria-hidden="true" />
+        )}
         <nav className="nf-nav" aria-label="NetFleet 导航">
           {items.map((item) => {
             const Icon = item.icon;

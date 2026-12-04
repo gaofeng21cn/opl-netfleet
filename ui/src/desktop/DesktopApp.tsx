@@ -17,7 +17,7 @@ import type { DesktopNetFleetClient } from './client';
 import type { DesktopSnapshot } from './types';
 import { DesktopConfiguration } from './DesktopConfiguration';
 import { DesktopTools, RuntimeControls, SubscriptionManager, type RunAction } from './panels';
-import { openDashboardThroughHost, reportHostState, triggerHostWindowDrag } from './hostBridge';
+import { hasNativeHostChrome, openDashboardThroughHost, reportHostState, triggerHostWindowDrag } from './hostBridge';
 import { hostState } from './hostState';
 import type { NetworkMode } from './types';
 
@@ -104,9 +104,27 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const businessBlocked = blocked || !status || Boolean(snapshot?.error);
   const automaticId = status?.selection?.automatic_egress_ids?.[0] || status?.egresses.find(egress => egress.enabled && egress.mode === 'automatic')?.id;
   const readyToSelect = !businessBlocked && snapshot?.runtime.mode === 'netfleet' && snapshot.runtime.running;
-  // Host menus and shortcuts reuse this page's serialized action path, so the
-  // menu can never start, take over the network or switch an exit on its own.
-  const host = useMemo(() => hostState(snapshot, busy), [busy, snapshot]);
+  const openDashboard = useCallback(async () => {
+    if (!snapshot?.dashboard.available) return;
+    try {
+      const { url } = await client.dashboardUrl();
+      if (!url) throw new Error('面板地址不可用');
+      if (!openDashboardThroughHost(url)) window.open(url, '_blank', 'noopener');
+    } catch (reason) {
+      setResult({ id: crypto.randomUUID(), title: '打开 Zashboard', detail: reasonText(reason), warning: true });
+    }
+  }, [client, snapshot?.dashboard.available]);
+  const dashboardUnavailableReason = dashboardReasons[snapshot?.dashboard?.reason ?? ''] || 'Zashboard 当前不可用';
+  // Host menus, native sidebar, and unified toolbar reuse this page's serialized
+  // action path, so native chrome can never mutate state outside the page owner.
+  const host = useMemo(() => ({
+    ...hostState(snapshot, busy),
+    view,
+    connected: connected && !snapshot?.error,
+    canSelect: Boolean(readyToSelect && automaticId),
+    dashboardReady: Boolean(snapshot?.dashboard?.available),
+    dashboardReason: dashboardUnavailableReason,
+  }), [automaticId, busy, connected, dashboardUnavailableReason, readyToSelect, snapshot, view]);
   useEffect(() => {
     const command = (event: Event) => {
       const detail = (event as CustomEvent<HostCommand>).detail;
@@ -114,13 +132,18 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       const argument = typeof detail === 'string' ? {} as Record<string, string | undefined> : (detail ?? {});
       if (!next) return;
       if (next === 'refresh') { void refresh(); return; }
+      if (next === 'open-dashboard') { void openDashboard(); return; }
       if (pages.includes(next as typeof pages[number])) { navigate(next as ViewId); return; }
       // Names the page already owned stay available to both forms, so a menu
       // entry and a keyboard shortcut always reach the same action.
       const startable = Boolean(snapshot?.runtime.configured || snapshot?.runtime.running);
       if (next === 'start' && connected && startable && !busy) void run('启动 NetFleet', () => client.enable());
       if (next === 'stop' && connected && snapshot?.runtime.running && !busy) void run('停止代理', () => client.action('mode', { mode: 'direct' }));
-      if (next === 'reselect' && readyToSelect && automaticId) { navigate('overview'); setConfirmAutomatic(true); return; }
+      if (next === 'reselect' && readyToSelect && automaticId) {
+        if (!['overview', 'exits', 'regions'].includes(view)) navigate('overview');
+        setConfirmAutomatic(true);
+        return;
+      }
       if (next === 'select-auto' && argument.egress && connected && readyToSelect && !busy && argument.egress === automaticId) {
         void run('恢复自动选优', () => client.selectAuto(argument.egress!));
         return;
@@ -145,27 +168,15 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
     };
     addEventListener('netfleet-command', command);
     return () => removeEventListener('netfleet-command', command);
-  }, [automaticId, busy, client, connected, navigate, readyToSelect, refresh, run, snapshot?.runtime.configured, snapshot?.runtime.running]);
+  }, [automaticId, busy, client, connected, navigate, openDashboard, readyToSelect, refresh, run, snapshot?.runtime.configured, snapshot?.runtime.running, view]);
   useEffect(() => { reportHostState(host); }, [host]);
   const openSubscriptions = () => setShowSubscriptions(true);
-  // Opening the panel is a read of the connection credential plus a host action;
-  // it never becomes a business mutation and never joins the serialized run path.
-  const openDashboard = useCallback(async () => {
-    if (!snapshot?.dashboard.available) return;
-    try {
-      const { url } = await client.dashboardUrl();
-      if (!url) throw new Error('面板地址不可用');
-      if (!openDashboardThroughHost(url)) window.open(url, '_blank', 'noopener');
-    } catch (reason) {
-      setResult({ id: crypto.randomUUID(), title: '打开 Zashboard', detail: reasonText(reason), warning: true });
-    }
-  }, [client, snapshot?.dashboard.available]);
   const selectionBlocked = !connected || snapshot?.error ? '状态读取失败，请刷新后重试' : busy ? '已有操作正在执行' : !readyToSelect ? '启用 NetFleet 后可切换地区' : undefined;
   const automatic = automaticSelectionCopy(Boolean(status?.selection?.automation_paused));
   const sourceDialogOpen = showSubscriptions && view === 'providers';
   const readFailure = (readError || snapshot?.error) && <div className="nf-alert" role="alert"><AlertCircle aria-hidden="true" /><span>{readError || snapshot?.error}</span></div>;
   const feedback = <ActionFeedback progress={progress} elapsed={elapsed} result={result} inline={sourceDialogOpen} onDismiss={dismissResult} />;
-  return <Shell notice={!sourceDialogOpen && feedback} platform="desktop" view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardReasons[snapshot?.dashboard?.reason ?? ''] || 'Zashboard 当前不可用'} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()} onWindowDrag={triggerHostWindowDrag}>
+  return <Shell notice={!sourceDialogOpen && feedback} platform="desktop" nativeChrome={hasNativeHostChrome()} view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardUnavailableReason} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()} onWindowDrag={triggerHostWindowDrag}>
 
     {!sourceDialogOpen && readFailure}
     {!snapshot && <p className="nf-empty">{busy ? '正在读取本机运行状态…' : '尚未取得本机状态。请使用“刷新”重新连接。'}</p>}

@@ -4,8 +4,15 @@ import WebKit
 
 // The AppKit host owns window chrome, the menu bar and the privileged bridge.
 @MainActor
-final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation, NSWindowDelegate {
+final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation, NSToolbarDelegate, NSToolbarItemValidation, NSWindowDelegate {
+    private static let toolbarID = NSToolbar.Identifier("OPLNetFleetMainToolbar")
+    private static let reselectToolbarID = NSToolbarItem.Identifier("OPLNetFleetToolbarReselect")
+    private static let refreshToolbarID = NSToolbarItem.Identifier("OPLNetFleetToolbarRefresh")
+    private static let dashboardToolbarID = NSToolbarItem.Identifier("OPLNetFleetToolbarDashboard")
+
     private var window: NSWindow!
+    private var splitViewController: NSSplitViewController!
+    private var sidebarController: NetFleetSidebarViewController!
     private var webView: WKWebView!
     private var dashboardWindow: NSWindow?
     private var dashboardWebView: WKWebView?
@@ -14,6 +21,9 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stopItem: NSMenuItem!
     private var proxyMenu: NSMenu!
     private var statusMenu: NSMenu!
+    private var reselectToolbarItem: NSToolbarItem?
+    private var refreshToolbarItem: NSToolbarItem?
+    private var dashboardToolbarItem: NSToolbarItem?
     private var service: Process?
     private var endpoint: URL?
     private var token = ""
@@ -21,16 +31,11 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stopping = false
     private var shutdownTimer: Timer?
     private var updater: AppUpdater?
-    private var sidebarEffectView: NSVisualEffectView?
-    private var contentEffectView: NSVisualEffectView?
     private var appearanceObservation: NSKeyValueObservation?
     private var accentObserver: NSObjectProtocol?
     // The page owns business state; the host only mirrors what it reports.
     private var pageState = PageState()
 
-    // Everything the menu renders comes from the page. The host keeps no
-    // business rules of its own: it shows this projection and sends the
-    // user's choice back through the page's serialized action path.
     private struct HostRegion { var id: String; var name: String; var selected: Bool }
     private struct HostExit {
         var id: String; var name: String; var current: String; var detail: String
@@ -45,6 +50,12 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var address = ""
         var summary = "代理已停止"
         var exits: [HostExit] = []
+        var automationPaused = false
+        var view = "overview"
+        var connected = false
+        var canSelect = false
+        var dashboardReady = false
+        var dashboardReason = "Zashboard 当前不可用"
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -69,83 +80,178 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.userContentController.add(self, name: "openDashboard")
         configuration.userContentController.add(self, name: "checkForUpdates")
         configuration.userContentController.add(self, name: "windowDrag")
-        if let accent = hostAccentScript() {
-            configuration.userContentController.addUserScript(WKUserScript(source: accent,
-                injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        }
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: hostBootstrapScript(),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        // Let AppKit's sidebar vibrancy and dynamic window material show cleanly through the page.
         webView.setValue(false, forKey: "drawsBackground")
-        webView.underPageBackgroundColor = .clear
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
-        window.title = "OPL NetFleet"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
-        window.tabbingMode = .disallowed
-        window.backgroundColor = .windowBackgroundColor
-        // The minimum window size is part of the layout contract: it keeps the
-        // content area at or above the 860x580 desktop layout budget so tables
-        // never need horizontal scrolling and the page never reflows.
-        window.minSize = NSSize(width: 1060, height: 640)
-        window.isReleasedWhenClosed = false
-        installVibrantLayout()
-        let autosaveName = "OPLNetFleetMainWindow"
-        let restored = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") != nil
-        window.setFrameAutosaveName(autosaveName)
-        if !restored { window.center() }
+        webView.underPageBackgroundColor = .windowBackgroundColor
+        installNativeSplitWindow()
         observeSystemTheme()
         showWindow()
         webView.loadHTMLString(splashHTML(), baseURL: nil)
         startService()
     }
 
-    private func installVibrantLayout() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 1160, height: 780))
-        root.autoresizingMask = [.width, .height]
+    private func installNativeSplitWindow() {
+        sidebarController = NetFleetSidebarViewController()
+        sidebarController.onSelectPage = { [weak self] pageID in
+            guard let self else { return }
+            self.pageState.view = pageID
+            self.syncWindowChrome()
+            self.send(command: pageID)
+        }
+        let detailController = NetFleetDetailViewController(webView: webView)
+        let split = NSSplitViewController()
+        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarController)
+        sidebarItem.minimumThickness = 200
+        sidebarItem.maximumThickness = 256
+        sidebarItem.canCollapse = true
+        sidebarItem.allowsFullHeightLayout = true
+        let detailItem = NSSplitViewItem(viewController: detailController)
+        detailItem.minimumThickness = 840
+        detailItem.canCollapse = false
+        split.addSplitViewItem(sidebarItem)
+        split.addSplitViewItem(detailItem)
+        splitViewController = split
 
-        let sidebarEffect = NSVisualEffectView()
-        sidebarEffect.material = .sidebar
-        sidebarEffect.blendingMode = .behindWindow
-        sidebarEffect.state = .followsWindowActiveState
-        sidebarEffect.translatesAutoresizingMaskIntoConstraints = false
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
+        window.contentViewController = split
+        window.toolbarStyle = .unified
+        window.titleVisibility = .visible
+        window.titlebarSeparatorStyle = .automatic
+        window.tabbingMode = .disallowed
+        window.backgroundColor = .windowBackgroundColor
+        window.minSize = NSSize(width: 1060, height: 640)
+        window.isReleasedWhenClosed = false
 
-        let contentEffect = NSVisualEffectView()
-        contentEffect.material = .windowBackground
-        contentEffect.blendingMode = .withinWindow
-        contentEffect.state = .followsWindowActiveState
-        contentEffect.translatesAutoresizingMaskIntoConstraints = false
+        let toolbar = NSToolbar(identifier: Self.toolbarID)
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
+        syncWindowChrome()
 
-        sidebarEffectView = sidebarEffect
-        contentEffectView = contentEffect
-        webView.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(sidebarEffect)
-        root.addSubview(contentEffect)
-        root.addSubview(webView)
-
-        NSLayoutConstraint.activate([
-            sidebarEffect.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebarEffect.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebarEffect.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebarEffect.widthAnchor.constraint(equalToConstant: 212),
-
-            contentEffect.leadingAnchor.constraint(equalTo: sidebarEffect.trailingAnchor),
-            contentEffect.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentEffect.topAnchor.constraint(equalTo: root.topAnchor),
-            contentEffect.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-
-            webView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: root.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
-        window.contentView = root
+        let autosaveName = "OPLNetFleetMainWindow"
+        let restored = UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveName)") != nil
+        window.setFrameAutosaveName(autosaveName)
+        if !restored { window.center() }
     }
+
+    private func syncWindowChrome() {
+        guard let window, let sidebarController else { return }
+        sidebarController.selectPage(id: pageState.view, notify: false)
+        window.title = sidebarController.title(for: pageState.view)
+        if endpoint == nil {
+            window.subtitle = "正在启动本机服务…"
+        } else if !pageState.connected {
+            window.subtitle = "本机状态待连接"
+        } else if pageState.running {
+            window.subtitle = pageState.mode == "netfleet"
+                ? "增强代理运行中 · \(pageState.summary)"
+                : "原生代理运行中"
+        } else {
+            window.subtitle = "代理已停止"
+        }
+
+        let reselectLabel = pageState.automationPaused ? "恢复自动选优" : "重新选优"
+        reselectToolbarItem?.label = reselectLabel
+        reselectToolbarItem?.paletteLabel = reselectLabel
+        if ["overview", "exits", "regions"].contains(pageState.view) {
+            reselectToolbarItem?.toolTip = pageState.canSelect
+                ? (pageState.automationPaused ? "解除手动保持并恢复整轮自动选优" : "按切换门槛重新自动选优")
+                : "启用 NetFleet 后可重新自动选优"
+        } else {
+            reselectToolbarItem?.toolTip = "在概览、出口或地区页面可重新自动选优"
+        }
+        dashboardToolbarItem?.toolTip = pageState.dashboardReady
+            ? "在独立窗口打开完整 Zashboard"
+            : pageState.dashboardReason
+        refreshToolbarItem?.toolTip = pageState.busy ? "正在刷新状态…" : "刷新状态 (⌘R)"
+        window.toolbar?.validateVisibleItems()
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [
+            .toggleSidebar,
+            .sidebarTrackingSeparator,
+            .flexibleSpace,
+            Self.reselectToolbarID,
+            .space,
+            Self.refreshToolbarID,
+            Self.dashboardToolbarID,
+        ]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch itemIdentifier {
+        case Self.reselectToolbarID:
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.label = "重新选优"
+            item.paletteLabel = "重新选优"
+            item.toolTip = "按切换门槛重新自动选优"
+            item.image = NSImage(systemSymbolName: "scope", accessibilityDescription: "重新选优")
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(reselectFromToolbar(_:))
+            reselectToolbarItem = item
+            return item
+        case Self.refreshToolbarID:
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.label = "刷新"
+            item.paletteLabel = "刷新状态"
+            item.toolTip = "刷新状态 (⌘R)"
+            item.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "刷新状态")
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(refreshFromToolbar(_:))
+            refreshToolbarItem = item
+            return item
+        case Self.dashboardToolbarID:
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.label = "Zashboard"
+            item.paletteLabel = "Zashboard"
+            item.toolTip = pageState.dashboardReason
+            item.image = NSImage(systemSymbolName: "arrow.up.right.square", accessibilityDescription: "打开完整 Zashboard")
+            item.isBordered = true
+            item.target = self
+            item.action = #selector(openDashboardFromToolbar(_:))
+            dashboardToolbarItem = item
+            return item
+        default:
+            return nil
+        }
+    }
+
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        switch item.itemIdentifier {
+        case Self.reselectToolbarID:
+            return endpoint != nil
+                && ["overview", "exits", "regions"].contains(pageState.view)
+                && pageState.canSelect
+                && !pageState.busy
+        case Self.refreshToolbarID:
+            return endpoint != nil && !pageState.busy
+        case Self.dashboardToolbarID:
+            return endpoint != nil && pageState.dashboardReady
+        default:
+            return true
+        }
+    }
+
+    @objc private func reselectFromToolbar(_ sender: Any?) { send(command: "reselect") }
+    @objc private func refreshFromToolbar(_ sender: Any?) { send(command: "refresh") }
+    @objc private func openDashboardFromToolbar(_ sender: Any?) { send(command: "open-dashboard") }
 
     private func resolvedAccentHex() -> String? {
         var resolved: NSColor?
@@ -159,15 +265,15 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return "#\(String(format: "%02x%02x%02x", red, green, blue))"
     }
 
-    // Hand the system accent to the page; the page derives its own tint ramp.
-    private func hostAccentScript() -> String? {
-        guard let hex = resolvedAccentHex() else { return nil }
-        return "window.__netfleetHostAccent = \"\(hex)\";"
+    private func hostBootstrapScript() -> String {
+        var lines = ["window.__netfleetNativeChrome = true;"]
+        if let hex = resolvedAccentHex() {
+            lines.append("window.__netfleetHostAccent = \"\(hex)\";")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func pushHostAccentUpdate() {
-        sidebarEffectView?.needsDisplay = true
-        contentEffectView?.needsDisplay = true
         guard endpoint != nil, let hex = resolvedAccentHex() else { return }
         webView.evaluateJavaScript(
             "window.__netfleetApplyHostAccent && window.__netfleetApplyHostAccent(\"\(hex)\");",
@@ -197,22 +303,19 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         <meta name="color-scheme" content="light dark">
         <style>
           :root { color-scheme: light dark; font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; }
-          html, body { margin: 0; height: 100%; background: transparent; display: grid; place-items: center; color: rgba(0,0,0,.85); }
-          .card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 36px; border-radius: 12px; background: rgba(255,255,255,.78); border: 1px solid rgba(0,0,0,.08); box-shadow: 0 2px 12px rgba(0,0,0,.06); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+          html, body { margin: 0; height: 100%; background: #f5f5f7; display: grid; place-items: center; color: rgba(0,0,0,.85); }
           .row { display: flex; align-items: center; gap: 10px; }
-          .spin { width: 16px; height: 16px; border: 2px solid rgba(0,0,0,.14); border-top-color: #007aff; border-radius: 50%; animation: s .75s linear infinite; }
-          h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-          p { margin: 0; font-size: 12px; color: rgba(0,0,0,.52); }
+          .spin { width: 15px; height: 15px; border: 2px solid rgba(0,0,0,.14); border-top-color: #007aff; border-radius: 50%; animation: s .75s linear infinite; }
+          p { margin: 0; font-size: 13px; color: rgba(0,0,0,.55); }
           @media (prefers-color-scheme: dark) {
-            html, body { color: rgba(255,255,255,.88); }
-            .card { background: rgba(44,44,46,.82); border-color: rgba(255,255,255,.12); box-shadow: 0 4px 20px rgba(0,0,0,.35); }
+            html, body { background: #1e1e20; color: rgba(255,255,255,.88); }
             .spin { border-color: rgba(255,255,255,.16); border-top-color: #0a84ff; }
-            p { color: rgba(255,255,255,.55); }
+            p { color: rgba(255,255,255,.56); }
           }
           @keyframes s { to { transform: rotate(360deg); } }
         </style>
         </head>
-        <body><div class="card"><div class="row"><div class="spin"></div><h1>OPL NetFleet</h1></div><p>正在启动本机服务…</p></div></body>
+        <body><div class="row"><div class="spin"></div><p>正在连接本机 NetFleet 控制面…</p></div></body>
         </html>
         """
     }
@@ -253,6 +356,9 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         menu.addItem(fileItem)
         let navigationItem = NSMenuItem()
         let navigationMenu = NSMenu(title: "导航")
+        let toggleSidebarItem = navigationMenu.addItem(withTitle: "显示或隐藏边栏", action: #selector(NSSplitViewController.toggleSidebar(_:)), keyEquivalent: "s")
+        toggleSidebarItem.keyEquivalentModifierMask = [.command, .control]
+        navigationMenu.addItem(.separator())
         for (index, entry) in [("概览", "overview"), ("出口", "exits"), ("机场", "providers"),
                                 ("地区", "regions"), ("配置", "config"), ("诊断", "events")].enumerated() {
             let item = navigationMenu.addItem(withTitle: entry.0, action: #selector(pageCommand(_:)), keyEquivalent: String(index + 1))
@@ -350,7 +456,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 // Switching an exit needs a running NetFleet core; the page
                 // refuses otherwise, so the menu says so instead of failing.
                 automatic.isEnabled = exit.selectable && state.running && !state.busy
-                automatic.representedObject = ["command": "select-auto", "capability": exit.id]
+                automatic.representedObject = ["command": "select-auto", "egress": exit.id, "capability": exit.id]
                 if !exit.regions.isEmpty {
                     regions.addItem(.separator())
                     for region in exit.regions {
@@ -358,7 +464,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                         item.target = self
                         item.state = region.selected ? .on : .off
                         item.isEnabled = state.running && !state.busy
-                        item.representedObject = ["command": "select-region", "capability": exit.id, "region": region.id]
+                        item.representedObject = ["command": "select-region", "egress": exit.id, "capability": exit.id, "region": region.id]
                     }
                 }
                 parent.submenu = regions
@@ -438,6 +544,10 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let command = sender.representedObject as? String,
               ["overview", "exits", "providers", "regions", "config", "events", "refresh"].contains(command) else { return }
         showWindow()
+        if command != "refresh" {
+            pageState.view = command
+            syncWindowChrome()
+        }
         send(command: command)
     }
 
@@ -581,6 +691,7 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                   !secret.isEmpty else { continue }
             endpoint = URL(string: "http://127.0.0.1:\(port)")
             token = secret
+            syncWindowChrome()
             webView.load(URLRequest(url: url))
             return
         }
@@ -669,10 +780,18 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                             guard let regionId = region["id"] as? String, let regionName = region["name"] as? String else { return nil }
                             return HostRegion(id: regionId, name: regionName, selected: region["selected"] as? Bool ?? false)
                         })
-                })
+                },
+                automationPaused: body["automationPaused"] as? Bool ?? false,
+                view: body["view"] as? String ?? pageState.view,
+                connected: body["connected"] as? Bool ?? true,
+                canSelect: body["canSelect"] as? Bool ?? false,
+                dashboardReady: body["dashboardReady"] as? Bool ?? false,
+                dashboardReason: body["dashboardReason"] as? String ?? "Zashboard 当前不可用"
+            )
             buildProxyItems(into: proxyMenu)
             buildStatusItems()
             updateStatusItem()
+            syncWindowChrome()
             return
         }
         if message.name == "openDashboard" {

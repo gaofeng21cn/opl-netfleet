@@ -1,7 +1,13 @@
-// The AppKit host mirrors page state and forwards menu or menu-bar commands.
+// The AppKit host mirrors page state and forwards menu, sidebar, or toolbar commands.
 // Business state stays in the page; the host only reflects it.
 
 import type { HostState } from './hostState';
+
+declare global {
+  interface Window {
+    __netfleetNativeChrome?: boolean;
+  }
+}
 
 interface NativeBridge {
   saveBackup?: { postMessage(value: { contents: string }): void };
@@ -15,6 +21,10 @@ const bridge = () => {
   if (typeof window === 'undefined') return undefined;
   return (window as Window & { webkit?: { messageHandlers?: NativeBridge } }).webkit?.messageHandlers;
 };
+
+export function hasNativeHostChrome(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__netfleetNativeChrome);
+}
 
 export function saveBackupThroughHost(contents: string): boolean {
   const handler = bridge()?.saveBackup;

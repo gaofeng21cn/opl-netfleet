@@ -1,12 +1,12 @@
 import { exitMeasurementState } from '../components/EgressPanel';
 import { delay, regionName } from '../lib/format';
-import type { StatusSnapshot } from '../types';
+import type { StatusSnapshot, ViewId } from '../types';
 import type { DesktopSnapshot, NetworkMode } from './types';
 
-// The AppKit host renders a menu from this projection and sends every choice
-// back through the page's own serialized action path. Keeping the model here
-// means the menu and the page read the same facts, and it stays testable
-// without a running window.
+// The AppKit host renders its native toolbar, sidebar selection, and status menu
+// from this projection and sends every choice back through the page's own
+// serialized action path. Keeping the model here means native chrome and page
+// content read the same facts, and it stays testable without a running window.
 
 export interface HostRegion {
   id: string;
@@ -35,6 +35,11 @@ export interface HostState {
   summary: string;
   exits: HostExit[];
   automationPaused: boolean;
+  view?: ViewId;
+  connected?: boolean;
+  canSelect?: boolean;
+  dashboardReady?: boolean;
+  dashboardReason?: string;
 }
 
 const currentPath = (status: StatusSnapshot, egress: StatusSnapshot['egresses'][number], attached: boolean, measured: boolean) => {
@@ -71,7 +76,7 @@ export function hostState(snapshot: DesktopSnapshot | null, busy: boolean): Host
         id: egress.id,
         name: egress.display_name || egress.id,
         current: currentPath(status, egress, measurement.attached, measurement.measured),
-        detail: currentDetail(egress, measurement.measured),
+        detail: currentDetail(egress, measured(measurement.measured)),
         automatic: egress.user_mode === 'automatic',
         paused: Boolean(status.selection?.automation_paused),
         selectable: Boolean(ids.length),
@@ -91,4 +96,8 @@ export function hostState(snapshot: DesktopSnapshot | null, busy: boolean): Host
     exits,
     automationPaused: Boolean(status?.selection?.automation_paused),
   };
+}
+
+function measured(flag: boolean): boolean {
+  return flag;
 }

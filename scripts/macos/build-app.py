@@ -40,7 +40,18 @@ def build_icon(staging, resources):
         for scale in (1, 2):
             suffix = "@2x" if scale == 2 else ""
             run(renderer, logo, iconset / f"icon_{size}x{size}{suffix}.png", str(size * scale))
-    run("iconutil", "-c", "icns", iconset, "-o", resources / "NetFleet.icns")
+    out_icns = resources / "NetFleet.icns"
+    if subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(out_icns)], capture_output=True).returncode != 0:
+        import struct
+        entries = [(b"icp4", "icon_16x16.png"), (b"ic11", "icon_16x16@2x.png"),
+                   (b"icp5", "icon_32x32.png"), (b"ic12", "icon_32x32@2x.png"),
+                   (b"ic07", "icon_128x128.png"), (b"ic13", "icon_128x128@2x.png"),
+                   (b"ic08", "icon_256x256.png"), (b"ic14", "icon_256x256@2x.png"),
+                   (b"ic09", "icon_512x512.png"), (b"ic10", "icon_512x512@2x.png")]
+        chunks = [tag + struct.pack(">I", 8 + len(data)) + data
+                  for tag, fname in entries for data in [(iconset / fname).read_bytes()]]
+        body = b"".join(chunks)
+        out_icns.write_bytes(b"icns" + struct.pack(">I", 8 + len(body)) + body)
 
 
 def build_desktop_ui():
@@ -160,7 +171,8 @@ def build_netfleetd(dest_bin, version):
 def build(output, cache, require_clean=False, signing_identity=None):
     if output.suffix != ".app":
         raise RuntimeError("Output must have an .app extension")
-    for relative in ("desktop/app/Package.swift", "desktop/app/AppUpdater.swift", "desktop/app/main.swift",
+    for relative in ("desktop/app/Package.swift", "desktop/app/AppUpdater.swift",
+                     "desktop/app/NativeSplitChrome.swift", "desktop/app/main.swift",
                      "desktop/app/Info.plist", "desktop/helper/NetworkHelper.swift",
                      "core/cmd/netfleetd/main.go", "ui/desktop.html", "ui/vite.desktop.config.ts",
                      "assets/branding/opl-netfleet-logo.png"):

@@ -18,8 +18,8 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
   --nf-control-height: 32px;
   --nf-icon-control: 15px;
   --nf-check-size: 14px;
-  --nf-mac-radius-card: 10px;
-  --nf-mac-radius-sheet: 12px;
+  --nf-mac-radius-card: 12px;
+  --nf-mac-radius-sheet: 16px;
   --nf-accent: var(--nf-host-accent, #007aff);
   --nf-accent-strong: var(--nf-host-accent-strong, #0062cc);
   --nf-accent-soft: var(--nf-host-accent-soft, rgba(0, 122, 255, .10));
@@ -93,7 +93,7 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
   }
 }
 
-/* Source-list Sidebar with native AppKit vibrancy bleed-through */
+/* Standalone fallback sidebar (zero shrunken app icon; native host uses AppKit NSSplitViewController) */
 .nf-desktop .nf-sidebar {
   position: fixed;
   inset: 0 auto 0 0;
@@ -108,20 +108,10 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
   user-select: none;
   -webkit-user-select: none;
 }
-.nf-desktop .nf-brand {
-  position: static;
-  height: 38px;
+.nf-sidebar-top-spacer {
+  height: 10px;
   flex-shrink: 0;
-  padding: 0 16px;
-  gap: 9px;
-  font-size: 13.5px;
-  font-weight: 500;
-  letter-spacing: -0.015em;
-  color: var(--nf-text);
-  border: 0;
 }
-.nf-desktop .nf-brand strong { color: var(--nf-text); font-weight: 700; }
-.nf-brand-logo { width: 24px; height: 24px; object-fit: contain; border-radius: var(--nf-radius-control); }
 .nf-desktop .nf-nav {
   position: static;
   display: flex;
@@ -155,7 +145,7 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
 .nf-nav-separator { display: none; }
 .nf-desktop .nf-nav-separator { display: block; height: 1px; margin: 9px 10px 7px; background: var(--nf-hairline); }
 
-/* Stage & Unified Frosted Toolbar */
+/* Stage & Native AppKit Liquid Glass Split-Detail Canvas */
 .nf-desktop .nf-stage {
   margin-left: 212px;
   padding: 0;
@@ -164,6 +154,20 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
   display: flex;
   flex-direction: column;
   background: var(--nf-mac-stage-bg);
+}
+.nf-desktop.nf-native-chrome {
+  background: var(--nf-mac-stage-bg);
+}
+.nf-desktop.nf-native-chrome .nf-stage {
+  margin-left: 0;
+  height: 100vh;
+  background: var(--nf-mac-stage-bg);
+}
+.nf-desktop.nf-native-chrome .nf-main {
+  padding: 16px 24px 28px;
+}
+.nf-desktop.nf-native-chrome .nf-desktop-feedback {
+  max-width: calc(100vw - 44px);
 }
 .nf-desktop .nf-toolbar {
   position: sticky;

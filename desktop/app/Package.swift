@@ -27,6 +27,7 @@ let package = Package(
             ],
             sources: [
                 "AppUpdater.swift",
+                "NativeSplitChrome.swift",
                 "main.swift",
             ],
             linkerSettings: [
