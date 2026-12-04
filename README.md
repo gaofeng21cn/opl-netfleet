@@ -13,7 +13,7 @@
 <h1 align="center">OPL NetFleet</h1>
 
 <p align="center"><strong>跨 OpenWrt、macOS 与多站点云端的统一代理网络控制面</strong></p>
-<p align="center">单二进制 netfleetd · 双主干与特殊规则子集 · 隔离业务资格批探针 · 无中断热重载 · 多站点云管</p>
+<p align="center">单二进制 netfleetd · 双主干与通用业务卡片 · 直连下载 CDN 优选 · 签名规则包热更 · 多站点云管</p>
 
 <p align="center">
   <a href="https://github.com/gaofeng21cn/opl-netfleet/actions"><img src="https://img.shields.io/github/actions/workflow/status/gaofeng21cn/opl-netfleet/netfleet-check.yml?label=checks" alt="Checks" /></a>
@@ -26,23 +26,23 @@
   <img src="./docs/assets/readme-gallery/cloud-overview-hero.png" alt="OPL NetFleet Cloud 多站点运行总览与滑出出口检查器" width="100%" />
 </p>
 
-<p align="center"><sub>NetFleet Cloud 多站点总览与右侧滑出式出口检查器（脱敏演示环境渲染）</sub></p>
+<p align="center"><sub>NetFleet Cloud 多站点运行总览、通用业务卡片态势与右侧滑出式出口检查器（脱敏演示环境渲染）</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.png" alt="NetFleet Cloud 统一策略与特殊规则子集" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.png" alt="NetFleet Cloud 通用业务卡片库与全局网络能力控制面" /></td>
     <td width="50%"><img src="./docs/assets/readme-gallery/cloud-subscriptions.png" alt="NetFleet Cloud 加密订阅库与站点授权矩阵" /></td>
   </tr>
   <tr>
-    <td align="center"><sub><strong>统一策略控制面</strong> · 双主干与特殊规则子集、业务探针门禁</sub></td>
+    <td align="center"><sub><strong>统一策略与通用业务卡片库</strong> · 双底座自由切换、自建卡片、直连 CDN 优选与签名规则包</sub></td>
     <td align="center"><sub><strong>加密订阅库与站点矩阵</strong> · AES-256-GCM 密文保管与最小权限分发</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.png" alt="OpenWrt 原生 LuCI 双主干运行总览" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.png" alt="OpenWrt 原生 LuCI 双主干与临时切区胶囊总览" /></td>
     <td width="50%"><img src="./docs/assets/readme-gallery/macos-desktop-providers.png" alt="macOS 原生桌面端多机场实时测速与配额管理" /></td>
   </tr>
   <tr>
-    <td align="center"><sub><strong>OpenWrt 原生 LuCI</strong> · 网关本地双主干态势与三态运行模式</sub></td>
+    <td align="center"><sub><strong>OpenWrt 原生 LuCI</strong> · 双主干业务胶囊、TTL 临时切区自动归位与三态运行模式</sub></td>
     <td align="center"><sub><strong>macOS 原生桌面端</strong> · 同源多机场测速、配额进度与资源检查</sub></td>
   </tr>
 </table>
@@ -50,50 +50,57 @@
 <table>
   <tr>
     <td width="33%" valign="top">
-      <strong>双主干与 1:1 业务选优</strong><br/>
-      围绕「固定直连」与「海外加速」两大主干组织网络，Gemini、OpenAI、Claude、Disney+、Netflix 等特殊规则按需 1:1 剥离独立选优，关闭即自动折叠回海外加速。
+      <strong>双主干底座与通用业务卡片</strong><br/>
+      围绕「固定直连」与「海外加速」双底座组织全网服务；任意内置或自建卡片支持改默认底座、一键临时切区（TTL 到期自动归位）与 1:1 常驻独立选优，切换即刻清理旧连接。
     </td>
     <td width="33%" valign="top">
-      <strong>单二进制自治与无中断热重载</strong><br/>
-      静态编译 Go 控制面 <code>netfleetd</code> 驱动并发令牌桶测速、隔离批探针与 <code>PUT /configs?force=true</code> 原地热重载；Mihomo 专注纯数据面转发，断云不掉网。
+      <strong>直连 CDN 优选与单二进制自治</strong><br/>
+      静态编译 Go 控制面 <code>netfleetd</code> 内置直连下载 CDN 优选引擎（VIP <code>198.19.254.254</code> 无状态 Xbox <code>302</code> 国内镜像降级、WAN 多 IP 测速优选与 <code>AAAA</code> 抑制）、隔离批探针与 Ed25519 签名规则包热更。
     </td>
     <td width="33%" valign="top">
       <strong>UniFi 风格多站点云端纳管</strong><br/>
-      设备主动 HTTPS 出站穿透严格 NAT，支持多租户隔离、统一策略下发、加密订阅按站勾选、存量订阅一键收编，以及远程切模式 15 秒防失联自动回滚。
+      设备主动 HTTPS 出站穿透严格 NAT，支持多租户统一卡片策略、加密订阅按站勾选、存量订阅一键收编、规则集云端镜像与远程切模式 15 秒防失联自动回滚。
     </td>
   </tr>
 </table>
 
 ## 产品概览
 
-NetFleet 将多机场订阅管理、业务级资格分流、并发测速选优、DNS 与透明代理、安全恢复以及跨站点云端运维整合到同一套声明式模型中：
+NetFleet 将多机场订阅管理、通用业务卡片分流、直连游戏/系统下载加速、并发测速与资格探针、安全恢复以及跨站点云端运维整合到同一套声明式模型中：
 
 - **统一控制引擎，三端一致体验**：OpenWrt 路由器、macOS 桌面端与多站点同步共用 `core/` 下的 `netfleetd` 控制面与强类型 **Control API v1**（`/v1/*`），彻底移除运行时 `yq`、Node.js 或多插件微内核依赖。
-- **按业务可用性而非节点名字选路**：规则只绑定稳定服务能力，机场主备与节点作为可替换资源参与实时测速；地区切换设置防抖门槛，避免细小延迟波动引发频繁跳线。
+- **按业务可用性而非节点名字选路**：内置与自建业务卡片绑定稳定服务能力，机场主备与节点作为可替换资源参与实时测速；地区切换设置防抖门槛，避免细小延迟波动引发频繁跳线。
 - **开箱即用，兼容演进**：OpenWrt 原生模式可直接接管 Mihomo（无需预装运行 Nikki）；已有稳定 Nikki 环境也可平滑接入多机场选优，或经预检事务一键迁移至原生后端。
 
 ## 核心设计亮点
 
-### 1. 双主干架构、1:1 扁平路由与隔离业务探针
+### 1. 双主干底座、通用业务卡片与隔离业务探针
 
-NetFleet 将全网流量收敛为直观的三大分组，编译时对每个已启用出口生成 1:1 扁平策略组与路由单元，不套多层冗余包装组：
+NetFleet 以「双主干底座 + 通用业务卡片（Universal Service Cards）」替代固定僵化的规则表，编译时仅为激活独立选路的卡片生成 1:1 扁平策略组与路由单元：
 
-- **主干 1 · 固定直连（DIRECT）**：国内域名/IP、Apple / Microsoft / 主机游戏下载生态默认直连不耗配额；开启 `tailscale_bypass` 时同步将直连 CIDR、`UDP 3478`、Tailscale Peer Relay `UDP 40000` 与 WireGuard `UDP 41641` 写入内核级路由与 nftables 旁路。
-- **主干 2 · 海外加速（默认总兜底）**：承接 Google、GitHub、YouTube 等常规海外访问，并作为所有特殊规则分组候选耗尽时的自动回退底座（`特殊出口 → 海外加速 → 直连`）。
-- **按需剥离 · 特殊规则子集**：支持独立开关 `gemini`、`openai`（含 Copilot 与 Apple Intelligence）、`claude`、`gmail`、`disney`、`netflix`；内置 HTTP 状态/正文断言、TLS 握手校验、原生 SSH 横幅探针与三步 Disney+ / Netflix 地区解锁探针，通过独立回环槽位按 `(provider, node)` 合批并发核验，关闭分组时对应探针自动休眠。
+- **主干 1 · 固定直连（DIRECT）**：国内域名/IP、Apple / Microsoft 更新以及主机与 PC 游戏下载 CDN 默认直连不耗配额；开启 `tailscale_bypass` 时同步将直连 CIDR、STUN `UDP 3478`、Tailscale Peer Relay `UDP 40000` 与 WireGuard `UDP 41641` 写入内核级路由与 nftables 旁路。
+- **主干 2 · 海外加速（默认总兜底）**：承接 GitHub、Steam 商店与社区、YouTube 等常规海外访问，并作为独立业务卡片候选耗尽时的自动回退底座（`独立业务出口 → 海外加速 → 直连`）。
+- **通用业务卡片与 TTL 临时接管**：覆盖 Gemini、OpenAI（含 Copilot 与 Apple Intelligence）、Claude、Gmail、Disney+、Netflix、Steam、Xbox、PlayStation、Nintendo Switch 等全部内置生态及用户自建卡片。每张卡片支持自由指定默认底座（直连 / 海外），并在**跟随底座（探针休眠）**、**临时接管（30 分钟–24 小时 TTL 到期 15 秒内自动归位，如主机商店临时切美/日服或海外卡片临时直连）**与**常驻独立选路**三态间一键切换；内置严格 Gemini 地区资格校验、TLS/SSH 横幅探针与三步 Disney+ / Netflix 播放解锁探针，策略变更时自动驱逐匹配的存量连接使新路由即刻生效。
 
-### 2. `netfleetd` 控制面与跨平台形态分工
+### 2. 直连下载 CDN 优选引擎与签名规则包热更
 
-`netfleetd` 收敛为六个单职责 Go 包（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`api`），扩展面严格限定为三类纯数据/静态叶子资源（`probes.v1`、`base-v2`/MRS 分流规则集、Zashboard 实时连接面板，详见[模块与叶子扩展](docs/architecture/extensions.md)）：
+针对大文件游戏与系统更新“走代理耗流量、纯直连易抽风”的痛点，`netfleetd` 原生内置无状态直连下载加速与声明式规则热更新能力：
+
+- **商店浏览与下载 CDN 自动解耦（`direct-cdn.v1`）**：默认开启 `direct_cdn_opt`，无需额外部署 Windows「Xbox 下载助手」等独立工具。通过本地保留地址 `198.19.254.254` 对海外 Xbox 静态资源执行无状态 HTTP `302` 国内 `.xboxlive.cn` 镜像降级（含 `HEAD` 可用性预检与全球 CDN 自动回退），配合绕过本机 DNS/TPROXY 劫持（fwmark `0x20000000`）的 WAN 原生多 IP 范围测速优选与域名级 IPv6 `AAAA` 抑制，将最优国内 CDN IP 注入 Mihomo `hosts`；遇网络异常自动熔断回退，亦支持单生态一键切回「普通直连」或「改走海外加速」。
+- **Ed25519 签名规则包热更新（`rule-bundle.v1`）**：将 `base-v2` 服务目录、`rulesets.lock` 锁定 `.mrs` 规则集、`probes.v1` 探针判据与 `direct-cdn.v1` 优选池打包为 `usign` 签名规则包（支持云端代理缓存镜像与 `rule_bundle_pin` 版本锁定），设备端独立校验 Ed25519 签名与 SHA-256 摘要后原子热重载，无需升级 `netfleetd` 二进制即可演进规则与探针。
+
+### 3. `netfleetd` 控制面与跨平台形态分工
+
+`netfleetd` 由职责清晰的内部模块组成（`policy`、`compiler`、`prober`、`reconciler`、`subscriptions`、`directcdn`、`rulebundle`、`sitesync`、`api`），后台慢速网络 I/O 与高频状态读取完全解耦，扩展面严格限定为纯声明式数据与静态叶子资源（详见[模块与叶子扩展](docs/architecture/extensions.md)）：
 
 | 组成表面 | 核心职责 | 交付与运行方式 |
 | --- | --- | --- |
-| **`netfleetd` 本地控制面** | 策略校验、1:1 编译、令牌桶并发测速、批探针、原子调谐、自治自更新与站点同步 | OpenWrt 静态二进制包 `opl-netfleet` / macOS `.app` 内置同源核心 |
-| **极薄平台网关适配层** | OpenWrt TProxy/DNS 与 LAN throw 路由（复用固定版本 Nikki GPLv3 `hijack.ut`/`mixin.uc`）、薄 `rpcd`、macOS 系统代理/TUN | 各端原生系统原语，不复制选路或编译逻辑 |
+| **`netfleetd` 本地控制面** | 通用卡片策略校验、1:1 编译、并发测速与批探针、直连 CDN 优选、签名规则包热更、45 秒活动节点巡检、自治升级与站点同步 | OpenWrt 静态二进制包 `opl-netfleet` / macOS `.app` 内置同源核心 |
+| **极薄平台网关适配层** | OpenWrt TProxy/DNS、fwmark 旁路、守护进程 HA 自愈与 LAN throw 路由（复用固定版本 Nikki GPLv3 `hijack.ut`/`mixin.uc`）、macOS 系统代理/TUN | 各端原生系统原语，支持设备级协议排除（`exclude_protocols`） |
 | **本地管理界面与面板** | OpenWrt 版本化原生 LuCI 前端、macOS React 桌面客户端、随包 Zashboard 实时连接观察面板 | 消费本机 Control API v1 与核心控制器 |
-| **`opl-netfleet-cloud` 云管** | 多站点在线/RTT/吞吐监视、租户级统一策略（Fleet Policy）、AES-256-GCM 加密订阅池与远程指令队列 | 无状态容器镜像（支持 `SQLite` 自托管与 `Firestore` 无服务器托管） |
+| **`opl-netfleet-cloud` 云管** | 多站点在线/RTT/吞吐监视、租户级通用业务卡片库（Fleet Policy）、AES-256-GCM 加密订阅池、签名规则包镜像与远程指令队列 | 无状态容器镜像（支持 `SQLite` 自托管与 `Firestore` 无服务器托管） |
 
-### 3. 本地 Fail-Open 自治与两种 OpenWrt 后端接入
+### 4. 本地 Fail-Open 自治与两种 OpenWrt 后端接入
 
 网关本地运行与恢复不依赖浏览器常开或云端在线。配置先校验编译、再无中断热重载并回读运行态；退出增强或故障恢复优先切回独立的 `Recovery Profile`，主动切至 OpenWrt 原生直连则彻底清理接管规则（详见[运行模式与恢复](docs/architecture/runtime-and-recovery.md#用户运行模式)）。
 
@@ -115,14 +122,14 @@ uclient-fetch -q -O /tmp/install-netfleet.sh https://github.com/gaofeng21cn/opl-
 安装过程不会自动改写现有网络或接管流量。完成后打开 LuCI **服务 → OPL NetFleet**：
 
 1. 空白设备选择「首次接入 Mihomo」并添加订阅（已有 Nikki 环境直接进入自动发现）；
-2. 预览识别出的机场、地区与推荐出口配置；
-3. 确认接管后由设备在本地完成编译、启动与保护探针回读。
+2. 预览识别出的机场、地区与推荐业务卡片策略；
+3. 确认接管后由设备在本地完成编译、启动、直连 CDN 优选探测与保护探针回读。
 
 日常组件检查、自治更新策略（`notify_only` / `auto_patch` / `manual`）与回滚可在 LuCI **系统与更新** 页或 `/usr/bin/netfleetd upgrade` 完成；固件跨版本升级支持原生 Attended Sysupgrade 保留第三方源与配置，详见[OpenWrt 平台实现](docs/platform/openwrt.md)与[设备独立管理](docs/architecture/management.md)。
 
 ### 2. macOS 原生桌面端
 
-macOS 客户端复用同一 `netfleetd` 控制面与前端业务语义，提供原生 AppKit 窗口、菜单栏快捷控制、Sparkle 应用签名自更新、独立 Zashboard 观察窗口，以及支持显式端口、系统代理与特权 TUN 三种流量接入方式（可选配 [OPL NetFleet Connector](integrations/opl-netfleet-connector/README.md) 接入 OPL Mini App）。本机构建、签名公证与 DMG 验收流程见[macOS 开发指南](docs/development/macos.md)与[双平台交付](docs/development/delivery.md)。
+macOS 客户端复用同一 `netfleetd` 控制面与通用业务卡片交互语义，提供原生 AppKit 窗口、菜单栏快捷控制、Sparkle 应用签名自更新、独立 Zashboard 观察窗口，以及显式端口、系统代理与特权 TUN 三种流量接入方式（可选配 [OPL NetFleet Connector](integrations/opl-netfleet-connector/README.md) 接入 OPL Mini App）。本机构建、签名公证与 DMG 验收流程见[macOS 开发指南](docs/development/macos.md)与[双平台交付](docs/development/delivery.md)。
 
 ### 3. NetFleet Cloud 多站点同步与自托管
 
