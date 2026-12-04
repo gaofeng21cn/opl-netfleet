@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,159 @@ func TestParseConfigVIPAndSeedValidation(t *testing.T) {
 	}
 	if cfg.VIPIPv4 != DefaultVIPIPv4 || len(cfg.HTTPRedirects) == 0 || len(cfg.IPPools) < 2 {
 		t.Fatalf("unexpected parsed seed config: %+v", cfg)
+	}
+	var xboxPool *IPPool
+	for i := range cfg.IPPools {
+		if cfg.IPPools[i].ID == "xbox-cn-cdn" {
+			xboxPool = &cfg.IPPools[i]
+			break
+		}
+	}
+	if xboxPool == nil || !slices.Contains(xboxPool.DiscoveryDomains, "assets1.xboxlive.cn") ||
+		!slices.Contains(xboxPool.DiscoveryResolvers, "223.5.5.5:53") {
+		t.Fatalf("expected xbox domestic discovery config, got %+v", xboxPool)
+	}
+
+	aliasCfg, err := ParseConfig([]byte(`{
+		"schema":"opl-netfleet-direct-cdn.v1",
+		"vip_ipv4":"198.19.254.254",
+		"http_redirects":[],
+		"ip_pools":[{
+			"id":"alias-discovery","domains":["assets1.xboxlive.cn"],
+			"seed_domains":["assets2.xboxlive.cn"],
+			"dns_resolvers":["119.29.29.29"],
+			"candidates_ipv4":["203.0.113.10"],
+			"probe":{"protocol":"tcp_rtt","port":443}
+		}],
+		"future_field":{"ignored":true}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := aliasCfg.IPPools[0]
+	if !slices.Equal(pool.DiscoveryDomains, []string{"assets2.xboxlive.cn"}) ||
+		!slices.Equal(pool.DiscoveryResolvers, []string{"119.29.29.29:53"}) {
+		t.Fatalf("unexpected alias discovery normalization: %+v", pool)
+	}
+}
+
+func TestDynamicDNSDiscoveryUsesUDPAndMergesCandidates(t *testing.T) {
+	ln, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	discoveredIP := net.ParseIP("116.162.169.49").To4()
+	serveDone := make(chan struct{})
+	go func() {
+		defer close(serveDone)
+		buf := make([]byte, 512)
+		n, addr, readErr := ln.ReadFrom(buf)
+		if readErr != nil {
+			return
+		}
+		query := buf[:n]
+		if len(query) < 12 {
+			return
+		}
+		resp := append([]byte(nil), query...)
+		resp[2], resp[3] = 0x81, 0x80
+		resp[6], resp[7] = 0, 1
+		resp[8], resp[9], resp[10], resp[11] = 0, 0, 0, 0
+		resp = append(resp,
+			0xc0, 0x0c,
+			0x00, 0x01,
+			0x00, 0x01,
+			0x00, 0x00, 0x00, 0x3c,
+			0x00, 0x04,
+			discoveredIP[0], discoveredIP[1], discoveredIP[2], discoveredIP[3],
+		)
+		_, _ = ln.WriteTo(resp, addr)
+	}()
+
+	var dialed []string
+	mgr := NewManager(ManagerOptions{
+		DialContext: func(ctx context.Context, network, addr, iface string, timeout time.Duration) (net.Conn, error) {
+			dialed = append(dialed, network+" "+addr+" "+iface)
+			var d net.Dialer
+			return d.DialContext(ctx, network, ln.LocalAddr().String())
+		},
+		Clock: func() time.Time { return time.Unix(1, 0) },
+	})
+	cfgRaw, _ := json.Marshal(Config{
+		Schema:  SchemaV1,
+		VIPIPv4: DefaultVIPIPv4,
+		IPPools: []IPPool{{
+			ID:                 "pool-discovery",
+			Ecosystem:          "xbox",
+			Domains:            []string{"assets1.xboxlive.cn"},
+			DiscoveryDomains:   []string{"assets1.xboxlive.cn"},
+			DiscoveryResolvers: []string{"127.0.0.1:53"},
+			CandidatesIPv4:     []string{"203.0.113.10"},
+			Probe:              PoolProbeSpec{Protocol: "tcp_rtt", Port: 443},
+		}},
+	})
+	if err := mgr.UpdateConfig(cfgRaw); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.RLock()
+	pool := mgr.cfg.IPPools[0]
+	mgr.mu.RUnlock()
+	got := mgr.discoverPoolCandidates(context.Background(), pool, "wan")
+	if !slices.Equal(got, []string{"116.162.169.49"}) {
+		t.Fatalf("unexpected discovered addresses: %v", got)
+	}
+	merged := mergeProbeCandidates(pool.CandidatesIPv4, []string{"203.0.113.11"}, got, 64)
+	if !slices.Equal(merged, []string{"203.0.113.10", "203.0.113.11", "116.162.169.49"}) {
+		t.Fatalf("unexpected merged candidates: %v", merged)
+	}
+	if !slices.Contains(dialed, "udp 127.0.0.1:53 wan") {
+		t.Fatalf("expected UDP resolver dial through direct iface, got %v", dialed)
+	}
+	<-serveDone
+}
+
+func TestDegradedPoolGETAndHEADKeepDomesticTargetHost(t *testing.T) {
+	mgr := NewManager(ManagerOptions{ListenAddr: "127.0.0.1:0"})
+	defer mgr.StopAndCleanup()
+	cfgRaw, _ := json.Marshal(Config{
+		Schema:  SchemaV1,
+		VIPIPv4: DefaultVIPIPv4,
+		HTTPRedirects: []HTTPRedirect{{
+			ID:           "xbox-cn",
+			Ecosystem:    "xbox",
+			SourceHosts:  []string{"assets1.xboxlive.com"},
+			TargetHost:   "assets1.xboxlive.cn",
+			FallbackHost: "assets1.xboxlive.com.edgesuite.net",
+			ProbeHead:    &ProbeHeadSpec{PoolID: "xbox-cn-cdn"},
+		}},
+		IPPools: []IPPool{{
+			ID:             "xbox-cn-cdn",
+			Ecosystem:      "xbox",
+			Domains:        []string{"assets1.xboxlive.cn"},
+			CandidatesIPv4: []string{"203.0.113.10"},
+			Probe:          PoolProbeSpec{Protocol: "http_range", Port: 80},
+		}},
+	})
+	if err := mgr.UpdateConfig(cfgRaw); err != nil {
+		t.Fatal(err)
+	}
+	pol := policy.PolicyDocumentV3{Main: policy.Main{Enabled: true, DirectCDNOpt: boolPtr(true)}}
+	if err := mgr.ReconcilePolicy(pol); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	mgr.poolState["xbox-cn-cdn"] = PoolRuntimeState{
+		ID: "xbox-cn-cdn", Ecosystem: "xbox", State: "degraded_fallback_dns", SelectedIPs: []string{},
+	}
+	mgr.mu.Unlock()
+
+	reqURL, _ := url.Parse("http://assets1.xboxlive.com/path/file.bin?token=abc")
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		status, hdr := mgr.evaluateRedirect(context.Background(), method, "assets1.xboxlive.com", reqURL)
+		if status != http.StatusFound || hdr.Get("Location") != "http://assets1.xboxlive.cn/path/file.bin?token=abc" {
+			t.Fatalf("%s degraded redirect = %d %q", method, status, hdr.Get("Location"))
+		}
 	}
 }
 
@@ -368,9 +522,9 @@ func TestTwoStageProberHysteresisCircuitBreakerEscapeSwitchesAndZeroResidue(t *t
 	mgr.cfg.IPPools[1].CandidatesIPv4 = []string{"203.0.113.11", "203.0.113.12"}
 	mgr.mu.Unlock()
 	mu.Lock()
-	// Make both candidates virtually identical (~8ms) so new best is <20% higher than 203.0.113.11 -> retains 203.0.113.11.
-	candDelays["203.0.113.11"] = 32 * time.Millisecond
-	candDelays["203.0.113.12"] = 30 * time.Millisecond
+	// Make 203.0.113.12 only ~2.5% faster than 203.0.113.11 (39ms vs 40ms dial after /4) -> well under 20% hysteresis margin.
+	candDelays["203.0.113.11"] = 160 * time.Millisecond
+	candDelays["203.0.113.12"] = 156 * time.Millisecond
 	mu.Unlock()
 	mgr.RunProbeRound(ctx)
 	mgr.mu.RLock()

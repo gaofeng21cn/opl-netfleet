@@ -38,12 +38,12 @@ type NetworkCredential struct {
 
 type NetworkSettings struct {
 	DNS struct {
-		Nameservers       []string            `json:"nameservers"`
-		DefaultNameservers []string           `json:"default_nameservers"`
-		ProxyNameservers  []string            `json:"proxy_nameservers"`
-		DirectNameservers []string            `json:"direct_nameservers"`
-		Policies          []NetworkPolicyItem `json:"policies"`
-		ProxyPolicies     []NetworkPolicyItem `json:"proxy_policies"`
+		Nameservers        []string            `json:"nameservers"`
+		DefaultNameservers []string            `json:"default_nameservers"`
+		ProxyNameservers   []string            `json:"proxy_nameservers"`
+		DirectNameservers  []string            `json:"direct_nameservers"`
+		Policies           []NetworkPolicyItem `json:"policies"`
+		ProxyPolicies      []NetworkPolicyItem `json:"proxy_policies"`
 	} `json:"dns"`
 	Router struct {
 		Enabled bool `json:"enabled"`
@@ -313,8 +313,8 @@ func (d *Daemon) networkApply(ctx context.Context, raw json.RawMessage) (map[str
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, errors.New("network_invalid")
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.bgMu.Lock()
+	defer d.bgMu.Unlock()
 	cur, _, _, _, _ := d.readNetworkSettings(ctx)
 	curRev := networkSettingsRevision(cur)
 	if req.Revision != "" && req.Revision != curRev {
@@ -338,12 +338,14 @@ func (d *Daemon) networkApply(ctx context.Context, raw json.RawMessage) (map[str
 		return nil, fmt.Errorf("network_runtime_profile_invalid: %w", err)
 	}
 	if d.isRuntimeActive(ctx) {
+		d.mu.Lock()
 		p, _, rerr := d.store.Read()
+		d.mu.Unlock()
 		if rerr != nil {
 			_ = d.restoreNetworkUCI(ctx, backup)
 			return nil, rerr
 		}
-		if err := d.compileAndReloadLocked(ctx, p, true); err != nil {
+		if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), p, true); err != nil {
 			_ = d.restoreNetworkUCI(ctx, backup)
 			return nil, fmt.Errorf("network_effective_mismatch: %w", err)
 		}

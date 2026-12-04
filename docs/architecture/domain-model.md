@@ -35,7 +35,7 @@ Mihomo 退化为纯哑数据面，只负责规则执行、订阅节点加载与�
 
 `policy_source`、`recovery_profile`、`platform.json` 与 provider role 是四个独立 owner 边界：`policy_source` 只决定正常编译所读取的服务目录、规则与外部 Profile 输入；`recovery_profile` 只决定 NetFleet 关闭、事务失败或用户手工切回时由所选后端完整恢复的原生 Profile；平台声明只描述本平台支持的接入、监听与运行参数；provider role 只决定 NetFleet Profile active 时的主用/备用机场层级。`kind=bundle` 从平台提供的 Policy Source 存储位置读取服务原生的机场无关 JSON 基线（`bundle:base-v2`），`kind=profile` 仍可只读引用完整所选后端 Profile 并通过 `legacy_bindings` 适配外部策略组；两者共用同一个 compiler、manifest、activation 和 status 路径。恢复 Profile 可以与某个 provider 使用同一个机场，但二者不能互相冒充，也不能复制该机场的节点、DNS 或订阅字节。每个 target 只能选择一份已经独立验证过规则、DNS、保护业务和可用额度的恢复 Profile；机场计费属性不能替代独立验收，也不允许影响 active Profile 的可见策略组或自动排序。
 
-每轮选路由常驻 `prober` 触发：按全局并发与单订阅令牌桶速率调用 Mihomo `GET /proxies/{name}/delay` 并将新鲜可用样本实时流式写入内存态共享节点池（允许无必填探针出口在首个合格样本到达后 `Early Commit`，再在有界预算内继续采样）；所有路由单元共用同一内存池，按 `(provider, node)` 合并待测服务探针并通过固定 `K` 个（默认 2 个）独立探测监听器槽位并发实测后直接原子写入 `ru.Group` selector。所有写入、热重载（`PUT /configs?force=true`）、protected probes、服务探针与失败恢复均串行经过 `netfleetd` 单写入锁与 `reconciler`。内部调度周期直接运行在 `netfleetd` 内存事件循环内，负责到期选优、回退链低频恢复与进程失联检测。
+每轮选路由常驻 `prober` 触发：按全局并发与单订阅令牌桶速率调用 Mihomo `GET /proxies/{name}/delay` 并将新鲜可用样本实时流式写入内存态共享节点池（允许无必填探针出口在首个合格样本到达后 `Early Commit`，再在有界预算内继续采样）；所有路由单元共用同一内存池，按 `(provider, node)` 合并待测服务探针并通过固定 `K` 个（默认 2 个）独立探测监听器槽位并发实测后直接原子写入 `ru.Group` selector。长耗时网络 I/O（订阅刷新、节点/业务探针、编译重载）与控制面内存态读写解耦：由后台互斥通道 `bgMu` 串行化慢事务，短状态读、配置查验与 `disable` 仅短暂持用状态锁并通过原子运行代际校验与后台周期取消防止过时结果提交，而不扼杀常驻事件循环。所有写入、热重载（`PUT /configs?force=true`）、protected probes、服务探针与失败恢复均经过 `netfleetd` 统一队列与 `reconciler`。内部调度周期直接运行在 `netfleetd` 内存事件循环内，负责到期选优、45 秒活动节点健康巡检、回退链低频恢复与进程失联检测。
 
 模块与策略只通过 policy 组合：全局开关不改变 `egress` 配置；`egress` 开关不改变 provider/region 资源；`manual|automatic` 决定是否参与周期地区选优，不改变资源事实；provider `role` 只决定主用/备用层级；`region_switch_margin_ms` 与 `leaf_switch_margin_ms` 可由 `egress` 覆盖全局默认。不再存在 `capabilities`、`prefer_region_from`、`proxy_only` 与 `qualified` 双轨字段。
 
@@ -105,15 +105,15 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认按三大直观类别建立标准出口组合：**总兜底 `overseas`（海外加速，常开）** + **6 个按需开启的特殊规则分组**（`gemini` `Gemini` 默认开、`openai` `OpenAI` 默认开、`claude` `Claude` 预备默认关、`gmail` `Gmail` 默认开、`disney` `Disney+` 默认开、`netflix` `Netflix` 预备默认关），全部特殊规则分组默认声明 `fallback_egress: "overseas"`；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当任意特殊规则分组设置 `enabled: false` 时，编译器不为其生成独立策略组与路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），绝不静默落入 `DIRECT` 且不把休眠探针带入 `overseas`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。当前三类业务分组与标准服务归属如下：
 
-- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、`youtube`、`google-drive`、`telegram`、`social`、`ai-other`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
+- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、**Steam 商店与社区**（`steam-domain`）、`youtube`、`google-drive`、`telegram`、`social`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
 - **特殊规则（`special`，按分组独立开启、1:1 扁平选路）**：
-  - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务，必填 `ai-gemini`；
-  - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot 域名）与 `apple-intelligence` 服务，必填 `ai-openai` + 观测 `ai-openai-web`；
-  - `claude`（默认关闭预备，启用时默认排除香港/澳门/俄罗斯）：承接 `claude` 服务，启用后必填 `ai-claude`；
+  - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务（覆盖 Gemini、DeepMind、Jules、Labs 等域名及 `gemini-domain`），必填 `ai-gemini`；
+  - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot `githubcopilot.com`、Sora、Chat.com、LiveKit 域名）、`ai-other`（`ai-domain`，关闭 `openai` 时自动折回 `overseas`）与 `apple-intelligence` 服务，必填 `ai-openai` + 观测 `ai-openai-web`；
+  - `claude`（默认关闭预备，启用时默认排除香港/澳门/俄罗斯）：承接 `claude` 服务（`claude.ai`、`claude.com`、`claudeusercontent.com`、`anthropic.com` 与 `anthropic-domain`），启用后必填 `ai-claude`；
   - `gmail`（默认开启，全地区）：承接 `gmail` 服务，必填 `gmail-imap` + `gmail-smtp`（双探针 AND 门禁）；
   - `disney`（默认开启，全地区）：承接 `disney-plus` 服务（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`），必填 `disney-region` 三步播放解锁探针；
   - `netflix`（默认关闭预备，全地区）：承接 `netflix` 服务，启用后必填 `netflix-region`。
-- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 固定直连；**`apple`（不含 Apple Intelligence）、`microsoft`（不含 GitHub 与 Copilot）、`steam`、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`。
+- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 与游戏下载 CDN（`xbox-cdn`、`steam-cdn` 含 `steam-cn-domain` 与国内下载节点、`game-cdn`）固定直连；**`apple`（不含 Apple Intelligence）、`microsoft`（不含 GitHub 与 Copilot）、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`（同生态下载子服务自动继承父生态覆写）。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 

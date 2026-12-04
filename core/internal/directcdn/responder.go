@@ -211,9 +211,13 @@ func (m *Manager) evaluateRedirect(ctx context.Context, method, rawHost string, 
 	}
 
 	destHost := rule.TargetHost
-	if rule.ProbeHead != nil && rule.ProbeHead.IsEnabled() && strings.TrimSpace(rule.FallbackHost) != "" && reqURL != nil {
+	if rule.ProbeHead != nil && rule.ProbeHead.IsEnabled() && reqURL != nil {
 		if !m.checkTargetExists(ctx, rule, reqURL) {
-			destHost = rule.FallbackHost
+			// A degraded pool keeps its configured domestic TargetHost. Probe
+			// failures on a healthy pool retain the existing FallbackHost route.
+			if !m.poolDegraded(rule) && strings.TrimSpace(rule.FallbackHost) != "" {
+				destHost = rule.FallbackHost
+			}
 		}
 	}
 
@@ -244,7 +248,13 @@ func (m *Manager) checkTargetExists(ctx context.Context, rule HTTPRedirect, reqU
 	}
 
 	targetAddr, hostHeader, degraded := m.resolveHeadProbeEndpoint(rule)
-	if degraded || targetAddr == "" {
+	if degraded {
+		// A degraded IP pool is not a broken domestic domain. Probe the target
+		// domain through its normal DNS path so healthy discovered addresses can
+		// recover the pool, while the redirect itself still stays on TargetHost.
+		return true
+	}
+	if targetAddr == "" {
 		return false
 	}
 
@@ -358,4 +368,14 @@ func (m *Manager) resolveHeadProbeEndpoint(rule HTTPRedirect) (targetAddr string
 		}
 	}
 	return net.JoinHostPort(hostOnly, strconv.Itoa(port)), hostHeader, false
+}
+
+func (m *Manager) poolDegraded(rule HTTPRedirect) bool {
+	if rule.ProbeHead == nil || rule.ProbeHead.PoolID == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	st, ok := m.poolState[rule.ProbeHead.PoolID]
+	return ok && st.State == "degraded_fallback_dns"
 }

@@ -1,6 +1,6 @@
 {
   "schema": "opl-netfleet-direct-cdn.v1",
-  "version": "2026.12.04.1",
+  "version": "2026.12.04.2",
   "vip_ipv4": "198.19.254.254",
   "http_redirects": [
     {
@@ -34,6 +34,16 @@
       "domains": [
         "assets1.xboxlive.cn",
         "assets2.xboxlive.cn"
+      ],
+      "discovery_domains": [
+        "assets1.xboxlive.cn",
+        "assets2.xboxlive.cn",
+        "dlassets.xboxlive.cn",
+        "dlassets2.xboxlive.cn"
+      ],
+      "discovery_resolvers": [
+        "223.5.5.5:53",
+        "119.29.29.29:53"
       ],
       "suppress_aaaa": true,
       "fallback_pool_id": "xbox-global-cdn-fallback",

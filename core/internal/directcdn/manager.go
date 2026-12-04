@@ -2,7 +2,9 @@ package directcdn
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
@@ -43,6 +46,7 @@ type ManagerOptions struct {
 	RuntimePath   string
 	ListenAddr    string
 	OutboundIface func() string
+	BypassMark    func() string
 	OnStateChange func()
 	Clock         func() time.Time
 	DialContext   func(ctx context.Context, network, addr, iface string, timeout time.Duration) (net.Conn, error)
@@ -51,15 +55,16 @@ type ManagerOptions struct {
 // Manager coordinates the local HTTP 302 responder, WAN-bound two-stage IP prober,
 // automatic circuit-breaker, and paired Mihomo DNS/hosts configuration overlay.
 type Manager struct {
-	mu          sync.RWMutex
-	opts        ManagerOptions
-	cfg         Config
-	pol         policy.PolicyDocumentV3
-	poolState   map[string]PoolRuntimeState
-	headLRU     headCache
-	httpSrv     *http.Server
-	listener    net.Listener
-	listenPort  int
+	mu         sync.RWMutex
+	opts       ManagerOptions
+	cfg        Config
+	pol        policy.PolicyDocumentV3
+	poolState  map[string]PoolRuntimeState
+	headLRU    headCache
+	httpSrv    *http.Server
+	listener   net.Listener
+	listenPort int
+	querySeq   atomic.Uint32
 }
 
 func NewManager(opts ManagerOptions) *Manager {
@@ -96,7 +101,11 @@ func (m *Manager) dial(ctx context.Context, network, addr, iface string, timeout
 	if m.opts.DialContext != nil {
 		return m.opts.DialContext(ctx, network, addr, iface, timeout)
 	}
-	return newBoundDialer(timeout, iface).DialContext(ctx, network, addr)
+	mark := ""
+	if m.opts.BypassMark != nil {
+		mark = strings.TrimSpace(m.opts.BypassMark())
+	}
+	return newBoundDialer(timeout, iface, mark).DialContext(ctx, network, addr)
 }
 
 func (m *Manager) loadPersistedRuntimeLocked() {
@@ -367,7 +376,8 @@ func (m *Manager) RunProbeRound(ctx context.Context) bool {
 			continue
 		}
 		prev := prevStates[pool.ID]
-		next := m.probeSinglePool(ctx, pool, prev, iface, nowISO)
+		discovered := m.discoverPoolCandidates(ctx, pool, iface)
+		next := m.probeSinglePool(ctx, pool, prev, iface, nowISO, discovered)
 		updates[pool.ID] = next
 		prevOpt := prev.State == "optimized" && len(prev.SelectedIPs) > 0
 		nextOpt := next.State == "optimized" && len(next.SelectedIPs) > 0
@@ -392,7 +402,7 @@ func (m *Manager) RunProbeRound(ctx context.Context) bool {
 	return overlayChanged
 }
 
-func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRuntimeState, iface, nowISO string) PoolRuntimeState {
+func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRuntimeState, iface, nowISO string, discovered []string) PoolRuntimeState {
 	out := PoolRuntimeState{
 		ID:          pool.ID,
 		Ecosystem:   pool.Ecosystem,
@@ -400,7 +410,8 @@ func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRun
 		SelectedIPs: []string{},
 		UpdatedAt:   nowISO,
 	}
-	if len(pool.CandidatesIPv4) == 0 {
+	candidates := mergeProbeCandidates(pool.CandidatesIPv4, prev.SelectedIPs, discovered, 64)
+	if len(candidates) == 0 {
 		return out
 	}
 
@@ -415,16 +426,16 @@ func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRun
 		rttMS int
 		ok    bool
 	}
-	results := make([]tcpRes, len(pool.CandidatesIPv4))
-	jobs := make(chan int, len(pool.CandidatesIPv4))
-	for i := range pool.CandidatesIPv4 {
+	results := make([]tcpRes, len(candidates))
+	jobs := make(chan int, len(candidates))
+	for i := range candidates {
 		jobs <- i
 	}
 	close(jobs)
 
 	workers := 4
-	if len(pool.CandidatesIPv4) < workers {
-		workers = len(pool.CandidatesIPv4)
+	if len(candidates) < workers {
+		workers = len(candidates)
 	}
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -432,7 +443,7 @@ func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRun
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				ip := pool.CandidatesIPv4[idx]
+				ip := candidates[idx]
 				addr := net.JoinHostPort(ip, strconv.Itoa(pool.Probe.Port))
 				start := time.Now()
 				conn, err := m.dial(ctx, "tcp", addr, iface, tcpTimeout)
@@ -564,6 +575,204 @@ func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRun
 		BandwidthMbps: chosenPrimary.bandwidthMbps,
 		Score:         math.Round(chosenPrimary.score*100) / 100,
 		UpdatedAt:     nowISO,
+	}
+}
+
+// discoverPoolCandidates resolves optional domestic DNS seed domains using the
+// direct WAN-bound dialer. The static candidates stay first so healthy cached
+// selections remain stable while discovered addresses extend the probe set.
+func (m *Manager) discoverPoolCandidates(ctx context.Context, pool IPPool, iface string) []string {
+	if len(pool.DiscoveryDomains) == 0 || len(pool.DiscoveryResolvers) == 0 {
+		return nil
+	}
+	timeout := time.Duration(pool.Probe.TCPTimeoutMS) * time.Millisecond
+	if timeout <= 0 || timeout > 2*time.Second {
+		timeout = 2 * time.Second
+	}
+
+	type domainResult struct {
+		ips []string
+	}
+	results := make([]domainResult, len(pool.DiscoveryDomains))
+	jobs := make(chan int, len(pool.DiscoveryDomains))
+	for i := range pool.DiscoveryDomains {
+		jobs <- i
+	}
+	close(jobs)
+
+	workers := 2
+	if len(pool.DiscoveryDomains) < workers {
+		workers = len(pool.DiscoveryDomains)
+	}
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				domain := pool.DiscoveryDomains[idx]
+				for _, resolver := range pool.DiscoveryResolvers {
+					ips, err := m.lookupIPv4(ctx, domain, resolver, iface, timeout)
+					if err != nil {
+						continue
+					}
+					results[idx].ips = ips
+					break
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	var discovered []string
+	for _, result := range results {
+		discovered = append(discovered, result.ips...)
+	}
+	return discovered
+}
+
+func mergeProbeCandidates(static, selected, discovered []string, limit int) []string {
+	out := make([]string, 0, len(static)+len(selected)+len(discovered))
+	seen := map[string]bool{}
+	add := func(values []string) {
+		for _, raw := range values {
+			ip := net.ParseIP(strings.TrimSpace(raw))
+			if ip == nil || ip.To4() == nil {
+				continue
+			}
+			value := ip.To4().String()
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	add(static)
+	add(selected)
+	add(discovered)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func (m *Manager) lookupIPv4(ctx context.Context, domain, resolver, iface string, timeout time.Duration) ([]string, error) {
+	queryID := uint16(m.querySeq.Add(1))
+	query, err := buildDNSQuery(queryID, domain)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := m.dial(ctx, "udp", resolver, iface, timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+	if _, err := conn.Write(query); err != nil {
+		return nil, err
+	}
+
+	response := make([]byte, 4096)
+	n, err := conn.Read(response)
+	if err != nil {
+		return nil, err
+	}
+	return parseDNSARecords(response[:n], queryID)
+}
+
+func buildDNSQuery(id uint16, domain string) ([]byte, error) {
+	name := strings.TrimSuffix(strings.TrimSpace(domain), ".")
+	if name == "" || len(name) > 253 {
+		return nil, errors.New("invalid_dns_name")
+	}
+	packet := make([]byte, 12, 12+len(name)+6)
+	binary.BigEndian.PutUint16(packet[0:2], id)
+	binary.BigEndian.PutUint16(packet[2:4], 0x0100)
+	binary.BigEndian.PutUint16(packet[4:6], 1)
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return nil, errors.New("invalid_dns_name")
+		}
+		packet = append(packet, byte(len(label)))
+		packet = append(packet, label...)
+	}
+	packet = append(packet, 0, 0, 1, 0, 1)
+	return packet, nil
+}
+
+func parseDNSARecords(packet []byte, expectedID uint16) ([]string, error) {
+	if len(packet) < 12 || binary.BigEndian.Uint16(packet[0:2]) != expectedID {
+		return nil, errors.New("invalid_dns_response")
+	}
+	flags := binary.BigEndian.Uint16(packet[2:4])
+	if flags&0x8000 == 0 {
+		return nil, errors.New("dns_response_not_reply")
+	}
+	qdcount := int(binary.BigEndian.Uint16(packet[4:6]))
+	ancount := int(binary.BigEndian.Uint16(packet[6:8]))
+	offset := 12
+	for i := 0; i < qdcount; i++ {
+		var err error
+		offset, err = skipDNSName(packet, offset)
+		if err != nil || offset+4 > len(packet) {
+			return nil, errors.New("invalid_dns_question")
+		}
+		offset += 4
+	}
+	var ips []string
+	for i := 0; i < ancount; i++ {
+		var err error
+		offset, err = skipDNSName(packet, offset)
+		if err != nil || offset+10 > len(packet) {
+			return nil, errors.New("invalid_dns_answer")
+		}
+		recordType := binary.BigEndian.Uint16(packet[offset : offset+2])
+		recordClass := binary.BigEndian.Uint16(packet[offset+2 : offset+4])
+		rdlength := int(binary.BigEndian.Uint16(packet[offset+8 : offset+10]))
+		offset += 10
+		if offset+rdlength > len(packet) {
+			return nil, errors.New("invalid_dns_rdata")
+		}
+		if recordType == 1 && recordClass == 1 && rdlength == 4 {
+			ip := net.IP(packet[offset : offset+4]).String()
+			if IsNonPrivateIPv4(ip) {
+				ips = append(ips, ip)
+			}
+		}
+		offset += rdlength
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("dns_no_usable_a_record")
+	}
+	return ips, nil
+}
+
+func skipDNSName(packet []byte, offset int) (int, error) {
+	for {
+		if offset >= len(packet) {
+			return 0, errors.New("dns_name_out_of_bounds")
+		}
+		length := int(packet[offset])
+		offset++
+		if length == 0 {
+			return offset, nil
+		}
+		if length&0xc0 == 0xc0 {
+			if offset >= len(packet) {
+				return 0, errors.New("dns_pointer_out_of_bounds")
+			}
+			return offset + 1, nil
+		}
+		if length&0xc0 != 0 || length > 63 || offset+length > len(packet) {
+			return 0, errors.New("invalid_dns_label")
+		}
+		offset += length
 	}
 }
 

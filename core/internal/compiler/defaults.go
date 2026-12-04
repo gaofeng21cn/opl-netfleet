@@ -1,6 +1,9 @@
 package compiler
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 var goldenOverseasRuleSets = []string{
 	"geolocation-non-cn",
@@ -8,6 +11,7 @@ var goldenOverseasRuleSets = []string{
 	"gemini-domain",
 	"openai-domain",
 	"anthropic-domain",
+	"apple-intelligence-domain",
 	"youtube-domain",
 	"github-domain",
 	"telegram-domain",
@@ -71,14 +75,37 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 		if !onlyLoopbackResolvers(dnsMap["nameserver"]) {
 			nsPolicy := toAnyMap(dnsMap["nameserver-policy"])
 			if overseasGroup := findOverseasGroup(cfg["proxy-groups"]); overseasGroup != "" {
+				overseasResolvers := []any{
+					"https://1.1.1.1/dns-query#" + overseasGroup,
+					"https://8.8.8.8/dns-query#" + overseasGroup,
+				}
 				if !hasRuleSetPolicy(nsPolicy) {
-					if present := presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets); len(present) > 0 {
+					present := presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets)
+					seenRS := make(map[string]bool, len(present))
+					for _, rs := range present {
+						seenRS[rs] = true
+					}
+					for _, rs := range collectProxyRuleSetPolicyNames(cfg) {
+						if !seenRS[rs] {
+							seenRS[rs] = true
+							present = append(present, rs)
+						}
+					}
+					if len(present) > 0 {
 						if nsPolicy == nil {
 							nsPolicy = map[string]any{}
 						}
-						nsPolicy["rule-set:"+strings.Join(present, ",")] = []any{
-							"https://1.1.1.1/dns-query#" + overseasGroup,
-							"https://8.8.8.8/dns-query#" + overseasGroup,
+						nsPolicy["rule-set:"+strings.Join(present, ",")] = overseasResolvers
+					}
+				}
+				proxyDomains := collectProxyDNSPolicyDomains(cfg)
+				if len(proxyDomains) > 0 {
+					if nsPolicy == nil {
+						nsPolicy = map[string]any{}
+					}
+					for _, domain := range proxyDomains {
+						if _, exists := nsPolicy[domain]; !exists {
+							nsPolicy[domain] = overseasResolvers
 						}
 					}
 				}
@@ -243,5 +270,110 @@ func presentRuleSets(raw any, wanted []string) []string {
 			out = append(out, id)
 		}
 	}
+	return out
+}
+
+// collectProxyDNSPolicyDomains returns explicit domain rules whose compiled
+// target is not DIRECT. Rule-set traffic is already covered by the golden
+// overseas policy, while explicit entries need their own Mihomo policy keys.
+func collectProxyDNSPolicyDomains(cfg map[string]any) []string {
+	rawRules, ok := cfg["rules"].([]any)
+	if !ok {
+		if stringsRules, ok := cfg["rules"].([]string); ok {
+			rawRules = make([]any, len(stringsRules))
+			for i, rule := range stringsRules {
+				rawRules[i] = rule
+			}
+		} else {
+			return nil
+		}
+	}
+	domains := map[string]bool{}
+	explicitSeen := map[string]bool{}
+	for _, raw := range rawRules {
+		rule, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rule, ",")
+		if len(parts) < 3 {
+			continue
+		}
+		kind := strings.ToUpper(strings.TrimSpace(parts[0]))
+		if kind != "DOMAIN" && kind != "DOMAIN-SUFFIX" && kind != "DOMAIN-KEYWORD" {
+			continue
+		}
+		if kind == "DOMAIN-KEYWORD" {
+			continue
+		}
+		domain := strings.ToLower(strings.TrimSpace(parts[1]))
+		domain = strings.TrimPrefix(domain, ".")
+		if domain == "" || explicitSeen[domain] {
+			continue
+		}
+		explicitSeen[domain] = true
+		target := strings.TrimSpace(parts[len(parts)-1])
+		if target == "" || strings.EqualFold(target, "DIRECT") {
+			continue
+		}
+		if kind == "DOMAIN-SUFFIX" {
+			domain = "+." + domain
+		}
+		if domain != "" {
+			domains[domain] = true
+		}
+	}
+	out := make([]string, 0, len(domains))
+	for domain := range domains {
+		out = append(out, domain)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func collectProxyRuleSetPolicyNames(cfg map[string]any) []string {
+	rawRules, ok := cfg["rules"].([]any)
+	if !ok {
+		if stringsRules, ok := cfg["rules"].([]string); ok {
+			rawRules = make([]any, len(stringsRules))
+			for i, rule := range stringsRules {
+				rawRules[i] = rule
+			}
+		} else {
+			return nil
+		}
+	}
+	providers, _ := cfg["rule-providers"].(map[string]any)
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range rawRules {
+		rule, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rule, ",")
+		if len(parts) < 3 {
+			continue
+		}
+		if strings.ToUpper(strings.TrimSpace(parts[0])) != "RULE-SET" {
+			continue
+		}
+		rpID := strings.TrimSpace(parts[1])
+		target := strings.TrimSpace(parts[len(parts)-1])
+		if rpID == "" || !strings.HasSuffix(rpID, "-domain") || seen[rpID] {
+			continue
+		}
+		if target == "" || strings.EqualFold(target, "DIRECT") {
+			continue
+		}
+		if len(providers) > 0 {
+			if _, ok := providers[rpID]; !ok {
+				continue
+			}
+		}
+		seen[rpID] = true
+		out = append(out, rpID)
+	}
+	sort.Strings(out)
 	return out
 }

@@ -234,6 +234,12 @@
       "default_egress": "gemini",
       "rules": [
         "DOMAIN,gemini.google.com",
+        "DOMAIN-SUFFIX,deepmind.google",
+        "DOMAIN-SUFFIX,deepmind.com",
+        "DOMAIN,jules.google.com",
+        "DOMAIN-SUFFIX,labs.google",
+        "DOMAIN,aisandbox-pa.googleapis.com",
+        "DOMAIN,geller-pa.googleapis.com",
         "DOMAIN,aistudio.google.com",
         "DOMAIN,makersuite.google.com",
         "DOMAIN,notebooklm.google.com",
@@ -276,6 +282,10 @@
         "DOMAIN-SUFFIX,oaistatic.com",
         "DOMAIN-SUFFIX,oaiusercontent.com",
         "DOMAIN,api.openai.com",
+        "DOMAIN-SUFFIX,githubcopilot.com",
+        "DOMAIN-SUFFIX,sora.com",
+        "DOMAIN-SUFFIX,chat.com",
+        "DOMAIN,chatgpt.livekit.cloud",
         "DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com",
         "DOMAIN-SUFFIX,copilot-workspace.githubnext.com",
         "DOMAIN-SUFFIX,copilot-telemetry-service.githubusercontent.com",
@@ -299,6 +309,8 @@
       "default_egress": "claude",
       "rules": [
         "DOMAIN-SUFFIX,claude.ai",
+        "DOMAIN-SUFFIX,claude.com",
+        "DOMAIN-SUFFIX,claudeusercontent.com",
         "DOMAIN-SUFFIX,anthropic.com",
         "DOMAIN,api.anthropic.com",
         "RULE-SET,anthropic-domain"
@@ -425,10 +437,14 @@
         "+.st.dl.bscstorage.net",
         "+.st.dl.pinyuncloud.com"
       ],
+      "dns_rule_sets": [
+        "steam-cn-domain"
+      ],
       "fake_ip_filter": [
         "+.steamcontent.com"
       ],
       "rules": [
+        "RULE-SET,steam-cn-domain",
         "DOMAIN-SUFFIX,steamcontent.com",
         "DOMAIN-SUFFIX,dl.steam.clngaa.com",
         "DOMAIN-SUFFIX,dl.steam.ksyna.com",
@@ -491,10 +507,9 @@
     {
       "id": "steam",
       "display_name": "Steam",
-      "business_group": "direct",
-      "default_egress": "direct",
+      "business_group": "overseas",
+      "default_egress": "overseas",
       "rules": [
-        "RULE-SET,steam-cn-domain",
         "RULE-SET,steam-domain"
       ]
     },
@@ -577,8 +592,8 @@
     {
       "id": "ai-other",
       "display_name": "其他 AI 服务",
-      "business_group": "overseas",
-      "default_egress": "overseas",
+      "business_group": "special",
+      "default_egress": "openai",
       "rules": [
         "RULE-SET,ai-domain"
       ]

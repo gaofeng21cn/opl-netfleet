@@ -1358,7 +1358,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"rule_refresh_interval_seconds":         ruleInterval,
 		},
 		"health_probes_shared": pathProbeURL == guardProbeURL,
-		"safety": safetyMap,
+		"safety":               safetyMap,
 	}
 	if probePkg != nil && len(probePkg.Probes) > 0 {
 		builtin := make([]map[string]any, 0, len(probePkg.Probes))

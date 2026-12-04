@@ -918,40 +918,26 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 			enabled[id] = true
 		}
 	}
+	serviceTargets := make(map[string]string, len(effServices))
+	for _, svc := range effServices {
+		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
+			continue
+		}
+		target := serviceGroups[svc.ID]
+		if target == "" {
+			target = resolveEffectiveEgressGroup(p, policy.ResolveServiceTarget(p, svc, enabled), groups)
+		}
+		serviceTargets[svc.ID] = target
+	}
 	emitBlock := func() {
 		rules = append(rules, localDirect...)
 		if p.Main.BlockProxyQUIC {
-			for _, pair := range []struct{ svcID, rpID string }{
-				{"youtube", "youtube-domain"},
-				{"disney-plus", "disney-domain"},
-				{"netflix", "netflix-domain"},
-				{"google-general", "google-domain"},
-				{"gemini", "gemini-domain"},
-				{"openai", "openai-domain"},
-				{"claude", "anthropic-domain"},
-				{"ai-other", "ai-domain"},
-			} {
-				svcObj := policy.Service{ID: pair.svcID, DefaultEgress: "overseas"}
-				for _, bs := range effServices {
-					if bs.ID == pair.svcID {
-						svcObj = bs
-						break
-					}
-				}
-				if resolveEffectiveEgressGroup(p, policy.ResolveServiceTarget(p, svcObj, enabled), groups) == "DIRECT" {
-					continue
-				}
-				if pair.svcID == "youtube" {
-					rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,googlevideo.com)),REJECT")
-				}
-				if _, ok := providers[pair.rpID]; ok {
-					rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,"+pair.rpID+")),REJECT")
-				}
-			}
+			blockProxyQUICRules(effServices, serviceTargets, providers, &rules)
 		}
 		rules = append(rules, localProxy...)
 	}
 	emitted := false
+	catchAllQUICEmitted := false
 	for _, svc := range effServices {
 		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
 			continue
@@ -960,10 +946,11 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 			emitBlock()
 			emitted = true
 		}
-		target := serviceGroups[svc.ID]
-		if target == "" {
-			target = resolveEffectiveEgressGroup(p, policy.ResolveServiceTarget(p, svc, enabled), groups)
+		if svc.ID == "overseas-default" && p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
+			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
+			catchAllQUICEmitted = true
 		}
+		target := serviceTargets[svc.ID]
 		for _, rule := range svc.Rules {
 			rules = append(rules, appendRuleTarget(rule, target))
 		}
@@ -971,7 +958,24 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 	if !emitted {
 		emitBlock()
 	}
-	if len(rules) == 0 || !strings.HasPrefix(rules[len(rules)-1].(string), "MATCH,") {
+	matchIndex := -1
+	for i, raw := range rules {
+		if rule, ok := raw.(string); ok && strings.HasPrefix(rule, "MATCH,") {
+			matchIndex = i
+			break
+		}
+	}
+	if matchIndex >= 0 {
+		matchRule := rules[matchIndex]
+		rules = append(rules[:matchIndex], rules[matchIndex+1:]...)
+		if p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
+			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
+		}
+		rules = append(rules, matchRule)
+	} else {
+		if p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
+			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
+		}
 		target := groups["overseas"]
 		if target == "" {
 			target = "DIRECT"
@@ -979,6 +983,39 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		rules = append(rules, "MATCH,"+target)
 	}
 	return rules, providers
+}
+
+func blockProxyQUICRules(services []policy.Service, serviceTargets map[string]string, providers map[string]any, rules *[]any) {
+	seenRuleSets := make(map[string]bool)
+	for _, svc := range services {
+		if svc.ID == "tailscale-direct" || svc.ID == "overseas-default" {
+			continue
+		}
+		target := serviceTargets[svc.ID]
+		if target == "" || target == "DIRECT" {
+			continue
+		}
+		if svc.ID == "youtube" {
+			*rules = append(*rules, "AND,((NETWORK,udp),(DST-PORT,443),(DOMAIN-SUFFIX,googlevideo.com)),REJECT")
+		}
+		for _, raw := range svc.Rules {
+			parts := strings.Split(raw, ",")
+			if len(parts) < 2 {
+				continue
+			}
+			if strings.ToUpper(strings.TrimSpace(parts[0])) != "RULE-SET" {
+				continue
+			}
+			rpID := strings.TrimSpace(parts[1])
+			if !strings.HasSuffix(rpID, "-domain") || seenRuleSets[rpID] {
+				continue
+			}
+			if _, ok := providers[rpID]; ok {
+				seenRuleSets[rpID] = true
+				*rules = append(*rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,"+rpID+")),REJECT")
+			}
+		}
+	}
 }
 
 func serviceTarget(p policy.PolicyDocumentV3, svc policy.Service) string {

@@ -77,18 +77,12 @@ func TestUniversalServiceCardsCompileAndTTLAutoExpire(t *testing.T) {
 		t.Fatalf("unexpected xbox egress: %+v", xboxEg)
 	}
 
-	// 2. Switch GitHub's base_trunk to "direct" and Steam's base_trunk to "overseas".
+	// 2. Switch GitHub's base_trunk to "direct". Steam already defaults to overseas.
 	withTrunks, _, err := policy.ApplyServiceCardMutation(withXboxTemp, base.Services, "github", policy.ServiceCardMutation{
 		BaseTrunk: "direct",
 	}, now)
 	if err != nil {
 		t.Fatalf("ApplyServiceCardMutation(github direct): %v", err)
-	}
-	withTrunks, _, err = policy.ApplyServiceCardMutation(withTrunks, base.Services, "steam", policy.ServiceCardMutation{
-		BaseTrunk: "overseas",
-	}, now)
-	if err != nil {
-		t.Fatalf("ApplyServiceCardMutation(steam overseas): %v", err)
 	}
 
 	// 3. Create a custom Service Card ("parsec-lab") on direct trunk with domain_suffix + ip_cidr.
@@ -121,6 +115,9 @@ func TestUniversalServiceCardsCompileAndTTLAutoExpire(t *testing.T) {
 	}
 	if !slices.Contains(compiled.Manifest.Rules, "RULE-SET,steam-domain,海外加速") {
 		t.Fatalf("expected RULE-SET,steam-domain,海外加速 in compiled rules")
+	}
+	if !slices.Contains(compiled.Manifest.Rules, "RULE-SET,steam-cn-domain,DIRECT") {
+		t.Fatalf("expected RULE-SET,steam-cn-domain,DIRECT in compiled rules")
 	}
 	if !slices.Contains(compiled.Manifest.Rules, "DOMAIN-SUFFIX,parsec.app,DIRECT") {
 		t.Fatalf("expected DOMAIN-SUFFIX,parsec.app,DIRECT in compiled rules")

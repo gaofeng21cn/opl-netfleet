@@ -524,6 +524,40 @@ type RuntimeState struct {
 	UpdatedAt time.Time
 }
 
+// RuntimeHealthMonitor turns repeated !Ready observations into one recovery
+// trigger per continuous unhealthy episode. A Ready observation resets the
+// episode immediately.
+type RuntimeHealthMonitor struct {
+	UnhealthySince time.Time
+	Triggered      bool
+}
+
+func (m *RuntimeHealthMonitor) Reset() {
+	m.UnhealthySince = time.Time{}
+	m.Triggered = false
+}
+
+func (m *RuntimeHealthMonitor) Observe(ready bool, grace time.Duration, now time.Time) bool {
+	if grace <= 0 {
+		grace = 45 * time.Second
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if ready {
+		m.Reset()
+		return false
+	}
+	if m.UnhealthySince.IsZero() {
+		m.UnhealthySince = now
+	}
+	if m.Triggered || now.Sub(m.UnhealthySince) < grace {
+		return false
+	}
+	m.Triggered = true
+	return true
+}
+
 type RecoveryState struct {
 	Reason      string `json:"reason"`
 	RequestedAt int64  `json:"requested_at"`
@@ -533,16 +567,17 @@ type RecoveryState struct {
 }
 
 type Reconciler struct {
-	queue        chan transaction
-	done         chan struct{}
-	once         sync.Once
-	compiler     func(context.Context) (compiler.Compiled, error)
-	mihomo       *MihomoClient
-	platform     PlatformAdapter
-	stateMu      sync.RWMutex
-	state        RuntimeState
-	recoveryPath string
-	recovery     RecoveryState
+	queue         chan transaction
+	done          chan struct{}
+	once          sync.Once
+	compiler      func(context.Context) (compiler.Compiled, error)
+	mihomo        *MihomoClient
+	platform      PlatformAdapter
+	stateMu       sync.RWMutex
+	state         RuntimeState
+	recoveryPath  string
+	recovery      RecoveryState
+	runtimeHealth RuntimeHealthMonitor
 }
 
 type transaction struct {
@@ -975,6 +1010,17 @@ type RoundOptions struct {
 	RemainingBytesByProv map[string]int64
 	MaxDelayWait         time.Duration
 	Now                  func() time.Time
+	Abort                func() bool
+}
+
+func selectionAborted(ctx context.Context, abort func() bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if abort != nil && abort() {
+		return context.Canceled
+	}
+	return nil
 }
 
 func candidateAllowedInAuto(p policy.PolicyDocumentV3, eg policy.Egress, mn compiler.ManifestNode) bool {
@@ -999,6 +1045,9 @@ func candidateAllowedInAuto(p policy.PolicyDocumentV3, eg policy.Egress, mn comp
 // qualification probes over isolated slots, and Level 2 fallback transitions without
 // escalating recoverable unknown verdicts into Level 4 recovery.
 func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) error {
+	if err := selectionAborted(ctx, opts.Abort); err != nil {
+		return err
+	}
 	client := r.controllerClient()
 	if opts.Health == nil {
 		opts.Health = prober.NewHealthTable()
@@ -1138,6 +1187,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			l1Client = client.Client
 		}
 		_ = prober.RunLayer1(l1Ctx, l1Client, client.BaseURL, l1Nodes, latencyCfg, opts.Health, func(sample prober.Sample) {
+			if selectionAborted(ctx, opts.Abort) != nil {
+				return
+			}
 			if sample.State != prober.Available {
 				return
 			}
@@ -1314,6 +1366,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 	// Pass 1: evaluate unprobed route units directly (flat 1:1 select group) and anchor optional baseline.
 	for _, ru := range baselineUnits {
+		if err := selectionAborted(ctx, opts.Abort); err != nil {
+			return err
+		}
 		eg := opts.Policy.Egresses[ru.EgressID]
 		manualRegion := effectiveManualRegion(ru.EgressID)
 		regionMargin, leafMargin := egressMargins(eg)
@@ -1369,6 +1424,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 	// Pass 2: evaluate required-probe route units anchored on their egress baseline, forking only when denied/unavailable.
 	for _, ru := range probedUnits {
+		if err := selectionAborted(ctx, opts.Abort); err != nil {
+			return err
+		}
 		eg := opts.Policy.Egresses[ru.EgressID]
 		manualRegion := effectiveManualRegion(ru.EgressID)
 		regionMargin, leafMargin := egressMargins(eg)
@@ -1413,6 +1471,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 		} else {
 			for _, cand := range ordered {
+				if err := selectionAborted(ctx, opts.Abort); err != nil {
+					return err
+				}
 				full := compiler.NodeName(cand.ProviderID, cand.NodeName)
 				inUse := prevLeaf == full
 				provDigest := ""
@@ -1566,6 +1627,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			_ = r.Level2Fallback(ctx, ru.ID, "", "DIRECT")
 		}
+	}
+	if err := selectionAborted(ctx, opts.Abort); err != nil {
+		return err
 	}
 	return r.SetRuntimeState(ctx, true, true, false)
 }
@@ -1857,15 +1921,16 @@ func (r *Reconciler) Monitor(ctx context.Context, grace time.Duration, profileRe
 	if grace < poll {
 		poll = 25 * time.Millisecond
 	}
-	start := time.Now()
+	var mon RuntimeHealthMonitor
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
 		ok, err := r.platform.Ready(ctx)
 		if err == nil && ok {
+			mon.Reset()
 			return nil
 		}
-		if time.Since(start) >= grace {
+		if mon.Observe(false, grace, time.Now()) {
 			return r.Recover(ctx, profileRef, "runtime_grace_exceeded")
 		}
 		select {

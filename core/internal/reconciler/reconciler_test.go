@@ -870,3 +870,31 @@ func TestTargetEgressIDScopesProbesToSingleEgressAndManualRegion(t *testing.T) {
 		t.Fatalf("expected gemini restored to automatic TW 01 (skipping manual_only sg), got %+v", routes["ru-gemini"])
 	}
 }
+
+func TestRuntimeHealthMonitorEpisodes(t *testing.T) {
+	var mon RuntimeHealthMonitor
+	base := time.Unix(1700000000, 0)
+	if mon.Observe(false, 45*time.Second, base) {
+		t.Fatal("first !Ready observation must not trigger before grace")
+	}
+	if mon.Observe(false, 45*time.Second, base.Add(30*time.Second)) {
+		t.Fatal("30s !Ready must not trigger before 45s grace")
+	}
+	if mon.Observe(true, 45*time.Second, base.Add(35*time.Second)) {
+		t.Fatal("Ready observation must not trigger recovery")
+	}
+	// New unhealthy episode starts cleanly from 40s.
+	if mon.Observe(false, 45*time.Second, base.Add(40*time.Second)) {
+		t.Fatal("reset episode must wait full grace from new failure")
+	}
+	if !mon.Observe(false, 45*time.Second, base.Add(85*time.Second)) {
+		t.Fatal("expected recovery trigger once continuous !Ready reaches 45s")
+	}
+	if mon.Observe(false, 45*time.Second, base.Add(100*time.Second)) {
+		t.Fatal("expected at most one trigger per continuous unhealthy episode")
+	}
+	mon.Reset()
+	if mon.Observe(false, 45*time.Second, base.Add(110*time.Second)) {
+		t.Fatal("expected clean episode after explicit Reset")
+	}
+}
