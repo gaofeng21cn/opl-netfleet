@@ -21,6 +21,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var stopping = false
     private var shutdownTimer: Timer?
     private var updater: AppUpdater?
+    private var sidebarEffectView: NSVisualEffectView?
+    private var contentEffectView: NSVisualEffectView?
     private var appearanceObservation: NSKeyValueObservation?
     private var accentObserver: NSObjectProtocol?
     // The page owns business state; the host only mirrors what it reports.
@@ -115,6 +117,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         contentEffect.state = .followsWindowActiveState
         contentEffect.translatesAutoresizingMaskIntoConstraints = false
 
+        sidebarEffectView = sidebarEffect
+        contentEffectView = contentEffect
         webView.translatesAutoresizingMaskIntoConstraints = false
 
         root.addSubview(sidebarEffect)
@@ -159,6 +163,8 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func pushHostAccentUpdate() {
+        sidebarEffectView?.needsDisplay = true
+        contentEffectView?.needsDisplay = true
         guard endpoint != nil, let hex = resolvedAccentHex() else { return }
         webView.evaluateJavaScript(
             "window.__netfleetApplyHostAccent && window.__netfleetApplyHostAccent(\"\(hex)\");",
