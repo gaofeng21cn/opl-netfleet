@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
@@ -103,6 +105,8 @@ type Server struct {
 	mihomo      *reconciler.MihomoClient
 	slotPool    *prober.SlotPool
 	manifest    *compiler.Manifest
+	ruleBundle  *rulebundle.Manager
+	directCDN   *directcdn.Manager
 	onApply     func(context.Context, policy.PolicyDocumentV3) error
 	onSelect    func(context.Context, string, string, bool) error
 	version     string
@@ -131,6 +135,8 @@ type Options struct {
 	Mihomo        *reconciler.MihomoClient
 	SlotPool      *prober.SlotPool
 	Manifest      *compiler.Manifest
+	RuleBundle    *rulebundle.Manager
+	DirectCDN     *directcdn.Manager
 	OnPolicyApply func(context.Context, policy.PolicyDocumentV3) error
 	OnSelect      func(context.Context, string, string, bool) error
 	Version       string
@@ -164,18 +170,20 @@ func NewServer(opts Options) (*Server, error) {
 		cloudMgr = sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
 	}
 	s := &Server{
-		store:    policy.NewStore(opts.PolicyPath),
-		rec:      opts.Reconciler,
-		subs:     opts.Subscriptions,
-		base:     opts.BaseBundle,
-		probes:   opts.Probes,
-		health:   opts.Health,
-		mihomo:   opts.Mihomo,
-		slotPool: opts.SlotPool,
-		manifest: opts.Manifest,
-		onApply:  opts.OnPolicyApply,
-		onSelect: opts.OnSelect,
-		version:  opts.Version,
+		store:      policy.NewStore(opts.PolicyPath),
+		rec:        opts.Reconciler,
+		subs:       opts.Subscriptions,
+		base:       opts.BaseBundle,
+		probes:     opts.Probes,
+		health:     opts.Health,
+		mihomo:     opts.Mihomo,
+		slotPool:   opts.SlotPool,
+		manifest:   opts.Manifest,
+		ruleBundle: opts.RuleBundle,
+		directCDN:  opts.DirectCDN,
+		onApply:    opts.OnPolicyApply,
+		onSelect:   opts.OnSelect,
+		version:    opts.Version,
 		token:      opts.BearerToken,
 		eventCap:   opts.EventCapacity,
 		eventsPath: filepath.Join(opts.StateDir, "events.json"),
@@ -564,6 +572,7 @@ func (s *Server) getExtensions(w http.ResponseWriter) {
 	s.mu.RLock()
 	probes := s.probes
 	base := s.base
+	rb := s.ruleBundle
 	s.mu.RUnlock()
 	out := map[string]any{
 		"core":    "netfleetd",
@@ -574,6 +583,9 @@ func (s *Server) getExtensions(w http.ResponseWriter) {
 	}
 	if base != nil {
 		out["ruleset_bundle"] = map[string]any{"id": base.ID, "version": base.BundleVersion, "services": len(base.Services)}
+	}
+	if rb != nil {
+		out["rule_bundle"] = rb.StatusSnapshot()
 	}
 	write(w, http.StatusOK, Envelope{OK: true, Result: out})
 }

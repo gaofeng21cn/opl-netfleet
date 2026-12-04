@@ -26,10 +26,11 @@ type Config struct {
 
 // AppliedState tracks the last applied Cloud subscription and fleet policy revisions.
 type AppliedState struct {
-	Origin         string `json:"origin"`
-	SiteID         string `json:"site_id"`
-	Revision       int    `json:"revision"`
-	PolicyRevision int    `json:"policy_revision,omitempty"`
+	Origin            string `json:"origin"`
+	SiteID            string `json:"site_id"`
+	Revision          int    `json:"revision"`
+	PolicyRevision    int    `json:"policy_revision,omitempty"`
+	RuleBundleVersion string `json:"rule_bundle_version,omitempty"`
 }
 
 type FleetPolicyEgress struct {
@@ -60,8 +61,10 @@ type FleetPolicyProbe struct {
 	VerifyCert           *bool  `json:"verify_cert,omitempty"`
 }
 type FleetPolicySafety struct {
-	BlockProxyQUIC  bool `json:"block_proxy_quic"`
-	TailscaleBypass bool `json:"tailscale_bypass"`
+	BlockProxyQUIC  bool    `json:"block_proxy_quic"`
+	TailscaleBypass bool    `json:"tailscale_bypass"`
+	DirectCDNOpt    *bool   `json:"direct_cdn_opt,omitempty"`
+	RuleBundlePin   *string `json:"rule_bundle_pin,omitempty"`
 }
 type FleetPolicy struct {
 	Revision         int                               `json:"revision"`
@@ -203,6 +206,11 @@ type DeviceAdapter interface {
 	SetMode(ctx context.Context, targetMode string) error
 }
 
+// RuleBundleAdapter is an optional extension implemented by hosts that accept signed rule-bundle.v1 updates from Cloud.
+type RuleBundleAdapter interface {
+	ApplySignedRuleBundle(ctx context.Context, rawBundle []byte, sigUsign string, pinnedVersion *string, origin, bearerToken string) error
+}
+
 // EventRecord is a minimal event summary consumed by heartbeat event mapping.
 type EventRecord struct {
 	Action string `json:"action"`
@@ -252,6 +260,9 @@ type HeartbeatPayload struct {
 	PolicySummary            *PolicySummary           `json:"policy_summary,omitempty"`
 	CommandReceipts          []CommandReceipt         `json:"command_receipts,omitempty"`
 	ManagedSubscriptionsMode string                   `json:"managed_subscriptions_mode,omitempty"`
+	AppliedRuleBundleVersion string                   `json:"applied_rule_bundle_version,omitempty"`
+	RuleBundleSource         string                   `json:"rule_bundle_source,omitempty"`
+	DirectCDNDegradedPools   []string                 `json:"direct_cdn_degraded_pools,omitempty"`
 }
 
 type HeartbeatQualification struct {
@@ -436,14 +447,24 @@ type PolicySummary struct {
 }
 
 type heartbeatResponse struct {
-	OK                    bool            `json:"ok"`
-	DesiredRevision       int             `json:"desired_revision"`
-	DesiredPolicyRevision int             `json:"desired_policy_revision"`
-	ConfigRevision        int             `json:"config_revision"`
-	ServerTime            string          `json:"server_time"`
-	PollIntervalSeconds   int             `json:"poll_interval_seconds"`
-	PendingCommands       []RemoteCommand `json:"pending_commands"`
-	Error                 string          `json:"error"`
+	OK                       bool            `json:"ok"`
+	DesiredRevision          int             `json:"desired_revision"`
+	DesiredPolicyRevision    int             `json:"desired_policy_revision"`
+	DesiredRuleBundleVersion string          `json:"desired_rule_bundle_version,omitempty"`
+	ConfigRevision           int             `json:"config_revision"`
+	ServerTime               string          `json:"server_time"`
+	PollIntervalSeconds      int             `json:"poll_interval_seconds"`
+	PendingCommands          []RemoteCommand `json:"pending_commands"`
+	Error                    string          `json:"error"`
+}
+
+type agentRuleBundleResponse struct {
+	OK             bool   `json:"ok"`
+	BundleVersion  string `json:"bundle_version"`
+	BundleJSON     string `json:"bundle_json"`
+	SignatureUsign string `json:"signature_usign"`
+	SHA256         string `json:"sha256"`
+	Error          string `json:"error,omitempty"`
 }
 
 type agentPolicyResponse struct {

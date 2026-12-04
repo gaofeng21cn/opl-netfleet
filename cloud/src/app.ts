@@ -31,6 +31,7 @@ import {
   validOptionalText,
 } from "./heartbeat.js";
 import { writeFleetPolicy } from "./store.js";
+import { RuleBundleRegistry, validBundleVersion } from "./rule-bundle.js";
 
 const bearerToken = (value: string | null) =>
   value?.match(/^Bearer ([^\s,]+)$/i)?.[1];
@@ -210,6 +211,7 @@ export class CloudApp {
   constructor(
     private readonly store: Store,
     private readonly identity: IdentityProvider = createIdentityProviderFromEnv(),
+    private readonly ruleBundles: RuleBundleRegistry = new RuleBundleRegistry(),
   ) {}
 
   private owner(identity: Identity) {
@@ -451,6 +453,54 @@ export class CloudApp {
     };
   }
 
+  async agentRuleBundle(headers: Headers, requestedVersion?: string | null) {
+    const auth = await this.device(headers);
+    if (!auth) return unauthorized;
+    if (requestedVersion && !validBundleVersion(requestedVersion)) {
+      return { status: 400, body: { error: "invalid_bundle_version" } };
+    }
+    const catalog = await this.store.catalog(auth.owner);
+    const targetVersion =
+      requestedVersion ||
+      this.ruleBundles.desiredVersion(
+        catalog.fleet_policy?.safety?.rule_bundle_pin ?? null,
+      );
+    const bundle = this.ruleBundles.getBundle(targetVersion);
+    if (!bundle) {
+      return { status: 404, body: { error: "rule_bundle_not_found" } };
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        bundle_version: bundle.bundle_version,
+        bundle_json: bundle.bundle_json,
+        signature_usign: bundle.signature_usign,
+        sha256: bundle.sha256,
+      },
+    };
+  }
+
+  async agentRuleset(
+    headers: Headers,
+    name: string,
+    expectedSha256?: string | null,
+  ) {
+    const auth = await this.device(headers);
+    if (!auth) return unauthorized;
+    if (expectedSha256 && !/^[0-9a-f]{64}$/.test(expectedSha256)) {
+      return { status: 400, body: { error: "invalid_ruleset_sha256" } };
+    }
+    const bytes = await this.ruleBundles.getRuleset(
+      name,
+      expectedSha256 ?? undefined,
+    );
+    if (!bytes) {
+      return { status: 404, body: { error: "ruleset_not_found" } };
+    }
+    return { status: 200, rawBody: bytes };
+  }
+
   async enroll(headers: Headers, body: unknown) {
     const input = asObject(body);
     if (!input) {
@@ -646,11 +696,16 @@ export class CloudApp {
         const pending = current.pending_commands ?? [];
         const desiredPolicyRev = catalog.fleet_policy?.revision ?? 0;
         const appliedPolicyRev = body.applied_policy_revision ?? 0;
+        const desiredRuleBundleVer = this.ruleBundles.desiredVersion(
+          catalog.fleet_policy?.safety?.rule_bundle_pin ?? null,
+        );
         const pollInterval =
           pending.length > 0 ||
           (current.burst_until ?? 0) > now ||
           current.revision !== body.applied_revision ||
-          (desiredPolicyRev > 0 && desiredPolicyRev !== appliedPolicyRev)
+          (desiredPolicyRev > 0 && desiredPolicyRev !== appliedPolicyRev) ||
+          (desiredRuleBundleVer !== null &&
+            desiredRuleBundleVer !== body.applied_rule_bundle_version)
             ? 5
             : 60;
         return {
@@ -658,6 +713,9 @@ export class CloudApp {
             ok: true,
             desired_revision: current.revision,
             desired_policy_revision: desiredPolicyRev,
+            ...(desiredRuleBundleVer
+              ? { desired_rule_bundle_version: desiredRuleBundleVer }
+              : {}),
             config_revision: current.config_revision ?? 0,
             server_time: new Date(now).toISOString(),
             poll_interval_seconds: pollInterval,

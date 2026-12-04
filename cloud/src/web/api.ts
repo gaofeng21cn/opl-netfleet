@@ -706,32 +706,32 @@ export const DIRECT_ECOSYSTEM_CATALOG = [
   {
     id: "apple",
     label: "Apple（不含 Apple Intelligence）",
-    summary: "App Store、iCloud 与系统更新默认直连，Apple Intelligence 归入 OpenAI",
+    summary: "App Store、iCloud 与系统更新默认智能直连，Apple Intelligence 归入 OpenAI",
   },
   {
     id: "microsoft",
     label: "Microsoft（不含 GitHub 与 Copilot）",
-    summary: "Windows 更新、OneDrive 与 Office 默认直连，GitHub 走海外加速、Copilot 归入 OpenAI",
+    summary: "Windows 更新、OneDrive 与 Office 默认智能直连，GitHub 走海外加速、Copilot 归入 OpenAI",
   },
   {
     id: "steam",
     label: "Steam",
-    summary: "游戏本体与创意工坊下载默认直连（可一键切至海外加速）",
+    summary: "商店登录走基线分流，游戏本体下载默认智能直连优选（支持单生态逃生或改走海外）",
   },
   {
     id: "xbox",
     label: "Xbox",
-    summary: "Xbox Live 与主机游戏下载默认直连",
+    summary: "主机与 PC 游戏下载默认启用 302 镜像降级与优选直连（异常时可切普通直连或海外加速）",
   },
   {
     id: "playstation",
     label: "PlayStation",
-    summary: "PSN 与游戏下载更新默认直连",
+    summary: "PSN 联机鉴权走基线分流，大包下载更新默认智能直连优选",
   },
   {
     id: "nintendo",
     label: "Nintendo Switch",
-    summary: "eShop 与主机系统资源默认直连",
+    summary: "eShop 浏览走基线分流，游戏与系统资源下载默认智能直连优选",
   },
 ] as const;
 
@@ -815,6 +815,8 @@ export function createRecommendedFleetPolicy(): FleetPolicyInput {
     safety: {
       block_proxy_quic: true,
       tailscale_bypass: true,
+      direct_cdn_opt: true,
+      rule_bundle_pin: null,
     },
     routing_rules: [],
     automation: {
@@ -883,7 +885,9 @@ export function importFleetPolicyFromSite(site: Site): FleetPolicyInput {
   const serviceOverrides: Record<string, FleetServiceOverride> = {};
   for (const [sid, ov] of Object.entries(summary.service_overrides ?? {})) {
     if (ov.target === "direct") {
-      serviceOverrides[sid] = { target: "direct" };
+      serviceOverrides[sid] = ov.direct_mode === "plain"
+        ? { target: "direct", direct_mode: "plain" }
+        : { target: "direct" };
     } else if (ov.egress && egresses[ov.egress]) {
       serviceOverrides[sid] = { egress: ov.egress };
     }
@@ -896,6 +900,8 @@ export function importFleetPolicyFromSite(site: Site): FleetPolicyInput {
     safety: {
       block_proxy_quic: summary.safety?.block_proxy_quic ?? true,
       tailscale_bypass: summary.safety?.tailscale_bypass ?? true,
+      direct_cdn_opt: summary.safety?.direct_cdn_opt ?? true,
+      rule_bundle_pin: summary.safety?.rule_bundle_pin ?? null,
     },
     routing_rules: summary.routing_rules.map((r) => {
       if (r.egress === "ai" && !egresses.ai) return { ...r, egress: "openai" };

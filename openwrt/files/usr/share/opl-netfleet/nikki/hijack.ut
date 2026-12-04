@@ -5,7 +5,7 @@
 
 	import { cursor } from 'uci';
 	import { connect } from 'ubus';
-	import { uci_bool, uci_array, get_cgroups_version, get_users, get_groups, get_cgroups, load_profile } from '/usr/share/opl-netfleet/nikki/include.uc';
+	import { uci_bool, uci_int, uci_array, get_cgroups_version, get_users, get_groups, get_cgroups, load_profile } from '/usr/share/opl-netfleet/nikki/include.uc';
 
 	const fw4 = require('fw4');
 
@@ -71,6 +71,9 @@
 	const tcp_mode = uci.get('netfleet', 'proxy', 'tcp_mode');
 	const udp_mode = uci.get('netfleet', 'proxy', 'udp_mode');
 	const tailscale_bypass = uci.get('netfleet', 'proxy', 'tailscale_bypass') != '0';
+	const direct_cdn_vip = trim(uci.get('netfleet', 'proxy', 'direct_cdn_vip') ?? '');
+	const direct_cdn_port = uci_int(uci.get('netfleet', 'proxy', 'direct_cdn_port'));
+	const direct_cdn_enabled = length(direct_cdn_vip) > 0 && direct_cdn_port != null && direct_cdn_port >= 1024 && direct_cdn_port <= 65535;
 	const ipv4_dns_hijack = uci_bool(uci.get('netfleet', 'proxy', 'ipv4_dns_hijack'));
 	const ipv6_dns_hijack = uci_bool(uci.get('netfleet', 'proxy', 'ipv6_dns_hijack'));
 	const ipv4_proxy = uci_bool(uci.get('netfleet', 'proxy', 'ipv4_proxy'));
@@ -534,6 +537,9 @@ table inet netfleet {
 		{% if (length(dns_hijack_nfproto) > 0): %}
 		jump router_dns_hijack
 		{% endif %}
+		{% if (direct_cdn_enabled): %}
+		ip daddr {{ direct_cdn_vip }} tcp dport 80 counter redirect to :{{ direct_cdn_port }}
+		{% endif %}
 		{% if (tcp_mode == 'redirect'): %}
 		fib daddr type { local, broadcast, anycast, multicast } counter return
 		ct direction reply counter return
@@ -601,6 +607,9 @@ table inet netfleet {
 		udp sport { 40000, 41641 } counter return
 		udp dport { 3478, 40000, 41641 } counter return
 		{% endif %}
+		{% if (direct_cdn_enabled): %}
+		ip daddr {{ direct_cdn_vip }} tcp dport 80 counter return
+		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return
 		meta l4proto { tcp, udp } ip dscp @bypass_dscp {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
@@ -627,6 +636,9 @@ table inet netfleet {
 		type nat hook prerouting priority dstnat + 1; policy accept;
 		{% if (length(dns_hijack_nfproto) > 0): %}
 		iifname @lan_inbound_device jump lan_dns_hijack
+		{% endif %}
+		{% if (direct_cdn_enabled): %}
+		iifname @lan_inbound_device ip daddr {{ direct_cdn_vip }} tcp dport 80 counter redirect to :{{ direct_cdn_port }}
 		{% endif %}
 		{% if (tcp_mode == 'redirect'): %}
 		fib daddr type { local, broadcast, anycast, multicast } counter return
@@ -681,6 +693,9 @@ table inet netfleet {
 		{% if (tailscale_bypass): %}
 		udp sport { 40000, 41641 } counter return
 		udp dport { 3478, 40000, 41641 } counter return
+		{% endif %}
+		{% if (direct_cdn_enabled): %}
+		iifname @lan_inbound_device ip daddr {{ direct_cdn_vip }} tcp dport 80 counter return
 		{% endif %}
 		meta nfproto ipv4 meta l4proto . th dport != @proxy_dport {% if (fake_ip_range): %} ip daddr != {{ fake_ip_range }} {% endif %} counter return
 		meta nfproto ipv6 meta l4proto . th dport != @proxy_dport {% if (fake_ip6_range): %} ip6 daddr != {{ fake_ip6_range }} {% endif %} counter return

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -23,13 +24,15 @@ import (
 
 // Platform implements OpenWrt native-mihomo / nikki-mihomo lifecycle and compilation.
 type Platform struct {
-	StateRoot    string
-	BackendFile  string
-	Gateway      *Gateway
-	Runner       CommandRunner
-	MihomoClient *reconciler.MihomoClient
-	HTTPClient   *http.Client
-	Probes       *prober.ProbePackage
+	StateRoot         string
+	BackendFile       string
+	Gateway           *Gateway
+	Runner            CommandRunner
+	MihomoClient      *reconciler.MihomoClient
+	HTTPClient        *http.Client
+	Probes            *prober.ProbePackage
+	DirectCDN         *directcdn.Manager
+	RulesetsLockBytes []byte
 }
 
 func NewPlatform(stateRoot string, gw *Gateway) *Platform {
@@ -203,6 +206,10 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 	if err != nil {
 		return compiler.Compiled{}, err
 	}
+	if p.DirectCDN != nil {
+		_ = p.DirectCDN.ReconcilePolicy(pol)
+		p.DirectCDN.ApplyConfigOverlay(compiled.Config, pol, p.BackendKind() == "nikki-mihomo")
+	}
 	// Resolve relative rule-provider ./rulesets/<id>.mrs paths into the active ruleset dir,
 	// staging missing rulesets from local directories or locked upstream mirrors if present.
 	if rpMap, ok := compiled.Config["rule-providers"].(map[string]any); ok && len(rpMap) > 0 {
@@ -345,13 +352,29 @@ type rulesetLockDocument struct {
 // EnsureRulesets verifies locked .mrs files in RulesetDir, copying valid local copies
 // and downloading missing or mismatched rulesets with strict size and SHA-256 checks.
 func (p *Platform) EnsureRulesets(ctx context.Context, onlyIDs map[string]bool) error {
-	lockPath := filepath.Join(p.StateRoot, "rulesets.lock.json")
-	lockBytes, err := os.ReadFile(lockPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
+	lockBytes := p.RulesetsLockBytes
+	if len(lockBytes) == 0 {
+		activeLock := filepath.Join(p.StateRoot, "rule-bundle", "active", "rulesets.lock.json")
+		if b, err := os.ReadFile(activeLock); err == nil && len(b) > 0 {
+			lockBytes = b
 		}
-		return err
+	}
+	if len(lockBytes) == 0 {
+		b, err := os.ReadFile(filepath.Join(p.StateRoot, "rulesets.lock.json"))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		lockBytes = b
+	}
+	return p.EnsureRulesetsFromLock(ctx, lockBytes, "", "", onlyIDs)
+}
+
+func (p *Platform) EnsureRulesetsFromLock(ctx context.Context, lockBytes []byte, mirrorOrigin, bearerToken string, onlyIDs map[string]bool) error {
+	if len(lockBytes) == 0 {
+		return nil
 	}
 	var lock rulesetLockDocument
 	if err := json.Unmarshal(lockBytes, &lock); err != nil {
@@ -378,7 +401,31 @@ func (p *Platform) EnsureRulesets(ctx context.Context, onlyIDs map[string]bool) 
 		httpCli = &http.Client{Timeout: 20 * time.Second}
 	}
 
+	downloadVerified := func(reqURL, bearer string, wantSize int64, wantSHA string) ([]byte, bool) {
+		if reqURL == "" {
+			return nil, false
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if reqErr != nil {
+			return nil, false
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		resp, doErr := httpCli.Do(req)
+		if doErr != nil {
+			return nil, false
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK || !matchesRulesetDigest(body, wantSize, wantSHA) {
+			return nil, false
+		}
+		return body, true
+	}
+
 	var failed []string
+	trimmedMirror := strings.TrimRight(strings.TrimSpace(mirrorOrigin), "/")
 	for _, rs := range lock.Rulesets {
 		if rs.ID == "" || (len(onlyIDs) > 0 && !onlyIDs[rs.ID]) {
 			continue
@@ -400,25 +447,19 @@ func (p *Platform) EnsureRulesets(ctx context.Context, onlyIDs map[string]bool) 
 				}
 			}
 		}
-		if staged || rs.URL == "" {
-			if !staged {
-				failed = append(failed, rs.ID)
-			}
+		if staged {
 			continue
 		}
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, rs.URL, nil)
-		if reqErr != nil {
-			failed = append(failed, rs.ID)
-			continue
+		var body []byte
+		var ok bool
+		if trimmedMirror != "" {
+			mirrorURL := fmt.Sprintf("%s/api/v1/agent/rulesets/%s?sha256=%s", trimmedMirror, name, rs.SHA256)
+			body, ok = downloadVerified(mirrorURL, bearerToken, rs.SizeBytes, rs.SHA256)
 		}
-		resp, doErr := httpCli.Do(req)
-		if doErr != nil {
-			failed = append(failed, rs.ID)
-			continue
+		if !ok && rs.URL != "" {
+			body, ok = downloadVerified(rs.URL, "", rs.SizeBytes, rs.SHA256)
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-		_ = resp.Body.Close()
-		if readErr != nil || resp.StatusCode != http.StatusOK || !matchesRulesetDigest(body, rs.SizeBytes, rs.SHA256) {
+		if !ok {
 			failed = append(failed, rs.ID)
 			continue
 		}

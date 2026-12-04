@@ -255,4 +255,41 @@ describe('本地配置参考模型', () => {
     nextDraft.serviceProbes[0].port = 0;
     expect(validateConfigDraft(nextDraft)).toContain('SSH 探针 gateway-ssh 需要有效主机名和端口。');
   });
+
+  it('直连下载 CDN 优选全局开关与单生态三态逃生可序列化往返', () => {
+    const status = structuredClone(fixtureScenarios.healthy.status);
+    const config: DeviceConfigSnapshot = {
+      revision: 'b'.repeat(64), active: true, pending_apply: false,
+      backend: { id: 'native-mihomo', display_name: 'NetFleet + Mihomo', features: { config_apply: true, rule_refresh: false } },
+      policy_source: { kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' },
+      policy_source_options: [{ kind: 'bundle', ref: 'bundle:base-v2', display_name: 'NetFleet 内置基础策略' }],
+      recovery_profile: { ref: 'subscription:recovery', display_name: '恢复配置' },
+      recovery_profile_options: [{ ref: 'subscription:recovery', display_name: '恢复配置' }],
+      providers: [{ id: 'alpha', section: 'alpha-source', display_name: 'Alpha 正式机场', enabled: true, role: 'primary', billing: 'subscription', region_ids: ['japan'] }],
+      provider_options: [{ id: 'alpha', section: 'alpha-source', display_name: 'Alpha 正式机场', region_ids: ['japan'] }],
+      regions: [{ id: 'japan', flag: 'JP', display_name: '日本', display_order: 10, mode: 'automatic' }],
+      region_options: [{ id: 'japan', code: 'JP', display_name: '日本', display_order: 10 }],
+      services: [
+        { id: 'xbox', display_name: 'Xbox', business_group: 'direct', default_egress: 'direct', rules: [] },
+        { id: 'steam', display_name: 'Steam', business_group: 'direct', default_egress: 'direct', rules: [] },
+      ],
+      business_groups: [{ id: 'direct', display_name: '默认直连', service_ids: ['xbox', 'steam'] }],
+      egresses: [{ id: 'overseas', display_name: '海外加速', enabled: true, mode: 'automatic', scope: { regions: { allow: ['japan'] } }, fallback_egress: null }],
+      service_overrides: { xbox: { target: 'direct', direct_mode: 'plain' }, steam: { egress: 'overseas' } },
+      routing_rules: [],
+      service_probes: [],
+      automation: { enabled: true, selection_interval_seconds: 1800, subscription_refresh_enabled: true, subscription_refresh_interval_seconds: 43200 },
+      safety: { region_switch_margin_ms: 150, leaf_switch_margin_ms: 150, runtime_grace_seconds: 45, latency_url: 'https://latency.invalid', path_probe_url: 'https://path.invalid', guard_probe_url: 'https://guard.invalid', direct_cdn_opt: false },
+    };
+    const draft = createConfigDraft(status, config);
+    expect(draft.safety.directCdnOpt).toBe(false);
+    const safetyHtml = renderToStaticMarkup(<SafetySection status={status} draft={draft} onChange={() => undefined} />);
+    expect(safetyHtml).toContain('id="nf-direct-cdn-opt"');
+    const req = desktopConfigRequest(config, draft);
+    expect(req.safety).toMatchObject({ direct_cdn_opt: false });
+    expect(req.service_overrides).toEqual({
+      xbox: { target: 'direct', direct_mode: 'plain' },
+      steam: { egress: 'overseas' },
+    });
+  });
 });

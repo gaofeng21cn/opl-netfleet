@@ -28,8 +28,12 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       ...(item.regionSwitchMarginMs !== undefined ? { region_switch_margin_ms: item.regionSwitchMarginMs } : {}),
       ...(item.leafSwitchMarginMs !== undefined ? { leaf_switch_margin_ms: item.leafSwitchMarginMs } : {}),
     }])),
-    service_overrides: Object.fromEntries(draft.serviceOverrides.map(item => [item.service,
-      item.target === 'direct' ? { target: 'direct' } : { egress: item.egress } ])),
+    service_overrides: Object.fromEntries(draft.serviceOverrides.map(item => [
+      item.service,
+      item.target === 'direct'
+        ? (item.direct_mode === 'plain' ? { target: 'direct', direct_mode: 'plain' } : { target: 'direct' })
+        : { egress: item.egress },
+    ])),
     routing_rules: draft.routingRules,
     service_probes: draft.serviceProbes,
     automation: {
@@ -48,6 +52,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       guard_probe_url: draft.safety.guardProbeUrl,
       block_proxy_quic: draft.safety.blockProxyQuic,
       tailscale_bypass: draft.safety.tailscaleBypass,
+      direct_cdn_opt: draft.safety.directCdnOpt,
     },
   };
 }

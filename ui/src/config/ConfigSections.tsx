@@ -177,6 +177,8 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
   </section>;
 }
 
+const DIRECT_ECOSYSTEM_IDS = new Set(['apple', 'microsoft', 'steam', 'xbox', 'playstation', 'nintendo']);
+
 export function RoutingSection({ draft, onChange }: SectionProps) {
   const [value, setValue] = useState('');
   const [kind, setKind] = useState<RoutingRuleDraft['kind']>('domain_suffix');
@@ -190,15 +192,20 @@ export function RoutingSection({ draft, onChange }: SectionProps) {
   return <section className="nf-config-section">
     <SectionHeading title="服务与业务规则" description="服务目录决定业务分组和默认出口，服务覆写与下方规则可调整目标。出口及回退策略统一管理。" />
     <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>分组</th><th>服务</th><th>目标出口</th></tr></thead><tbody>{draft.services.map(service => {
+      const isDirectEco = DIRECT_ECOSYSTEM_IDS.has(service.id);
       const override = draft.serviceOverrides.find(item => item.service === service.id);
-      const target = override?.target === 'direct' ? '__direct' : override?.egress || service.default_egress;
+      const target = override?.target === 'direct'
+        ? (override.direct_mode === 'plain' ? '__direct_plain' : '__direct')
+        : override?.egress || (service.default_egress === 'direct' ? '__direct' : service.default_egress);
       return <tr key={service.id}><td>{draft.businessGroups.find(item => item.id === service.business_group)?.display_name || service.business_group}</td><td>{service.display_name}</td><td><select aria-label={`${service.display_name} 目标出口`} value={target} onChange={event => {
         const choice = event.target.value;
         const serviceOverrides = draft.serviceOverrides.filter(item => item.service !== service.id);
-        if (choice === '__direct') serviceOverrides.push({ service: service.id, target: 'direct' });
-        else if (choice !== service.default_egress) serviceOverrides.push({ service: service.id, egress: choice });
+        if (choice === '__direct_plain') serviceOverrides.push({ service: service.id, target: 'direct', direct_mode: 'plain' });
+        else if (choice === '__direct') {
+          if (service.default_egress !== 'direct') serviceOverrides.push({ service: service.id, target: 'direct' });
+        } else if (choice !== service.default_egress) serviceOverrides.push({ service: service.id, egress: choice });
         onChange({ ...draft, serviceOverrides });
-      }}><option value="__direct">直连</option>{draft.egresses.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}</select></td></tr>;
+      }}>{isDirectEco ? <><option value="__direct">智能直连优选（默认）</option><option value="__direct_plain">普通直连（仅默认 DNS）</option></> : <option value="__direct">直连</option>}{draft.egresses.map(item => <option key={item.id} value={item.id}>{isDirectEco && item.id === 'overseas' ? '改走海外加速' : item.displayName}</option>)}</select></td></tr>;
     })}</tbody></table></div>
     <SectionHeading title="自定义匹配规则" description="为域名后缀或 IPv4 / IPv6 网段指定出口或直连，按列表顺序匹配。" />
     <div className="nf-table-wrap nf-config-table"><table><thead><tr><th>类型</th><th>匹配内容</th><th>使用出口</th><th>操作</th></tr></thead><tbody>{draft.routingRules.map((rule, index) => <tr key={index}>
@@ -376,6 +383,16 @@ export function SafetySection({ draft, onChange }: SectionProps) {
         <label className="nf-switch">
           <input id="nf-block-proxy-quic" type="checkbox" checked={draft.safety.blockProxyQuic} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, blockProxyQuic: event.target.checked } })} />
           <span aria-hidden="true" /><b>{draft.safety.blockProxyQuic ? '已开启' : '已关闭'}</b>
+        </label>
+      </div>
+      <div className="nf-form-row">
+        <div>
+          <label htmlFor="nf-direct-cdn-opt">直连下载 CDN 优选引擎</label>
+          <p>默认开启。为直连游戏与系统生态提供 WAN 原生 CDN 多 IP 测速优选、IPv6 AAAA 抑制与 Xbox 静态包 302 国内镜像降级（遇异常自动熔断回退）；关闭后立即释放优选记录并恢复默认 DNS。</p>
+        </div>
+        <label className="nf-switch">
+          <input id="nf-direct-cdn-opt" type="checkbox" checked={draft.safety.directCdnOpt} onChange={(event) => onChange({ ...draft, safety: { ...draft.safety, directCdnOpt: event.target.checked } })} />
+          <span aria-hidden="true" /><b>{draft.safety.directCdnOpt ? '已开启' : '已关闭'}</b>
         </label>
       </div>
     </div>

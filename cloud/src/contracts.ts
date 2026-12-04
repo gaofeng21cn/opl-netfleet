@@ -48,9 +48,12 @@ export type FleetPolicyProbe = {
 export type FleetPolicySafety = {
   block_proxy_quic: boolean;
   tailscale_bypass: boolean;
+  direct_cdn_opt?: boolean;
+  rule_bundle_pin?: string | null;
 };
 export type FleetServiceOverride = {
   target?: "direct";
+  direct_mode?: "smart" | "plain";
   egress?: string;
 };
 export type FleetPolicy = {
@@ -265,6 +268,9 @@ export type Heartbeat = {
   policy_summary?: PolicySummary;
   command_receipts?: CommandReceipt[];
   managed_subscriptions_mode?: "cloud" | "local";
+  applied_rule_bundle_version?: string;
+  rule_bundle_source?: "cloud" | "release_feed" | "bundled_seed";
+  direct_cdn_degraded_pools?: string[];
 };
 export type Trend = Traffic & { at: string; rtt_ms?: number };
 export type Snapshot = {

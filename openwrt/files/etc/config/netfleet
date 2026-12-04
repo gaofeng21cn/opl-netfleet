@@ -23,6 +23,7 @@ config mixin 'mixin'
 	option dns_listen '[::]:1053'
 	option dns_ipv6 '1'
 	option dns_mode 'redir-host'
+	option dns_hosts '1'
 	option tun_enabled '0'
 
 config proxy 'proxy'

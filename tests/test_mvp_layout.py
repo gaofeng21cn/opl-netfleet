@@ -66,8 +66,11 @@ class MvpLayoutTests(unittest.TestCase):
             ROOT / "openwrt/files/usr/share/opl-netfleet/nikki/mixin.uc",
             ROOT / "openwrt/files/etc/opl-netfleet/policy.example.json",
             ROOT / "openwrt/files/etc/opl-netfleet/probes.v1.json",
+            ROOT / "openwrt/files/etc/opl-netfleet/direct-cdn.v1.json",
             ROOT / "openwrt/files/etc/opl-netfleet/rulesets.lock.json",
             ROOT / "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json",
+            ROOT / "core/contracts/direct-cdn-v1.schema.json",
+            ROOT / "core/contracts/rule-bundle-v1.schema.json",
         )
         self.assertTrue(all(path.is_file() for path in required))
         self.assertFalse((ROOT / "plugins").exists())
@@ -128,12 +131,18 @@ class MvpLayoutTests(unittest.TestCase):
         for source in sources:
             text = source.read_text()
             self.assertFalse(any(value in text for value in forbidden), source)
+            if not source.name.endswith("_test.go"):
+                self.assertFalse(
+                    any(token in text.lower() for token in ("xbox", "steam", "playstation", "nintendo")),
+                    f"vendor literal leaked into non-test Go core file: {source}",
+                )
 
     def test_policy_bundle_and_ruleset_lock_are_structurally_consistent(self):
         config_root = ROOT / "openwrt" / "files" / "etc" / "opl-netfleet"
         policy = json.loads((config_root / "policy.example.json").read_text())
         baseline = json.loads((config_root / "policy-sources" / "base-v2.json").read_text())
         probes_pkg = json.loads((config_root / "probes.v1.json").read_text())
+        direct_cdn = json.loads((config_root / "direct-cdn.v1.json").read_text())
         lock = json.loads((config_root / "rulesets.lock.json").read_text())
 
         self.assertEqual(3, policy["schema_version"])
@@ -142,6 +151,10 @@ class MvpLayoutTests(unittest.TestCase):
         )
         self.assertNotEqual(policy["policy_source"]["ref"], policy["recovery_profile"]["ref"])
         self.assertEqual("opl-netfleet-probes.v1", probes_pkg["schema"])
+        self.assertEqual("opl-netfleet-direct-cdn.v1", direct_cdn["schema"])
+        self.assertEqual("198.19.254.254", direct_cdn["vip_ipv4"])
+        self.assertTrue(direct_cdn["http_redirects"])
+        self.assertTrue(direct_cdn["ip_pools"])
 
         enabled = {
             name for name, provider in policy["providers"].items() if provider["enabled"]

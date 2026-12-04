@@ -1399,6 +1399,7 @@ class DeliveryPreflightTests(unittest.TestCase):
                 ('core/go.mod', 'module example.invalid/netfleet\n'),
                 ('openwrt/Makefile', 'include $(TOPDIR)/rules.mk\n'),
                 ('openwrt/files/etc/opl-netfleet/probes.v1.json', '{}\n'),
+                ('openwrt/files/etc/opl-netfleet/direct-cdn.v1.json', '{}\n'),
                 ('openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json', '{}\n'),
             ):
                 target = repo / rel

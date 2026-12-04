@@ -125,6 +125,7 @@ def source_contract(source_commit: str) -> dict[str, object]:
         "core/go.mod",
         "openwrt/Makefile",
         "openwrt/files/etc/opl-netfleet/probes.v1.json",
+        "openwrt/files/etc/opl-netfleet/direct-cdn.v1.json",
         "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json",
     ):
         _ = git("show", f"{source_commit}:{path}")

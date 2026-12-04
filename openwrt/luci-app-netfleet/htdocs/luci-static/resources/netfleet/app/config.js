@@ -489,6 +489,15 @@ function probeKindLabel(kind) {
 	return 'HTTPS';
 }
 
+const DIRECT_ECOSYSTEMS = [
+	[ 'apple', 'Apple（不含 Apple Intelligence）', 'App Store、iCloud 与系统更新默认智能直连优选' ],
+	[ 'microsoft', 'Microsoft（不含 GitHub 与 Copilot）', 'Windows 更新、OneDrive 与 Office 默认智能直连优选' ],
+	[ 'steam', 'Steam', '商店走基线分流，游戏本体下载默认智能直连优选' ],
+	[ 'xbox', 'Xbox', '游戏下载默认启用 302 镜像降级与智能直连优选' ],
+	[ 'playstation', 'PlayStation', 'PSN 鉴权走基线分流，大包下载更新默认智能直连优选' ],
+	[ 'nintendo', 'Nintendo Switch', 'eShop 走基线分流，游戏与系统下载默认智能直连优选' ]
+];
+
 function safety(controller) {
 	const value = controller.configDraft.safety;
 	const sharedProbe = controller.configDraft.health_probes_shared === true;
@@ -503,6 +512,37 @@ function safety(controller) {
 		const found = (controller.configDraft.services || []).find(function(item) { return item.id === id; });
 		return found ? (found.display_name || found.id) : id;
 	};
+	const directEcoRows = DIRECT_ECOSYSTEMS.map(function(eco) {
+		const ecoId = eco[0];
+		const ov = (controller.configDraft.service_overrides || {})[ecoId];
+		const currentMode = ov && ov.egress
+			? 'overseas'
+			: (ov && ov.target === 'direct' && ov.direct_mode === 'plain' ? 'plain' : 'smart');
+		return E('tr', {}, [
+			E('td', {}, E('strong', {}, eco[1])),
+			E('td', {}, E('span', { 'class': 'netfleet-muted' }, eco[2])),
+			E('td', {}, select(currentMode, [
+				[ 'smart', '智能直连优选（默认）' ],
+				[ 'plain', '普通直连（仅默认 DNS）' ],
+				[ 'overseas', '改走海外加速' ]
+			], function(event) {
+				const mode = event.target.value;
+				update(controller, function(next) {
+					next.service_overrides = next.service_overrides || {};
+					if (mode === 'smart') {
+						delete next.service_overrides[ecoId];
+					} else if (mode === 'plain') {
+						next.service_overrides[ecoId] = { target: 'direct', direct_mode: 'plain' };
+					} else {
+						const overseasEgress = (next.egresses || []).some(function(item) { return item.id === 'overseas'; })
+							? 'overseas'
+							: ((next.egresses || [])[0] ? next.egresses[0].id : 'overseas');
+						next.service_overrides[ecoId] = { egress: overseasEgress };
+					}
+				});
+			}, false, eco[1] + ' 路由去向'))
+		]);
+	});
 	const builtinRows = builtins.map(function(builtin) {
 		const override = optionById(probes, builtin.id);
 		const effectiveEnabled = override ? override.enabled !== false : builtin.default_enabled !== false;
@@ -581,7 +621,20 @@ function safety(controller) {
 			}, false, 'Tailscale 直连例外')),
 			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.block_proxy_quic = event.target.checked; });
-			}, false, '拦截代理 QUIC（UDP/443）'))
+			}, false, '拦截代理 QUIC（UDP/443）')),
+			fieldRow('直连下载 CDN 优选引擎', '默认开启。为直连游戏与系统生态提供 WAN 原生 CDN 多 IP 测速优选、IPv6 AAAA 抑制与 Xbox 静态包 302 国内镜像降级（遇全军覆没或 404 自动熔断回退）；关闭后立即释放优选记录并恢复默认 DNS。', checkbox(value.direct_cdn_opt !== false, value.direct_cdn_opt !== false ? '已开启' : '已关闭', function(event) {
+				update(controller, function(next) { next.safety.direct_cdn_opt = event.target.checked; });
+			}, false, '直连下载 CDN 优选引擎'))
+		]),
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			E('h3', {}, '默认直连生态与逃生开关'),
+			E('p', {}, '单个生态下载异常时，可单独降级为普通直连（仅默认 DNS）或临时改走海外加速，不影响其他生态。')
+		]),
+		E('div', { 'class': 'netfleet-config-table netfleet-direct-eco-table' }, [
+			E('table', {}, [
+				E('thead', {}, E('tr', {}, [ '默认直连生态', '说明', '路由去向' ].map(function(label) { return E('th', {}, label); }))),
+				E('tbody', {}, directEcoRows)
+			])
 		]),
 		builtins.length ? E('div', { 'class': 'netfleet-probe-layer' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
@@ -835,7 +888,7 @@ function changeText(change, controller) {
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
 		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '服务出口', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',
-		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', tailscale_bypass: 'Tailscale 直连例外', block_proxy_quic: '拦截代理 QUIC', region_switch_margin_ms: '地区切换门槛',
+		subscription_refresh_interval_seconds: '订阅更新周期', rule_refresh_enabled: '定期更新分流数据', rule_refresh_interval_seconds: '分流数据更新周期', tailscale_bypass: 'Tailscale 直连例外', block_proxy_quic: '拦截代理 QUIC', direct_cdn_opt: '直连下载 CDN 优选引擎', region_switch_margin_ms: '地区切换门槛',
 		leaf_switch_margin_ms: '节点切换门槛', runtime_grace_seconds: '运行失联保护', latency_url: '测速地址',
 		path_probe_url: '代理路径检查地址', guard_probe_url: '最终保护地址'
 	};

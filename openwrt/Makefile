@@ -34,6 +34,7 @@ define Package/opl-netfleet/install
 	$(INSTALL_BIN) ./files/etc/init.d/opl-netfleet-core $(1)/etc/init.d/opl-netfleet-core
 	$(INSTALL_DATA) ./files/etc/opl-netfleet/policy.example.json $(1)/etc/opl-netfleet/policy.example.json
 	$(INSTALL_DATA) ./files/etc/opl-netfleet/probes.v1.json $(1)/etc/opl-netfleet/probes.v1.json
+	$(INSTALL_DATA) ./files/etc/opl-netfleet/direct-cdn.v1.json $(1)/etc/opl-netfleet/direct-cdn.v1.json
 	$(INSTALL_DATA) ./files/etc/opl-netfleet/rulesets.lock.json $(1)/etc/opl-netfleet/rulesets.lock.json
 	$(INSTALL_DATA) ./files/etc/opl-netfleet/policy-sources/base-v2.json $(1)/etc/opl-netfleet/policy-sources/base-v2.json
 
@@ -116,6 +117,7 @@ define Package/opl-netfleet/postinst
 for path in \
 	/etc/opl-netfleet/policy.example.json \
 	/etc/opl-netfleet/probes.v1.json \
+	/etc/opl-netfleet/direct-cdn.v1.json \
 	/etc/opl-netfleet/policy-sources/base-v2.json \
 	/etc/opl-netfleet/rulesets.lock.json; do
 	[ ! -f "$$path.apk-new" ] || mv -f "$$path.apk-new" "$$path" || exit 1

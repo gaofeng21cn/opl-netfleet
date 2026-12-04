@@ -44,9 +44,11 @@ type Main struct {
 	Enabled         bool   `json:"enabled"`
 	BlockProxyQUIC  bool   `json:"block_proxy_quic,omitempty"`
 	TailscaleBypass *bool  `json:"tailscale_bypass,omitempty"`
+	DirectCDNOpt    *bool  `json:"direct_cdn_opt,omitempty"`
 }
 
 func (m Main) TailscaleBypassEnabled() bool { return m.TailscaleBypass == nil || *m.TailscaleBypass }
+func (m Main) DirectCDNOptEnabled() bool    { return m.DirectCDNOpt == nil || *m.DirectCDNOpt }
 
 type PolicySource struct {
 	Kind string `json:"kind"`
@@ -112,9 +114,10 @@ type Egress struct {
 	Extra        map[string]json.RawMessage `json:"-"`
 }
 type ServiceOverride struct {
-	Egress string                     `json:"egress,omitempty"`
-	Target string                     `json:"target,omitempty"`
-	Extra  map[string]json.RawMessage `json:"-"`
+	Egress     string                     `json:"egress,omitempty"`
+	Target     string                     `json:"target,omitempty"`
+	DirectMode string                     `json:"direct_mode,omitempty"`
+	Extra      map[string]json.RawMessage `json:"-"`
 }
 type LegacyBinding struct {
 	Egress string                     `json:"egress"`
@@ -182,9 +185,56 @@ type BusinessGroup struct {
 type Service struct {
 	ID            string   `json:"id"`
 	DisplayName   string   `json:"display_name"`
+	Ecosystem     string   `json:"ecosystem,omitempty"`
 	BusinessGroup string   `json:"business_group"`
 	DefaultEgress string   `json:"default_egress"`
+	DNSDomains    []string `json:"dns_domains,omitempty"`
+	DNSRuleSets   []string `json:"dns_rule_sets,omitempty"`
+	FakeIPFilter  []string `json:"fake_ip_filter,omitempty"`
 	Rules         []string `json:"rules"`
+}
+
+// EffectiveServiceTarget resolves the target egress or "direct" for a service,
+// cascading parent ecosystem overrides when no explicit per-service override exists.
+func (p PolicyDocumentV3) EffectiveServiceTarget(svc Service) string {
+	if ov, ok := p.ServiceOverrides[svc.ID]; ok {
+		if ov.Target == "direct" {
+			return "direct"
+		}
+		if ov.Egress != "" {
+			return ov.Egress
+		}
+	}
+	if svc.Ecosystem != "" && svc.Ecosystem != svc.ID {
+		if ecoOv, ok := p.ServiceOverrides[svc.Ecosystem]; ok {
+			if ecoOv.Target == "direct" {
+				return "direct"
+			}
+			if ecoOv.Egress != "" {
+				return ecoOv.Egress
+			}
+		}
+	}
+	return svc.DefaultEgress
+}
+
+// EffectiveDirectMode returns "smart", "plain", or "overseas" for a direct ecosystem.
+// Turning off Main.DirectCDNOpt forces "plain" across all ecosystems.
+func (p PolicyDocumentV3) EffectiveDirectMode(ecosystem string) string {
+	if ecosystem != "" {
+		if ov, ok := p.ServiceOverrides[ecosystem]; ok {
+			if ov.Egress != "" && ov.Egress != "direct" {
+				return "overseas"
+			}
+			if ov.DirectMode == "plain" {
+				return "plain"
+			}
+		}
+	}
+	if !p.Main.DirectCDNOptEnabled() {
+		return "plain"
+	}
+	return "smart"
 }
 
 func (p PolicyDocumentV3) MarshalJSON() ([]byte, error) {
@@ -366,10 +416,19 @@ func (p PolicyDocumentV3) ValidateWithServices(services []Service) error {
 		}
 	}
 	for id, override := range p.ServiceOverrides {
+		if override.DirectMode != "" && override.DirectMode != "smart" && override.DirectMode != "plain" {
+			return fmt.Errorf("service_overrides.%s invalid direct_mode %q", id, override.DirectMode)
+		}
 		if override.Egress != "" {
+			if override.Target == "direct" || override.DirectMode != "" {
+				return fmt.Errorf("service_overrides.%s cannot combine egress with direct target/mode", id)
+			}
 			if _, ok := p.Egresses[override.Egress]; !ok {
 				return fmt.Errorf("service_overrides.%s unknown egress %q", id, override.Egress)
 			}
+		}
+		if override.Target != "" && override.Target != "direct" {
+			return fmt.Errorf("service_overrides.%s invalid target %q", id, override.Target)
 		}
 	}
 	if !egress {

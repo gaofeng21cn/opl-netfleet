@@ -92,9 +92,13 @@ function validServiceOverrides(value: unknown, validEgressIDs?: Set<string>) {
   const entries = Object.entries(value);
   if (entries.length > 64) return false;
   return entries.every(([sid, ov]) => {
-    if (!identifier(sid) || !record(ov) || !only(ov, ["target", "egress"])) return false;
-    if (ov.target !== undefined) {
-      return ov.target === "direct" && ov.egress === undefined;
+    if (!identifier(sid) || !record(ov) || !only(ov, ["target", "direct_mode", "egress"])) return false;
+    if (ov.target !== undefined || ov.direct_mode !== undefined) {
+      return (
+        (ov.target === undefined || ov.target === "direct") &&
+        (ov.direct_mode === undefined || ov.direct_mode === "smart" || ov.direct_mode === "plain") &&
+        ov.egress === undefined
+      );
     }
     return identifier(ov.egress) && ov.egress !== "direct" && (!validEgressIDs || validEgressIDs.has(ov.egress));
   });
@@ -246,10 +250,18 @@ export function validAutomationFields(
   return true;
 }
 
+const validBundleVer = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(value);
+
 function validFleetSafety(value: unknown): value is FleetPolicySafety {
-  return record(value) && only(value, ["block_proxy_quic", "tailscale_bypass"]) &&
+  return (
+    record(value) &&
+    only(value, ["block_proxy_quic", "tailscale_bypass", "direct_cdn_opt", "rule_bundle_pin"]) &&
     typeof value.block_proxy_quic === "boolean" &&
-    typeof value.tailscale_bypass === "boolean";
+    typeof value.tailscale_bypass === "boolean" &&
+    (value.direct_cdn_opt === undefined || typeof value.direct_cdn_opt === "boolean") &&
+    (value.rule_bundle_pin === undefined || value.rule_bundle_pin === null || validBundleVer(value.rule_bundle_pin))
+  );
 }
 
 function validProbeUrl(value: unknown, allowLoopback: boolean) {
@@ -491,6 +503,9 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
       "policy_summary",
       "command_receipts",
       "managed_subscriptions_mode",
+      "applied_rule_bundle_version",
+      "rule_bundle_source",
+      "direct_cdn_degraded_pools",
     ]) ||
     !siteId(value.site_id) ||
     !magnitude(value.applied_revision) ||
@@ -604,6 +619,23 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
     value.managed_subscriptions_mode !== undefined &&
     value.managed_subscriptions_mode !== "cloud" &&
     value.managed_subscriptions_mode !== "local"
+  )
+    return false;
+  if (
+    value.applied_rule_bundle_version !== undefined &&
+    !validBundleVer(value.applied_rule_bundle_version)
+  )
+    return false;
+  if (
+    value.rule_bundle_source !== undefined &&
+    value.rule_bundle_source !== "cloud" &&
+    value.rule_bundle_source !== "release_feed" &&
+    value.rule_bundle_source !== "bundled_seed"
+  )
+    return false;
+  if (
+    value.direct_cdn_degraded_pools !== undefined &&
+    !boundedIds(value.direct_cdn_degraded_pools, 32)
   )
     return false;
   return (

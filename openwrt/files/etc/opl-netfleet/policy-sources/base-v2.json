@@ -175,6 +175,12 @@
       "behavior": "domain",
       "format": "mrs",
       "path": "./rulesets/apple-intelligence-domain.mrs"
+    },
+    "game-platforms-download": {
+      "type": "file",
+      "behavior": "domain",
+      "format": "mrs",
+      "path": "./rulesets/game-platforms-download.mrs"
     }
   },
   "business_groups": [
@@ -350,6 +356,116 @@
       "default_egress": "direct",
       "rules": [
         "RULE-SET,domestic-media-domain"
+      ]
+    },
+    {
+      "id": "xbox-cdn",
+      "display_name": "Xbox 游戏下载 CDN",
+      "ecosystem": "xbox",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "dns_domains": [
+        "+.xboxlive.cn",
+        "assets1.xboxlive.com",
+        "assets2.xboxlive.com",
+        "xvcf1.xboxlive.com",
+        "xvcf2.xboxlive.com",
+        "d1.xboxlive.com",
+        "d2.xboxlive.com",
+        "dlassets.xboxlive.com",
+        "dlassets2.xboxlive.com",
+        "+.dl.delivery.mp.microsoft.com",
+        "+.tlu.dl.delivery.mp.microsoft.com",
+        "+.xb.delivery.microsoft.com",
+        "assets1.xboxlive.com.edgesuite.net",
+        "assets2.xboxlive.com.edgesuite.net"
+      ],
+      "fake_ip_filter": [
+        "+.xboxlive.cn",
+        "assets1.xboxlive.com",
+        "assets2.xboxlive.com",
+        "xvcf1.xboxlive.com",
+        "xvcf2.xboxlive.com",
+        "d1.xboxlive.com",
+        "d2.xboxlive.com",
+        "dlassets.xboxlive.com",
+        "dlassets2.xboxlive.com",
+        "+.dl.delivery.mp.microsoft.com",
+        "+.tlu.dl.delivery.mp.microsoft.com",
+        "+.xb.delivery.microsoft.com"
+      ],
+      "rules": [
+        "DOMAIN-SUFFIX,xboxlive.cn",
+        "DOMAIN,assets1.xboxlive.com",
+        "DOMAIN,assets2.xboxlive.com",
+        "DOMAIN,xvcf1.xboxlive.com",
+        "DOMAIN,xvcf2.xboxlive.com",
+        "DOMAIN,d1.xboxlive.com",
+        "DOMAIN,d2.xboxlive.com",
+        "DOMAIN,dlassets.xboxlive.com",
+        "DOMAIN,dlassets2.xboxlive.com",
+        "DOMAIN-SUFFIX,dl.delivery.mp.microsoft.com",
+        "DOMAIN-SUFFIX,tlu.dl.delivery.mp.microsoft.com",
+        "DOMAIN-SUFFIX,xb.delivery.microsoft.com",
+        "DOMAIN,assets1.xboxlive.com.edgesuite.net",
+        "DOMAIN,assets2.xboxlive.com.edgesuite.net"
+      ]
+    },
+    {
+      "id": "steam-cdn",
+      "display_name": "Steam 游戏下载 CDN",
+      "ecosystem": "steam",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "dns_domains": [
+        "+.steamcontent.com",
+        "+.dl.steam.clngaa.com",
+        "+.dl.steam.ksyna.com",
+        "+.st.dl.eccdnx.com",
+        "+.st.dl.bscstorage.net",
+        "+.st.dl.pinyuncloud.com"
+      ],
+      "fake_ip_filter": [
+        "+.steamcontent.com"
+      ],
+      "rules": [
+        "DOMAIN-SUFFIX,steamcontent.com",
+        "DOMAIN-SUFFIX,dl.steam.clngaa.com",
+        "DOMAIN-SUFFIX,dl.steam.ksyna.com",
+        "DOMAIN-SUFFIX,st.dl.eccdnx.com",
+        "DOMAIN-SUFFIX,st.dl.bscstorage.net",
+        "DOMAIN-SUFFIX,st.dl.pinyuncloud.com"
+      ]
+    },
+    {
+      "id": "game-cdn",
+      "display_name": "主机与通用游戏下载 CDN",
+      "business_group": "direct",
+      "default_egress": "direct",
+      "dns_domains": [
+        "+.dl.playstation.net",
+        "+.d4c.nintendo.net",
+        "+.cdn.nintendo.net",
+        "fastly-download.epicgames.com",
+        "+.download.epicgames.com",
+        "+.cdn.blizzard.com"
+      ],
+      "dns_rule_sets": [
+        "game-platforms-download"
+      ],
+      "fake_ip_filter": [
+        "+.dl.playstation.net",
+        "+.d4c.nintendo.net",
+        "+.cdn.nintendo.net"
+      ],
+      "rules": [
+        "DOMAIN-SUFFIX,dl.playstation.net",
+        "DOMAIN-SUFFIX,d4c.nintendo.net",
+        "DOMAIN-SUFFIX,cdn.nintendo.net",
+        "DOMAIN,fastly-download.epicgames.com",
+        "DOMAIN-SUFFIX,download.epicgames.com",
+        "DOMAIN-SUFFIX,cdn.blizzard.com",
+        "RULE-SET,game-platforms-download"
       ]
     },
     {

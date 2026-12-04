@@ -43,7 +43,7 @@ export interface EgressDraft {
 }
 
 export interface RoutingRuleDraft { kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }
-export interface ServiceOverrideDraft { service: string; egress?: string; target?: 'direct' }
+export interface ServiceOverrideDraft { service: string; egress?: string; target?: 'direct'; direct_mode?: 'smart' | 'plain' }
 
 export interface ConfigDraft {
   backend: string;
@@ -86,6 +86,7 @@ export interface ConfigDraft {
     sharedHealthProbe: boolean;
     blockProxyQuic: boolean;
     tailscaleBypass: boolean;
+    directCdnOpt: boolean;
   };
 }
 
@@ -181,6 +182,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       sharedHealthProbe: config.health_probes_shared === true,
       blockProxyQuic: config.safety.block_proxy_quic !== false,
       tailscaleBypass: config.safety.tailscale_bypass !== false,
+      directCdnOpt: config.safety.direct_cdn_opt !== false,
     },
   };
   const visibleRegions = status.regions.filter((region) => (
@@ -253,6 +255,7 @@ export function createConfigDraft(status: StatusSnapshot, config?: DeviceConfigS
       sharedHealthProbe: true,
       blockProxyQuic: true,
       tailscaleBypass: true,
+      directCdnOpt: true,
     },
   };
 }

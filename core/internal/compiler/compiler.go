@@ -624,6 +624,9 @@ func Compile(opts CompileOptions) (Compiled, error) {
 	if len(ruleProviders) > 0 {
 		config["rule-providers"] = ruleProviders
 	}
+	if directDNS := collectDirectDNSMeta(p, opts.Base, unitNameByEgress, serviceGroups); len(directDNS) > 0 {
+		config["netfleet-direct-dns"] = directDNS
+	}
 	manifest.Rules = make([]string, 0, len(rules))
 	for _, r := range rules {
 		if s, ok := r.(string); ok {
@@ -958,14 +961,40 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 }
 
 func serviceTarget(p policy.PolicyDocumentV3, svc policy.Service) string {
-	ov := p.ServiceOverrides[svc.ID]
-	if ov.Target == "direct" {
-		return "direct"
+	return p.EffectiveServiceTarget(svc)
+}
+
+func collectDirectDNSMeta(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) map[string]any {
+	var domains, ruleSets, fakeIPFilters []string
+	for _, svc := range b.Services {
+		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
+			continue
+		}
+		target := serviceGroups[svc.ID]
+		if target == "" {
+			target = resolveEffectiveEgressGroup(p, serviceTarget(p, svc), groups)
+		}
+		if target != "DIRECT" {
+			continue
+		}
+		domains = append(domains, svc.DNSDomains...)
+		ruleSets = append(ruleSets, svc.DNSRuleSets...)
+		fakeIPFilters = append(fakeIPFilters, svc.FakeIPFilter...)
 	}
-	if ov.Egress != "" {
-		return ov.Egress
+	domains = dedupeStrings(domains)
+	ruleSets = dedupeStrings(ruleSets)
+	fakeIPFilters = dedupeStrings(fakeIPFilters)
+	out := map[string]any{}
+	if len(domains) > 0 {
+		out["domains"] = domains
 	}
-	return svc.DefaultEgress
+	if len(ruleSets) > 0 {
+		out["rule_sets"] = ruleSets
+	}
+	if len(fakeIPFilters) > 0 {
+		out["fake_ip_filter"] = fakeIPFilters
+	}
+	return out
 }
 
 func groupConfig(name, kind string, members []string, files map[string]bool, hidden bool) map[string]any {

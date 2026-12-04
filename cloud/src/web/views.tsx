@@ -2757,7 +2757,15 @@ export function FleetPolicyView({
   const serverJson = useMemo(() => {
     if (!policy) return "";
     const { revision: _r, updated_at: _u, ...rest } = policy;
-    return JSON.stringify({ ...rest, service_overrides: rest.service_overrides ?? {} });
+    return JSON.stringify({
+      ...rest,
+      service_overrides: rest.service_overrides ?? {},
+      safety: {
+        ...rest.safety,
+        direct_cdn_opt: rest.safety.direct_cdn_opt ?? true,
+        rule_bundle_pin: rest.safety.rule_bundle_pin ?? null,
+      },
+    });
   }, [policy]);
 
   const initialInput = useMemo<FleetPolicyInput>(() => {
@@ -2766,7 +2774,11 @@ export function FleetPolicyView({
         egresses: structuredClone(policy.egresses),
         service_overrides: structuredClone(policy.service_overrides ?? {}),
         service_probes: structuredClone(policy.service_probes),
-        safety: { ...policy.safety },
+        safety: {
+          ...policy.safety,
+          direct_cdn_opt: policy.safety.direct_cdn_opt ?? true,
+          rule_bundle_pin: policy.safety.rule_bundle_pin ?? null,
+        },
         routing_rules: policy.routing_rules.map((r) => ({ ...r })),
         automation: { ...policy.automation },
       };
@@ -2823,11 +2835,13 @@ export function FleetPolicyView({
     }));
   }
 
-  function setEcosystemOverride(serviceId: string, target: "direct" | "overseas") {
+  function setEcosystemOverride(serviceId: string, mode: "smart" | "plain" | "overseas") {
     updateDraft((prev) => {
       const next = { ...(prev.service_overrides ?? {}) };
-      if (target === "direct") {
+      if (mode === "smart") {
         delete next[serviceId];
+      } else if (mode === "plain") {
+        next[serviceId] = { target: "direct", direct_mode: "plain" };
       } else {
         next[serviceId] = { egress: "overseas" };
       }
@@ -3465,6 +3479,56 @@ export function FleetPolicyView({
                 <span>{draft.safety.block_proxy_quic ? "已开启" : "已关闭"}</span>
               </label>
             </div>
+            <div className="fleet-toggle-row">
+              <div>
+                <strong>直连下载 CDN 优选引擎（推荐常开）</strong>
+                <p className="field-hint">
+                  默认开启。为直连游戏与系统生态提供 WAN 原生 CDN 多 IP 测速优选、IPv6 AAAA 抑制与 Xbox 静态包 302 国内镜像降级（遇异常自动熔断回退）；关闭后立即释放优选记录并恢复默认 DNS。
+                </p>
+              </div>
+              <label className="fleet-switch-label">
+                <input
+                  type="checkbox"
+                  className="native-switch"
+                  checked={draft.safety.direct_cdn_opt !== false}
+                  disabled={busy}
+                  aria-label="启用直连下载 CDN 优选引擎"
+                  onChange={(event) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      safety: { ...prev.safety, direct_cdn_opt: event.target.checked },
+                    }))
+                  }
+                  {...({ switch: "" } as Record<string, string>)}
+                />
+                <span>{draft.safety.direct_cdn_opt !== false ? "已开启" : "已关闭"}</span>
+              </label>
+            </div>
+            <div className="field-group">
+              <label htmlFor="fleet-rule-bundle-pin">
+                签名规则包版本锁定（留空自动跟随最新签名规则包）
+              </label>
+              <input
+                id="fleet-rule-bundle-pin"
+                type="text"
+                placeholder="如 2026.12.04.1（留空自动跟随最新）"
+                value={draft.safety.rule_bundle_pin ?? ""}
+                disabled={busy}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                onChange={(event) => {
+                  const trimmed = event.target.value.trim();
+                  updateDraft((prev) => ({
+                    ...prev,
+                    safety: {
+                      ...prev.safety,
+                      rule_bundle_pin: trimmed ? trimmed : null,
+                    },
+                  }));
+                }}
+              />
+            </div>
             <div className="table-wrapper">
               <table className="data-table is-compact">
                 <thead>
@@ -3476,7 +3540,13 @@ export function FleetPolicyView({
                 </thead>
                 <tbody>
                   {DIRECT_ECOSYSTEM_CATALOG.map((eco) => {
-                    const current = draft.service_overrides?.[eco.id]?.egress === "overseas" ? "overseas" : "direct";
+                    const ov = draft.service_overrides?.[eco.id];
+                    const current =
+                      ov?.egress === "overseas"
+                        ? "overseas"
+                        : ov?.target === "direct" && ov?.direct_mode === "plain"
+                          ? "plain"
+                          : "smart";
                     return (
                       <tr key={eco.id}>
                         <th scope="row">{eco.label}</th>
@@ -3488,10 +3558,14 @@ export function FleetPolicyView({
                             value={current}
                             disabled={busy}
                             onChange={(event) =>
-                              setEcosystemOverride(eco.id, event.target.value as "direct" | "overseas")
+                              setEcosystemOverride(
+                                eco.id,
+                                event.target.value as "smart" | "plain" | "overseas",
+                              )
                             }
                           >
-                            <option value="direct">固定直连（默认）</option>
+                            <option value="smart">智能直连优选（默认）</option>
+                            <option value="plain">普通直连（仅默认 DNS）</option>
                             <option value="overseas">改走海外加速</option>
                           </select>
                         </td>
