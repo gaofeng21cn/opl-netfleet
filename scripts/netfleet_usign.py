@@ -226,6 +226,17 @@ def write_usign_pubkey(pem_path: Path, output_path: Path, comment: str | None = 
     return keyid
 
 
+def write_spki_pubkey(pem_path: Path, output_path: Path) -> Path:
+    raw_pub = raw_public_key_from_private(Path(pem_path))
+    b64 = base64.b64encode(ED25519_SPKI_PREFIX + raw_pub).decode("ascii")
+    pem_text = "-----BEGIN PUBLIC KEY-----\n" + "\n".join(b64[i : i + 64] for i in range(0, len(b64), 64)) + "\n-----END PUBLIC KEY-----\n"
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(pem_text, encoding="utf-8")
+    output_path.chmod(0o644)
+    return output_path
+
+
 def sign_file(pem_path: Path, message_path: Path, sig_path: Path, comment: str | None = None) -> Path:
     """Sign message_path with pem_path and write an OpenWrt usign .sig file."""
     pem_path, message_path, sig_path = Path(pem_path), Path(message_path), Path(sig_path)
@@ -262,6 +273,7 @@ def main() -> int:
     p_gen = sub.add_parser("keygen")
     p_gen.add_argument("--key", type=Path, required=True)
     p_gen.add_argument("--pub", type=Path)
+    p_gen.add_argument("--pem-out", type=Path)
 
     p_pub = sub.add_parser("pubkey")
     p_pub.add_argument("--key", type=Path, required=True)
@@ -280,6 +292,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.cmd == "keygen":
         generate_private_key(args.key)
+        if args.pem_out:
+            write_spki_pubkey(args.key, args.pem_out)
         if args.pub:
             print(write_usign_pubkey(args.key, args.pub))
         else:

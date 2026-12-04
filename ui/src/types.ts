@@ -142,6 +142,76 @@ export interface EgressStatus {
   selectable_regions?: string[];
   region_switch_margin_ms?: number;
   leaf_switch_margin_ms?: number;
+  temporary?: boolean;
+  expires_at?: number | null;
+  delay_ms?: number | null;
+  qualification?: Qualification;
+}
+
+export interface CustomServiceRule {
+  kind: 'domain_suffix' | 'ip_cidr';
+  value: string;
+}
+
+export interface CustomServiceConfig {
+  id: string;
+  display_name: string;
+  base_trunk: 'direct' | 'overseas';
+  rules: CustomServiceRule[];
+}
+
+export interface ServiceCardMutationRequest {
+  revision?: string;
+  display_name?: string;
+  rules?: CustomServiceRule[];
+  extra_rules?: CustomServiceRule[];
+  has_extra_rules?: boolean;
+  delete?: boolean;
+  reset_preset?: boolean;
+  base_trunk?: 'direct' | 'overseas' | 'preset';
+  activation?: 'follow_trunk' | 'temporary' | 'permanent';
+  target_mode?: 'auto' | 'region' | 'direct';
+  region?: string;
+  ttl_seconds?: number;
+  allow_regions?: string[];
+  exclude_regions?: string[];
+  reconnect?: boolean;
+}
+
+export interface ServiceCardStatus {
+  id: string;
+  display_name: string;
+  is_custom: boolean;
+  preset_trunk: 'direct' | 'overseas';
+  base_trunk: 'direct' | 'overseas';
+  trunk_customized: boolean;
+  activation: 'follow_trunk' | 'temporary' | 'permanent';
+  temporary: boolean;
+  expires_at?: number | null;
+  remaining_seconds?: number | null;
+  egress_id: string;
+  card_egress_id: string;
+  shared_egress_id?: string | null;
+  target_mode: 'follow_trunk' | 'auto' | 'region' | 'direct';
+  manual_region_id?: string | null;
+  allow_regions: string[];
+  exclude_regions: string[];
+  selectable_regions: string[];
+  rules: string[];
+  custom_rules: CustomServiceRule[];
+  extra_rules: CustomServiceRule[];
+  folded_to_egress_id?: string | null;
+  route_unit_id?: string | null;
+  probe_ids?: string[];
+  state?: string;
+  data_path?: string;
+  selected_egress_id?: string | null;
+  selected_route_unit_id?: string | null;
+  selected_group?: string | null;
+  selected_leaf?: string | null;
+  provider_id?: string | null;
+  region_id?: string | null;
+  role?: 'primary' | 'reserve' | null;
   delay_ms?: number | null;
   qualification?: Qualification;
 }
@@ -274,22 +344,54 @@ export interface DeviceConfigSnapshot {
   provider_options: Array<{ id: string; section: string; display_name: string; region_ids: string[] }>;
   regions: Array<{ id: string; flag?: string | null; display_name: string; display_order?: number | null; mode: 'automatic' | 'manual_only' }>;
   region_options: Array<{ id: string; code: string; display_name: string; display_order: number }>;
-  services: Array<{ id: string; display_name: string; business_group: string; default_egress: string; rules: string[] }>;
+  services: Array<{ id: string; display_name: string; ecosystem?: string; business_group: string; default_egress: string; rules: string[] }>;
+  service_cards?: ServiceCardStatus[];
+  custom_services?: CustomServiceConfig[];
   business_groups: BusinessGroupStatus[];
-  egresses: Array<{ id: string; display_name: string; display_order?: number; enabled: boolean; mode: 'automatic' | 'manual'; scope?: { regions?: { allow?: string[]; exclude?: string[]; manual_only?: string[] }; [key: string]: unknown }; fallback_egress?: string | null; region_switch_margin_ms?: number; leaf_switch_margin_ms?: number }>;
-  service_overrides: Record<string, { egress?: string; target?: 'direct' }>;
+  egresses: Array<{ id: string; display_name: string; display_order?: number; enabled: boolean; mode: 'automatic' | 'manual'; manual_region?: string; temporary?: boolean; expires_at?: number | null; scope?: { regions?: { allow?: string[]; exclude?: string[]; manual_only?: string[] }; [key: string]: unknown }; fallback_egress?: string | null; region_switch_margin_ms?: number; leaf_switch_margin_ms?: number }>;
+  service_overrides: Record<string, { egress?: string; target?: 'direct'; direct_mode?: 'smart' | 'plain'; base_trunk?: 'direct' | 'overseas'; temporary?: boolean; expires_at?: number | null; extra_rules?: CustomServiceRule[] }>;
   routing_rules: Array<{ kind: 'domain_suffix' | 'ip_cidr'; value: string; egress?: string; target?: 'direct' }>;
   service_probes?: ServiceProbeConfig[];
   builtin_service_probes?: BuiltinServiceProbeConfig[];
   automation: { enabled: boolean; selection_interval_seconds: number; subscription_refresh_enabled: boolean; subscription_refresh_interval_seconds: number; rule_refresh_enabled?: boolean; rule_refresh_interval_seconds?: number; plugin_auto_update_enabled?: boolean; plugin_auto_update_interval_seconds?: number };
   health_probes_shared?: boolean;
-  safety: { healthcheck_interval_seconds?: number; region_switch_margin_ms: number; leaf_switch_margin_ms: number; runtime_grace_seconds: number; latency_url: string; path_probe_url: string; guard_probe_url: string; block_proxy_quic?: boolean; tailscale_bypass?: boolean };
+  safety: { healthcheck_interval_seconds?: number; region_switch_margin_ms: number; leaf_switch_margin_ms: number; runtime_grace_seconds: number; latency_url: string; path_probe_url: string; guard_probe_url: string; block_proxy_quic?: boolean; tailscale_bypass?: boolean; direct_cdn_opt?: boolean; rule_bundle_pin?: string | null };
+}
+
+export interface RuleBundleStatus {
+  active_version: string;
+  seed_version: string;
+  source: 'cloud' | 'release_feed' | 'bundled_seed' | string;
+  pinned_version?: string | null;
+  last_checked_at?: string;
+  last_error?: string;
+}
+
+export interface DirectCDNPoolStatus {
+  id: string;
+  ecosystem?: string;
+  state: string;
+  selected_ips: string[];
+  rtt_ms?: number;
+  bandwidth_mbps?: number;
+  updated_at?: string;
+}
+
+export interface DirectCDNStatus {
+  enabled: boolean;
+  vip_ipv4: string;
+  listen_port: number;
+  active_redirects: number;
+  plain_ecosystems: string[];
+  pools: DirectCDNPoolStatus[];
 }
 
 export interface StatusSnapshot {
   operating_mode?: 'openwrt' | 'mihomo' | 'netfleet';
   build?: { version?: string | null; release?: string | null; channel?: string | null; source_commit?: string | null; source_tree?: string | null };
   active: boolean;
+  rule_bundle?: RuleBundleStatus | null;
+  direct_cdn?: DirectCDNStatus | null;
   recovery?: { reason: string; requested_at: number; retry_at: number } | null;
   policy_enabled: boolean;
   profile?: string | null;
@@ -377,6 +479,8 @@ export interface StatusSnapshot {
   egresses: EgressStatus[];
   route_units: RouteUnitStatus[];
   services: ServiceStatus[];
+  service_cards?: ServiceCardStatus[];
+  custom_services?: CustomServiceConfig[];
   business_groups: BusinessGroupStatus[];
   providers: Provider[];
   regions: Region[];
@@ -473,6 +577,7 @@ export interface NetFleetClient {
   diagnostics(): Promise<DiagnosticsSnapshot>;
   enable(): Promise<unknown>;
   selectAuto(egress: string): Promise<unknown>;
+  setServiceCard?(id: string, request: ServiceCardMutationRequest): Promise<unknown>;
   serviceProbe?(service?: string): Promise<ServiceHealthSummary>;
   refresh(): Promise<unknown>;
   disable(): Promise<unknown>;

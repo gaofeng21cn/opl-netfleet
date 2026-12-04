@@ -1,0 +1,201 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export type SignedRuleBundle = {
+  bundle_version: string;
+  bundle_json: string;
+  signature_usign: string;
+  sha256: string;
+};
+
+type RulesetEntry = {
+  id: string;
+  url: string;
+  size_bytes: number;
+  sha256: string;
+};
+
+export const validBundleVersion = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(value);
+
+function compareBundleVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10));
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10));
+  for (let i = 0; i < 4; i += 1) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  }
+  return 0;
+}
+
+function sha256Hex(input: string | Buffer): string {
+  return createHash("sha256").update(input).digest("hex");
+}
+
+export class RuleBundleRegistry {
+  private readonly memoryBundles = new Map<string, SignedRuleBundle>();
+  private readonly memoryRulesets = new Map<string, Buffer>();
+
+  constructor(
+    private readonly bundleDir = process.env.OPL_NETFLEET_CLOUD_RULE_BUNDLE_DIR ?? "",
+    private readonly rulesetCacheDir = process.env.OPL_NETFLEET_CLOUD_RULESET_CACHE_DIR ?? "",
+    private readonly allowUpstreamFetch = process.env.OPL_NETFLEET_CLOUD_RULESET_UPSTREAM_FETCH !== "0",
+  ) {}
+
+  registerBundle(bundleJson: string, signatureUsign: string): SignedRuleBundle {
+    const parsed = JSON.parse(bundleJson) as {
+      schema?: unknown;
+      bundle_version?: unknown;
+    };
+    if (parsed.schema !== "opl-netfleet-rule-bundle.v1" || !validBundleVersion(parsed.bundle_version)) {
+      throw new Error("invalid_rule_bundle");
+    }
+    const entry: SignedRuleBundle = {
+      bundle_version: parsed.bundle_version,
+      bundle_json: bundleJson,
+      signature_usign: signatureUsign,
+      sha256: sha256Hex(bundleJson),
+    };
+    this.memoryBundles.set(entry.bundle_version, entry);
+    return entry;
+  }
+
+  registerRuleset(id: string, bytes: Buffer) {
+    const cleanId = id.replace(/\.mrs$/i, "");
+    this.memoryRulesets.set(`${cleanId}:${sha256Hex(bytes)}`, bytes);
+    this.memoryRulesets.set(cleanId, bytes);
+  }
+
+  private loadDiskBundles(): Map<string, SignedRuleBundle> {
+    const map = new Map<string, SignedRuleBundle>(this.memoryBundles);
+    if (!this.bundleDir || !existsSync(this.bundleDir)) return map;
+
+    const tryLoadDir = (dir: string) => {
+      const jsonPath = join(dir, "rule-bundle.v1.json");
+      const sigPath = join(dir, "rule-bundle.v1.json.sig");
+      if (!existsSync(jsonPath) || !existsSync(sigPath)) return;
+      try {
+        const rawJson = readFileSync(jsonPath, "utf8");
+        const rawSig = readFileSync(sigPath, "utf8");
+        const parsed = JSON.parse(rawJson) as { schema?: unknown; bundle_version?: unknown };
+        if (parsed.schema === "opl-netfleet-rule-bundle.v1" && validBundleVersion(parsed.bundle_version)) {
+          map.set(parsed.bundle_version, {
+            bundle_version: parsed.bundle_version,
+            bundle_json: rawJson,
+            signature_usign: rawSig,
+            sha256: sha256Hex(rawJson),
+          });
+        }
+      } catch {
+        // Ignore unreadable candidate directory
+      }
+    };
+
+    tryLoadDir(this.bundleDir);
+    try {
+      for (const entry of readdirSync(this.bundleDir, { withFileTypes: true })) {
+        if (entry.isDirectory() && validBundleVersion(entry.name)) {
+          tryLoadDir(join(this.bundleDir, entry.name));
+        }
+      }
+    } catch {
+      // Ignore directory listing failure
+    }
+    return map;
+  }
+
+  latestVersion(): string | null {
+    const versions = [...this.loadDiskBundles().keys()].sort(compareBundleVersions);
+    return versions.at(-1) ?? null;
+  }
+
+  desiredVersion(pinned?: string | null): string | null {
+    if (pinned && validBundleVersion(pinned)) {
+      return pinned;
+    }
+    return this.latestVersion();
+  }
+
+  getBundle(requestedVersion?: string | null): SignedRuleBundle | null {
+    const all = this.loadDiskBundles();
+    if (requestedVersion && validBundleVersion(requestedVersion)) {
+      return all.get(requestedVersion) ?? null;
+    }
+    const latest = [...all.keys()].sort(compareBundleVersions).at(-1);
+    return latest ? (all.get(latest) ?? null) : null;
+  }
+
+  private findLockedRuleset(id: string, expectedSha?: string): RulesetEntry | null {
+    for (const bundle of this.loadDiskBundles().values()) {
+      try {
+        const parsed = JSON.parse(bundle.bundle_json) as {
+          payloads?: { rulesets_lock?: { rulesets?: RulesetEntry[] } };
+        };
+        for (const r of parsed.payloads?.rulesets_lock?.rulesets ?? []) {
+          if (r.id === id && (!expectedSha || r.sha256 === expectedSha)) {
+            return r;
+          }
+        }
+      } catch {
+        // Ignore malformed bundle
+      }
+    }
+    return null;
+  }
+
+  async getRuleset(rawName: string, expectedSha?: string): Promise<Buffer | null> {
+    const cleanId = rawName.replace(/\.mrs$/i, "");
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(cleanId)) return null;
+    if (expectedSha !== undefined && !/^[0-9a-f]{64}$/.test(expectedSha)) return null;
+
+    if (expectedSha) {
+      const memExact = this.memoryRulesets.get(`${cleanId}:${expectedSha}`);
+      if (memExact) return memExact;
+    } else {
+      const memAny = this.memoryRulesets.get(cleanId);
+      if (memAny) return memAny;
+    }
+
+    if (this.bundleDir) {
+      const directPath = join(this.bundleDir, "rulesets", `${cleanId}.mrs`);
+      if (existsSync(directPath)) {
+        const buf = readFileSync(directPath);
+        if (!expectedSha || sha256Hex(buf) === expectedSha) return buf;
+      }
+    }
+
+    const cacheRoot = this.rulesetCacheDir || (this.bundleDir ? join(this.bundleDir, ".ruleset-cache") : "");
+    const locked = this.findLockedRuleset(cleanId, expectedSha);
+    const targetSha = expectedSha ?? locked?.sha256;
+    if (cacheRoot && targetSha) {
+      const cachedPath = join(cacheRoot, `${targetSha}.mrs`);
+      if (existsSync(cachedPath)) {
+        const buf = readFileSync(cachedPath);
+        if (sha256Hex(buf) === targetSha) return buf;
+      }
+    }
+
+    if (!this.allowUpstreamFetch || !locked || !locked.url.startsWith("https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/")) {
+      return null;
+    }
+
+    try {
+      const resp = await fetch(locked.url, { signal: AbortSignal.timeout(20000) });
+      if (!resp.ok) return null;
+      const arr = await resp.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (buf.length !== locked.size_bytes || sha256Hex(buf) !== locked.sha256) {
+        return null;
+      }
+      if (cacheRoot) {
+        mkdirSync(cacheRoot, { recursive: true });
+        const tmp = join(cacheRoot, `.${locked.sha256}.${process.pid}.tmp`);
+        writeFileSync(tmp, buf);
+        renameSync(tmp, join(cacheRoot, `${locked.sha256}.mrs`));
+      }
+      return buf;
+    } catch {
+      return null;
+    }
+  }
+}

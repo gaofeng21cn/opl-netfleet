@@ -13,7 +13,7 @@ export function RegionSelectionDialog({ snapshot, initialEgress, initialRegion, 
 }) {
   const [egressId, setEgressId] = useState(initialEgress || '');
   const [regionId, setRegionId] = useState(initialRegion || '');
-  const [reconnect, setReconnect] = useState(false);
+  const [reconnect, setReconnect] = useState(true);
   const egresses = snapshot.egresses.filter(item => item.enabled && item.selectable_regions?.length &&
     (!initialRegion || item.selectable_regions.includes(initialRegion)));
   const egress = egresses.find(item => item.id === egressId) || egresses[0];

@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
@@ -103,6 +105,8 @@ type Server struct {
 	mihomo      *reconciler.MihomoClient
 	slotPool    *prober.SlotPool
 	manifest    *compiler.Manifest
+	ruleBundle  *rulebundle.Manager
+	directCDN   *directcdn.Manager
 	onApply     func(context.Context, policy.PolicyDocumentV3) error
 	onSelect    func(context.Context, string, string, bool) error
 	version     string
@@ -131,6 +135,8 @@ type Options struct {
 	Mihomo        *reconciler.MihomoClient
 	SlotPool      *prober.SlotPool
 	Manifest      *compiler.Manifest
+	RuleBundle    *rulebundle.Manager
+	DirectCDN     *directcdn.Manager
 	OnPolicyApply func(context.Context, policy.PolicyDocumentV3) error
 	OnSelect      func(context.Context, string, string, bool) error
 	Version       string
@@ -164,18 +170,20 @@ func NewServer(opts Options) (*Server, error) {
 		cloudMgr = sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
 	}
 	s := &Server{
-		store:    policy.NewStore(opts.PolicyPath),
-		rec:      opts.Reconciler,
-		subs:     opts.Subscriptions,
-		base:     opts.BaseBundle,
-		probes:   opts.Probes,
-		health:   opts.Health,
-		mihomo:   opts.Mihomo,
-		slotPool: opts.SlotPool,
-		manifest: opts.Manifest,
-		onApply:  opts.OnPolicyApply,
-		onSelect: opts.OnSelect,
-		version:  opts.Version,
+		store:      policy.NewStore(opts.PolicyPath),
+		rec:        opts.Reconciler,
+		subs:       opts.Subscriptions,
+		base:       opts.BaseBundle,
+		probes:     opts.Probes,
+		health:     opts.Health,
+		mihomo:     opts.Mihomo,
+		slotPool:   opts.SlotPool,
+		manifest:   opts.Manifest,
+		ruleBundle: opts.RuleBundle,
+		directCDN:  opts.DirectCDN,
+		onApply:    opts.OnPolicyApply,
+		onSelect:   opts.OnSelect,
+		version:    opts.Version,
 		token:      opts.BearerToken,
 		eventCap:   opts.EventCapacity,
 		eventsPath: filepath.Join(opts.StateDir, "events.json"),
@@ -247,7 +255,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 3 && parts[0] == "egresses" && parts[2] == "select" && r.Method == http.MethodPost:
 		s.selectRegion(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "egresses" && parts[2] == "auto" && r.Method == http.MethodPost:
-		s.autoRegion(w, parts[1])
+		s.autoRegion(w, r, parts[1])
+	case r.Method == http.MethodPost && path == "service-cards":
+		s.mutateServiceCard(w, r, "")
+	case len(parts) == 2 && parts[0] == "service-cards" && r.Method == http.MethodPost:
+		s.mutateServiceCard(w, r, parts[1])
 	case len(parts) == 2 && parts[0] == "subscriptions" && r.Method == http.MethodDelete:
 		s.deleteSubscription(w, parts[1])
 	case r.Method == http.MethodGet && path == "extensions":
@@ -469,7 +481,14 @@ func (s *Server) selectRegion(w http.ResponseWriter, r *http.Request, id string)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "region": req.Region}})
 }
 
-func (s *Server) autoRegion(w http.ResponseWriter, id string) {
+func (s *Server) autoRegion(w http.ResponseWriter, r *http.Request, id string) {
+	var req struct {
+		Reconnect *bool  `json:"reconnect,omitempty"`
+		Revision  string `json:"revision,omitempty"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
 	s.mu.RLock()
 	e, ok := s.current.Egresses[id]
 	cur := s.current
@@ -479,18 +498,28 @@ func (s *Server) autoRegion(w http.ResponseWriter, id string) {
 		write(w, http.StatusNotFound, Envelope{OK: false, Error: "unknown egress"})
 		return
 	}
+	expectedRev := curRev
+	if req.Revision != "" {
+		expectedRev = req.Revision
+	}
 	e.ManualRegion = ""
 	e.Mode = "automatic"
 	next := clonePolicyWithEgress(cur, id, e)
-	rev, err := s.store.Write(next, curRev)
+	rev, err := s.store.Write(next, expectedRev)
 	if err != nil {
 		write(w, http.StatusConflict, Envelope{OK: false, Error: err.Error()})
 		return
 	}
+	reconn := req.Reconnect != nil && *req.Reconnect
+	var selErr error
 	if s.onSelect != nil {
-		_ = s.onSelect(context.Background(), id, "", false)
+		selErr = s.onSelect(r.Context(), id, "", reconn)
 	}
 	s.SetPolicyState(next, rev)
+	if selErr != nil {
+		write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &rev, Error: selErr.Error()})
+		return
+	}
 	s.emit("egress.auto", id, nil)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: map[string]any{"egress": id, "mode": "automatic"}})
 }
@@ -564,6 +593,7 @@ func (s *Server) getExtensions(w http.ResponseWriter) {
 	s.mu.RLock()
 	probes := s.probes
 	base := s.base
+	rb := s.ruleBundle
 	s.mu.RUnlock()
 	out := map[string]any{
 		"core":    "netfleetd",
@@ -574,6 +604,9 @@ func (s *Server) getExtensions(w http.ResponseWriter) {
 	}
 	if base != nil {
 		out["ruleset_bundle"] = map[string]any{"id": base.ID, "version": base.BundleVersion, "services": len(base.Services)}
+	}
+	if rb != nil {
+		out["rule_bundle"] = rb.StatusSnapshot()
 	}
 	write(w, http.StatusOK, Envelope{OK: true, Result: out})
 }

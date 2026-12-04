@@ -1,6 +1,8 @@
 import { isIP } from "node:net";
 import type {
   CommandReceipt,
+  CustomService,
+  CustomServiceRule,
   FleetPolicyEgress,
   FleetPolicyInput,
   FleetPolicyProbe,
@@ -53,7 +55,8 @@ const userModes = ["automatic", "manual_region", "direct"];
 const routeStates = ["normal", "fallback_degraded", "direct_degraded", "pending", "unavailable", "disabled", "inactive", "unknown_grace"];
 const dataPaths = ["preferred", "fallback", "direct", "pending", "unknown", "native"];
 const qualificationStates = ["passed", "denied", "unknown", "not_required"];
-const boundedIds = (value: unknown, limit: number) =>
+const guardrailIds = new Set(["tailscale-direct", "private-direct", "cn-direct", "overseas-default", "direct", "overseas"]);
+export const boundedIds = (value: unknown, limit: number) =>
   Array.isArray(value) && value.length <= limit && value.every(identifier);
 const validQualification = (value: unknown) =>
   record(value) &&
@@ -64,6 +67,41 @@ const validQualification = (value: unknown) =>
   (value.sampled_at === undefined || magnitude(value.sampled_at) || validDisplayText(value.sampled_at, 64));
 const validNodeId = (value: unknown) =>
   typeof value === "string" && /^node-[a-f0-9]{12}$/.test(value);
+
+export function validCustomServiceRule(value: unknown): value is CustomServiceRule {
+  return (
+    record(value) &&
+    only(value, ["kind", "value", "target", "egress"]) &&
+    (value.kind === "domain_suffix" || value.kind === "ip_cidr") &&
+    validDisplayText(value.value, 253) &&
+    !/\s/.test(value.value)
+  );
+}
+
+export function validCustomServices(value: unknown): value is CustomService[] {
+  if (!Array.isArray(value) || value.length > 64) return false;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (
+      !record(item) ||
+      !only(item, ["id", "display_name", "base_trunk", "rules"]) ||
+      !identifier(item.id) ||
+      guardrailIds.has(item.id) ||
+      seen.has(item.id) ||
+      !validDisplayText(item.display_name, 80) ||
+      (item.base_trunk !== "direct" && item.base_trunk !== "overseas") ||
+      !Array.isArray(item.rules) ||
+      item.rules.length === 0 ||
+      item.rules.length > 64 ||
+      !item.rules.every(validCustomServiceRule)
+    ) {
+      return false;
+    }
+    seen.add(item.id);
+  }
+  return true;
+}
+
 function validSelectionTelemetry(value: unknown) {
   return record(value) && only(value, ["automatic_egress_ids", "paused_egress_ids", "automation_paused"]) &&
     (value.automatic_egress_ids === undefined || boundedIds(value.automatic_egress_ids, 64)) &&
@@ -92,11 +130,43 @@ function validServiceOverrides(value: unknown, validEgressIDs?: Set<string>) {
   const entries = Object.entries(value);
   if (entries.length > 64) return false;
   return entries.every(([sid, ov]) => {
-    if (!identifier(sid) || !record(ov) || !only(ov, ["target", "egress"])) return false;
-    if (ov.target !== undefined) {
-      return ov.target === "direct" && ov.egress === undefined;
+    if (
+      !identifier(sid) ||
+      !record(ov) ||
+      !only(ov, ["base_trunk", "target", "direct_mode", "egress", "temporary", "expires_at", "extra_rules"])
+    ) {
+      return false;
     }
-    return identifier(ov.egress) && ov.egress !== "direct" && (!validEgressIDs || validEgressIDs.has(ov.egress));
+    if (ov.direct_mode !== undefined && ov.direct_mode !== "smart" && ov.direct_mode !== "plain") {
+      return false;
+    }
+    if (ov.direct_mode !== undefined && ov.egress !== undefined) {
+      return false;
+    }
+    if (ov.base_trunk !== undefined && ov.base_trunk !== "direct" && ov.base_trunk !== "overseas") {
+      return false;
+    }
+    if (ov.temporary !== undefined && typeof ov.temporary !== "boolean") return false;
+    if (ov.expires_at !== undefined && !magnitude(ov.expires_at)) return false;
+    if (
+      ov.extra_rules !== undefined &&
+      (!Array.isArray(ov.extra_rules) || ov.extra_rules.length > 64 || !ov.extra_rules.every(validCustomServiceRule))
+    ) {
+      return false;
+    }
+    if (ov.target !== undefined && ov.egress !== undefined) return false;
+    if (ov.target !== undefined && ov.target !== "direct") return false;
+    if (ov.egress !== undefined) {
+      if (!identifier(ov.egress) || ov.egress === "direct" || (validEgressIDs && !validEgressIDs.has(ov.egress))) {
+        return false;
+      }
+    }
+    return (
+      ov.target !== undefined ||
+      ov.egress !== undefined ||
+      ov.base_trunk !== undefined ||
+      (Array.isArray(ov.extra_rules) && ov.extra_rules.length > 0)
+    );
   });
 }
 function validServiceTelemetry(item: unknown) {
@@ -127,8 +197,48 @@ function validServiceTelemetry(item: unknown) {
     (item.rtt_ms === undefined || (magnitude(item.rtt_ms) && item.rtt_ms <= 600000)) &&
     (item.alive === undefined || typeof item.alive === "boolean");
 }
+function validServiceCardTelemetry(item: unknown) {
+  return (
+    record(item) &&
+    only(item, [
+      "id", "display_name", "is_custom", "preset_trunk", "base_trunk", "trunk_customized",
+      "activation", "temporary", "expires_at", "remaining_seconds",
+      "egress_id", "card_egress_id", "shared_egress_id", "target_mode", "manual_region_id",
+      "selectable_regions", "state", "data_path", "selected_egress_id",
+      "provider_id", "provider_name", "region_id", "region_name",
+      "node_id", "node_name", "rtt_ms", "qualification",
+    ]) &&
+    identifier(item.id) &&
+    (item.display_name === undefined || validDisplayText(item.display_name, 120)) &&
+    typeof item.is_custom === "boolean" &&
+    (item.preset_trunk === "direct" || item.preset_trunk === "overseas") &&
+    (item.base_trunk === "direct" || item.base_trunk === "overseas") &&
+    typeof item.trunk_customized === "boolean" &&
+    (item.activation === "follow_trunk" || item.activation === "temporary" || item.activation === "permanent") &&
+    typeof item.temporary === "boolean" &&
+    (item.expires_at === undefined || magnitude(item.expires_at)) &&
+    (item.remaining_seconds === undefined || magnitude(item.remaining_seconds)) &&
+    (item.egress_id === undefined || identifier(item.egress_id)) &&
+    (item.card_egress_id === undefined || identifier(item.card_egress_id)) &&
+    (item.shared_egress_id === undefined || identifier(item.shared_egress_id)) &&
+    (item.target_mode === "follow_trunk" || item.target_mode === "auto" || item.target_mode === "region" || item.target_mode === "direct") &&
+    (item.manual_region_id === undefined || identifier(item.manual_region_id)) &&
+    (item.selectable_regions === undefined || boundedIds(item.selectable_regions, 64)) &&
+    (item.state === undefined || routeStates.includes(item.state as string)) &&
+    (item.data_path === undefined || dataPaths.includes(item.data_path as string)) &&
+    (item.selected_egress_id === undefined || identifier(item.selected_egress_id)) &&
+    (item.provider_id === undefined || identifier(item.provider_id)) &&
+    (item.provider_name === undefined || validDisplayText(item.provider_name, 120)) &&
+    (item.region_id === undefined || identifier(item.region_id)) &&
+    (item.region_name === undefined || validDisplayText(item.region_name, 80)) &&
+    (item.node_id === undefined || validNodeId(item.node_id)) &&
+    (item.node_name === undefined || validDisplayText(item.node_name, 120)) &&
+    (item.rtt_ms === undefined || (magnitude(item.rtt_ms) && item.rtt_ms <= 600000)) &&
+    (item.qualification === undefined || validQualification(item.qualification))
+  );
+}
 function validEgressTelemetry(item: unknown) {
-  return record(item) && only(item, ["id", "display_name", "display_order", "mode", "enabled", "fallback_egress", "route_unit_ids",
+  return record(item) && only(item, ["id", "display_name", "display_order", "mode", "enabled", "temporary", "expires_at", "fallback_egress", "route_unit_ids",
     "default_route_unit_id", "state", "data_path", "selected_egress_id", "selected_route_unit_id", "selected_group", "selected_leaf",
     "provider_id", "region_id", "role", "user_mode", "manual_region_id", "automation_paused", "selectable_regions", "qualification", "node_id", "node_name",
     "provider_name", "region_name", "rtt_ms", "alive"]) &&
@@ -137,6 +247,8 @@ function validEgressTelemetry(item: unknown) {
     (item.display_order === undefined || magnitude(item.display_order)) &&
     (item.mode === undefined || item.mode === "automatic" || item.mode === "manual") &&
     (item.enabled === undefined || typeof item.enabled === "boolean") &&
+    (item.temporary === undefined || typeof item.temporary === "boolean") &&
+    (item.expires_at === undefined || magnitude(item.expires_at)) &&
     (item.fallback_egress === undefined || identifier(item.fallback_egress)) &&
     (item.route_unit_ids === undefined || (Array.isArray(item.route_unit_ids) && item.route_unit_ids.length <= 64 && item.route_unit_ids.every(routeUnitId))) &&
     (item.default_route_unit_id === undefined || routeUnitId(item.default_route_unit_id)) &&
@@ -170,6 +282,7 @@ function validBusinessGroupTelemetry(item: unknown) {
 const commandKinds: RemoteCommandKind[] = [
   "adopt_local_subscriptions",
   "select_exit",
+  "service_card_set",
   "apply_policy",
   "refresh_subscriptions",
   "run_selection",
@@ -246,10 +359,18 @@ export function validAutomationFields(
   return true;
 }
 
+const validBundleVer = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(value);
+
 function validFleetSafety(value: unknown): value is FleetPolicySafety {
-  return record(value) && only(value, ["block_proxy_quic", "tailscale_bypass"]) &&
+  return (
+    record(value) &&
+    only(value, ["block_proxy_quic", "tailscale_bypass", "direct_cdn_opt", "rule_bundle_pin"]) &&
     typeof value.block_proxy_quic === "boolean" &&
-    typeof value.tailscale_bypass === "boolean";
+    typeof value.tailscale_bypass === "boolean" &&
+    (value.direct_cdn_opt === undefined || typeof value.direct_cdn_opt === "boolean") &&
+    (value.rule_bundle_pin === undefined || value.rule_bundle_pin === null || validBundleVer(value.rule_bundle_pin))
+  );
 }
 
 function validProbeUrl(value: unknown, allowLoopback: boolean) {
@@ -334,10 +455,11 @@ function validFleetEgress(value: unknown): value is FleetPolicyEgress {
 export function validFleetPolicyInput(value: unknown, allowLoopback = false): value is FleetPolicyInput {
   if (
     !record(value) ||
-    !only(value, ["egresses", "service_overrides", "service_probes", "safety", "routing_rules", "automation", "revision", "updated_at"]) ||
+    !only(value, ["egresses", "service_overrides", "custom_services", "service_probes", "safety", "routing_rules", "automation", "revision", "updated_at"]) ||
     (value.revision !== undefined && !magnitude(value.revision)) ||
     (value.updated_at !== undefined && !validDisplayText(value.updated_at, 64)) ||
     !record(value.egresses) ||
+    (value.custom_services !== undefined && !validCustomServices(value.custom_services)) ||
     !Array.isArray(value.service_probes) || value.service_probes.length > 16 ||
     !value.service_probes.every((probe) => validFleetProbe(probe, allowLoopback)) ||
     new Set(value.service_probes.map((probe) => probe.id)).size !== value.service_probes.length ||
@@ -349,7 +471,7 @@ export function validFleetPolicyInput(value: unknown, allowLoopback = false): va
   ) return false;
 
   const entries = Object.entries(value.egresses);
-  if (entries.length > 32) return false;
+  if (entries.length > 64) return false;
   const egresses = new Map<string, FleetPolicyEgress>();
   for (const [id, egress] of entries) {
     if (!identifier(id) || !validFleetEgress(egress)) return false;
@@ -371,6 +493,37 @@ export function validFleetPolicyInput(value: unknown, allowLoopback = false): va
       next = egresses.get(next)?.fallback_egress;
     }
   }
+  return true;
+}
+
+export function validServiceCardActionPayload(value: unknown): boolean {
+  if (
+    !record(value) ||
+    !only(value, [
+      "id", "base_trunk", "reset_trunk", "reset_preset", "activation",
+      "target", "target_mode", "region", "region_id",
+      "ttl_seconds", "allow_regions", "exclude_regions", "reconnect",
+    ]) ||
+    !identifier(value.id) ||
+    guardrailIds.has(value.id)
+  ) {
+    return false;
+  }
+  if (value.base_trunk !== undefined && value.base_trunk !== "direct" && value.base_trunk !== "overseas" && value.base_trunk !== "preset") return false;
+  if (value.reset_trunk !== undefined && typeof value.reset_trunk !== "boolean") return false;
+  if (value.reset_preset !== undefined && typeof value.reset_preset !== "boolean") return false;
+  if (value.activation !== undefined && value.activation !== "follow_trunk" && value.activation !== "temporary" && value.activation !== "permanent") return false;
+  const effTarget = value.target_mode ?? value.target;
+  const effRegion = value.region ?? value.region_id;
+  if (value.target !== undefined && value.target !== "auto" && value.target !== "region" && value.target !== "direct") return false;
+  if (value.target_mode !== undefined && value.target_mode !== "auto" && value.target_mode !== "region" && value.target_mode !== "direct") return false;
+  if (effTarget === "region" && !identifier(effRegion)) return false;
+  if (value.region !== undefined && !identifier(value.region)) return false;
+  if (value.region_id !== undefined && !identifier(value.region_id)) return false;
+  if (value.ttl_seconds !== undefined && (!magnitude(value.ttl_seconds) || value.ttl_seconds < 60 || value.ttl_seconds > 604800)) return false;
+  if (value.allow_regions !== undefined && !boundedIds(value.allow_regions, 64)) return false;
+  if (value.exclude_regions !== undefined && !boundedIds(value.exclude_regions, 64)) return false;
+  if (value.reconnect !== undefined && typeof value.reconnect !== "boolean") return false;
   return true;
 }
 
@@ -402,6 +555,7 @@ function validPolicySummary(value: unknown): value is PolicySummary {
       "services",
       "business_groups",
       "service_overrides",
+      "custom_services",
       "routing_rules",
       "automation",
       "safety",
@@ -435,7 +589,7 @@ function validPolicySummary(value: unknown): value is PolicySummary {
     )
   )
     return false;
-  if (!Array.isArray(value.egresses) || value.egresses.length > 32 || value.egresses.some((item) =>
+  if (!Array.isArray(value.egresses) || value.egresses.length > 64 || value.egresses.some((item) =>
     !record(item) || !only(item, ["id", "display_name", "enabled", "mode", "region_ids", "fallback_egress", "allow_regions", "exclude_regions"]) ||
     !identifier(item.id) || !validDisplayText(item.display_name, 80) || typeof item.enabled !== "boolean" ||
     (item.mode !== "automatic" && item.mode !== "manual") || !Array.isArray(item.region_ids) ||
@@ -462,6 +616,7 @@ function validPolicySummary(value: unknown): value is PolicySummary {
   )
     return false;
   if (value.service_overrides !== undefined && !validServiceOverrides(value.service_overrides)) return false;
+  if (value.custom_services !== undefined && !validCustomServices(value.custom_services)) return false;
   if (value.safety !== undefined && !validFleetSafety(value.safety)) return false;
   if (value.service_probes !== undefined &&
       (!Array.isArray(value.service_probes) || value.service_probes.length > 16 ||
@@ -479,6 +634,7 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
       "mode",
       "route_units",
       "services",
+      "service_cards",
       "egresses",
       "business_groups",
       "selection",
@@ -491,6 +647,9 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
       "policy_summary",
       "command_receipts",
       "managed_subscriptions_mode",
+      "applied_rule_bundle_version",
+      "rule_bundle_source",
+      "direct_cdn_degraded_pools",
     ]) ||
     !siteId(value.site_id) ||
     !magnitude(value.applied_revision) ||
@@ -501,6 +660,7 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
     return false;
   if (!Array.isArray(value.route_units) || value.route_units.length > 128 || !value.route_units.every(validRouteUnitTelemetry)) return false;
   if (!Array.isArray(value.services) || value.services.length > 128 || !value.services.every(validServiceTelemetry)) return false;
+  if (value.service_cards !== undefined && (!Array.isArray(value.service_cards) || value.service_cards.length > 128 || !value.service_cards.every(validServiceCardTelemetry))) return false;
   if (!Array.isArray(value.egresses) || value.egresses.length > 64 || !value.egresses.every(validEgressTelemetry)) return false;
   if (!Array.isArray(value.business_groups) || value.business_groups.length > 64 || !value.business_groups.every(validBusinessGroupTelemetry)) return false;
   if (!validSelectionTelemetry(value.selection)) return false;
@@ -604,6 +764,23 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
     value.managed_subscriptions_mode !== undefined &&
     value.managed_subscriptions_mode !== "cloud" &&
     value.managed_subscriptions_mode !== "local"
+  )
+    return false;
+  if (
+    value.applied_rule_bundle_version !== undefined &&
+    !validBundleVer(value.applied_rule_bundle_version)
+  )
+    return false;
+  if (
+    value.rule_bundle_source !== undefined &&
+    value.rule_bundle_source !== "cloud" &&
+    value.rule_bundle_source !== "release_feed" &&
+    value.rule_bundle_source !== "bundled_seed"
+  )
+    return false;
+  if (
+    value.direct_cdn_degraded_pools !== undefined &&
+    !boundedIds(value.direct_cdn_degraded_pools, 32)
   )
     return false;
   return (

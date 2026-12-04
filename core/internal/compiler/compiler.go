@@ -550,8 +550,8 @@ func Compile(opts CompileOptions) (Compiled, error) {
 	directServices := map[string][]string{}
 	reqByEgress := map[string][]string{}
 	advByEgress := map[string][]string{}
-	for _, svc := range opts.Base.Services {
-		egID := serviceTarget(p, svc)
+	for _, svc := range policy.EffectiveServices(p, opts.Base.Services) {
+		egID := policy.ResolveServiceTarget(p, svc, enabledSet)
 		if !enabledSet[egID] {
 			continue
 		}
@@ -631,6 +631,9 @@ func Compile(opts CompileOptions) (Compiled, error) {
 	config["rules"] = rules
 	if len(ruleProviders) > 0 {
 		config["rule-providers"] = ruleProviders
+	}
+	if directDNS := collectDirectDNSMeta(p, opts.Base, unitNameByEgress, serviceGroups); len(directDNS) > 0 {
+		config["netfleet-direct-dns"] = directDNS
 	}
 	manifest.Rules = make([]string, 0, len(rules))
 	for _, r := range rules {
@@ -908,6 +911,13 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 	for id, v := range b.RuleProviders {
 		providers[id] = v
 	}
+	effServices := policy.EffectiveServices(p, b.Services)
+	enabled := make(map[string]bool, len(groups))
+	for id, g := range groups {
+		if g != "" {
+			enabled[id] = true
+		}
+	}
 	emitBlock := func() {
 		rules = append(rules, localDirect...)
 		if p.Main.BlockProxyQUIC {
@@ -922,13 +932,13 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 				{"ai-other", "ai-domain"},
 			} {
 				svcObj := policy.Service{ID: pair.svcID, DefaultEgress: "overseas"}
-				for _, bs := range b.Services {
+				for _, bs := range effServices {
 					if bs.ID == pair.svcID {
 						svcObj = bs
 						break
 					}
 				}
-				if resolveEffectiveEgressGroup(p, serviceTarget(p, svcObj), groups) == "DIRECT" {
+				if resolveEffectiveEgressGroup(p, policy.ResolveServiceTarget(p, svcObj, enabled), groups) == "DIRECT" {
 					continue
 				}
 				if pair.svcID == "youtube" {
@@ -942,7 +952,7 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		rules = append(rules, localProxy...)
 	}
 	emitted := false
-	for _, svc := range b.Services {
+	for _, svc := range effServices {
 		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
 			continue
 		}
@@ -952,7 +962,7 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		}
 		target := serviceGroups[svc.ID]
 		if target == "" {
-			target = resolveEffectiveEgressGroup(p, serviceTarget(p, svc), groups)
+			target = resolveEffectiveEgressGroup(p, policy.ResolveServiceTarget(p, svc, enabled), groups)
 		}
 		for _, rule := range svc.Rules {
 			rules = append(rules, appendRuleTarget(rule, target))
@@ -972,14 +982,46 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 }
 
 func serviceTarget(p policy.PolicyDocumentV3, svc policy.Service) string {
-	ov := p.ServiceOverrides[svc.ID]
-	if ov.Target == "direct" {
-		return "direct"
+	enabled := make(map[string]bool, len(p.Egresses))
+	for id, eg := range p.Egresses {
+		if eg.Enabled {
+			enabled[id] = true
+		}
 	}
-	if ov.Egress != "" {
-		return ov.Egress
+	return policy.ResolveServiceTarget(p, svc, enabled)
+}
+
+func collectDirectDNSMeta(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) map[string]any {
+	var domains, ruleSets, fakeIPFilters []string
+	for _, svc := range policy.EffectiveServices(p, b.Services) {
+		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
+			continue
+		}
+		target := serviceGroups[svc.ID]
+		if target == "" {
+			target = resolveEffectiveEgressGroup(p, serviceTarget(p, svc), groups)
+		}
+		if target != "DIRECT" {
+			continue
+		}
+		domains = append(domains, svc.DNSDomains...)
+		ruleSets = append(ruleSets, svc.DNSRuleSets...)
+		fakeIPFilters = append(fakeIPFilters, svc.FakeIPFilter...)
 	}
-	return svc.DefaultEgress
+	domains = dedupeStrings(domains)
+	ruleSets = dedupeStrings(ruleSets)
+	fakeIPFilters = dedupeStrings(fakeIPFilters)
+	out := map[string]any{}
+	if len(domains) > 0 {
+		out["domains"] = domains
+	}
+	if len(ruleSets) > 0 {
+		out["rule_sets"] = ruleSets
+	}
+	if len(fakeIPFilters) > 0 {
+		out["fake_ip_filter"] = fakeIPFilters
+	}
+	return out
 }
 
 func groupConfig(name, kind string, members []string, files map[string]bool, hidden bool) map[string]any {

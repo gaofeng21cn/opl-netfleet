@@ -24,6 +24,9 @@ def prepare_builtin(output, cache):
             staged = Path(temporary)
             shutil.copytree(source / 'policy-sources', staged / 'policy-sources')
             shutil.copy2(source / 'rulesets.lock.json', staged / 'rulesets.lock.json')
+            for extra_name in ('probes.v1.json', 'direct-cdn.v1.json'):
+                if (source / extra_name).is_file():
+                    shutil.copy2(source / extra_name, staged / extra_name)
             (staged / 'rulesets').mkdir()
             for rule in lock['rulesets']:
                 asset = download({**rule, 'filename': rule['sha256'] + '.mrs'}, cache)

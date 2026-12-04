@@ -26,43 +26,50 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
 type DaemonOptions struct {
-	Version    string
-	StateDir   string
-	SocketPath string
-	HTTPAddr   string
-	BundleFile string
-	ProbesFile string
-	Token      string
-	GatewayCfg *GatewayConfig
+	Version              string
+	StateDir             string
+	SocketPath           string
+	HTTPAddr             string
+	BundleFile           string
+	ProbesFile           string
+	Token                string
+	RuleBundlePubKey     string
+	DirectCDNAddr        string
+	DirectCDNRuntimePath string
+	GatewayCfg           *GatewayConfig
 }
 
 // Daemon hosts the long-lived OpenWrt control plane on /var/run/opl-netfleet/netfleetd.sock.
 type Daemon struct {
-	opts      DaemonOptions
-	mu        sync.Mutex
-	plat      *Platform
-	rec       *reconciler.Reconciler
-	subs      *subscriptions.Manager
-	apiSrv    *api.Server
-	base      *policy.BaseBundle
-	probes    *prober.ProbePackage
-	health    *prober.HealthTable
-	manifest  *compiler.Manifest
-	slotPool  *prober.SlotPool
-	store     *policy.Store
-	pending   bool
-	lockFile  *os.File
-	httpSrv   *http.Server
-	listeners []net.Listener
-	siteSync  *sitesync.Manager
+	opts       DaemonOptions
+	mu         sync.Mutex
+	plat       *Platform
+	rec        *reconciler.Reconciler
+	subs       *subscriptions.Manager
+	apiSrv     *api.Server
+	base       *policy.BaseBundle
+	probes     *prober.ProbePackage
+	ruleBundle *rulebundle.Manager
+	directCDN  *directcdn.Manager
+	health     *prober.HealthTable
+	manifest   *compiler.Manifest
+	slotPool   *prober.SlotPool
+	store      *policy.Store
+	pending    bool
+	lockFile   *os.File
+	httpSrv    *http.Server
+	listeners  []net.Listener
+	siteSync   *sitesync.Manager
 }
 
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -94,25 +101,52 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	gw := NewGateway(gwCfg)
 	plat := NewPlatform(opts.StateDir, gw)
 
-	bundlePath := opts.BundleFile
-	if bundlePath == "" {
-		bundlePath = filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")
-	}
+	rbMgr := rulebundle.NewManager(rulebundle.ManagerOptions{
+		StateDir:       opts.StateDir,
+		SeedDir:        opts.StateDir,
+		RunningVersion: opts.Version,
+		EmbeddedPubKey: opts.RuleBundlePubKey,
+		HTTPClient:     plat.HTTPClient,
+		EnsureRulesetsFn: func(ctx context.Context, lockRaw []byte, mirrorOrigin, bearer string) error {
+			return plat.EnsureRulesetsFromLock(ctx, lockRaw, mirrorOrigin, bearer, nil)
+		},
+	})
+
 	var basePtr *policy.BaseBundle
-	if b, err := policy.LoadBaseV2(bundlePath); err == nil {
-		basePtr = &b
-	}
 	var probesPtr *prober.ProbePackage
-	probesPath := opts.ProbesFile
-	if probesPath == "" {
-		probesPath = filepath.Join(opts.StateDir, "probes.v1.json")
+	var directCDNRaw []byte
+
+	if loaded, _, rbErr := rbMgr.LoadEffective(); rbErr == nil {
+		bCopy := loaded.Base
+		basePtr = &bCopy
+		pCopy := loaded.Probes
+		probesPtr = &pCopy
+		directCDNRaw = loaded.DirectCDNRaw
+		plat.RulesetsLockBytes = loaded.RulesetsLockRaw
 	}
-	if raw, err := os.ReadFile(probesPath); err == nil {
-		if pkg, perr := prober.LoadPackage(raw); perr == nil {
+	if opts.BundleFile != "" {
+		if b, err := policy.LoadBaseV2(opts.BundleFile); err == nil {
+			basePtr = &b
+		}
+	} else if basePtr == nil {
+		if b, err := policy.LoadBaseV2(filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")); err == nil {
+			basePtr = &b
+		}
+	}
+	if opts.ProbesFile != "" {
+		if raw, err := os.ReadFile(opts.ProbesFile); err == nil {
+			if pkg, perr := prober.LoadPackage(raw); perr == nil {
+				probesPtr = &pkg
+			}
+		}
+	} else if probesPtr == nil {
+		if raw, err := os.ReadFile(filepath.Join(opts.StateDir, "probes.v1.json")); err == nil {
+			if pkg, perr := prober.LoadPackage(raw); perr == nil {
+				probesPtr = &pkg
+			}
+		} else if pkg, derr := prober.LoadDefaultPackage(); derr == nil {
 			probesPtr = &pkg
 		}
-	} else if pkg, derr := prober.LoadDefaultPackage(); derr == nil {
-		probesPtr = &pkg
 	}
 
 	subs := subscriptions.NewManager(filepath.Join(opts.StateDir, "subscriptions"))
@@ -122,17 +156,54 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 
 	siteSync := sitesync.NewManager(sitesync.Options{StateDir: opts.StateDir})
 	d := &Daemon{
-		opts:     opts,
-		plat:     plat,
-		rec:      rec,
-		subs:     subs,
-		base:     basePtr,
-		probes:   probesPtr,
-		health:   prober.NewHealthTable(),
-		store:    policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
-		siteSync: siteSync,
+		opts:       opts,
+		plat:       plat,
+		rec:        rec,
+		subs:       subs,
+		base:       basePtr,
+		probes:     probesPtr,
+		ruleBundle: rbMgr,
+		health:     prober.NewHealthTable(),
+		store:      policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
+		siteSync:   siteSync,
 	}
+	dcAddr := opts.DirectCDNAddr
+	if dcAddr == "" {
+		if opts.StateDir == "/etc/opl-netfleet" {
+			dcAddr = "0.0.0.0:18080"
+		} else {
+			dcAddr = "127.0.0.1:0"
+		}
+	}
+	dcRuntimePath := opts.DirectCDNRuntimePath
+	if dcRuntimePath == "" {
+		if opts.StateDir == "/etc/opl-netfleet" {
+			dcRuntimePath = "/var/run/opl-netfleet/direct-cdn-runtime.json"
+		} else {
+			dcRuntimePath = filepath.Join(opts.StateDir, "direct-cdn-runtime.json")
+		}
+	}
+	dcMgr := directcdn.NewManager(directcdn.ManagerOptions{
+		RuntimePath:   dcRuntimePath,
+		ListenAddr:    dcAddr,
+		OutboundIface: d.wanOutboundDevice,
+		OnStateChange: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if p, _, err := d.store.Read(); err == nil && p.Main.Enabled && d.isRuntimeActive(ctx) {
+				_ = d.compileAndReloadLocked(ctx, p, true)
+			}
+		},
+	})
+	if len(directCDNRaw) > 0 {
+		_ = dcMgr.UpdateConfig(directCDNRaw)
+	}
+	d.directCDN = dcMgr
+	d.plat.DirectCDN = dcMgr
 	d.plat.Probes = d.probes
+
 	apiSrv, err := api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
 		PolicyPath:    filepath.Join(opts.StateDir, "policy.json"),
@@ -141,6 +212,8 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		Subscriptions: subs,
 		BaseBundle:    basePtr,
 		Probes:        probesPtr,
+		RuleBundle:    rbMgr,
+		DirectCDN:     dcMgr,
 		Health:        d.health,
 		Mihomo:        mclient,
 		Version:       opts.Version,
@@ -158,6 +231,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		},
 	})
 	if err != nil {
+		dcMgr.StopAndCleanup()
 		rec.Close()
 		return nil, err
 	}
@@ -167,6 +241,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	policyPath := filepath.Join(opts.StateDir, "policy.json")
 	if p, rev, err := maybeMigratePolicy(policyPath, basePtr, d.store); err == nil {
 		apiSrv.SetPolicyState(p, rev)
+		_ = dcMgr.ReconcilePolicy(p)
 		if b, merr := os.ReadFile(filepath.Join(plat.ProviderStageDir(), "manifest.json")); merr == nil {
 			var man compiler.Manifest
 			if json.Unmarshal(b, &man) == nil {
@@ -178,7 +253,46 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	return d, nil
 }
 
+func (d *Daemon) applyLoadedBundleLocked(loaded rulebundle.Loaded) {
+	bCopy := loaded.Base
+	pCopy := loaded.Probes
+	d.base = &bCopy
+	d.probes = &pCopy
+	d.plat.Probes = d.probes
+	d.plat.RulesetsLockBytes = loaded.RulesetsLockRaw
+	if d.apiSrv != nil {
+		d.apiSrv.SetBaseBundle(d.base)
+		d.apiSrv.SetProbes(d.probes)
+	}
+	if d.directCDN != nil && len(loaded.DirectCDNRaw) > 0 {
+		_ = d.directCDN.UpdateConfig(loaded.DirectCDNRaw)
+	}
+}
+
+func (d *Daemon) wanOutboundDevice() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := d.plat.Runner.Run(ctx, d.plat.Gateway.cfg.UBUSBin, "call", "network.interface", "status", `{"interface":"wan"}`)
+	if err != nil || len(out) == 0 {
+		return ""
+	}
+	var st struct {
+		L3Device string `json:"l3_device"`
+		Device   string `json:"device"`
+	}
+	if json.Unmarshal(out, &st) != nil {
+		return ""
+	}
+	if strings.TrimSpace(st.L3Device) != "" {
+		return strings.TrimSpace(st.L3Device)
+	}
+	return strings.TrimSpace(st.Device)
+}
+
 func (d *Daemon) Close() error {
+	if d.directCDN != nil {
+		d.directCDN.StopAndCleanup()
+	}
 	if d.rec != nil {
 		d.rec.Close()
 	}
@@ -220,6 +334,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go d.automationLoop(bgCtx)
+	if d.directCDN != nil {
+		go d.directCDN.Loop(bgCtx)
+	}
 	if d.siteSync != nil {
 		go d.siteSync.Loop(bgCtx)
 	}
@@ -239,6 +356,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		_ = l.Close()
 	}
 	_ = os.Remove(d.opts.SocketPath)
+	if d.directCDN != nil {
+		d.directCDN.StopAndCleanup()
+	}
 	d.rec.Close()
 	return nil
 }
@@ -263,10 +383,12 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 	defer pollTick.Stop()
 	lastSelect := time.Time{}
 	lastRefresh := time.Time{}
+	lastBundleFeedCheck := time.Time{}
 	startup := true
 	for {
 		d.reconcileStartupActive(ctx)
 		d.mu.Lock()
+		d.expireTemporaryCardsLocked(ctx)
 		p, _, err := d.store.Read()
 		if err == nil && p.Main.Enabled && p.Automation.Enabled && d.manifest != nil && d.rec.Snapshot().Active {
 			selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
@@ -286,6 +408,21 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 		}
 		d.mu.Unlock()
 		if !startup {
+			if d.ruleBundle != nil && (d.siteSync == nil || !d.siteSync.Status(ctx).Connected) {
+				if lastBundleFeedCheck.IsZero() || time.Since(lastBundleFeedCheck) >= 12*time.Hour {
+					lastBundleFeedCheck = time.Now()
+					if feed := d.readReleaseFeed(); feed.URL != "" {
+						if changed, loaded, ferr := d.ruleBundle.SyncFromReleaseFeed(ctx, feed.URL, feed.AllowInsecure); ferr == nil && changed {
+							d.mu.Lock()
+							d.applyLoadedBundleLocked(loaded)
+							if curPol, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
+								_ = d.compileAndReloadLocked(ctx, curPol, true)
+							}
+							d.mu.Unlock()
+						}
+					}
+				}
+			}
 			d.maybeAutoUpgrade(ctx)
 		}
 		startup = false
@@ -391,6 +528,10 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		}
 		d.pending = false
 		return map[string]any{"applied": true, "revision": rev, "config": d.configPayload(ctx)}, nil
+	case "service_card_set":
+		id, _ := params["id"].(string)
+		reqRaw := extractRPCRequest(params, rawParams)
+		return d.serviceCardSetAction(ctx, id, reqRaw)
 	case "compile":
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -621,7 +762,13 @@ func (d *Daemon) applyKernelBypassUCI(ctx context.Context, p policy.PolicyDocume
 		}
 	}
 
-	wantV4, wantV6 := directBypassCIDRs(p.RoutingRules)
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	allDirectRules := append([]policy.RoutingRule(nil), p.RoutingRules...)
+	allDirectRules = append(allDirectRules, policy.DirectServiceCIDRs(p, baseServices)...)
+	wantV4, wantV6 := directBypassCIDRs(allDirectRules)
 	for _, spec := range []struct {
 		suffix string
 		want   []string
@@ -655,6 +802,46 @@ func (d *Daemon) applyKernelBypassUCI(ctx context.Context, p policy.PolicyDocume
 				apply: [][]string{{"add_list", arg}},
 				undo:  [][]string{{"del_list", arg}},
 			})
+		}
+	}
+
+	if d.directCDN != nil {
+		var wantVIP, wantPort string
+		if p.Main.Enabled && p.Main.DirectCDNOptEnabled() {
+			port := d.directCDN.ListenPort()
+			activeCnt, _ := d.directCDN.StatusMap()["active_redirects"].(int)
+			if port >= 1024 && port <= 65535 && activeCnt > 0 {
+				wantVIP = d.directCDN.VIPIPv4()
+				wantPort = strconv.Itoa(port)
+			}
+		}
+		for _, optSpec := range []struct {
+			suffix string
+			want   string
+		}{
+			{".proxy.direct_cdn_vip", wantVIP},
+			{".proxy.direct_cdn_port", wantPort},
+		} {
+			optKey := pkg + optSpec.suffix
+			curVal, err := get(optKey)
+			if err != nil {
+				return false, nil, err
+			}
+			if curVal == optSpec.want {
+				continue
+			}
+			changed = true
+			var undo [][]string
+			if curVal != "" {
+				undo = [][]string{{"set", optKey + "=" + curVal}}
+			} else {
+				undo = [][]string{{"delete", optKey}}
+			}
+			if optSpec.want == "" {
+				edits = append(edits, edit{apply: [][]string{{"delete", optKey}}, undo: undo})
+			} else {
+				edits = append(edits, edit{apply: [][]string{{"set", optKey + "=" + optSpec.want}}, undo: undo})
+			}
 		}
 	}
 
@@ -936,10 +1123,16 @@ func (d *Daemon) enableAction(ctx context.Context) (map[string]any, error) {
 func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.directCDN != nil {
+		d.directCDN.StopAndCleanup()
+	}
 	if p, rev, err := d.store.Read(); err == nil {
 		p.Main.Enabled = false
 		if nextRev, werr := d.store.Write(p, rev); werr == nil {
 			d.apiSrv.SetPolicyState(p, nextRev)
+		}
+		if d.plat.BackendKind() == "native-mihomo" {
+			_, _ = d.syncKernelBypassUCI(ctx, p)
 		}
 	}
 	if err := d.plat.Stop(ctx); err != nil {
@@ -950,6 +1143,105 @@ func (d *Daemon) disableAction(ctx context.Context) (map[string]any, error) {
 	}
 	d.apiSrv.EmitEvent("runtime.disabled", "已停用 NetFleet 接管并恢复直连/原生状态", nil)
 	return map[string]any{"disabled": true, "clean": boolVal(d.plat.Gateway.Status(ctx)["clean"])}, nil
+}
+
+func (d *Daemon) serviceCardSetAction(ctx context.Context, paramID string, reqRaw json.RawMessage) (map[string]any, error) {
+	var body struct {
+		ID string `json:"id,omitempty"`
+		policy.ServiceCardMutation
+	}
+	if len(reqRaw) > 0 {
+		if err := json.Unmarshal(reqRaw, &body); err != nil {
+			return nil, fmt.Errorf("service_card_request_unreadable: %w", err)
+		}
+	}
+	id := strings.TrimSpace(paramID)
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur, curRev, err := d.store.Read()
+	if err != nil {
+		return nil, errors.New("policy_unreadable")
+	}
+	if body.Revision != "" && curRev != "" && body.Revision != curRev {
+		return nil, errors.New("config_revision_conflict")
+	}
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	next, targetEg, err := policy.ApplyServiceCardMutation(cur, baseServices, id, body.ServiceCardMutation, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	rev, err := d.store.Write(next, "")
+	if err != nil {
+		return nil, err
+	}
+	active := d.isRuntimeActive(ctx)
+	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+		_, _ = d.store.Write(cur, "")
+		return nil, err
+	}
+	d.apiSrv.SetPolicyState(next, rev)
+	d.pending = false
+	reconnect := body.Reconnect == nil || *body.Reconnect
+	if active && reconnect {
+		if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
+			api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, id)
+		}
+	}
+	d.apiSrv.EmitEvent("service_card.updated", id, map[string]any{
+		"service_id": id,
+		"activation": body.Activation,
+		"base_trunk": body.BaseTrunk,
+		"egress_id":  targetEg,
+	})
+	return map[string]any{
+		"applied":    true,
+		"revision":   rev,
+		"service_id": id,
+		"egress_id":  targetEg,
+		"status":     d.statusPayload(ctx),
+		"config":     d.configPayload(ctx),
+	}, nil
+}
+
+func (d *Daemon) expireTemporaryCardsLocked(ctx context.Context) {
+	cur, _, err := d.store.Read()
+	if err != nil {
+		return
+	}
+	var baseServices []policy.Service
+	if d.base != nil {
+		baseServices = d.base.Services
+	}
+	next, expiredIDs, changed := policy.ExpireTemporaryOverrides(cur, baseServices, time.Now().Unix())
+	if !changed {
+		return
+	}
+	rev, err := d.store.Write(next, "")
+	if err != nil {
+		return
+	}
+	active := d.isRuntimeActive(ctx)
+	if err := d.compileAndReloadLocked(ctx, next, active); err != nil {
+		_, _ = d.store.Write(cur, "")
+		return
+	}
+	d.apiSrv.SetPolicyState(next, rev)
+	if active {
+		if mclient, _ := d.plat.ControllerClient(ctx); mclient != nil {
+			for _, sid := range expiredIDs {
+				api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, sid)
+			}
+		}
+	}
+	for _, sid := range expiredIDs {
+		d.apiSrv.EmitEvent("service_card.expired", sid+" 临时规则到期已自动归位", map[string]any{"service_id": sid})
+	}
 }
 
 func (d *Daemon) selectAutoAction(ctx context.Context, egressID string) (map[string]any, error) {

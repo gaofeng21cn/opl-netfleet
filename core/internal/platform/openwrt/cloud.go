@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
@@ -315,6 +316,15 @@ func (a *daemonCloudAdapter) SelectExit(ctx context.Context, egressID, mode, reg
 	}
 }
 
+func (a *daemonCloudAdapter) SetServiceCard(ctx context.Context, id string, mut policy.ServiceCardMutation) error {
+	raw, err := json.Marshal(mut)
+	if err != nil {
+		return err
+	}
+	_, err = a.d.serviceCardSetAction(ctx, id, raw)
+	return err
+}
+
 func (a *daemonCloudAdapter) ApplyCloudPolicy(ctx context.Context, patch sitesync.CloudPolicyPatch) error {
 	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
@@ -433,26 +443,41 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 		})
 	}
 	next.RoutingRules = append([]policy.RoutingRule{}, fp.RoutingRules...)
+	nowUnix := time.Now().Unix()
+	if fp.CustomServices != nil {
+		next.CustomServices = append([]policy.CustomService(nil), fp.CustomServices...)
+	}
 	if fp.ServiceOverrides != nil {
 		filtered := make(map[string]policy.ServiceOverride, len(fp.ServiceOverrides))
 		for _, sid := range policy.SortedIDs(fp.ServiceOverrides) {
 			ov := fp.ServiceOverrides[sid]
-			if !sitesync.ValidIdentifier(sid) {
+			if !sitesync.ValidIdentifier(sid) || policy.IsGuardrailService(sid) {
 				continue
+			}
+			clean := policy.ServiceOverride{}
+			if ov.BaseTrunk == "direct" || ov.BaseTrunk == "overseas" {
+				clean.BaseTrunk = ov.BaseTrunk
+			}
+			if len(ov.ExtraRules) > 0 {
+				clean.ExtraRules = append([]policy.RoutingRule(nil), ov.ExtraRules...)
 			}
 			if ov.Target == "direct" || ov.Egress == "direct" {
-				filtered[sid] = policy.ServiceOverride{Target: "direct"}
-				continue
+				clean.Target = "direct"
+				if ov.DirectMode == "plain" || ov.DirectMode == "smart" {
+					clean.DirectMode = ov.DirectMode
+				}
+			} else if _, ok := next.Egresses[ov.Egress]; ok {
+				clean.Egress = ov.Egress
 			}
-			if _, ok := next.Egresses[ov.Egress]; ok {
-				filtered[sid] = policy.ServiceOverride{Egress: ov.Egress}
+			if clean.Target != "" || clean.Egress != "" || clean.DirectMode != "" || clean.BaseTrunk != "" || len(clean.ExtraRules) > 0 {
+				filtered[sid] = clean
 			}
 		}
 		next.ServiceOverrides = filtered
 	} else if len(next.ServiceOverrides) > 0 {
 		pruned := make(map[string]policy.ServiceOverride, len(next.ServiceOverrides))
 		for sid, ov := range next.ServiceOverrides {
-			if ov.Target == "direct" {
+			if ov.Target == "direct" || ov.Egress == "" {
 				pruned[sid] = ov
 				continue
 			}
@@ -462,8 +487,40 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 		}
 		next.ServiceOverrides = pruned
 	}
+	// Preserve unexpired local temporary Service Card overrides across routine FleetPolicy syncs.
+	for sid, curOv := range cur.ServiceOverrides {
+		if !curOv.Temporary || curOv.ExpiresAt == nil || *curOv.ExpiresAt <= nowUnix {
+			continue
+		}
+		mergedOv := next.ServiceOverrides[sid]
+		mergedOv.Temporary = true
+		mergedOv.ExpiresAt = curOv.ExpiresAt
+		mergedOv.Target = curOv.Target
+		mergedOv.Egress = curOv.Egress
+		if curOv.Egress != "" {
+			if curEg, ok := cur.Egresses[curOv.Egress]; ok {
+				if curEg.FallbackEgress != nil {
+					if _, hasFB := next.Egresses[*curEg.FallbackEgress]; !hasFB || !next.Egresses[*curEg.FallbackEgress].Enabled {
+						curEg.FallbackEgress = nil
+					}
+				}
+				next.Egresses[curOv.Egress] = curEg
+			}
+		}
+		if next.ServiceOverrides == nil {
+			next.ServiceOverrides = map[string]policy.ServiceOverride{}
+		}
+		next.ServiceOverrides[sid] = mergedOv
+	}
 	next.Main.BlockProxyQUIC = fp.Safety.BlockProxyQUIC
 	next.Main.TailscaleBypass = &fp.Safety.TailscaleBypass
+	if fp.Safety.DirectCDNOpt != nil {
+		dcVal := *fp.Safety.DirectCDNOpt
+		next.Main.DirectCDNOpt = &dcVal
+	}
+	if d.ruleBundle != nil {
+		d.ruleBundle.SetPinnedVersion(fp.Safety.RuleBundlePin)
+	}
 	next.Automation.Enabled = fp.Automation.Enabled
 	next.Automation.SelectionIntervalSeconds = fp.Automation.SelectionIntervalSeconds
 	next.Automation.SubscriptionRefreshEnabled = fp.Automation.SubscriptionRefreshEnabled
@@ -495,6 +552,27 @@ func (a *daemonCloudAdapter) ApplyFleetPolicy(ctx context.Context, fp sitesync.F
 	return nil
 }
 
+func (a *daemonCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundle []byte, sigUsign string, pinnedVersion *string, origin, bearerToken string) error {
+	d := a.d
+	if d.ruleBundle == nil {
+		return errors.New("rule_bundle_unavailable")
+	}
+	loaded, err := d.ruleBundle.ApplySignedBundle(ctx, rawBundle, sigUsign, "cloud", pinnedVersion, origin, bearerToken)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.applyLoadedBundleLocked(loaded)
+	if p, _, rerr := d.store.Read(); rerr == nil && d.isRuntimeActive(ctx) {
+		if cerr := d.compileAndReloadLocked(ctx, p, true); cerr != nil {
+			return cerr
+		}
+	}
+	d.apiSrv.EmitEvent("cloud.rule_bundle_applied", "已从 NetFleet Cloud 热加载签名规则包 "+loaded.Version, map[string]any{"version": loaded.Version})
+	return nil
+}
+
 func (a *daemonCloudAdapter) RefreshSubscriptions(ctx context.Context) error {
 	a.d.mu.Lock()
 	defer a.d.mu.Unlock()
@@ -519,6 +597,9 @@ func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) err
 	case "mihomo":
 		a.d.mu.Lock()
 		defer a.d.mu.Unlock()
+		if a.d.directCDN != nil {
+			a.d.directCDN.StopAndCleanup()
+		}
 		ref := "file:Original.json"
 		if p, rev, err := a.d.store.Read(); err == nil {
 			if p.RecoveryProfile.Ref != "" {

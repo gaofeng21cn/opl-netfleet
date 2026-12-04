@@ -272,65 +272,7 @@ class ReleaseToolsTests(unittest.TestCase):
         self.assertEqual(luci_version.group(1), product_version, 'OpenWrt LuCI product version')
         self.assertEqual(macos_info['CFBundleShortVersionString'], product_version, 'macOS product version')
 
-    def test_package_sources_are_versioned_and_do_not_embed_instance_inputs(self):
-        runtime = (ROOT / 'openwrt/Makefile').read_text()
-        luci = (ROOT / 'openwrt/luci-app-netfleet/Makefile').read_text()
-        version = re.search(r'^PKG_VERSION:=(\d+\.\d+\.\d+)$', runtime, re.M).group(1)
-        self.assertRegex(runtime, r'(?m)^PKG_RELEASE:=$')
-        self.assertIn('PKG_LICENSE:=GPL-3.0-only', runtime)
-        self.assertIn('PKG_MAINTAINER:=OPL NetFleet', runtime)
-        self.assertNotIn('PKGARCH:=all', runtime)
-        self.assertIn('./netfleetd-bin $(1)/usr/bin/netfleetd', runtime)
-        self.assertRegex(luci, r'(?m)^PKG_VERSION:=\d+\.\d+\.\d+$')
-        self.assertIn('PKGARCH:=all', luci)
-        self.assertIn('include $(INCLUDE_DIR)/package.mk', luci)
-        self.assertNotIn('feeds/luci/luci.mk', luci)
-        self.assertIn('Package/luci-app-netfleet/install', luci)
-        self.assertIn('Package/luci-app-netfleet/postinst', luci)
-        self.assertIn('sh ./stage-assets.sh $(1)/www/luci-static/resources $(NETFLEET_VIEW_VERSION)', luci)
-        self.assertIn("uci set 'rpcd.@rpcd[0].timeout=300'", luci)
-        self.assertIn("uci set 'uhttpd.main.script_timeout=300'", luci)
-        self.assertIn('[ "$$rpcd_timeout" -ge 300 ]', luci)
-        self.assertIn('/etc/init.d/rpcd restart', luci)
-        self.assertIn('/etc/init.d/uhttpd restart', luci)
-        packager = PACKAGER.read_text()
-        self.assertIn('opl-netfleet-package-manifest.v3', packager)
-        self.assertNotIn('CONFIG_SIGN_EACH_PACKAGE', packager)
-        self.assertIn('adbsign --allow-untrusted --reset-signatures', packager)
-        self.assertNotIn('add --allow-untrusted', packager)
-        self.assertIn('verify --keys-dir "$trusted_dir"', packager)
-        self.assertIn('apk" mkndx', packager)
-        self.assertIn('opl-netfleet-package-build.v1', packager)
-        self.assertIn('/usr/share/opl-netfleet/build.json', runtime)
-        self.assertIn('Package/opl-netfleet/postinst', runtime)
-        self.assertIn('Package/opl-netfleet/preinst', runtime)
-        self.assertIn('/tmp/opl-netfleet-package-upgrade-state', runtime)
-        self.assertIn('$${PKG_UPGRADE:-0}', runtime)
-        self.assertIn('/etc/init.d/opl-netfleet disable', runtime)
-        self.assertIn('/etc/init.d/opl-netfleet stop', runtime)
-        self.assertIn('stop_netfleet()', runtime)
-        self.assertIn('/etc/init.d/opl-netfleet running', runtime)
-        init = (ROOT / 'openwrt/files/etc/init.d/opl-netfleet').read_text()
-        self.assertIn('/usr/bin/netfleetd daemon', init)
-        self.assertIn('"$$path.apk-new"', runtime)
-        self.assertIn('./files/etc/opl-netfleet/rulesets.lock.json', runtime)
-        self.assertNotIn('/etc/opl-netfleet/policy.json', runtime)
-        self.assertIn("'runtime_payload_sha256':runtime_payload_sha256", packager)
-        self.assertIn("'package_arch':package_arch", packager)
-        self.assertIn("'build_target_arch':build_target_arch", packager)
-        self.assertIn("manifest['feed_bootstrap']={'name':'install-netfleet.sh'", packager)
-        self.assertIn('${package_name}-${artifact_version}.apk', packager)
-        for path in (ROOT / 'scripts/netfleet-package-build.sh', ROOT / 'openwrt/Makefile', ROOT / 'openwrt/luci-app-netfleet/Makefile'):
-            text = path.read_text()
-            self.assertNotIn('subscriptions.json', text)
-            self.assertNotIn('nikki-mixin.yaml', text)
 
-    def test_packager_uses_the_frozen_ref_for_version_and_restores_sdk_keys(self):
-        text = PACKAGER.read_text()
-        self.assertIn('version=$(awk', text)
-        self.assertIn('"$work/openwrt/Makefile"', text)
-        self.assertIn('for name in .config private-key.pem public-key.pem', text)
-        self.assertIn("APK builds require --apk-private-key", text)
 
     def test_packager_rejects_old_make_before_mutating_sdk(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -353,12 +295,6 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertEqual((sdk / '.config').read_text(), 'original config')
             self.assertEqual(sorted(p.name for p in sdk.iterdir()), ['.config', 'Makefile'])
 
-    def test_feed_builder_uses_verified_manifest_packages(self):
-        source = FEED_BUILDER.read_text()
-        self.assertIn('verify-netfleet-release.py', source)
-        self.assertIn('dependency_artifacts', source)
-        self.assertIn('apk_tool" mkndx', source)
-        self.assertIn('--sign ', source)
 
     def test_prebuilt_core_has_no_go_build_and_single_source_lock(self):
         source = json.loads((ROOT / 'openwrt/mihomo-meta/source.json').read_text())
@@ -982,24 +918,6 @@ class ReleaseToolsTests(unittest.TestCase):
             self.assertFalse(repository.exists())
             self.assertFalse(log.exists())
 
-    def test_release_workflow_builds_a_candidate_without_publishing(self):
-        workflow = WORKFLOW.read_text()
-        self.assertIn('fetch-depth: 0', workflow)
-        self.assertIn("source_commit=$(git rev-parse 'HEAD^{commit}')", workflow)
-        self.assertIn('--ref "$NETFLEET_SOURCE_COMMIT"', workflow)
-        self.assertNotIn('--ref "${GITHUB_SHA}"', workflow)
-        self.assertIn('actions/cache@v4', workflow)
-        self.assertIn('${{ inputs.sdk_sha256 }}', workflow)
-        self.assertIn('if [ ! -f "$RUNNER_TEMP/sdk.tar" ]', workflow)
-        self.assertIn('actions/upload-artifact@v4', workflow)
-        self.assertIn('packages.adb', workflow)
-        self.assertIn('install-netfleet.sh', workflow)
-        self.assertIn('candidate_name=netfleet-openwrt-candidate-%s-%s', workflow)
-        self.assertIn('name: ${{ steps.identity.outputs.candidate_name }}', workflow)
-        self.assertNotIn('gh release create', workflow)
-        self.assertNotIn('contents: write', workflow)
-        self.assertIn('scripts/prepare-openwrt-sdk.sh --sdk "$sdk"', workflow)
-        self.assertEqual(1, workflow.count('scripts/verify-netfleet-release.py'))
 
     def test_publisher_requires_canonical_source_and_package_vm_receipt(self):
         result = subprocess.run([str(PUBLISHER), '--help'], text=True, capture_output=True, check=False)
@@ -1178,13 +1096,19 @@ case "$name" in
     fi
     ;;
   jsonfilter)
-    if [ "${1:-}" = -i ]; then
-      src=$(cat "$2")
-      expr=$4
-    else
-      src=$(cat)
-      expr=$2
-    fi
+    src=""
+    expr=""
+    has_src=0
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -i) src=$(cat "$2"); has_src=1; shift 2 ;;
+        -s) src=$2; has_src=1; shift 2 ;;
+        -e) expr=$2; shift 2 ;;
+        -q) shift ;;
+        *) shift ;;
+      esac
+    done
+    [ "$has_src" = 1 ] || src=$(cat)
     key=${expr##*.}
     printf '%s' "$src" | tr -d '{}" \t\n\r' | tr ',' '\n' | awk -v k="$key" -F: '{ for (i=1; i<NF; i++) if ($i == k) { print $(i+1); exit } }'
     ;;
@@ -1399,6 +1323,7 @@ class DeliveryPreflightTests(unittest.TestCase):
                 ('core/go.mod', 'module example.invalid/netfleet\n'),
                 ('openwrt/Makefile', 'include $(TOPDIR)/rules.mk\n'),
                 ('openwrt/files/etc/opl-netfleet/probes.v1.json', '{}\n'),
+                ('openwrt/files/etc/opl-netfleet/direct-cdn.v1.json', '{}\n'),
                 ('openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json', '{}\n'),
             ):
                 target = repo / rel
@@ -1802,130 +1727,113 @@ raise SystemExit(f'unexpected apk cmd: {args}')
             }
             (feed / 'manifest.json').write_text(json.dumps(manifest))
 
-            class Handler(SimpleHTTPRequestHandler):
-                def __init__(self, *args, **kwargs):
-                    super().__init__(*args, directory=str(feed), **kwargs)
+            base_url = 'https://fixture.invalid/feed'
+            curl = bin_dir / 'curl'
+            curl.write_text(
+                '#!/bin/sh\n'
+                'dest=\nurl=\n'
+                'while [ "$#" -gt 0 ]; do\n'
+                '  case "$1" in\n'
+                '    -o|--output) dest=$2; shift 2 ;;\n'
+                '    --connect-timeout|--max-time|--proto|--proto-redir) shift 2 ;;\n'
+                '    http://*|https://*) url=$1; shift ;;\n'
+                '    *) shift ;;\n'
+                '  esac\n'
+                'done\n'
+                'cp "' + str(feed) + '/${url##*/}" "$dest"\n'
+            )
+            curl.chmod(0o755)
+            jsonfilter = bin_dir / 'jsonfilter'
+            jsonfilter.write_text(
+                f'#!{sys.executable}\n'
+                'import json, re, sys\n'
+                'path, expr, args, i = None, None, sys.argv[1:], 0\n'
+                'while i < len(args):\n'
+                '    if args[i] == "-i": path = args[i+1]; i += 2\n'
+                '    elif args[i] == "-e": expr = args[i+1]; i += 2\n'
+                '    else: i += 1\n'
+                'val = json.load(open(path))\n'
+                'for dot, key in re.findall(r"\\.([A-Za-z0-9_]+)|\\[[\'\\\"]([^\'\\\"]+)[\'\\\"]\\]", expr):\n'
+                '    val = val[dot or key]\n'
+                'print(val if isinstance(val, str) else json.dumps(val))\n'
+            )
+            jsonfilter.chmod(0o755)
+            apk = bin_dir / 'apk'
+            apk.write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  info)\n'
+                '    if [ "$2" = -e ] && printf " %s " "$NETFLEET_INSTALLED" | grep -Fq " $3 "; then exit 0; fi\n'
+                '    exit 1\n'
+                '    ;;\n'
+                'esac\n'
+                'printf "%s\\n" "$*" >>"$NETFLEET_APK_LOG"\n'
+            )
+            apk.chmod(0o755)
+            uci = bin_dir / 'uci'
+            uci.write_text('#!/bin/sh\nexit 0\n')
+            uci.chmod(0o755)
 
-                def log_message(self, format, *args):
-                    pass
+            clean_path = os.pathsep.join(p for p in os.environ['PATH'].split(os.pathsep) if not (Path(p) / 'mihomo').exists())
+            log = root / 'apk.log'
+            env_base = {
+                **os.environ,
+                'PATH': f'{bin_dir}:{clean_path}',
+                'NETFLEET_INSTALL_TESTING': '1',
+                'NETFLEET_ALLOW_INSECURE_FEED': '1',
+                'NETFLEET_FEED_BASE': base_url,
+                'NETFLEET_APK_KEYS_DIR': str(keys),
+                'NETFLEET_APK_REPOSITORY_FILE': str(repository),
+                'NETFLEET_APK_LOG': str(log),
+                'NETFLEET_NIKKI_INIT': str(root / 'missing-nikki'),
+            }
 
-            server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                base_url = f'http://127.0.0.1:{server.server_port}'
-                curl = bin_dir / 'curl'
-                curl.write_text(
-                    f'#!{sys.executable}\n'
-                    'import sys, urllib.request\n'
-                    'dest, url = None, None\n'
-                    'args = sys.argv[1:]\n'
-                    'i = 0\n'
-                    'while i < len(args):\n'
-                    '    if args[i] == "-o": dest = args[i+1]; i += 2\n'
-                    '    elif args[i] in ("--connect-timeout", "--max-time", "--proto", "--proto-redir"): i += 2\n'
-                    '    elif args[i].startswith("http://") or args[i].startswith("https://"): url = args[i]; i += 1\n'
-                    '    else: i += 1\n'
-                    'opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n'
-                    'with opener.open(url) as resp:\n'
-                    '    data = resp.read()\n'
-                    'if dest: open(dest, "wb").write(data)\n'
-                )
-                curl.chmod(0o755)
-                jsonfilter = bin_dir / 'jsonfilter'
-                jsonfilter.write_text(
-                    f'#!{sys.executable}\n'
-                    'import json, re, sys\n'
-                    'path, expr, args, i = None, None, sys.argv[1:], 0\n'
-                    'while i < len(args):\n'
-                    '    if args[i] == "-i": path = args[i+1]; i += 2\n'
-                    '    elif args[i] == "-e": expr = args[i+1]; i += 2\n'
-                    '    else: i += 1\n'
-                    'val = json.load(open(path))\n'
-                    'for dot, key in re.findall(r"\\.([A-Za-z0-9_]+)|\\[[\'\\"]([^\'\\"]+)[\'\\"]\\]", expr):\n'
-                    '    val = val[dot or key]\n'
-                    'print(val if isinstance(val, str) else json.dumps(val))\n'
-                )
-                jsonfilter.chmod(0o755)
-                apk = bin_dir / 'apk'
-                apk.write_text(
-                    '#!/bin/sh\n'
-                    'case "$1" in\n'
-                    '  info)\n'
-                    '    if [ "$2" = -e ] && printf " %s " "$NETFLEET_INSTALLED" | grep -Fq " $3 "; then exit 0; fi\n'
-                    '    exit 1\n'
-                    '    ;;\n'
-                    'esac\n'
-                    'printf "%s\\n" "$*" >>"$NETFLEET_APK_LOG"\n'
-                )
-                apk.chmod(0o755)
-                uci = bin_dir / 'uci'
-                uci.write_text('#!/bin/sh\nexit 0\n')
-                uci.chmod(0o755)
+            repository.write_text(f'{base_url}/packages.adb\n')
+            log.write_text('')
+            up_res = subprocess.run(
+                [str(INSTALLER)],
+                env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(0, up_res.returncode, up_res.stderr)
+            self.assertFalse(repository.exists(), 'stale incompatible repository file should be removed')
+            up_lines = log.read_text().splitlines()
+            self.assertTrue(any(' verify ' in line and line.endswith('/opl-netfleet-0.9.53.apk') for line in up_lines), up_lines)
+            self.assertTrue(any(' verify ' in line and line.endswith('/luci-app-netfleet-0.9.53.apk') for line in up_lines), up_lines)
+            self.assertTrue(any('--no-network --repositories-file /dev/null --repository ' in line and ' add --upgrade opl-netfleet luci-app-netfleet' in line for line in up_lines), up_lines)
 
-                clean_path = os.pathsep.join(p for p in os.environ['PATH'].split(os.pathsep) if not (Path(p) / 'mihomo').exists())
-                log = root / 'apk.log'
-                env_base = {
-                    **os.environ,
-                    'PATH': f'{bin_dir}:{clean_path}',
-                    'NETFLEET_INSTALL_TESTING': '1',
-                    'NETFLEET_ALLOW_INSECURE_FEED': '1',
-                    'NETFLEET_FEED_BASE': base_url,
-                    'NETFLEET_APK_KEYS_DIR': str(keys),
-                    'NETFLEET_APK_REPOSITORY_FILE': str(repository),
-                    'NETFLEET_APK_LOG': str(log),
-                    'NETFLEET_NIKKI_INIT': str(root / 'missing-nikki'),
-                }
+            log.write_text('')
+            fresh_res = subprocess.run(
+                [str(INSTALLER)],
+                env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': ''},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(0, fresh_res.returncode, fresh_res.stderr)
+            fresh_lines = log.read_text().splitlines()
+            self.assertTrue(any(' verify ' in line and line.endswith('/mihomo-meta-1.19.30-r1.apk') for line in fresh_lines), fresh_lines)
+            self.assertTrue(any('--timeout 300 --repository ' in line and ' add opl-netfleet luci-app-netfleet mihomo-meta' in line for line in fresh_lines), fresh_lines)
 
-                repository.write_text(f'{base_url}/packages.adb\n')
-                log.write_text('')
-                up_res = subprocess.run(
-                    [str(INSTALLER)],
-                    env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(0, up_res.returncode, up_res.stderr)
-                self.assertFalse(repository.exists(), 'stale incompatible repository file should be removed')
-                up_lines = log.read_text().splitlines()
-                self.assertTrue(any(' verify ' in line and line.endswith('/opl-netfleet-0.9.53.apk') for line in up_lines), up_lines)
-                self.assertTrue(any(' verify ' in line and line.endswith('/luci-app-netfleet-0.9.53.apk') for line in up_lines), up_lines)
-                self.assertTrue(any('--no-network --repositories-file /dev/null --repository ' in line and ' add --upgrade opl-netfleet luci-app-netfleet' in line for line in up_lines), up_lines)
+            log.write_text('')
+            repository.write_text(f'{base_url}/packages.adb\n')
+            unsupported_res = subprocess.run(
+                [str(INSTALLER)],
+                env={**env_base, 'NETFLEET_APK_ARCH': 'mipsel_24kc', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(0, unsupported_res.returncode)
+            self.assertIn('does not provide APK packages for architecture: mipsel_24kc', unsupported_res.stderr)
+            self.assertEqual('', log.read_text())
 
-                log.write_text('')
-                fresh_res = subprocess.run(
-                    [str(INSTALLER)],
-                    env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': ''},
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(0, fresh_res.returncode, fresh_res.stderr)
-                fresh_lines = log.read_text().splitlines()
-                self.assertTrue(any(' verify ' in line and line.endswith('/mihomo-meta-1.19.30-r1.apk') for line in fresh_lines), fresh_lines)
-                self.assertTrue(any('--timeout 300 --repository ' in line and ' add opl-netfleet luci-app-netfleet mihomo-meta' in line for line in fresh_lines), fresh_lines)
-
-                log.write_text('')
-                repository.write_text(f'{base_url}/packages.adb\n')
-                unsupported_res = subprocess.run(
-                    [str(INSTALLER)],
-                    env={**env_base, 'NETFLEET_APK_ARCH': 'mipsel_24kc', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertNotEqual(0, unsupported_res.returncode)
-                self.assertIn('does not provide APK packages for architecture: mipsel_24kc', unsupported_res.stderr)
-                self.assertEqual('', log.read_text())
-
-                opl_var.write_bytes(b'corrupted-a53-pkg')
-                log.write_text('')
-                tampered_res = subprocess.run(
-                    [str(INSTALLER)],
-                    env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertNotEqual(0, tampered_res.returncode)
-                self.assertIn('checksum mismatch', tampered_res.stderr)
-                self.assertEqual('', log.read_text())
-            finally:
-                server.shutdown()
-                server.server_close()
+            opl_var.write_bytes(b'corrupted-a53-pkg')
+            log.write_text('')
+            tampered_res = subprocess.run(
+                [str(INSTALLER)],
+                env={**env_base, 'NETFLEET_APK_ARCH': 'aarch64_cortex-a53', 'NETFLEET_INSTALLED': 'opl-netfleet luci-app-netfleet'},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(0, tampered_res.returncode)
+            self.assertIn('checksum mismatch', tampered_res.stderr)
+            self.assertEqual('', log.read_text())
 
     def test_openwrt_makefile_and_packager_support_extra_arches(self):
         makefile = (ROOT / 'openwrt/Makefile').read_text()

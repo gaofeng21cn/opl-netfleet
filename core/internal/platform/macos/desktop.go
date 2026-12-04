@@ -23,9 +23,11 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -105,6 +107,8 @@ type DesktopApp struct {
 	manifest   *compiler.Manifest
 	base       *policy.BaseBundle
 	probes     *prober.ProbePackage
+	ruleBundle *rulebundle.Manager
+	directCDN  *directcdn.Manager
 	slotPool   *prober.SlotPool
 	webToken   string
 	origin     string
@@ -180,19 +184,61 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		return nil, err
 	}
 
+	seedRoot := opts.StateDir
+	if _, err := os.Stat(filepath.Join(seedRoot, "policy-sources", "base-v2.json")); err != nil && opts.BuiltinRoot != "" {
+		seedRoot = opts.BuiltinRoot
+	}
+	app.ruleBundle = rulebundle.NewManager(rulebundle.ManagerOptions{
+		StateDir:       opts.StateDir,
+		SeedDir:        seedRoot,
+		RunningVersion: opts.Version,
+		HTTPClient:     opts.HTTPClient,
+	})
 	var basePtr *policy.BaseBundle
-	basePath := filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")
-	if b, err := policy.LoadBaseV2(basePath); err == nil {
-		basePtr = &b
-	} else if opts.BuiltinRoot != "" {
-		if b, err := policy.LoadBaseV2(filepath.Join(opts.BuiltinRoot, "policy-sources", "base-v2.json")); err == nil {
+	var probesPtr *prober.ProbePackage
+	var directCDNRaw []byte
+	if loaded, _, rbErr := app.ruleBundle.LoadEffective(); rbErr == nil {
+		bCopy := loaded.Base
+		pCopy := loaded.Probes
+		basePtr = &bCopy
+		probesPtr = &pCopy
+		directCDNRaw = loaded.DirectCDNRaw
+	}
+	if basePtr == nil {
+		if b, err := policy.LoadBaseV2(filepath.Join(opts.StateDir, "policy-sources", "base-v2.json")); err == nil {
 			basePtr = &b
+		} else if opts.BuiltinRoot != "" {
+			if b, err := policy.LoadBaseV2(filepath.Join(opts.BuiltinRoot, "policy-sources", "base-v2.json")); err == nil {
+				basePtr = &b
+			}
 		}
 	}
 	app.base = basePtr
+	if probesPtr == nil {
+		if pkg, err := prober.LoadDefaultPackage(); err == nil {
+			probesPtr = &pkg
+		}
+	}
+	app.probes = probesPtr
 
-	if pkg, err := prober.LoadDefaultPackage(); err == nil {
-		app.probes = &pkg
+	app.directCDN = directcdn.NewManager(directcdn.ManagerOptions{
+		RuntimePath: filepath.Join(opts.StateDir, "backend", "run", "direct-cdn-runtime.json"),
+		ListenAddr:  "127.0.0.1:0",
+		OnStateChange: func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			app.actionMu.Lock()
+			defer app.actionMu.Unlock()
+			st := app.snapshotState()
+			if st.Mode == "netfleet" && boolVal(app.core.Status(ctx)["running"]) {
+				if p, _, err := policy.NewStore(app.policyPath).Read(); err == nil {
+					_ = app.applyCompiledPolicy(ctx, p, true)
+				}
+			}
+		},
+	})
+	if len(directCDNRaw) > 0 {
+		_ = app.directCDN.UpdateConfig(directCDNRaw)
 	}
 
 	app.network = &NetworkOwner{
@@ -229,6 +275,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 	)
 	app.core.DisableCore = opts.DisableCore
 	if err := app.core.ReconcileStartup(context.Background()); err != nil {
+		app.directCDN.StopAndCleanup()
 		lf.Close()
 		return nil, err
 	}
@@ -245,6 +292,8 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		Subscriptions: app.subs,
 		BaseBundle:    app.base,
 		Probes:        app.probes,
+		RuleBundle:    app.ruleBundle,
+		DirectCDN:     app.directCDN,
 		Health:        app.health,
 		Version:       opts.Version,
 		Mode:          "direct",
@@ -256,6 +305,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		},
 	})
 	if err != nil {
+		app.directCDN.StopAndCleanup()
 		app.rec.Close()
 		lf.Close()
 		return nil, err
@@ -310,6 +360,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go a.schedulerLoop(bgCtx)
+	if a.directCDN != nil {
+		go a.directCDN.Loop(bgCtx)
+	}
 	if a.opts.ParentPID > 1 {
 		go a.parentWatchLoop(bgCtx)
 	}
@@ -335,6 +388,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 		_ = a.rpcSrv.Shutdown(shCtx)
 	}
 	_ = os.Remove(sockPath)
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	a.rec.Close()
 	if a.ownerLock != nil {
 		_ = a.ownerLock.Close()
@@ -349,6 +405,9 @@ func (a *DesktopApp) Shutdown(ctx context.Context) error {
 }
 
 func (a *DesktopApp) shutdownLocked(ctx context.Context) error {
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	if err := a.core.Stop(ctx); err != nil {
 		a.lastError = err.Error()
 		return err
@@ -389,13 +448,15 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			a.stateMu.RLock()
-			running := a.state.Scheduler.Running && a.state.Mode == "netfleet" && !a.closing
+			isNetfleet := a.state.Mode == "netfleet" && !a.closing
+			running := a.state.Scheduler.Running && isNetfleet
 			a.stateMu.RUnlock()
-			if !running {
+			if !isNetfleet {
 				continue
 			}
 			a.actionMu.Lock()
-			if a.manifest != nil && a.core.Status(ctx)["running"] == true && a.slotPool != nil {
+			a.expireTemporaryCardsLocked(ctx)
+			if running && a.manifest != nil && a.core.Status(ctx)["running"] == true && a.slotPool != nil {
 				_ = a.runSelectionLocked(ctx)
 			}
 			a.actionMu.Unlock()
@@ -644,6 +705,12 @@ func (a *DesktopApp) dispatchAction(ctx context.Context, input map[string]any) (
 		return a.configMutationAction(ctx, input["request"], false)
 	case "config-apply":
 		return a.configMutationAction(ctx, input["request"], true)
+	case "service-card-set":
+		reqObj := input["request"]
+		if reqObj == nil {
+			reqObj = input
+		}
+		return a.serviceCardSetAction(ctx, stringVal(input["id"]), reqObj)
 	case "backup-export":
 		return a.backupExport()
 	case "backup-restore":
@@ -697,6 +764,9 @@ func (a *DesktopApp) enableNetFleet(ctx context.Context, authorize bool) (map[st
 }
 
 func (a *DesktopApp) disableNetFleet(ctx context.Context) (map[string]any, error) {
+	if a.directCDN != nil {
+		a.directCDN.StopAndCleanup()
+	}
 	origPath := filepath.Join(a.opts.StateDir, "backend", "profiles", "Original.json")
 	if _, err := os.Stat(origPath); err == nil {
 		a.stateMu.Lock()
@@ -721,6 +791,9 @@ func (a *DesktopApp) setMode(ctx context.Context, mode string, authorize bool) (
 	case "netfleet":
 		return a.enableNetFleet(ctx, authorize)
 	case "direct":
+		if a.directCDN != nil {
+			a.directCDN.StopAndCleanup()
+		}
 		if err := a.core.Stop(ctx); err != nil {
 			return nil, err
 		}
@@ -739,6 +812,9 @@ func (a *DesktopApp) setMode(ctx context.Context, mode string, authorize bool) (
 	case "mihomo":
 		if a.snapshotState().Profile == "file:OPL-NetFleet.json" {
 			return a.disableNetFleet(ctx)
+		}
+		if a.directCDN != nil {
+			a.directCDN.StopAndCleanup()
 		}
 		a.stateMu.Lock()
 		a.state.Enabled = true
@@ -846,6 +922,10 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 	if err != nil {
 		a.configErr = err.Error()
 		return err
+	}
+	if a.directCDN != nil {
+		_ = a.directCDN.ReconcilePolicy(p)
+		a.directCDN.ApplyConfigOverlay(compiled.Config, p, true)
 	}
 	if a.panelState != nil && a.panel.PanelRoot != "" {
 		uiDst := filepath.Join(a.core.RuntimeDir, "ui")
@@ -1492,6 +1572,104 @@ func (a *DesktopApp) configMutationAction(ctx context.Context, rawReq any, hotAp
 		"saved":  true,
 		"config": a.apiSrv.BuildDeviceConfigSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", Active: &active}),
 	}, nil
+}
+
+func (a *DesktopApp) serviceCardSetAction(ctx context.Context, paramID string, rawReq any) (map[string]any, error) {
+	var body struct {
+		ID string `json:"id,omitempty"`
+		policy.ServiceCardMutation
+	}
+	if rawReq != nil {
+		b, err := json.Marshal(rawReq)
+		if err != nil || json.Unmarshal(b, &body) != nil {
+			return nil, errors.New("service_card_request_unreadable")
+		}
+	}
+	id := strings.TrimSpace(paramID)
+	if id == "" {
+		id = strings.TrimSpace(body.ID)
+	}
+	store := policy.NewStore(a.policyPath)
+	cur, curRev, err := store.Read()
+	if err != nil {
+		return nil, errors.New("policy_unreadable")
+	}
+	if body.Revision != "" && curRev != "" && body.Revision != curRev {
+		return nil, errors.New("config_revision_conflict")
+	}
+	var baseServices []policy.Service
+	if a.base != nil {
+		baseServices = a.base.Services
+	}
+	next, targetEg, err := policy.ApplyServiceCardMutation(cur, baseServices, id, body.ServiceCardMutation, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	rev, err := store.Write(next, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := a.applyCompiledPolicy(ctx, next, true); err != nil {
+		_, _ = store.Write(cur, "")
+		return nil, err
+	}
+	a.apiSrv.SetPolicyState(next, rev)
+	st := a.snapshotState()
+	active := st.Mode == "netfleet" && boolVal(a.core.Status(ctx)["running"])
+	reconnect := body.Reconnect == nil || *body.Reconnect
+	if active && reconnect && st.Ports.Controller > 0 {
+		mclient := &reconciler.MihomoClient{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Controller), Secret: st.ControllerSecret}
+		api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, id)
+	}
+	a.apiSrv.EmitEvent("service_card.updated", fmt.Sprintf("业务卡片 %s 已更新", id), map[string]any{
+		"service_id": id,
+		"activation": body.Activation,
+		"base_trunk": body.BaseTrunk,
+		"egress_id":  targetEg,
+	})
+	return map[string]any{
+		"applied":    true,
+		"revision":   rev,
+		"service_id": id,
+		"egress_id":  targetEg,
+		"status":     a.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", OperatingMode: st.Mode, Active: &active}),
+		"config":     a.apiSrv.BuildDeviceConfigSnapshot(api.ProjectionOptions{BackendID: "native-mihomo", BackendName: "Mihomo 核心", Active: &active}),
+	}, nil
+}
+
+func (a *DesktopApp) expireTemporaryCardsLocked(ctx context.Context) {
+	store := policy.NewStore(a.policyPath)
+	cur, _, err := store.Read()
+	if err != nil {
+		return
+	}
+	var baseServices []policy.Service
+	if a.base != nil {
+		baseServices = a.base.Services
+	}
+	next, expiredIDs, changed := policy.ExpireTemporaryOverrides(cur, baseServices, time.Now().Unix())
+	if !changed {
+		return
+	}
+	rev, err := store.Write(next, "")
+	if err != nil {
+		return
+	}
+	if err := a.applyCompiledPolicy(ctx, next, true); err != nil {
+		_, _ = store.Write(cur, "")
+		return
+	}
+	a.apiSrv.SetPolicyState(next, rev)
+	st := a.snapshotState()
+	if st.Mode == "netfleet" && boolVal(a.core.Status(ctx)["running"]) && st.Ports.Controller > 0 {
+		mclient := &reconciler.MihomoClient{BaseURL: fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Controller), Secret: st.ControllerSecret}
+		for _, sid := range expiredIDs {
+			api.EvictServiceCardConnections(ctx, mclient, cur, next, baseServices, sid)
+		}
+	}
+	for _, sid := range expiredIDs {
+		a.apiSrv.EmitEvent("service_card.expired", sid+" 临时规则到期已自动归位", map[string]any{"service_id": sid})
+	}
 }
 
 func (a *DesktopApp) backupExport() (map[string]any, error) {

@@ -18,6 +18,16 @@ export type RoutingRule = {
   target?: "direct";
   egress?: string;
 };
+export type CustomServiceRule = {
+  kind: "domain_suffix" | "ip_cidr";
+  value: string;
+};
+export type CustomService = {
+  id: string;
+  display_name: string;
+  base_trunk: "direct" | "overseas";
+  rules: CustomServiceRule[];
+};
 export type FleetPolicyEgress = {
   display_name: string;
   display_order?: number;
@@ -48,16 +58,24 @@ export type FleetPolicyProbe = {
 export type FleetPolicySafety = {
   block_proxy_quic: boolean;
   tailscale_bypass: boolean;
+  direct_cdn_opt?: boolean;
+  rule_bundle_pin?: string | null;
 };
 export type FleetServiceOverride = {
+  base_trunk?: "direct" | "overseas";
   target?: "direct";
+  direct_mode?: "smart" | "plain";
   egress?: string;
+  temporary?: boolean;
+  expires_at?: number;
+  extra_rules?: CustomServiceRule[];
 };
 export type FleetPolicy = {
   revision: number;
   updated_at?: string;
   egresses: Record<string, FleetPolicyEgress>;
   service_overrides?: Record<string, FleetServiceOverride>;
+  custom_services?: CustomService[];
   service_probes: FleetPolicyProbe[];
   safety: FleetPolicySafety;
   routing_rules: RoutingRule[];
@@ -115,6 +133,7 @@ export type PolicySummary = {
   services: PolicySummaryService[];
   business_groups: PolicySummaryBusinessGroup[];
   service_overrides?: Record<string, FleetServiceOverride>;
+  custom_services?: CustomService[];
   routing_rules: RoutingRule[];
   automation: PolicySummaryAutomation;
   safety?: FleetPolicySafety;
@@ -138,6 +157,7 @@ export type LocalSubscriptionMeta = {
 export type RemoteCommandKind =
   | "adopt_local_subscriptions"
   | "select_exit"
+  | "service_card_set"
   | "apply_policy"
   | "refresh_subscriptions"
   | "run_selection"
@@ -204,12 +224,43 @@ export type HeartbeatService = {
   alive?: boolean;
   qualification?: Qualification;
 };
+export type HeartbeatServiceCard = {
+  id: string;
+  display_name?: string;
+  is_custom: boolean;
+  preset_trunk: "direct" | "overseas";
+  base_trunk: "direct" | "overseas";
+  trunk_customized: boolean;
+  activation: "follow_trunk" | "temporary" | "permanent";
+  temporary: boolean;
+  expires_at?: number;
+  remaining_seconds?: number;
+  egress_id?: string;
+  card_egress_id?: string;
+  shared_egress_id?: string;
+  target_mode: "follow_trunk" | "auto" | "region" | "direct";
+  manual_region_id?: string;
+  selectable_regions?: string[];
+  state?: HeartbeatRouteUnit["state"];
+  data_path?: HeartbeatRouteUnit["data_path"];
+  selected_egress_id?: string;
+  provider_id?: string;
+  provider_name?: string;
+  region_id?: string;
+  region_name?: string;
+  node_id?: string;
+  node_name?: string;
+  rtt_ms?: number;
+  qualification?: Qualification;
+};
 export type HeartbeatEgress = {
   id: string;
   display_name?: string;
   display_order?: number;
   mode?: "automatic" | "manual";
   enabled?: boolean;
+  temporary?: boolean;
+  expires_at?: number;
   fallback_egress?: string;
   route_unit_ids?: RouteUnitId[];
   default_route_unit_id?: RouteUnitId;
@@ -253,6 +304,7 @@ export type Heartbeat = {
   mode: string;
   route_units: HeartbeatRouteUnit[];
   services: HeartbeatService[];
+  service_cards?: HeartbeatServiceCard[];
   egresses: HeartbeatEgress[];
   business_groups: HeartbeatBusinessGroup[];
   selection: { automatic_egress_ids?: string[]; paused_egress_ids?: string[]; automation_paused?: boolean };
@@ -265,6 +317,9 @@ export type Heartbeat = {
   policy_summary?: PolicySummary;
   command_receipts?: CommandReceipt[];
   managed_subscriptions_mode?: "cloud" | "local";
+  applied_rule_bundle_version?: string;
+  rule_bundle_source?: "cloud" | "release_feed" | "bundled_seed";
+  direct_cdn_degraded_pools?: string[];
 };
 export type Trend = Traffic & { at: string; rtt_ms?: number };
 export type Snapshot = {

@@ -23,6 +23,9 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 	if cfg == nil {
 		return
 	}
+	directMeta, _ := cfg["netfleet-direct-dns"].(map[string]any)
+	delete(cfg, "netfleet-direct-dns")
+
 	for k, v := range map[string]any{
 		"tcp-concurrent":      true,
 		"unified-delay":       true,
@@ -66,8 +69,8 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 			dnsMap["nameserver"] = []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
 		}
 		if !onlyLoopbackResolvers(dnsMap["nameserver"]) {
+			nsPolicy := toAnyMap(dnsMap["nameserver-policy"])
 			if overseasGroup := findOverseasGroup(cfg["proxy-groups"]); overseasGroup != "" {
-				nsPolicy := toAnyMap(dnsMap["nameserver-policy"])
 				if !hasRuleSetPolicy(nsPolicy) {
 					if present := presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets); len(present) > 0 {
 						if nsPolicy == nil {
@@ -77,11 +80,49 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 							"https://1.1.1.1/dns-query#" + overseasGroup,
 							"https://8.8.8.8/dns-query#" + overseasGroup,
 						}
-						dnsMap["nameserver-policy"] = nsPolicy
 					}
 				}
 			}
+			if len(directMeta) > 0 {
+				domesticResolvers := []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
+				directDomains := resolverStrings(directMeta["domains"])
+				directRuleSets := presentRuleSets(cfg["rule-providers"], resolverStrings(directMeta["rule_sets"]))
+				if len(directDomains) > 0 || len(directRuleSets) > 0 {
+					if nsPolicy == nil {
+						nsPolicy = map[string]any{}
+					}
+					for _, dom := range directDomains {
+						if _, exists := nsPolicy[dom]; !exists {
+							nsPolicy[dom] = domesticResolvers
+						}
+					}
+					if len(directRuleSets) > 0 {
+						rsKey := "rule-set:" + strings.Join(directRuleSets, ",")
+						if _, exists := nsPolicy[rsKey]; !exists {
+							nsPolicy[rsKey] = domesticResolvers
+						}
+					}
+				}
+			}
+			if len(nsPolicy) > 0 {
+				dnsMap["nameserver-policy"] = nsPolicy
+			}
 		}
+	}
+	if len(directMeta) > 0 {
+		extraFilters := resolverStrings(directMeta["fake_ip_filter"])
+		if len(extraFilters) > 0 {
+			curFilters := resolverStrings(dnsMap["fake-ip-filter"])
+			mergedFilters := dedupeStrings(append(curFilters, extraFilters...))
+			anyFilters := make([]any, 0, len(mergedFilters))
+			for _, f := range mergedFilters {
+				anyFilters = append(anyFilters, f)
+			}
+			dnsMap["fake-ip-filter"] = anyFilters
+		}
+	}
+	if hostsMap, ok := cfg["hosts"].(map[string]any); ok && len(hostsMap) > 0 {
+		dnsMap["use-hosts"] = true
 	}
 	cfg["dns"] = dnsMap
 }

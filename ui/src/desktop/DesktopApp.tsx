@@ -8,10 +8,11 @@ import { PolicySummary } from '../components/PolicySummary';
 import { ActionFeedback } from './ActionFeedback';
 import { SourceDialog } from './SourceDialog';
 import { RegionSelectionDialog } from '../components/RegionSelectionDialog';
+import { ServiceCardQuickDialog, deriveServiceCards } from '../components/ServiceCardQuickDialog';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ProviderTable, RegionTable } from '../views/Tables';
 import { EventsView } from '../views/EventsView';
-import type { ViewId } from '../types';
+import type { ServiceCardStatus, ViewId } from '../types';
 import type { DesktopNetFleetClient } from './client';
 import type { DesktopSnapshot } from './types';
 import { DesktopConfiguration } from './DesktopConfiguration';
@@ -47,6 +48,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const [showSubscriptions, setShowSubscriptions] = useState(false);
   const [diagnostic, setDiagnostic] = useState<'events' | 'connections' | 'logs'>('events');
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [activeCardModal, setActiveCardModal] = useState<ServiceCardStatus | null>(null);
   const [confirmAutomatic, setConfirmAutomatic] = useState(false);
   const [networkRequest, setNetworkRequest] = useState<{ mode: NetworkMode; nonce: number } | null>(null);
   const [nativeRequest, setNativeRequest] = useState<number | null>(null);
@@ -170,9 +172,77 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
     {snapshot && <>
       {view === 'overview' && <>
         <RuntimeControls snapshot={snapshot} client={client} run={run} disabled={blocked} networkRequest={networkRequest} nativeRequest={nativeRequest} />
-        <DesktopOverview snapshot={snapshot} disabled={blocked} canSelect={Boolean(readyToSelect)} onSelect={egress => setSelection({ egress })} onNavigate={next => { navigate(next); if (next === 'providers' && !snapshot.runtime.configured) setShowSubscriptions(true); }} />
+        <DesktopOverview
+          snapshot={snapshot}
+          disabled={blocked}
+          canSelect={Boolean(readyToSelect)}
+          onSelect={egress => setSelection({ egress })}
+          onSelectCard={card => setActiveCardModal(card)}
+          onRestoreCard={cardId => void run('恢复默认底座', () => client.setServiceCard(cardId, { activation: 'follow_trunk', reconnect: true }))}
+          onNavigate={next => { navigate(next); if (next === 'providers' && !snapshot.runtime.configured) setShowSubscriptions(true); }}
+        />
       </>}
-      {view === 'exits' && (status ? <><div className="nf-desktop-page-actions"><span>{status.egresses.filter(item => item.enabled).length} 个已启用出口 · {status.services.length} 项服务</span><button type="button" className="nf-button-secondary" disabled={blocked || !readyToSelect} onClick={() => void run('业务实测', () => client.serviceProbe())}>业务实测</button></div><div className="nf-egress-list is-detailed">{status.egresses.filter(item => item.enabled).map(egress => <EgressPanel key={egress.id} snapshot={status} egress={egress} active={snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active} disabled={!readyToSelect} onChooseRegion={() => setSelection({ egress: egress.id })} onSelectAuto={automaticId ? () => setConfirmAutomatic(true) : undefined} />)}</div>{status.egresses.some(item => !item.enabled) && <p className="nf-folded-egresses">已关闭并入海外加速：{status.egresses.filter(item => !item.enabled).map(item => item.display_name || item.id).join('、')}</p>}<PolicySummary snapshot={status} collapsible /></> : <p className="nf-empty">添加订阅并完成准备后，这里显示出口策略。</p>)}
+      {view === 'exits' && (status ? <>
+        <div className="nf-desktop-page-actions">
+          <span>{status.egresses.filter(item => item.enabled).length} 个已启用出口 · {status.services.length} 项服务</span>
+          <button type="button" className="nf-button-secondary" onClick={() => navigate('config')}>管理业务卡片</button>
+          <button type="button" className="nf-button-secondary" disabled={blocked || !readyToSelect} onClick={() => void run('业务实测', () => client.serviceProbe())}>业务实测</button>
+        </div>
+        {(() => {
+          const allCards = deriveServiceCards(status);
+          const directCapsules = allCards.filter(card => card.base_trunk === 'direct' && card.activation === 'follow_trunk');
+          const overseasCapsules = allCards.filter(card => card.base_trunk === 'overseas' && card.activation === 'follow_trunk');
+          const cardByEg = new Map(allCards.map(card => [card.card_egress_id, card]));
+          return <>
+            <div className="nf-trunk-capsule-bar">
+              <div className="nf-trunk-capsule-head">
+                <strong>固定直连</strong>
+                <span className="nf-qual-pill is-muted">主干 1 · 点击胶囊临时切区</span>
+              </div>
+              <div className="nf-trunk-capsule-list">
+                {directCapsules.map(card => (
+                  <button key={card.id} type="button" className={`nf-card-capsule${card.trunk_customized ? ' is-customized' : ''}`} disabled={blocked} onClick={() => setActiveCardModal(card)}>
+                    {card.display_name || card.id}{card.trunk_customized ? ' · 已改底座' : card.is_custom ? ' · 自建' : ''}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="nf-egress-list is-detailed">
+              {status.egresses.filter(item => item.enabled).map(egress => {
+                const boundCard = cardByEg.get(egress.id);
+                return <EgressPanel
+                  key={egress.id}
+                  snapshot={status}
+                  egress={egress}
+                  active={snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active}
+                  disabled={!readyToSelect}
+                  onChooseRegion={() => setSelection({ egress: egress.id })}
+                  onConfigureCard={boundCard ? () => setActiveCardModal(boundCard) : undefined}
+                  onRestoreTrunk={boundCard ? () => void run('恢复默认底座', () => client.setServiceCard(boundCard.id, { activation: 'follow_trunk', reconnect: true })) : undefined}
+                  onSelectAuto={automaticId ? () => setConfirmAutomatic(true) : undefined}
+                />;
+              })}
+            </div>
+            {overseasCapsules.length > 0 && (
+              <div className="nf-trunk-capsule-bar">
+                <div className="nf-trunk-capsule-head">
+                  <strong>归入海外加速</strong>
+                  <span className="nf-qual-pill is-muted">跟随主干 · 点击开启独立分流</span>
+                </div>
+                <div className="nf-trunk-capsule-list">
+                  {overseasCapsules.map(card => (
+                    <button key={card.id} type="button" className={`nf-card-capsule${card.trunk_customized ? ' is-customized' : ''}`} disabled={blocked} onClick={() => setActiveCardModal(card)}>
+                      {card.display_name || card.id}{card.trunk_customized ? ' · 已改底座' : card.is_custom ? ' · 自建' : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>;
+        })()}
+        {status.egresses.some(item => !item.enabled) && <p className="nf-folded-egresses">已关闭并入海外加速：{status.egresses.filter(item => !item.enabled).map(item => item.display_name || item.id).join('、')}</p>}
+        <PolicySummary snapshot={status} collapsible />
+      </> : <p className="nf-empty">添加订阅并完成准备后，这里显示出口策略。</p>)}
       <div hidden={view !== 'providers'}>
         <div className="nf-desktop-page-actions"><span>{status?.providers.length ?? 0} 个机场 · {Object.keys(snapshot.subscriptions).length} 个来源</span><button type="button" className="nf-button-secondary" disabled={blocked || !Object.values(snapshot.subscriptions).some(item => item.enabled && item.hasUrl)} onClick={() => void run('更新订阅', () => client.refresh())}>更新订阅</button><button type="button" className="nf-button-primary" onClick={openSubscriptions}>管理订阅来源</button></div>
         {status && <ProviderTable snapshot={status} full subscriptionsManaged />}
@@ -191,6 +261,17 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
     </>}
     {view === 'events' && <p className="nf-desktop-read-status" role="status">{connected ? '服务连接正常' : '服务连接失败'} · 最近读取 {fetchedAt ? new Date(fetchedAt * 1000).toLocaleTimeString('zh-CN') : '尚未读取'}</p>}
     {selection && status && <RegionSelectionDialog snapshot={status} initialEgress={selection.egress} initialRegion={selection.region} blockedReason={selectionBlocked} onCancel={() => setSelection(null)} onConfirm={(egress, region, reconnect) => { setSelection(null); void run('切换并保持地区', () => client.selectRegion(egress, region, reconnect)); }} />}
+    {activeCardModal && status && <ServiceCardQuickDialog
+      snapshot={status}
+      card={activeCardModal}
+      blockedReason={!connected || snapshot?.error ? '状态读取失败，请刷新后重试' : busy ? '已有操作正在执行' : undefined}
+      onCancel={() => setActiveCardModal(null)}
+      onOpenWorkbench={() => navigate('config')}
+      onConfirm={(cardId, request) => {
+        setActiveCardModal(null);
+        void run('更新业务卡片策略', () => client.setServiceCard(cardId, request as Record<string, unknown>));
+      }}
+    />}
     {confirmAutomatic && <ConfirmDialog {...automatic} busy={!readyToSelect || !automaticId} onCancel={() => setConfirmAutomatic(false)} onConfirm={() => { if (!automaticId || !readyToSelect) return; setConfirmAutomatic(false); void run(automatic.title, () => client.selectAuto(automaticId)); }} />}
   </Shell>;
 }

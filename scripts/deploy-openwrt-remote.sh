@@ -73,6 +73,7 @@ etc/init.d/opl-netfleet
 etc/init.d/opl-netfleet-core
 etc/opl-netfleet/policy.example.json
 etc/opl-netfleet/probes.v1.json
+etc/opl-netfleet/direct-cdn.v1.json
 etc/opl-netfleet/policy-sources
 etc/opl-netfleet/rulesets.lock.json
 etc/opl-netfleet/installed.json

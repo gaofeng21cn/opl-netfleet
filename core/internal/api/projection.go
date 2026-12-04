@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -44,6 +46,7 @@ type ConfigMutationRequest struct {
 	ProviderRegions  map[string][]policy.ProviderRegion `json:"provider_regions,omitempty"`
 	Egresses         map[string]ConfigEgressEdit        `json:"egresses,omitempty"`
 	ServiceOverrides map[string]policy.ServiceOverride  `json:"service_overrides,omitempty"`
+	CustomServices   []policy.CustomService             `json:"custom_services,omitempty"`
 	RoutingRules     []policy.RoutingRule               `json:"routing_rules,omitempty"`
 	ServiceProbes    []policy.ServiceProbe              `json:"service_probes,omitempty"`
 	Automation       *policy.Automation                 `json:"automation,omitempty"`
@@ -66,8 +69,12 @@ type ConfigRegionEdit struct {
 
 type ConfigEgressEdit struct {
 	DisplayName          string        `json:"display_name"`
+	DisplayOrder         *int          `json:"display_order,omitempty"`
 	Enabled              bool          `json:"enabled"`
 	Mode                 string        `json:"mode"`
+	ManualRegion         *string       `json:"manual_region,omitempty"`
+	Temporary            *bool         `json:"temporary,omitempty"`
+	ExpiresAt            *int64        `json:"expires_at,omitempty"`
 	Scope                *policy.Scope `json:"scope,omitempty"`
 	FallbackEgress       *string       `json:"fallback_egress,omitempty"`
 	RegionSwitchMarginMS *int          `json:"region_switch_margin_ms,omitempty"`
@@ -84,6 +91,8 @@ type ConfigSafetyEdit struct {
 	GuardProbeURL              *string   `json:"guard_probe_url,omitempty"`
 	BlockProxyQUIC             *bool     `json:"block_proxy_quic,omitempty"`
 	TailscaleBypass            *bool     `json:"tailscale_bypass,omitempty"`
+	DirectCDNOpt               *bool     `json:"direct_cdn_opt,omitempty"`
+	RuleBundlePin              *string   `json:"rule_bundle_pin,omitempty"`
 	ExcludeProtocols           *[]string `json:"exclude_protocols,omitempty"`
 }
 
@@ -97,6 +106,18 @@ func (s *Server) SetProbes(pkg *prober.ProbePackage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.probes = pkg
+}
+
+func (s *Server) SetRuleBundle(rb *rulebundle.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ruleBundle = rb
+}
+
+func (s *Server) SetDirectCDN(dc *directcdn.Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.directCDN = dc
 }
 
 func (s *Server) SetPolicyState(p policy.PolicyDocumentV3, rev string) {
@@ -248,7 +269,7 @@ func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]
 
 func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes
+	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg, rbMgr, dcMgr := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes, s.ruleBundle, s.directCDN
 	s.mu.RUnlock()
 
 	if opts.OperatingMode != "" {
@@ -554,6 +575,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"selectable_regions":      selectable,
 			"region_switch_margin_ms": regMargin,
 			"leaf_switch_margin_ms":   leafMargin,
+			"temporary":               eg.Temporary,
+			"expires_at":              eg.ExpiresAt,
 			"qualification":           egQual,
 		})
 	}
@@ -788,9 +811,18 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		regionsOut = append(regionsOut, row)
 	}
 
+	nowUnix := time.Now().Unix()
+	customServicesStatus := p.CustomServices
+	if customServicesStatus == nil {
+		customServicesStatus = []policy.CustomService{}
+	}
 	servicesOut := []map[string]any{}
 	businessGroupsOut := []map[string]any{}
-	if base != nil {
+	if base != nil || len(p.CustomServices) > 0 {
+		var baseServices []policy.Service
+		if base != nil {
+			baseServices = base.Services
+		}
 		enabledEgressSet := make(map[string]bool, len(p.Egresses))
 		for eid, eg := range p.Egresses {
 			if eg.Enabled {
@@ -798,19 +830,12 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			}
 		}
 		groupServices := map[string][]string{}
-		for _, svc := range base.Services {
-			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			targetEgress := svc.DefaultEgress
-			targetDirect := targetEgress == "direct"
-			if ov, ok := p.ServiceOverrides[svc.ID]; ok {
-				if ov.Target == "direct" {
-					targetDirect = true
-					targetEgress = "direct"
-				} else if ov.Egress != "" {
-					targetEgress = ov.Egress
-					targetDirect = targetEgress == "direct"
-				}
+		for _, svc := range policy.EffectiveServices(p, baseServices) {
+			if svc.BusinessGroup != "" {
+				groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
 			}
+			targetEgress := policy.ResolveServiceTarget(p, svc, enabledEgressSet)
+			targetDirect := targetEgress == "direct"
 
 			rs := serviceToUnit[svc.ID]
 			ru := unitByID[rs.ID]
@@ -1017,7 +1042,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"last_result":      nullableString(lastRefreshResult),
 	}
 
-	return map[string]any{
+	out := map[string]any{
 		"schema_version": 3,
 		"read_at":        time.Now().Unix(),
 		"revision":       rev,
@@ -1044,16 +1069,37 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"egresses":                      egressesOut,
 		"route_units":                   routeUnitsOut,
 		"services":                      servicesOut,
+		"service_cards":                 buildServiceCardsProjection(p, base, servicesOut, nowUnix),
+		"custom_services":               customServicesStatus,
 		"business_groups":               businessGroupsOut,
 		"providers":                     providersOut,
 		"regions":                       regionsOut,
 	}
+	if rbMgr != nil {
+		rb := rbMgr.StatusSnapshot()
+		var pinVal any
+		if rb.PinnedVersion != nil && *rb.PinnedVersion != "" {
+			pinVal = *rb.PinnedVersion
+		}
+		out["rule_bundle"] = map[string]any{
+			"active_version":  rb.ActiveVersion,
+			"seed_version":    rb.SeedVersion,
+			"source":          rb.Source,
+			"pinned_version":  pinVal,
+			"last_checked_at": rb.LastCheckedAt,
+			"last_error":      rb.LastError,
+		}
+	}
+	if dcMgr != nil {
+		out["direct_cdn"] = dcMgr.StatusMap()
+	}
+	return out
 }
 
 // BuildDeviceConfigSnapshot builds a DeviceConfigSnapshot matching ui/src/types.ts.
 func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, base, subMgr, probePkg := s.current, s.revision, s.base, s.subs, s.probes
+	p, rev, base, subMgr, probePkg, rbMgr := s.current, s.revision, s.base, s.subs, s.probes, s.ruleBundle
 	s.mu.RUnlock()
 
 	if rev == "" {
@@ -1136,14 +1182,20 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 	if base != nil {
 		groupServices := map[string][]string{}
 		for _, svc := range base.Services {
-			groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
-			servicesOut = append(servicesOut, map[string]any{
+			if svc.BusinessGroup != "" {
+				groupServices[svc.BusinessGroup] = append(groupServices[svc.BusinessGroup], svc.ID)
+			}
+			row := map[string]any{
 				"id":             svc.ID,
-				"display_name":   svc.DisplayName,
+				"display_name":   nonEmptyString(svc.DisplayName, svc.ID),
 				"business_group": svc.BusinessGroup,
-				"default_egress": svc.DefaultEgress,
+				"default_egress": nonEmptyString(svc.DefaultEgress, "direct"),
 				"rules":          nonNilStringsCopy(svc.Rules),
-			})
+			}
+			if svc.Ecosystem != "" {
+				row["ecosystem"] = svc.Ecosystem
+			}
+			servicesOut = append(servicesOut, row)
 		}
 		for _, bg := range base.BusinessGroups {
 			bgsOut = append(bgsOut, map[string]any{
@@ -1179,9 +1231,20 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		if eg.LeafSwitchMarginMS > 0 {
 			row["leaf_switch_margin_ms"] = eg.LeafSwitchMarginMS
 		}
+		if eg.Temporary {
+			row["temporary"] = true
+			row["expires_at"] = eg.ExpiresAt
+		}
+		if eg.ManualRegion != "" {
+			row["manual_region"] = eg.ManualRegion
+		}
 		egressesOut = append(egressesOut, row)
 	}
 
+	customServicesOut := p.CustomServices
+	if customServicesOut == nil {
+		customServicesOut = []policy.CustomService{}
+	}
 	overrides := p.ServiceOverrides
 	if overrides == nil {
 		overrides = map[string]policy.ServiceOverride{}
@@ -1238,6 +1301,26 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 	if excludedProtocols == nil {
 		excludedProtocols = []string{}
 	}
+	safetyMap := map[string]any{
+		"region_switch_margin_ms":      sel.RegionSwitchMarginMS,
+		"leaf_switch_margin_ms":        sel.LeafSwitchMarginMS,
+		"runtime_grace_seconds":        graceSec,
+		"healthcheck_interval_seconds": hcInterval,
+		"latency_url":                  latencyURL,
+		"path_probe_url":               pathProbeURL,
+		"guard_probe_url":              guardProbeURL,
+		"block_proxy_quic":             p.Main.BlockProxyQUIC,
+		"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
+		"direct_cdn_opt":               p.Main.DirectCDNOptEnabled(),
+		"exclude_protocols":            excludedProtocols,
+	}
+	if rbMgr != nil {
+		if pin := rbMgr.StatusSnapshot().PinnedVersion; pin != nil && *pin != "" {
+			safetyMap["rule_bundle_pin"] = *pin
+		} else {
+			safetyMap["rule_bundle_pin"] = nil
+		}
+	}
 	payload := map[string]any{
 		"revision":      rev,
 		"active":        active,
@@ -1259,6 +1342,8 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 		"regions":                  regionsOut,
 		"region_options":           regionOpts,
 		"services":                 servicesOut,
+		"service_cards":            buildServiceCardsProjection(p, base, nil, time.Now().Unix()),
+		"custom_services":          customServicesOut,
 		"business_groups":          bgsOut,
 		"egresses":                 egressesOut,
 		"service_overrides":        overrides,
@@ -1273,18 +1358,7 @@ func (s *Server) BuildDeviceConfigSnapshot(opts ProjectionOptions) map[string]an
 			"rule_refresh_interval_seconds":         ruleInterval,
 		},
 		"health_probes_shared": pathProbeURL == guardProbeURL,
-		"safety": map[string]any{
-			"region_switch_margin_ms":      sel.RegionSwitchMarginMS,
-			"leaf_switch_margin_ms":        sel.LeafSwitchMarginMS,
-			"runtime_grace_seconds":        graceSec,
-			"healthcheck_interval_seconds": hcInterval,
-			"latency_url":                  latencyURL,
-			"path_probe_url":               pathProbeURL,
-			"guard_probe_url":              guardProbeURL,
-			"block_proxy_quic":             p.Main.BlockProxyQUIC,
-			"tailscale_bypass":             p.Main.TailscaleBypassEnabled(),
-			"exclude_protocols":            excludedProtocols,
-		},
+		"safety": safetyMap,
 	}
 	if probePkg != nil && len(probePkg.Probes) > 0 {
 		builtin := make([]map[string]any, 0, len(probePkg.Probes))
@@ -1378,8 +1452,25 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		for id, edit := range req.Egresses {
 			prev := cur.Egresses[id]
 			prev.DisplayName = nonEmptyString(edit.DisplayName, prev.DisplayName)
+			if edit.DisplayOrder != nil {
+				prev.DisplayOrder = *edit.DisplayOrder
+			}
 			prev.Enabled = edit.Enabled
 			prev.Mode = nonEmptyString(edit.Mode, nonEmptyString(prev.Mode, "automatic"))
+			if edit.ManualRegion != nil {
+				prev.ManualRegion = strings.TrimSpace(*edit.ManualRegion)
+			} else if prev.Mode == "automatic" {
+				prev.ManualRegion = ""
+			}
+			if edit.Temporary != nil {
+				prev.Temporary = *edit.Temporary
+			}
+			if edit.ExpiresAt != nil {
+				exp := *edit.ExpiresAt
+				prev.ExpiresAt = &exp
+			} else if edit.Temporary != nil && !*edit.Temporary {
+				prev.ExpiresAt = nil
+			}
 			if edit.Scope != nil {
 				prev.Scope = edit.Scope
 			}
@@ -1396,6 +1487,9 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 	}
 	if req.ServiceOverrides != nil {
 		next.ServiceOverrides = req.ServiceOverrides
+	}
+	if req.CustomServices != nil {
+		next.CustomServices = req.CustomServices
 	}
 	if req.RoutingRules != nil {
 		next.RoutingRules = req.RoutingRules
@@ -1449,6 +1543,12 @@ func (s *Server) MergeConfigMutation(raw json.RawMessage) (policy.PolicyDocument
 		if req.Safety.ExcludeProtocols != nil {
 			next.Main.ExcludeProtocols = policy.NormalizeProtocolList(*req.Safety.ExcludeProtocols)
 		}
+		if req.Safety.DirectCDNOpt != nil {
+			next.Main.DirectCDNOpt = req.Safety.DirectCDNOpt
+		}
+		if req.Safety.RuleBundlePin != nil && s.ruleBundle != nil {
+			s.ruleBundle.SetPinnedVersion(req.Safety.RuleBundlePin)
+		}
 	}
 
 	var services []policy.Service
@@ -1488,6 +1588,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if before, after := policy.NormalizeProtocolList(cur.Main.ExcludeProtocols), policy.NormalizeProtocolList(next.Main.ExcludeProtocols); !reflect.DeepEqual(before, after) {
 		add("safety", "", "exclude_protocols", before, after)
+	}
+	if before, after := cur.Main.DirectCDNOptEnabled(), next.Main.DirectCDNOptEnabled(); before != after {
+		add("safety", "", "direct_cdn_opt", before, after)
 	}
 	provKeys := map[string]bool{}
 	for k := range cur.Providers {
@@ -1566,6 +1669,9 @@ func DiffPolicies(cur, next policy.PolicyDocumentV3, _ *policy.BaseBundle) []map
 	}
 	if !reflect.DeepEqual(cur.ServiceOverrides, next.ServiceOverrides) {
 		add("routing", "", "service_overrides", len(cur.ServiceOverrides), len(next.ServiceOverrides))
+	}
+	if !reflect.DeepEqual(cur.CustomServices, next.CustomServices) {
+		add("routing", "", "custom_services", len(cur.CustomServices), len(next.CustomServices))
 	}
 	if !reflect.DeepEqual(cur.RoutingRules, next.RoutingRules) {
 		add("routing", "", "routing_rules", len(cur.RoutingRules), len(next.RoutingRules))

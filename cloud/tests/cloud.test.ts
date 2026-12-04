@@ -2098,3 +2098,302 @@ test("device:enroll grant enrolls headless device and accepts Go sitesync heartb
   );
   assert.equal(hb.status, 200);
 });
+
+test("Universal Service Cards: fleet policy custom_services, temporary TTL telemetry, and service_card_set actions", async () => {
+  const { validHeartbeat, validFleetPolicyInput, validServiceCardActionPayload } = await import("../src/heartbeat.js");
+  const { resolveSiteServiceCards, formatRemainingTTL, importFleetPolicyFromSite } = await import("../src/web/api.js");
+
+  assert.equal(formatRemainingTTL(3660), "剩余 1 小时 1 分");
+  assert.equal(formatRemainingTTL(30), "即将恢复");
+
+  assert.equal(
+    validServiceCardActionPayload({
+      id: "xbox",
+      activation: "temporary",
+      target_mode: "region",
+      region: "japan",
+      ttl_seconds: 7200,
+      reconnect: true,
+    }),
+    true,
+  );
+  // Guardrails cannot be mutated via service_card_set
+  assert.equal(
+    validServiceCardActionPayload({
+      id: "tailscale-direct",
+      activation: "temporary",
+      ttl_seconds: 3600,
+    }),
+    false,
+  );
+
+  const policyWithCards = {
+    ...fleetPolicyInput,
+    egresses: {
+      ...fleetPolicyInput.egresses,
+      "corp-gitlab": {
+        display_name: "公司 GitLab",
+        display_order: 78,
+        enabled: true,
+        mode: "automatic" as const,
+      },
+    },
+    service_overrides: {
+      xbox: {
+        base_trunk: "overseas" as const,
+        extra_rules: [{ kind: "domain_suffix" as const, value: "xboxservices.com" }],
+      },
+      "corp-gitlab": {
+        egress: "corp-gitlab",
+      },
+    },
+    custom_services: [
+      {
+        id: "corp-gitlab",
+        display_name: "公司 GitLab",
+        base_trunk: "direct" as const,
+        rules: [
+          { kind: "domain_suffix" as const, value: "gitlab.corp.example" },
+          { kind: "ip_cidr" as const, value: "198.51.100.0/24" },
+        ],
+      },
+    ],
+  };
+  assert.equal(validFleetPolicyInput(policyWithCards), true);
+
+  const store = new SqliteStore(":memory:");
+  const app = new CloudApp(store, admin);
+  const auth = new Headers({ authorization: "Bearer approved" });
+  try {
+    assert.equal((await app.createSite(auth, { id: "home", name: "Home" })).status, 201);
+    const token = (await app.rotateToken(auth, "home")).body.device_token as string;
+    const device = new Headers({ authorization: `Bearer ${token}` });
+
+    const saved = await app.updatePolicy(auth, policyWithCards);
+    assert.equal(saved.status, 200);
+    const savedPolicy = (saved.body as { policy: FleetPolicy }).policy;
+    assert.equal(savedPolicy.custom_services?.length, 1);
+    assert.equal(savedPolicy.custom_services?.[0].id, "corp-gitlab");
+    assert.equal(savedPolicy.service_overrides?.xbox.base_trunk, "overseas");
+
+    // Dispatch two service_card_set commands for same card id -> deduplicated to latest
+    const act1 = await app.dispatchSiteAction(auth, "home", {
+      kind: "service_card_set",
+      payload: { id: "xbox", activation: "temporary", target_mode: "auto", ttl_seconds: 1800, reconnect: true },
+    });
+    assert.equal(act1.status, 200);
+    const act2 = await app.dispatchSiteAction(auth, "home", {
+      kind: "service_card_set",
+      payload: { id: "xbox", activation: "temporary", target_mode: "region", region: "japan", ttl_seconds: 7200, reconnect: true },
+    });
+    assert.equal(act2.status, 200);
+    const cmdId = (act2.body as { command: { id: string } }).command.id;
+
+    const expUnix = Math.floor(Date.now() / 1000) + 7100;
+    const hbPayload = {
+      ...heartbeat,
+      site_id: "home",
+      mode: "netfleet",
+      applied_policy_revision: savedPolicy.revision,
+      egresses: [
+        { id: "overseas", display_name: "海外加速", enabled: true, state: "normal", data_path: "preferred" },
+        { id: "xbox", display_name: "Xbox", enabled: true, temporary: true, expires_at: expUnix, state: "normal", data_path: "preferred", region_id: "japan", region_name: "🇯🇵 日本" },
+      ],
+      service_cards: [
+        {
+          id: "xbox",
+          display_name: "Xbox",
+          is_custom: false,
+          preset_trunk: "direct" as const,
+          base_trunk: "direct" as const,
+          trunk_customized: false,
+          activation: "temporary" as const,
+          temporary: true,
+          expires_at: expUnix,
+          remaining_seconds: 7100,
+          egress_id: "xbox",
+          card_egress_id: "xbox",
+          target_mode: "region" as const,
+          manual_region_id: "japan",
+          selectable_regions: ["japan", "singapore"],
+          state: "normal",
+          data_path: "preferred",
+          selected_egress_id: "xbox",
+          region_id: "japan",
+          region_name: "🇯🇵 日本",
+          rtt_ms: 48,
+        },
+      ],
+      policy_summary: {
+        revision: "b".repeat(64),
+        providers: [],
+        egresses: [
+          { id: "overseas", display_name: "海外加速", enabled: true, mode: "automatic" as const, region_ids: [] },
+          { id: "xbox", display_name: "Xbox", enabled: true, mode: "manual" as const, region_ids: ["japan"] },
+        ],
+        services: [],
+        business_groups: [],
+        service_overrides: {
+          xbox: { egress: "xbox", temporary: true, expires_at: expUnix },
+          steam: { base_trunk: "overseas" as const },
+        },
+        custom_services: policyWithCards.custom_services,
+        routing_rules: [],
+        automation: fleetPolicyInput.automation,
+      },
+    };
+    assert.equal(validHeartbeat(hbPayload), true);
+    const hbRes = await app.heartbeat(device, hbPayload);
+    assert.equal(hbRes.status, 200);
+    const pending = (hbRes.body as { pending_commands: { id: string; kind: string }[] }).pending_commands;
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].id, cmdId);
+
+    // Acknowledge service_card_set receipt
+    const ack = await app.commandReceipt(device, {
+      id: cmdId,
+      kind: "service_card_set",
+      ok: true,
+      detail: { service_id: "xbox", activation: "temporary" },
+      finished_at: new Date().toISOString(),
+    });
+    assert.equal(ack.status, 200);
+
+    const overview = (await app.overview(auth)).body as { sites: Parameters<typeof importFleetPolicyFromSite>[0][] };
+    const homeSite = overview.sites[0];
+    const resolvedCards = resolveSiteServiceCards(homeSite.snapshot?.latest);
+    assert.equal(resolvedCards.length, 1);
+    assert.equal(resolvedCards[0].activation, "temporary");
+
+    // Importing Fleet Policy from site skips transient temporary overrides while keeping permanent base_trunk & custom_services
+    const imported = importFleetPolicyFromSite(homeSite);
+    assert.equal(imported.service_overrides?.xbox, undefined);
+    assert.equal(imported.service_overrides?.steam?.base_trunk, "overseas");
+    assert.equal(imported.custom_services?.[0]?.id, "corp-gitlab");
+  } finally {
+    store.close();
+  }
+});
+
+test("signed rule-bundle distribution, ruleset mirror SHA-256 verification, rule_bundle_pin, and 3-state direct escape policy", async () => {
+  const { RuleBundleRegistry } = await import("../src/rule-bundle.js");
+  const registry = new RuleBundleRegistry("", "", false);
+  const mrsBytes = Buffer.from("MRS_TEST_BINARY_PAYLOAD");
+  const mrsSha = sha256(mrsBytes);
+
+  const makeBundleJson = (ver: string) =>
+    JSON.stringify({
+      schema: "opl-netfleet-rule-bundle.v1",
+      bundle_version: ver,
+      published_at: "2026-12-04T00:00:00Z",
+      min_netfleet_version: "0.9.60",
+      artifacts: {
+        base_policy_source: { rel_path: "policy-sources/base-v2.json", sha256: "a".repeat(64) },
+        rulesets_lock: { rel_path: "rulesets.lock.json", sha256: "b".repeat(64) },
+        probes: { rel_path: "probes.v1.json", sha256: "c".repeat(64) },
+        direct_cdn: { rel_path: "direct-cdn.v1.json", sha256: "d".repeat(64) },
+      },
+      payloads: {
+        base_policy_source: { bundle_version: 2, id: "base-v2" },
+        rulesets_lock: {
+          schema: "opl-netfleet-ruleset-lock.v1",
+          rulesets: [{ id: "game-platforms-download", url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9/geo/geosite/category-game-platforms-download.mrs", size_bytes: mrsBytes.length, sha256: mrsSha }],
+        },
+        probes: { schema: "opl-netfleet-probes.v1", probes: [] },
+        direct_cdn: { schema: "opl-netfleet-direct-cdn.v1", vip_ipv4: "198.19.254.254", http_redirects: [], ip_pools: [] },
+      },
+    });
+
+  registry.registerBundle(makeBundleJson("2026.12.04.1"), "untrusted comment: sig1\nRWRzaWcx\n");
+  registry.registerBundle(makeBundleJson("2026.12.05.1"), "untrusted comment: sig2\nRWRzaWcy\n");
+  registry.registerRuleset("game-platforms-download", mrsBytes);
+
+  const store = new SqliteStore(":memory:");
+  const httpApp = new CloudApp(store, {
+    authenticate: async (tok) => (tok === "owner-43" ? identity : null),
+  }, registry);
+  const server = createCloudServer(httpApp);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const req = (route: string, opts: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(origin + route, {
+        method: opts.method ?? "GET",
+        headers: {
+          ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+          ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      });
+
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-43", body: { id: "home", name: "Home" } })).status, 201);
+    const devToken = ((await (await req("/api/v1/sites/home/token", { method: "POST", token: "owner-43" })).json()) as { device_token: string }).device_token;
+
+    // 1. Heartbeat advertises latest desired_rule_bundle_version=2026.12.05.1 and 5s burst when router is on 2026.12.04.1.
+    const hb1 = await req("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: devToken,
+      body: {
+        ...heartbeat,
+        site_id: "home",
+        applied_rule_bundle_version: "2026.12.04.1",
+        rule_bundle_source: "bundled_seed",
+        direct_cdn_degraded_pools: ["xbox-cn-cdn"],
+      },
+    });
+    assert.equal(hb1.status, 200);
+    const hb1Body = (await hb1.json()) as { desired_rule_bundle_version: string; poll_interval_seconds: number };
+    assert.equal(hb1Body.desired_rule_bundle_version, "2026.12.05.1");
+    assert.equal(hb1Body.poll_interval_seconds, 5);
+
+    // 2. Agent pulls signed rule bundle & locked .mrs ruleset mirror; wrong sha256 is rejected 404.
+    const bundleResp = await req("/api/v1/agent/rule-bundle", { token: devToken });
+    assert.equal(bundleResp.status, 200);
+    assert.equal(((await bundleResp.json()) as { bundle_version: string }).bundle_version, "2026.12.05.1");
+
+    const mrsOk = await req(`/api/v1/agent/rulesets/game-platforms-download.mrs?sha256=${mrsSha}`, { token: devToken });
+    assert.equal(mrsOk.status, 200);
+    assert.deepEqual(Buffer.from(await mrsOk.arrayBuffer()), mrsBytes);
+
+    const mrsBad = await req(`/api/v1/agent/rulesets/game-platforms-download.mrs?sha256=${"0".repeat(64)}`, { token: devToken });
+    assert.equal(mrsBad.status, 404);
+
+    // 3. Fleet policy pins rule_bundle_pin=2026.12.04.1 + direct_cdn_opt=false + 3-state direct_mode="plain".
+    const saved = await req("/api/v1/policy", {
+      method: "PUT",
+      token: "owner-43",
+      body: {
+        ...fleetPolicyInput,
+        safety: {
+          block_proxy_quic: true,
+          tailscale_bypass: true,
+          direct_cdn_opt: false,
+          rule_bundle_pin: "2026.12.04.1",
+        },
+        service_overrides: {
+          xbox: { target: "direct", direct_mode: "plain" },
+          steam: { egress: "overseas" },
+        },
+      },
+    });
+    assert.equal(saved.status, 200);
+
+    const hbPinned = await req("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: devToken,
+      body: { ...heartbeat, site_id: "home", applied_policy_revision: 1, applied_rule_bundle_version: "2026.12.05.1" },
+    });
+    assert.equal(hbPinned.status, 200);
+    assert.equal(((await hbPinned.json()) as { desired_rule_bundle_version: string }).desired_rule_bundle_version, "2026.12.04.1");
+
+    const pinnedBundle = await req("/api/v1/agent/rule-bundle", { token: devToken });
+    assert.equal(pinnedBundle.status, 200);
+    assert.equal(((await pinnedBundle.json()) as { bundle_version: string }).bundle_version, "2026.12.04.1");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  }
+});

@@ -45,7 +45,8 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
     "content-security-policy",
     "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
-  const path = new URL(request.url ?? "/", "http://localhost").pathname;
+  const parsedUrl = new URL(request.url ?? "/", "http://localhost");
+  const path = parsedUrl.pathname;
   const method = request.method;
   const headers = new Headers();
   for (const [key, value] of Object.entries(request.headers))
@@ -78,6 +79,28 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
     if (method === "POST" && path === "/api/v1/auth/logout")
       return json(response, 200, { ok: true }, cookie("", 0));
 
+    const rulesetMatch = path.match(
+      /^\/api\/v1\/agent\/rulesets\/([a-z0-9][a-z0-9-]{0,63}(?:\.mrs)?)$/,
+    );
+    if (method === "GET" && rulesetMatch) {
+      const rsResult = await app.agentRuleset(
+        headers,
+        rulesetMatch[1],
+        parsedUrl.searchParams.get("sha256"),
+      );
+      if ("rawBody" in rsResult) {
+        if (!rsResult.rawBody || rsResult.rawBody.byteLength === 0) {
+          return json(response, 404, { error: "ruleset_not_found" });
+        }
+        response.writeHead(rsResult.status, {
+          "content-type": "application/octet-stream",
+          "cache-control": "public, max-age=31536000, immutable",
+        });
+        return response.end(rsResult.rawBody);
+      }
+      return json(response, rsResult.status, rsResult.body);
+    }
+
     const site = path.match(
       /^\/api\/v1\/sites\/([a-z][a-z0-9-]{1,47})(?:\/(token|grants|config|actions))?$/,
     );
@@ -101,6 +124,11 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
       result = await app.subscriptions(headers);
     else if (method === "GET" && path === "/api/v1/agent/policy")
       result = await app.agentPolicy(headers);
+    else if (method === "GET" && path === "/api/v1/agent/rule-bundle")
+      result = await app.agentRuleBundle(
+        headers,
+        parsedUrl.searchParams.get("version"),
+      );
     else if (
       method === "POST" &&
       path === "/api/v1/agent/adopt-subscriptions"

@@ -144,14 +144,15 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 target-local 配置只保留下列 owner 分区：
 
 - `schema_version`：固定为 `3`；
-- `main`：`target`、`enabled`、`block_proxy_quic`（默认 `true`）、`tailscale_bypass`（默认 `true`）及可选设备级 `exclude_protocols`（按协议名排除节点，如在蜂窝/5G CPE 链路排除 `hysteria2`；Cloud `FleetPolicy` 同步保留设备本地该列表）；
+- `main`：`target`、`enabled`、`block_proxy_quic`（默认 `true`）、`tailscale_bypass`（默认 `true`）、`direct_cdn_opt`（默认 `true`，控制直连下载 CDN 优选引擎总开关）及可选设备级 `exclude_protocols`（按协议名排除节点，如在蜂窝/5G CPE 链路排除 `hysteria2`；Cloud `FleetPolicy` 同步保留设备本地该列表）；
 - `policy_source`：优先使用 `kind=bundle` 与 `ref: "bundle:base-v2"`；也可使用 `kind=profile` 及所选后端 Profile `ref`；
 - `recovery_profile`：独立的所选后端 Profile `ref`；
 - `providers`：稳定 ID、所选后端 subscription section、`subscription|buyout` 计费类型、enabled，以及必需的 `primary|reserve` 故障层级；
 - `regions`：稳定 region ID、显示名、可选国旗、纯展示 `display_order` 和 `automatic|manual_only`；
 - `provider_regions`：provider 到 region 的显式 filter mapping；
-- `egresses`：出口策略映射，每项声明 `display_name`、`display_order`、`enabled`、`mode`（`automatic|manual`）、可选 `scope`（对地区、订阅和订阅内节点分别设置 `allow`、`exclude`、`manual_only` 列表，维度间取交集，显式排除优先，手动选择同样受其约束）、可选 `fallback_egress`（引用另一个已启用出口，回退链必须无环且最终以直连结束，不接受 `REJECT` 终点）和可选切换门槛覆盖；
-- `service_overrides`：可选的服务级出口覆写（将指定服务从默认出口改绑到另一个已启用 `egress` 或 `direct`）；
+- `egresses`：出口策略映射，每项声明 `display_name`、`display_order`、`enabled`、`mode`（`automatic|manual`）、可选临时接管标记 `temporary` 与到期时间戳 `expires_at`、可选 `scope`（对地区、订阅和订阅内节点分别设置 `allow`、`exclude`、`manual_only` 列表，维度间取交集，显式排除优先，手动选择同样受其约束）、可选 `fallback_egress`（引用另一个已启用出口，回退链必须无环且最终以直连结束，不接受 `REJECT` 终点）和可选切换门槛覆盖；
+- `service_overrides`：通用业务卡片（Service Cards）的持久化状态覆写，支持自定义默认归属底座 `base_trunk`（`"direct" | "overseas"`，未设置时沿用内置出厂预设）、独立出口绑定 `egress` 或强制直连 `target: "direct"`、单生态直连逃生模式 `direct_mode`（`"smart" | "plain"`，默认 `"smart"`；`"plain"` 跳过 302 与 IP 优选仅走默认国内 DNS）、临时 TTL 接管标记 `temporary` / `expires_at`（后台每 15 秒自动到期回收归位）以及内置卡片补充规则 `extra_rules`；同一 `ecosystem` 下的下载子服务（如 `xbox-cdn`、`steam-cdn`）自动继承父生态卡片覆写；
+- `custom_services`：可选的自建通用业务卡片列表（声明稳定 `id`、`display_name`、默认归属底座 `base_trunk` 与非空 `domain_suffix` / `ip_cidr` 规则列表），编译期按优先级排在系统防失联护栏之后、大范围内置集合之前，且与内置业务卡片共享同一套三态激活（跟随底座 / 临时接管 TTL / 常驻独立选路）与内核直连 CIDR 旁路同步；
 - `legacy_bindings`：仅 `policy_source.kind == "profile"` 允许的可选外部策略组到 `egress` 单向映射；
 - `routing_rules`：可选的有序 target-local 规则，`kind` 为 `domain_suffix` 或 `ip_cidr`，`value` 为域名后缀或 IPv4/IPv6 网络前缀；目标二选一：`egress` 引用已启用出口，或 `target:"direct"` 表示直连且不得同时携带 `egress`。地址由平台 IP 解析器校验，CIDR 必须没有主机位，IPv6 规范化后判重。compiler 只将规则投影到生成 Profile，不写入后端全局 mixin，也不改变 Recovery Profile；
 - `selection`：`region_switch_margin_ms: 150`、`leaf_switch_margin_ms: 150`、`max_probe_candidates_per_unit: 8` 和 `unknown_grace_rounds: 1` 默认值，不拥有模式；

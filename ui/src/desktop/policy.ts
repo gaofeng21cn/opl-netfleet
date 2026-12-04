@@ -22,14 +22,39 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
     }])),
     regions: Object.fromEntries(draft.regions.map(item => [item.id, { display_name: item.displayName, mode: item.mode }])),
     egresses: Object.fromEntries(draft.egresses.map(item => [item.id, {
-      display_name: item.displayName, enabled: item.enabled, mode: item.mode,
+      display_name: item.displayName,
+      ...(item.displayOrder !== undefined ? { display_order: item.displayOrder } : {}),
+      enabled: item.enabled,
+      mode: item.mode,
+      ...(item.manualRegion !== undefined ? { manual_region: item.manualRegion } : {}),
+      ...(item.temporary !== undefined ? { temporary: item.temporary } : {}),
+      ...(item.expiresAt !== undefined ? { expires_at: item.expiresAt } : {}),
       ...(item.scope !== undefined ? { scope: item.scope } : {}),
       fallback_egress: item.fallbackEgress ?? null,
       ...(item.regionSwitchMarginMs !== undefined ? { region_switch_margin_ms: item.regionSwitchMarginMs } : {}),
       ...(item.leafSwitchMarginMs !== undefined ? { leaf_switch_margin_ms: item.leafSwitchMarginMs } : {}),
     }])),
-    service_overrides: Object.fromEntries(draft.serviceOverrides.map(item => [item.service,
-      item.target === 'direct' ? { target: 'direct' } : { egress: item.egress } ])),
+    service_overrides: Object.fromEntries(
+      draft.serviceOverrides
+        .map(item => {
+          const payload: Record<string, unknown> = {};
+          if (item.target === 'direct') {
+            payload.target = 'direct';
+            if (item.direct_mode === 'plain') payload.direct_mode = 'plain';
+          } else if (item.egress) {
+            payload.egress = item.egress;
+          }
+          if (item.base_trunk) payload.base_trunk = item.base_trunk;
+          if (item.temporary && item.expires_at) {
+            payload.temporary = true;
+            payload.expires_at = item.expires_at;
+          }
+          if (item.extra_rules && item.extra_rules.length > 0) payload.extra_rules = item.extra_rules;
+          return [item.service, payload] as const;
+        })
+        .filter(([, payload]) => Object.keys(payload).length > 0),
+    ),
+    custom_services: draft.customServices,
     routing_rules: draft.routingRules,
     service_probes: draft.serviceProbes,
     automation: {
@@ -48,6 +73,7 @@ export function desktopConfigRequest(config: DeviceConfigSnapshot, draft: Config
       guard_probe_url: draft.safety.guardProbeUrl,
       block_proxy_quic: draft.safety.blockProxyQuic,
       tailscale_bypass: draft.safety.tailscaleBypass,
+      direct_cdn_opt: draft.safety.directCdnOpt,
     },
   };
 }

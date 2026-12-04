@@ -320,6 +320,10 @@ func (m *Manager) updatePollHint(interval int, now int64) {
 }
 
 func (m *Manager) httpJSON(ctx context.Context, method, origin, path string, body any, bearer string) (int, []byte, error) {
+	return m.httpJSONLimit(ctx, method, origin, path, body, bearer, 262144)
+}
+
+func (m *Manager) httpJSONLimit(ctx context.Context, method, origin, path string, body any, bearer string, maxBytes int64) (int, []byte, error) {
 	if bearer != "" && !ValidBearer(bearer) {
 		return 0, nil, errInvalid("invalid_bearer")
 	}
@@ -347,8 +351,8 @@ func (m *Manager) httpJSON(ctx context.Context, method, origin, path string, bod
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 262144+1))
-	if err != nil || len(raw) > 262144 {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
 		return resp.StatusCode, nil, errInvalid("response_too_large")
 	}
 	return resp.StatusCode, raw, nil
@@ -902,12 +906,23 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 		}
 	}
 
+	if ValidBundleVersion(hbResp.DesiredRuleBundleVersion) {
+		curVer := firstNonEmpty(hbPayload.AppliedRuleBundleVersion, applied.RuleBundleVersion)
+		if hbResp.DesiredRuleBundleVersion != curVer {
+			if rbAdapter, ok := adapter.(RuleBundleAdapter); ok {
+				if err := m.syncRuleBundle(ctx, cfg, rbAdapter, &applied, hbResp.DesiredRuleBundleVersion); err == nil && executeCommands {
+					m.TriggerSync()
+				}
+			}
+		}
+	}
+
 	var desiredPolicy *int
 	fleetPolicyFailed := false
 	if hbResp.DesiredPolicyRevision > 0 {
 		desiredPolicy = &hbResp.DesiredPolicyRevision
 		if *desiredPolicy != applied.PolicyRevision {
-			if err := m.syncFleetPolicy(ctx, cfg, adapter, applied, *desiredPolicy); err != nil {
+			if err := m.syncFleetPolicy(ctx, cfg, adapter, &applied, *desiredPolicy); err != nil {
 				fleetPolicyFailed = true
 				m.appendReceipt(CommandReceipt{
 					ID:         fmt.Sprintf("fleet-policy-%d", *desiredPolicy),
@@ -969,7 +984,28 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 	return res, nil
 }
 
-func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter DeviceAdapter, applied AppliedState, desired int) error {
+func (m *Manager) syncRuleBundle(ctx context.Context, cfg *Config, rbAdapter RuleBundleAdapter, applied *AppliedState, desiredVer string) error {
+	path := "/api/v1/agent/rule-bundle?version=" + desiredVer
+	code, raw, err := m.httpJSONLimit(ctx, http.MethodGet, cfg.Origin, path, nil, cfg.Token, 8<<20)
+	var resp agentRuleBundleResponse
+	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &resp) != nil || !resp.OK ||
+		resp.BundleVersion != desiredVer || resp.BundleJSON == "" || resp.SignatureUsign == "" {
+		return errInvalid("rule_bundle_response_rejected")
+	}
+	if ValidHex64(resp.SHA256) {
+		sum := sha256.Sum256([]byte(resp.BundleJSON))
+		if hex.EncodeToString(sum[:]) != resp.SHA256 {
+			return errInvalid("rule_bundle_digest_mismatch")
+		}
+	}
+	if err := rbAdapter.ApplySignedRuleBundle(ctx, []byte(resp.BundleJSON), resp.SignatureUsign, nil, cfg.Origin, cfg.Token); err != nil {
+		return err
+	}
+	applied.RuleBundleVersion = desiredVer
+	return policy.AtomicWriteJSON(m.appliedPath, *applied)
+}
+
+func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter DeviceAdapter, applied *AppliedState, desired int) error {
 	code, raw, err := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/policy", nil, cfg.Token)
 	var response agentPolicyResponse
 	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &response) != nil ||
@@ -980,7 +1016,7 @@ func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter Devi
 		return err
 	}
 	applied.PolicyRevision = desired
-	return policy.AtomicWriteJSON(m.appliedPath, applied)
+	return policy.AtomicWriteJSON(m.appliedPath, *applied)
 }
 
 func (m *Manager) executeCommand(ctx context.Context, cfg *Config, adapter DeviceAdapter, cmd RemoteCommand) (bool, string, map[string]any) {
@@ -1005,6 +1041,39 @@ func (m *Manager) executeCommand(ctx context.Context, cfg *Config, adapter Devic
 			return false, err.Error(), nil
 		}
 		return true, "", map[string]any{"egress_id": egressID, "mode": mode}
+	case "service_card_set":
+		sca, ok := adapter.(ServiceCardAdapter)
+		if !ok {
+			return false, "unsupported_command", nil
+		}
+		id := str(cmd.Payload["id"])
+		if id == "" {
+			id = str(cmd.Payload["service_id"])
+		}
+		if !ValidIdentifier(id) {
+			return false, "invalid_service_id", nil
+		}
+		raw, err := json.Marshal(cmd.Payload)
+		if err != nil {
+			return false, "invalid_service_card_payload", nil
+		}
+		var mut policy.ServiceCardMutation
+		if json.Unmarshal(raw, &mut) != nil {
+			return false, "invalid_service_card_payload", nil
+		}
+		if mut.TargetMode == "" {
+			mut.TargetMode = str(cmd.Payload["target"])
+		}
+		if mut.Region == "" {
+			mut.Region = str(cmd.Payload["region_id"])
+		}
+		if rt, ok := cmd.Payload["reset_trunk"].(bool); ok && rt && mut.BaseTrunk == "" {
+			mut.BaseTrunk = "preset"
+		}
+		if err := sca.SetServiceCard(ctx, id, mut); err != nil {
+			return false, err.Error(), nil
+		}
+		return true, "", map[string]any{"service_id": id, "activation": mut.Activation}
 	case "apply_policy":
 		raw, err := json.Marshal(cmd.Payload)
 		if err != nil {
