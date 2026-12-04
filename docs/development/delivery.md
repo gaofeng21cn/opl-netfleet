@@ -138,7 +138,7 @@ macOS VM 验收后才发布。应用签名、两次公证、最终 DMG 摘要、
 完成测试并关闭 VM。当前由维护者在具备 Tart 的机器上按需执行该阶段。只有这一阶段需要占用 VM。
 构建缓存、候选封存及发布均由托管 runner 处理。详细验收记录留在执行机器。
 
-产品 tag、公开 Release 和 VM 回执齐备后，从 `main` 派发 `macos-sparkle-publish.yml`，传候选 run ID 和最小资格回执。
+产品 tag、公开 Release 和 VM 回执齐备后，从 `main` 派发 `macos-sparkle-release.yml`（`mode=publish`），传候选 run ID 和最小资格回执。
 托管 Ubuntu runner 从该 run 取原制品，校验后发布和回读。发布中断时复用同一 run ID 和回执。
 
 ```sh
@@ -147,7 +147,8 @@ gh run download "$candidate_run_id" --repo gaofeng21cn/opl-netfleet \
 gh run download "$candidate_run_id" --repo gaofeng21cn/opl-netfleet \
   --name "netfleet-macos-vm-inputs-$release_tag" --dir "$vm_input_dir"
 tar -xzf "$vm_input_dir/netfleet-macos-vm-inputs.tar.gz" -C "$vm_input_dir"
-gh workflow run macos-sparkle-publish.yml --repo gaofeng21cn/opl-netfleet --ref main \
+gh workflow run macos-sparkle-release.yml --repo gaofeng21cn/opl-netfleet --ref main \
+  -f mode=publish \
   -f release_tag="$release_tag" -f candidate_run_id="$candidate_run_id" \
   -f qualification_json="$(jq -c '{vm_qualified,dmg_sha256,build:(.build|{channel,working_tree_dirty,package_version,package_release,source_commit,source_tree})}' "$vm_receipt")"
 ```

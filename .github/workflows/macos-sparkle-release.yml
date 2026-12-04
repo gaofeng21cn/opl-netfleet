@@ -1,32 +1,54 @@
-name: Build macOS Sparkle DMG Candidate
-run-name: macOS candidate ${{ inputs.release_tag || github.ref_name }} · ${{ inputs.source_sha || github.sha }}
+name: Build or Publish macOS Sparkle DMG
+run-name: >-
+  ${{ inputs.mode == 'publish'
+    && format('macOS stable {0} · candidate {1}', inputs.release_tag, inputs.candidate_run_id)
+    || format('macOS candidate {0} · {1}', inputs.release_tag || github.ref_name, inputs.source_sha || github.sha) }}
 
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      mode:
+        description: Build signed candidate DMG or publish a VM-qualified candidate
+        required: false
+        default: build
+        type: choice
+        options:
+          - build
+          - publish
       release_tag:
-        description: Product release tag (for example v0.9.25)
+        description: Product release tag (for example v0.9.68)
         required: true
         type: string
       source_sha:
-        description: Full source commit SHA already on main
-        required: true
+        description: Full source commit SHA on main (required when mode=build)
+        required: false
+        default: ''
+        type: string
+      candidate_run_id:
+        description: Successful macOS candidate workflow run ID (required when mode=publish)
+        required: false
+        default: ''
+        type: string
+      qualification_json:
+        description: Minimal VM qualification JSON (required when mode=publish)
+        required: false
+        default: ''
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: netfleet-macos-sparkle-release
+  group: netfleet-macos-sparkle-${{ inputs.mode || 'build' }}
   cancel-in-progress: false
 
 jobs:
   build:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == '' || inputs.mode == 'build'))
     runs-on: macos-15
     timeout-minutes: 60
     environment: release
@@ -66,6 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          test -n "$RELEASE_SOURCE"
           test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
           git merge-base --is-ancestor "$RELEASE_SOURCE" refs/remotes/origin/main
           python3 - <<'PY'
@@ -83,9 +106,6 @@ jobs:
           if git show-ref --verify --quiet "$tag_ref"; then
             test "$(git rev-parse "$tag_ref^{commit}")" = "$RELEASE_SOURCE"
           fi
-
-      - name: Verify Apple Silicon runner
-        run: test "$(uname -m)" = arm64
 
       - name: Configure Apple Developer ID signing and notarization
         env:
@@ -129,17 +149,14 @@ jobs:
         run: |
           set -euo pipefail
           : "${SPARKLE_ED25519_PRIVATE_KEY:?Missing SPARKLE_ED25519_PRIVATE_KEY in release environment}"
-
           APP_PATH=".build/macos/OPL NetFleet.app"
           DMG_PATH="dist/OPL-NetFleet-macos-arm64.dmg"
           mkdir -p dist
-
           python3 scripts/macos/build-app.py \
             --require-clean-source \
             --signing-identity "$SIGNING_IDENTITY" \
             --output "$APP_PATH"
           scripts/macos/verify-sparkle-contract.sh "$APP_PATH"
-
           ditto -c -k --keepParent "$APP_PATH" ".build/macos/notarization.zip"
           xcrun notarytool submit ".build/macos/notarization.zip" \
             --keychain-profile opl-netfleet-release \
@@ -148,7 +165,6 @@ jobs:
           xcrun stapler staple "$APP_PATH"
           xcrun stapler validate "$APP_PATH"
           spctl --assess --type execute --verbose=2 "$APP_PATH"
-
           python3 scripts/macos/package-dmg.py \
             --app "$APP_PATH" \
             --output "$DMG_PATH" \
@@ -160,31 +176,12 @@ jobs:
           xcrun stapler staple "$DMG_PATH"
           xcrun stapler validate "$DMG_PATH"
           spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_PATH"
-
           (cd dist && shasum -a 256 OPL-NetFleet-macos-arm64.dmg > OPL-NetFleet-macos-arm64.dmg.sha256)
-
           OPL_NETFLEET_RELEASE_TAG="$RELEASE_TAG" \
           OPL_NETFLEET_REPOSITORY="$GITHUB_REPOSITORY" \
           OPL_NETFLEET_APP_PATH="$APP_PATH" \
           OPL_NETFLEET_REQUIRE_SPARKLE_KEY_ENV=1 \
             scripts/macos/generate-appcast.sh "$DMG_PATH" "dist/appcast.xml"
-
-      - name: Report the frozen identity and qualification handoff
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          {
-            echo '### Signed macOS candidate'
-            echo
-            echo 'Built, signed, and notarized on a GitHub-hosted macOS ARM64 runner.'
-            echo
-            printf -- "- Tag: \`%s\`\n" "$RELEASE_TAG"
-            printf -- "- Source commit: \`%s\`\n" "$(git rev-parse HEAD)"
-            printf -- "- Source tree: \`%s\`\n" "$(git rev-parse 'HEAD^{tree}')"
-            printf -- "- DMG SHA-256: \`%s\`\n" "$(cut -d ' ' -f 1 dist/OPL-NetFleet-macos-arm64.dmg.sha256)"
-            echo
-            echo 'Download the sealed candidate and the small test input archive from this run when a clean macOS VM is ready. The qualification needs no SDK or npm installation.'
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Seal the notarized candidate for VM qualification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -208,7 +205,6 @@ jobs:
           from datetime import datetime, timezone
           import json, os, subprocess
           from pathlib import Path
-
           tag = os.environ['RELEASE_TAG'].strip()
           commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           receipt = {
@@ -238,3 +234,90 @@ jobs:
           if [[ -n "${NETFLEET_NOTARY_KEYCHAIN:-}" ]]; then
             security delete-keychain "$NETFLEET_NOTARY_KEYCHAIN" || true
           fi
+
+  admit:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      candidate: ${{ steps.verify.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Verify candidate run and qualification input
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          QUALIFICATION_JSON: ${{ inputs.qualification_json }}
+        run: |
+          set -euo pipefail
+          test -n "$CANDIDATE_RUN_ID" && test -n "$QUALIFICATION_JSON"
+          candidate=$(printf '%s' "$QUALIFICATION_JSON" | python3 scripts/macos/publish-sparkle-release.py \
+            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --qualification /dev/stdin \
+            --admit-candidate-run "$CANDIDATE_RUN_ID")
+          printf 'candidate=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: admit
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Publish the exact qualified candidate and verify public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          QUALIFICATION_JSON: ${{ inputs.qualification_json }}
+          CANDIDATE_IDENTITY: ${{ needs.admit.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$QUALIFICATION_JSON" | python3 scripts/macos/publish-sparkle-release.py \
+            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --qualification /dev/stdin \
+            --publish-candidate-run "$CANDIDATE_RUN_ID" --candidate-identity "$CANDIDATE_IDENTITY"
+
+      - name: Emit standard opl.release-receipt.v1
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OUTPUT_FILE: ${{ runner.temp }}/release-receipt.json
+        run: |
+          python3 - <<'PY'
+          from datetime import datetime, timezone
+          import json, os
+          from pathlib import Path
+          tag = os.environ['RELEASE_TAG'].strip()
+          receipt = {
+              'schema': 'opl.release-receipt.v1',
+              'subject_id': 'opl-netfleet',
+              'lane': 'macos-stable',
+              'stage': 'published',
+              'recorded_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'published': {'version': tag.lstrip('v'), 'tag': tag},
+              'qualification': {'required': True, 'status': 'passed'},
+              'run_url': os.environ['RUN_URL'],
+          }
+          Path(os.environ['OUTPUT_FILE']).write_text(json.dumps(receipt, indent=2) + '\n')
+          PY
+
+      - name: Upload standard release receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: opl-release-receipt-opl-netfleet-macos-stable-${{ github.run_id }}
+          path: ${{ runner.temp }}/release-receipt.json
+          if-no-files-found: error
+          retention-days: 30
