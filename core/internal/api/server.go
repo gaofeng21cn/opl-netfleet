@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,8 +212,18 @@ func (s *Server) SetManifest(m *compiler.Manifest) {
 
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
+func bearerTokenMatches(headerVal, expectedToken string) bool {
+	const prefix = "Bearer "
+	if !strings.HasPrefix(headerVal, prefix) {
+		return false
+	}
+	gotDigest := sha256.Sum256([]byte(headerVal[len(prefix):]))
+	wantDigest := sha256.Sum256([]byte(expectedToken))
+	return subtle.ConstantTimeCompare(gotDigest[:], wantDigest[:]) == 1
+}
+
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if s.token != "" && r.Header.Get("Authorization") != "Bearer "+s.token {
+	if s.token != "" && !bearerTokenMatches(r.Header.Get("Authorization"), s.token) {
 		write(w, http.StatusUnauthorized, Envelope{OK: false, Error: "unauthorized"})
 		return
 	}

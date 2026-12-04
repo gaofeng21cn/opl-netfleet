@@ -508,6 +508,55 @@ func (d *Daemon) upgradePolicySet(raw json.RawMessage) (map[string]any, error) {
 	return map[string]any{"saved": true, "updater": pol}, nil
 }
 
+func isSafeAPKArtifactName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || trimmed != name {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+		return false
+	}
+	return filepath.Base(name) == name && strings.HasSuffix(name, ".apk")
+}
+
+func (d *Daemon) stageAndVerifyArtifacts(ctx context.Context, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
+	apkArgs := make([]string, 0, len(targets))
+	for _, art := range targets {
+		if !isSafeAPKArtifactName(art.Name) {
+			return nil, fmt.Errorf("unsafe artifact name %q", art.Name)
+		}
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, feed.URL+"/"+art.Name, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resp, derr := httpCli.Do(req)
+		if derr != nil {
+			return nil, derr
+		}
+		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		_ = resp.Body.Close()
+		if rerr2 != nil || resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("download %s failed", art.Name)
+		}
+		sum := sha256.Sum256(data)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), art.SHA256) {
+			return nil, fmt.Errorf("sha256 mismatch for %s", art.Name)
+		}
+		if art.Size > 0 && int64(len(data)) != art.Size {
+			return nil, fmt.Errorf("size mismatch for %s", art.Name)
+		}
+		dst := filepath.Join(stageDir, art.Name)
+		if werr := atomicWriteFile(dst, data, 0o600); werr != nil {
+			return nil, werr
+		}
+		if out, verr := d.plat.Runner.Run(ctx, "apk", "verify", dst); verr != nil {
+			return nil, fmt.Errorf("apk verify failed for %s: %s", art.Name, strings.TrimSpace(string(out)))
+		}
+		apkArgs = append(apkArgs, dst)
+	}
+	return apkArgs, nil
+}
+
 func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion string) (map[string]any, error) {
 	feed := d.readReleaseFeed()
 	if feed.URL == "" {
@@ -561,36 +610,9 @@ func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion s
 		httpCli = &http.Client{Timeout: 90 * time.Second}
 	}
 
-	apkArgs := []string{}
-	for _, art := range targets {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, feed.URL+"/"+art.Name, nil)
-		if rerr != nil {
-			return nil, rerr
-		}
-		resp, derr := httpCli.Do(req)
-		if derr != nil {
-			return nil, derr
-		}
-		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		_ = resp.Body.Close()
-		if rerr2 != nil || resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("download %s failed", art.Name)
-		}
-		sum := sha256.Sum256(data)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), art.SHA256) {
-			return nil, fmt.Errorf("sha256 mismatch for %s", art.Name)
-		}
-		if art.Size > 0 && int64(len(data)) != art.Size {
-			return nil, fmt.Errorf("size mismatch for %s", art.Name)
-		}
-		dst := filepath.Join(stageDir, art.Name)
-		if werr := atomicWriteFile(dst, data, 0o600); werr != nil {
-			return nil, werr
-		}
-		if out, verr := d.plat.Runner.Run(ctx, "apk", "verify", dst); verr != nil {
-			return nil, fmt.Errorf("apk verify failed for %s: %s", art.Name, strings.TrimSpace(string(out)))
-		}
-		apkArgs = append(apkArgs, dst)
+	apkArgs, err := d.stageAndVerifyArtifacts(ctx, feed, httpCli, stageDir, targets)
+	if err != nil {
+		return nil, err
 	}
 	simArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--simulate"}, apkArgs...)
 	if out, serr := d.plat.Runner.Run(ctx, "apk", simArgs...); serr != nil {

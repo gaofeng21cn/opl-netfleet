@@ -593,10 +593,16 @@ func (m *Manager) ApplySignedBundle(
 		m.writeMetaLocked(meta)
 		return Loaded{}, err
 	}
-	if pinnedVersion != nil && strings.TrimSpace(*pinnedVersion) != "" && doc.BundleVersion != strings.TrimSpace(*pinnedVersion) {
+	hasPin := pinnedVersion != nil && strings.TrimSpace(*pinnedVersion) != ""
+	if hasPin && doc.BundleVersion != strings.TrimSpace(*pinnedVersion) {
 		meta.LastError = "pinned_version_mismatch"
 		m.writeMetaLocked(meta)
 		return Loaded{}, errors.New("pinned_version_mismatch")
+	}
+	if !hasPin && meta.Version != "" && CompareBundleVersion(doc.BundleVersion, meta.Version) < 0 {
+		meta.LastError = "bundle_version_rollback"
+		m.writeMetaLocked(meta)
+		return Loaded{}, errors.New("bundle_version_rollback")
 	}
 
 	if m.opts.EnsureRulesetsFn != nil {
