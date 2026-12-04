@@ -17,7 +17,7 @@ import type { DesktopNetFleetClient } from './client';
 import type { DesktopSnapshot } from './types';
 import { DesktopConfiguration } from './DesktopConfiguration';
 import { DesktopTools, RuntimeControls, SubscriptionManager, type RunAction } from './panels';
-import { openDashboardThroughHost, reportHostState } from './hostBridge';
+import { openDashboardThroughHost, reportHostState, triggerHostWindowDrag } from './hostBridge';
 import { hostState } from './hostState';
 import type { NetworkMode } from './types';
 
@@ -165,7 +165,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const sourceDialogOpen = showSubscriptions && view === 'providers';
   const readFailure = (readError || snapshot?.error) && <div className="nf-alert" role="alert"><AlertCircle aria-hidden="true" /><span>{readError || snapshot?.error}</span></div>;
   const feedback = <ActionFeedback progress={progress} elapsed={elapsed} result={result} inline={sourceDialogOpen} onDismiss={dismissResult} />;
-  return <Shell notice={!sourceDialogOpen && feedback} platform="desktop" view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardReasons[snapshot?.dashboard?.reason ?? ''] || 'Zashboard 当前不可用'} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()}>
+  return <Shell notice={!sourceDialogOpen && feedback} platform="desktop" view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardReasons[snapshot?.dashboard?.reason ?? ''] || 'Zashboard 当前不可用'} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()} onWindowDrag={triggerHostWindowDrag}>
 
     {!sourceDialogOpen && readFailure}
     {!snapshot && <p className="nf-empty">{busy ? '正在读取本机运行状态…' : '尚未取得本机状态。请使用“刷新”重新连接。'}</p>}

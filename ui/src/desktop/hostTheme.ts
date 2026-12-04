@@ -2,7 +2,10 @@
 // The page owns the tint ramp the shared design tokens expect.
 
 declare global {
-  interface Window { __netfleetHostAccent?: string }
+  interface Window {
+    __netfleetHostAccent?: string;
+    __netfleetApplyHostAccent?: (accent?: string) => boolean;
+  }
 }
 
 export interface HostAccentTokens {
@@ -56,12 +59,16 @@ export function hostAccentTokens(input: string | null | undefined): HostAccentTo
 }
 
 export function applyHostAccent(accent: string | null | undefined, target: HTMLElement = document.documentElement): boolean {
+  const color = accent ? parse(accent) : null;
   const tokens = hostAccentTokens(accent);
-  if (!tokens) return false;
+  if (!color || !tokens) return false;
   target.style.setProperty('--nf-host-accent', tokens.accent);
   target.style.setProperty('--nf-host-accent-strong', tokens.strong);
   target.style.setProperty('--nf-host-accent-soft', tokens.soft);
   target.style.setProperty('--nf-host-accent-border', tokens.border);
   target.style.setProperty('--nf-host-accent-foreground', tokens.foreground);
+  target.style.setProperty('--nf-host-accent-soft-dark', `rgba(${color.r}, ${color.g}, ${color.b}, 0.22)`);
+  target.style.setProperty('--nf-host-accent-border-dark', `rgba(${color.r}, ${color.g}, ${color.b}, 0.44)`);
+  target.style.setProperty('--nf-host-accent-strong-dark', toHex(mix(color, WHITE, 0.14)));
   return true;
 }

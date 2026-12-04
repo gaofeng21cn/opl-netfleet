@@ -46,6 +46,7 @@ interface ShellProps {
   onSelect(): void;
   onDisable(): void;
   onOpenDashboard(): void;
+  onWindowDrag?: (action: 'drag' | 'zoom') => void;
   children: React.ReactNode;
   notice?: React.ReactNode;
 }
@@ -67,14 +68,26 @@ export function Shell({
   onSelect,
   onDisable,
   onOpenDashboard,
+  onWindowDrag,
   children,
   notice,
 }: ShellProps) {
   const items = nav(platform === 'desktop' ? 'desktop' : 'openwrt');
+  const dragProps = platform === 'desktop' && onWindowDrag ? {
+    onMouseDown: (event: React.MouseEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      if ((event.target as HTMLElement).closest('button, a, input, select, textarea, label, [role="button"]')) return;
+      onWindowDrag('drag');
+    },
+    onDoubleClick: (event: React.MouseEvent<HTMLElement>) => {
+      if ((event.target as HTMLElement).closest('button, a, input, select, textarea, label, [role="button"]')) return;
+      onWindowDrag('zoom');
+    },
+  } : {};
   return (
     <div className={`nf-app${platform === 'desktop' ? ' nf-desktop' : ''}`}>
       <aside className="nf-sidebar">
-        <div className="nf-brand">
+        <div className="nf-brand" {...dragProps}>
           {platform === 'desktop' ? <img src="/logo.png" alt="" className="nf-brand-logo" /> : <Network aria-hidden="true" />}
           <span><strong>OPL</strong> NetFleet</span>
         </div>
@@ -104,7 +117,7 @@ export function Shell({
       </aside>
 
       <div className="nf-stage">
-        <header className="nf-toolbar">
+        <header className="nf-toolbar" {...dragProps}>
           {preview ? (
             <div className="nf-preview-control">
               <Activity aria-hidden="true" />
