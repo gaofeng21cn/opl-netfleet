@@ -220,6 +220,19 @@ func (m *Manager) activeRedirectsLocked(pol policy.PolicyDocumentV3) []HTTPRedir
 	return out
 }
 
+func (m *Manager) activeRedirectIDsLocked(pol policy.PolicyDocumentV3) []string {
+	active := m.activeRedirectsLocked(pol)
+	if len(active) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(active))
+	for _, r := range active {
+		ids = append(ids, r.ID)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 func (m *Manager) lookupActiveRedirect(host string) (HTTPRedirect, bool) {
 	if host == "" {
 		return HTTPRedirect{}, false
@@ -326,10 +339,13 @@ type candidateSample struct {
 }
 
 // RunProbeRound executes the WAN-bound two-stage probe across active IP pools and updates circuit-breaker states.
+// It returns true only when Mihomo's compiled config overlay changes (entering/leaving optimized pool IPs or changing active redirects),
+// avoiding spurious force reloads on cold-start or degraded-to-degraded no-op transitions.
 func (m *Manager) RunProbeRound(ctx context.Context) bool {
 	m.mu.RLock()
 	cfg := m.cfg
 	pol := m.pol
+	prevRedirIDs := m.activeRedirectIDsLocked(pol)
 	prevStates := make(map[string]PoolRuntimeState, len(m.poolState))
 	for k, v := range m.poolState {
 		prevStates[k] = v
@@ -343,7 +359,7 @@ func (m *Manager) RunProbeRound(ctx context.Context) bool {
 	iface := m.outboundIface()
 	nowISO := m.clock().UTC().Format(time.RFC3339)
 	updates := map[string]PoolRuntimeState{}
-	changed := false
+	overlayChanged := false
 
 	for _, pool := range cfg.IPPools {
 		overseas, plain := ecosystemBypassed(pol, pool.Ecosystem)
@@ -353,8 +369,10 @@ func (m *Manager) RunProbeRound(ctx context.Context) bool {
 		prev := prevStates[pool.ID]
 		next := m.probeSinglePool(ctx, pool, prev, iface, nowISO)
 		updates[pool.ID] = next
-		if prev.State != next.State || !slices.Equal(prev.SelectedIPs, next.SelectedIPs) {
-			changed = true
+		prevOpt := prev.State == "optimized" && len(prev.SelectedIPs) > 0
+		nextOpt := next.State == "optimized" && len(next.SelectedIPs) > 0
+		if prevOpt != nextOpt || (nextOpt && !slices.Equal(prev.SelectedIPs, next.SelectedIPs)) {
+			overlayChanged = true
 		}
 	}
 
@@ -365,9 +383,13 @@ func (m *Manager) RunProbeRound(ctx context.Context) bool {
 	for id, st := range updates {
 		m.poolState[id] = st
 	}
+	afterRedirIDs := m.activeRedirectIDsLocked(m.pol)
+	if !slices.Equal(prevRedirIDs, afterRedirIDs) {
+		overlayChanged = true
+	}
 	m.persistRuntimeLocked()
 	m.mu.Unlock()
-	return changed
+	return overlayChanged
 }
 
 func (m *Manager) probeSinglePool(ctx context.Context, pool IPPool, prev PoolRuntimeState, iface, nowISO string) PoolRuntimeState {
