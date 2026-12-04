@@ -82,7 +82,7 @@ refresh 复用现有编译、应用、探针及失败回滚；内容及节点 DN
 
 Profile 顺序固定为已启用出口组、其他保留组和 NetFleet 内部探针槽位组；Mihomo 保留的 `GLOBAL` 只代表全局模式控制面，Policy Source 不得再创建大小写近似的 `Global` 业务组。内部探针槽位组设置 `hidden: true` 供支持该字段的客户端使用，但正确拓扑和可见业务组绝不依赖 hidden。`fail_open.probes` 是 enable/select 的通道成功条件；`DIRECT`、Recovery Profile 恢复和 passthrough 只把同一结果作为独立业务证据。`schema_version: 3` manifest 分别保存 Policy Source 和 Recovery Profile 的 ref/digest，并保存 `egresses`（含 `fallback_egress` 链）、`route_units`、`services`、规则归属、Fail-Open stages、provider section、runtime source path 和 policy digest。
 
-内置 `base-v2` 的服务目录引用同一上游 commit 的锁定 MRS 与极少量官方精确域名。Mihomo 按规则数组首条命中，因此具体业务必须在更宽泛的厂商、CN 或非 CN 分类之前：Tailscale/管理链路直连、target-local `routing_rules`、私网 domain/IP -> `gemini`/`openai`/`apple-intelligence`/`claude`/`gmail`/`disney-plus`/`netflix`（特殊规则分组）-> `github`（海外加速，置于 Microsoft 生态前）-> `domestic-media`/`apple`/`microsoft`/`steam`/`xbox`/`playstation`/`nintendo`（默认固定直连生态）-> `youtube`/`google-drive`/`telegram`/`social`/`google-general`/`ai-other`（海外加速）-> `cn-direct`（国内媒体/CN）-> `overseas-default`（`geolocation-!cn` + `MATCH`）。IP 规则使用 `no-resolve`，避免为了匹配规则额外解析；没有当前真实分类规则的“下载”等分组不得存在。
+内置 `base-v2` 的服务目录引用同一上游 commit 的锁定 MRS 与极少量官方精确域名。Mihomo 按规则数组首条命中，因此具体业务与一阶段直连下载拆分子服务必须在更宽泛的厂商、CN 或非 CN 分类之前：Tailscale/管理链路直连、target-local `routing_rules`、私网 domain/IP -> `gemini`/`openai`/`apple-intelligence`/`claude`/`gmail`/`disney-plus`/`netflix`（特殊规则分组）-> `github`（海外加速，置于 Microsoft 生态前）-> `domestic-media`/`xbox-cdn`/`steam-cdn`/`game-cdn`/`apple`/`microsoft`/`steam`/`xbox`/`playstation`/`nintendo`（默认直连生态与商店-下载分离服务；归属 `direct` 的域名/规则集在编译与 `ApplyMihomoDefaults` 时注入国内 DoH `nameserver-policy`）-> `youtube`/`google-drive`/`telegram`/`social`/`google-general`/`ai-other`（海外加速）-> `cn-direct`（国内媒体/CN）-> `overseas-default`（`geolocation-!cn` + `MATCH`）。IP 规则使用 `no-resolve`，避免为了匹配规则额外解析；没有当前真实分类规则的“下载”等分组不得存在。
 
 显示证据的持久化和可比性见[显示证据](evidence.md)；它不参与编译或选择。用户可见策略与异常降级直接使用内置 `DIRECT`，不再生成隐藏的 `NETFLEET-DIRECT-GUARD` 伪组。
 
@@ -103,6 +103,12 @@ OpenWrt 原生后端的内置 bundle 可启用独立于机场订阅的规则数�
 中断后先恢复或按已接受 generation 重建，不重复未知结果的写入。失败不推进成功时间。
 没有数据变更时只推进成功时间，不重载核心或修改防火墙。状态中的成功必须同时包含
 核心规则与国内集合生效证据；文件时间不能代替上游 commit 或生效结果。
+
+### 签名规则包（`rule-bundle.v1`）与直连下载 CDN 优选引擎（`direct-cdn.v1`）
+
+- **签名规则包三级热更新**：`netfleetd` 将内置静态种子（`policy-sources/base-v2.json`、`rulesets.lock.json`、`probes.v1.json`、`direct-cdn.v1.json`）与运行时激活目录分层管理，按 `Cloud 心跳 desired_rule_bundle_version → 官方 Release Feed → 安装包内置种子` 优先级加载。候选包必须通过内置公钥（Ed25519 `usign`）验签、`min_netfleet_version` 兼容校验及各 artifact SHA-256 核对后方可激活；异常包在 `staging/` 拒绝并保留既有 `active/` 或内置种子继续运行。
+- **直连下载 CDN 优选与 VIP 302 降级**：当 `main.direct_cdn_opt` 启用（默认开启）且对应生态未切换为 `direct_mode: "plain"` 或 `egress: "overseas"` 时，`netfleetd` 启动无状态 HTTP 302 Responder（非私网占位 VIP `198.19.254.254:80`，OpenWrt 经 `hijack.ut` `direct_cdn_vip`/`direct_cdn_port` 按精确 `ip daddr 198.19.254.254 tcp dport 80` 重定向至本地监听端口，不占用 LuCI 管理口）：仅接受白名单 `source_hosts` 的 `GET`/`HEAD` 请求（未知 `Host` 返回 `421`，非 `GET`/`HEAD` 返回 `405`），对上游返回 404 或超时的条目按 `fallback_host` 回退国际 CDN。
+- **WAN 绑定测速与成对 DNS 反黑洞约束**：IP 池优选器绑定物理 WAN 网卡（Linux `SO_BINDTODEVICE` / macOS `IP_BOUND_IF`）执行两阶段 RTT 与 64 KB Range 吞吐探测；仅在某域名具备有效优选 IPv4（或活跃 VIP）时才在编译产物中成对注入 `hosts[domain]` 与 `nameserver-policy[domain] = "rcode://success"`，严禁空 `hosts` 时单独注入 `rcode://success`。候选全灭时自动将该池标记为 `degraded_fallback_dns` 并成对撤回注入退回国内默认 DNS；关闭 `main.direct_cdn_opt`、`disable` 或切换至 `"plain"`/`"overseas"` 时同步清理监听端口、防火墙参数与 `hosts` 注入。
 
 ## Activation 与无中断热重载
 

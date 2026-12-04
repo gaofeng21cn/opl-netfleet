@@ -338,6 +338,13 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	if idxCDN < 0 || idxStore < 0 || idxCDN >= idxStore {
 		t.Fatalf("expected CDN download ruleset (%d) to precede storefront ruleset (%d)", idxCDN, idxStore)
 	}
+	if compiled.Config["dns"] == nil {
+		compiled.Config["dns"] = map[string]any{"enable": true}
+	}
+	ApplyMihomoDefaults(compiled.Config, true)
+	if _, leftover := compiled.Config["netfleet-direct-dns"]; leftover {
+		t.Fatalf("expected netfleet-direct-dns metadata to be consumed by ApplyMihomoDefaults")
+	}
 	dnsMap, _ := compiled.Config["dns"].(map[string]any)
 	nsPol, _ := dnsMap["nameserver-policy"].(map[string]any)
 	if _, ok := nsPol["rule-set:game-platforms-download"]; !ok {

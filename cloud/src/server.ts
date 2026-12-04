@@ -88,7 +88,10 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
         rulesetMatch[1],
         parsedUrl.searchParams.get("sha256"),
       );
-      if ("rawBody" in rsResult && rsResult.rawBody) {
+      if ("rawBody" in rsResult) {
+        if (!rsResult.rawBody || rsResult.rawBody.byteLength === 0) {
+          return json(response, 404, { error: "ruleset_not_found" });
+        }
         response.writeHead(rsResult.status, {
           "content-type": "application/octet-stream",
           "cache-control": "public, max-age=31536000, immutable",

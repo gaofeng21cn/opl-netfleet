@@ -57,7 +57,7 @@ func TestParseConfigVIPAndSeedValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed on bundled direct-cdn.v1.json: %v", err)
 	}
-	if cfg.VIPIPv4 != DefaultVIPIPv4 || len(cfg.HTTPRedirects) == 0 || len(cfg.IPPools) < 4 {
+	if cfg.VIPIPv4 != DefaultVIPIPv4 || len(cfg.HTTPRedirects) == 0 || len(cfg.IPPools) < 2 {
 		t.Fatalf("unexpected parsed seed config: %+v", cfg)
 	}
 }

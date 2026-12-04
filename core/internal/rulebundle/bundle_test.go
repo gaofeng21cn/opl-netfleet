@@ -123,14 +123,14 @@ func TestPythonBuilderCrossVerificationWithGoUsignAndSPKI(t *testing.T) {
 			t.Fatalf("python3 %v failed: %v\n%s", args, err, out)
 		}
 	}
-	runPy(filepath.Join(repoRoot, "scripts", "netfleet_usign.py"), "keygen", "-s", secKey, "-p", pubKey, "--pem-out", pemKey)
+	runPy(filepath.Join(repoRoot, "scripts", "netfleet_usign.py"), "keygen", "--key", secKey, "--pub", pubKey, "--pem-out", pemKey)
 	runPy(
 		filepath.Join(repoRoot, "scripts", "netfleet_rule_bundle.py"), "build",
-		"--bundle-version", "2026.12.04.2",
+		"--version", "2026.12.04.2",
 		"--min-netfleet-version", "0.9.60",
 		"--config-root", seedDir,
-		"--seckey", secKey,
-		"--output", outBundle,
+		"--key", secKey,
+		"--out", outBundle,
 	)
 
 	rawBundle, err := os.ReadFile(outBundle)

@@ -8,4 +8,4 @@
 
 ## 提案列表
 
-- [`direct-cdn-and-rule-bundle.md`](direct-cdn-and-rule-bundle.md)：直连下载 CDN 优选引擎（`direct-cdn.v1` 无状态 VIP 302 降级、WAN 绑定 IP 测速与自动探测熔断）、双层逃生开关与 Cloud 默认纳管的签名规则包热分发（`rule-bundle.v1`）。
+当前暂无未进入实现的公开提案。

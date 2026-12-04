@@ -37,3 +37,4 @@
 - **断云不掉网**：未启用配对的设备保持静默，不发起任何云端外联；已配对设备在云端不可达、证书异常、响应校验失败或下发配置无法通过本地编译与保护探针验证时，严格保留本地既有有效订阅与运行 Profile，维持 DIRECT-first 护栏。
 - **远程切模式防锁死**：远程下发切换至 `mihomo` 或 `openwrt` 模式后，设备端保持独立同步探测并在 15 秒云端不可达（且未显式勾选允许离线断开）时自动回滚至切换前模式，防止异地误操作导致网关永久失联。
 - **物理与固件禁区**：云端控制面永不提供或触发 `reboot`、`poweroff`、`sysupgrade`、`firstboot` 等设备电源或固件操作，也不接管站点本地 WAN/LAN 地址与上游基础 DNS。
+- **签名规则包与镜像转发**：云端托管已签名的 `rule-bundle.v1`（结合站点 `safety.rule_bundle_pin` 计算心跳下发的 `desired_rule_bundle_version`）并代理缓存锁定的 `.mrs` 规则集（`/api/v1/agent/rule-bundle`、`/api/v1/agent/rulesets/:name`），设备端独立校验 Ed25519 `usign` 签名与 `rulesets.lock.json` SHA-256 摘要。
