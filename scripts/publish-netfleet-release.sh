@@ -129,7 +129,9 @@ fi
 
 gh release create "$tag" --repo "$repo" --verify-tag --draft \
   --title "NetFleet $tag" \
-  --notes "Versioned NetFleet OpenWrt thin-shell APK/IPK packages and signed pure-source Release Bundle qualified for ARM64 OpenWrt 25.12 (apk) and 24.10 (opkg)."
+  --notes "Versioned NetFleet OpenWrt thin-shell APK/IPK packages and signed pure-source Release Bundle qualified for ARM64 OpenWrt 25.12 (apk) and 24.10 (opkg).
+
+macOS Apple Silicon (`arm64`) builds are released after isolated VM qualification. For first-time installation, run \`brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet\`, or download the fixed \`macos-stable\` assets: [\`OPL-NetFleet-macos-arm64.dmg\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg) and [\`OPL-NetFleet-macos-arm64.dmg.sha256\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg.sha256)."
 draft_created=1
 release_id=$(gh release view "$tag" --repo "$repo" --json databaseId --jq .databaseId)
 [[ "$release_id" =~ ^[0-9]+$ ]] || die 'cannot resolve draft release id'

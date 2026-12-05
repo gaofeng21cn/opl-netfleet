@@ -116,8 +116,8 @@ Release 并下载公开资产校验。主线前进后仍使用已冻结并验收
 
 macOS 使用同一产品 `vX.Y.Z` tag，版本对应应用 `Info.plist`。旧 `macos-v` Release
 保留原资产。发布入口将通过验收的 DMG、`OPL-NetFleet-macos-arm64.dmg.sha256` 和 Ed25519 签名的
-`appcast.xml` 追加到同一产品 Release，并将 `appcast.xml` 同步到非 `latest` 的浮动
-`macos-stable` Release，使 OpenWrt 独立发布不会打断 macOS Sparkle 更新源。
+`appcast.xml` 追加到同一产品 Release，并将三份资产同步到非 `latest` 的浮动
+`macos-stable` Release，既提供不受 OpenWrt 日常发版影响的 macOS 初次安装固定直链，又保持 Sparkle 更新源稳定。
 应用内自更新由 Sparkle 2 验证 `appcast.xml` 的 Ed25519 签名与 Apple 代码签名/公证，
 确认安装前经由宿主标准退出路径停止核心并撤销网络接管。
 按[签名与 DMG](macos.md#签名与-dmg)构建、公证并冻结 arm64 DMG，完成最终包的隔离
@@ -164,6 +164,6 @@ gh workflow run macos-sparkle-release.yml --repo gaofeng21cn/opl-netfleet --ref 
 原 OpenWrt Feed 资产与 `macos-stable` 的 enclosure URL、产品版本和构建号。
 
 同一 tag 的 OpenWrt Feed 与 macOS DMG 各自核对自己的资产和摘要。追加已验收的
-DMG 与 `appcast.xml` 保持既有 Feed 资产原字节，不创建独立版本；浮动 `macos-stable` 仅承载
-指向最新已签名 DMG 的 `appcast.xml`。分发构建支持用户确认后的
+DMG 与 `appcast.xml` 保持既有 Feed 资产原字节，不创建独立版本；浮动 `macos-stable` 同时承载
+最新已验收 `OPL-NetFleet-macos-arm64.dmg`、`.sha256`（供首次安装固定直链下载）与指向对应版本化资产的 `appcast.xml`（供 Sparkle 自更新）。分发构建支持用户确认后的
 Sparkle 2 原生自更新，不执行后台静默替换，也不自动更新本地开发构建。

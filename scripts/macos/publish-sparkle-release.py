@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish the three sealed macOS assets and advance the independent Sparkle feed."""
+"""Publish the three sealed macOS assets and advance the independent Sparkle and direct-download feed."""
 
 import argparse
 import hashlib
@@ -16,10 +16,21 @@ from zipfile import BadZipFile, ZipFile
 
 
 DMG = "OPL-NetFleet-macos-arm64.dmg"
+CHECKSUM = DMG + ".sha256"
 APPCAST = "appcast.xml"
-VERSION_ASSETS = (DMG, DMG + ".sha256", APPCAST)
+VERSION_ASSETS = (DMG, CHECKSUM, APPCAST)
 STABLE = "macos-stable"
 PREVIOUS = "appcast.previous.xml"
+STABLE_PREVIOUS = {
+    DMG: "OPL-NetFleet-macos-arm64.previous.dmg",
+    CHECKSUM: "OPL-NetFleet-macos-arm64.dmg.previous.sha256",
+    APPCAST: PREVIOUS,
+}
+STABLE_STAGED = {
+    DMG: "OPL-NetFleet-macos-arm64-{build}.dmg",
+    CHECKSUM: "OPL-NetFleet-macos-arm64-{build}.dmg.sha256",
+    APPCAST: "appcast-{build}.xml",
+}
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 MAX_APPCAST_BYTES = 262144
 CANDIDATE_WORKFLOW = ".github/workflows/macos-sparkle-release.yml"
@@ -151,67 +162,103 @@ def upload_asset(repo, tag, path, identity):
         raise ReleaseError(f"Could not verify upload of {tag}/{path.name}")
 
 
-def rename_stable_asset(repo, asset, name):
+def rename_stable_asset(repo, asset, name, label="asset"):
     try:
         gh("api", "--method", "PATCH", f"repos/{repo}/releases/assets/{asset['id']}", "--raw-field", f"name={name}")
     except ReleaseError:
         pass
     result = release_assets(repo, STABLE).get(name)
     if result is None or result["id"] != asset["id"] or not same_asset(result, (asset["digest"], asset["size"])):
-        raise ReleaseError(f"Could not verify stable appcast rename to {name}")
+        raise ReleaseError(f"Could not verify stable {label} rename to {name}")
 
 
-def remove_previous(repo, asset):
+def remove_stable_asset(repo, asset, name, label="asset"):
     try:
         gh("api", "--method", "DELETE", f"repos/{repo}/releases/assets/{asset['id']}")
     except ReleaseError:
         pass
-    if PREVIOUS in release_assets(repo, STABLE):
-        raise ReleaseError("Could not remove the previous stable appcast")
+    if name in release_assets(repo, STABLE):
+        raise ReleaseError(f"Could not remove the previous stable {label}")
 
 
-def promote(repo, source, appcast, candidate, xml):
-    identity = digest(xml), len(xml)
+def stable_notes(repo, tag, bundle_hash):
+    return (
+        f"Latest isolated-VM-qualified macOS Apple Silicon (`arm64`) release: **{tag}**.\n\n"
+        f"- **Direct Download**: [`{DMG}`](https://github.com/{repo}/releases/download/{STABLE}/{DMG}) "
+        f"([`.sha256`](https://github.com/{repo}/releases/download/{STABLE}/{CHECKSUM}) · `{bundle_hash}`)\n"
+        f"- **Homebrew**: `brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet`\n"
+        f"- **Sparkle 2 Feed**: `https://github.com/{repo}/releases/download/{STABLE}/{APPCAST}` "
+        f"(versioned tag: [`{tag}`](https://github.com/{repo}/releases/tag/{tag}))"
+    )
+
+
+def swap_stable_asset(repo, directory, name, source_path, identity, candidate, xml, label):
+    prev_name = STABLE_PREVIOUS[name]
+    assets = release_assets(repo, STABLE)
+    if name in assets and same_asset(assets[name], identity):
+        if prev_name in assets:
+            remove_stable_asset(repo, assets[prev_name], prev_name, label)
+        return
+    if name not in assets and prev_name not in assets:
+        upload_asset(repo, STABLE, source_path, identity)
+        return
+
+    staged = directory / STABLE_STAGED[name].format(build=candidate[1])
+    shutil.copy2(source_path, staged)
+    if staged.name not in assets:
+        upload_asset(repo, STABLE, staged, identity)
+    assets, _ = check_stable(repo, candidate, xml)
+    incoming = assets.get(staged.name)
+    if incoming is None or not same_asset(incoming, identity):
+        raise ReleaseError(f"Staged stable {label} differs from the sealed {label}")
+    if name in assets:
+        if prev_name in assets:
+            remove_stable_asset(repo, assets[prev_name], prev_name, label)
+        rename_stable_asset(repo, assets[name], prev_name, label)
+    try:
+        rename_stable_asset(repo, incoming, name, label)
+    except ReleaseError:
+        remaining = release_assets(repo, STABLE)
+        if name not in remaining and prev_name in remaining:
+            rename_stable_asset(repo, remaining[prev_name], name, label)
+        raise
+    remaining = release_assets(repo, STABLE)
+    if prev_name in remaining:
+        remove_stable_asset(repo, remaining[prev_name], prev_name, label)
+
+
+def promote(repo, source, tag, paths, identities, bundle_hash, candidate, xml):
+    notes = stable_notes(repo, tag, bundle_hash)
     assets, current_xml = check_stable(repo, candidate, xml)
     if assets is None:
         try:
             gh(
-                "release", "create", STABLE, str(appcast), "--target", source, "--title", "macOS Stable Feed",
-                "--notes", "Floating Sparkle appcast channel for signed macOS releases.",
-                "--latest=false", "--repo", repo,
+                "release", "create", STABLE, str(paths[APPCAST]), "--target", source, "--title", "macOS Stable Feed",
+                "--notes", notes, "--latest=false", "--repo", repo,
             )
         except ReleaseError:
             pass
-    elif current_xml != xml or APPCAST not in assets:
-        # Keep a verified copy of the old feed while GitHub swaps the asset names.
-        # An interrupted swap can still establish the previous public build.
-        with TemporaryDirectory(prefix="netfleet-stable-appcast-") as directory:
-            staged = Path(directory) / f"appcast-{candidate[1]}.xml"
-            staged.write_bytes(xml)
-            if staged.name not in assets:
-                upload_asset(repo, STABLE, staged, identity)
-            assets, _ = check_stable(repo, candidate, xml)
-            incoming = assets.get(staged.name)
-            if incoming is None or not same_asset(incoming, identity):
-                raise ReleaseError("Staged stable appcast differs from the sealed appcast")
-            if APPCAST in assets:
-                if PREVIOUS in assets:
-                    remove_previous(repo, assets[PREVIOUS])
-                rename_stable_asset(repo, assets[APPCAST], PREVIOUS)
-            try:
-                rename_stable_asset(repo, incoming, APPCAST)
-            except ReleaseError:
-                remaining = release_assets(repo, STABLE)
-                if APPCAST not in remaining and PREVIOUS in remaining:
-                    rename_stable_asset(repo, remaining[PREVIOUS], APPCAST)
-                raise
+
+    with TemporaryDirectory(prefix="netfleet-stable-assets-") as directory:
+        staging_dir = Path(directory)
+        # Promote fixed-URL DMG and checksum before advancing appcast.xml so interrupted runs preserve rollback safety.
+        swap_stable_asset(repo, staging_dir, DMG, paths[DMG], identities[DMG], candidate, xml, "DMG")
+        swap_stable_asset(repo, staging_dir, CHECKSUM, paths[CHECKSUM], identities[CHECKSUM], candidate, xml, "checksum")
+        if assets is not None and (current_xml != xml or APPCAST not in assets):
+            swap_stable_asset(repo, staging_dir, APPCAST, paths[APPCAST], identities[APPCAST], candidate, xml, "appcast")
+
+    gh("release", "edit", STABLE, "--title", "macOS Stable Feed", "--notes", notes, "--repo", repo)
 
     assets = release_assets(repo, STABLE)
     if APPCAST not in assets or download_appcast(repo, assets[APPCAST]) != xml:
         raise ReleaseError("Stable appcast readback differs from the sealed appcast")
-    verify_public_asset(repo, STABLE, APPCAST, identity)
-    if PREVIOUS in assets:
-        remove_previous(repo, assets[PREVIOUS])
+    for name in VERSION_ASSETS:
+        if name not in assets or not same_asset(assets[name], identities[name]):
+            raise ReleaseError(f"Stable {name} readback differs from the sealed asset")
+        verify_public_asset(repo, STABLE, name, identities[name])
+    for prev_name in STABLE_PREVIOUS.values():
+        if prev_name in assets:
+            remove_stable_asset(repo, assets[prev_name], prev_name)
 
 
 def verify_qualification(receipt, bundle_hash, candidate):
@@ -341,11 +388,11 @@ def publish(repo, tag, directory, qualification):
     if candidate[0] != stable_version(tag[1:], "1")[0] or length != len(bundle):
         raise ReleaseError("Sealed appcast does not match the selected release DMG")
     bundle_hash = hashlib.sha256(bundle).hexdigest()
-    if paths[DMG + ".sha256"].read_text().split() != [bundle_hash, DMG]:
+    if paths[CHECKSUM].read_text().split() != [bundle_hash, DMG]:
         raise ReleaseError("Sealed DMG does not match its checksum")
     source = verify_qualification(qualification, bundle_hash, candidate)
     identities = {name: (digest(data), len(data)) for name, data in (
-        (DMG, bundle), (APPCAST, xml), (DMG + ".sha256", paths[DMG + ".sha256"].read_bytes()),
+        (DMG, bundle), (APPCAST, xml), (CHECKSUM, paths[CHECKSUM].read_bytes()),
     )}
 
     tag_identity = gh("api", f"repos/{repo}/commits/{tag}", "--jq", "[.sha, .commit.tree.sha] | .[]")
@@ -364,7 +411,7 @@ def publish(repo, tag, directory, qualification):
         raise ReleaseError("Published macOS asset readback differs from the sealed artifacts")
     for name, identity in identities.items():
         verify_public_asset(repo, tag, name, identity)
-    promote(repo, source[0], paths[APPCAST], candidate, xml)
+    promote(repo, source[0], tag, paths, identities, bundle_hash, candidate, xml)
     print(f"Verified macOS release assets and public Sparkle feed for {tag}")
 
 
