@@ -41,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: netfleet-macos-sparkle-${{ inputs.mode || 'build' }}
+  group: netfleet-macos-sparkle-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:

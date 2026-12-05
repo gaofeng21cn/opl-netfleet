@@ -86,6 +86,7 @@ type persistedMeta struct {
 	Version       string  `json:"version"`
 	Source        string  `json:"source"`
 	PinnedVersion *string `json:"pinned_version,omitempty"`
+	LocalPin      bool    `json:"local_pin,omitempty"`
 	LastCheckedAt string  `json:"last_checked_at,omitempty"`
 	LastError     string  `json:"last_error,omitempty"`
 }
@@ -441,8 +442,10 @@ func (m *Manager) SetPinnedVersion(pin *string) {
 	if pin != nil && strings.TrimSpace(*pin) != "" {
 		v := strings.TrimSpace(*pin)
 		meta.PinnedVersion = &v
+		meta.LocalPin = true
 	} else {
 		meta.PinnedVersion = nil
+		meta.LocalPin = false
 	}
 	m.writeMetaLocked(meta)
 }
@@ -593,8 +596,12 @@ func (m *Manager) ApplySignedBundle(
 		m.writeMetaLocked(meta)
 		return Loaded{}, err
 	}
-	hasPin := pinnedVersion != nil && strings.TrimSpace(*pinnedVersion) != ""
-	if hasPin && doc.BundleVersion != strings.TrimSpace(*pinnedVersion) {
+	effectivePin := pinnedVersion
+	if effectivePin == nil && meta.LocalPin {
+		effectivePin = meta.PinnedVersion
+	}
+	hasPin := effectivePin != nil && strings.TrimSpace(*effectivePin) != ""
+	if hasPin && doc.BundleVersion != strings.TrimSpace(*effectivePin) {
 		meta.LastError = "pinned_version_mismatch"
 		m.writeMetaLocked(meta)
 		return Loaded{}, errors.New("pinned_version_mismatch")
@@ -654,7 +661,16 @@ func (m *Manager) ApplySignedBundle(
 	loaded.Source = source
 	meta.Version = doc.BundleVersion
 	meta.Source = source
-	meta.PinnedVersion = pinnedVersion
+	if pinnedVersion != nil {
+		if trimmed := strings.TrimSpace(*pinnedVersion); trimmed != "" {
+			meta.PinnedVersion = &trimmed
+		} else {
+			meta.PinnedVersion = nil
+		}
+		meta.LocalPin = false
+	} else if !meta.LocalPin {
+		meta.PinnedVersion = nil
+	}
 	meta.LastError = ""
 	m.writeMetaLocked(meta)
 	return loaded, nil
@@ -703,7 +719,21 @@ func (m *Manager) SyncFromReleaseFeed(ctx context.Context, feedURL string, allow
 		BundleVersion string `json:"bundle_version"`
 	}
 	if json.Unmarshal(rawBundle, &hdr) == nil && hdr.BundleVersion != "" {
+		m.mu.Lock()
+		localPin := ""
+		if pm := m.readMetaLocked(); pm.LocalPin && pm.PinnedVersion != nil {
+			localPin = strings.TrimSpace(*pm.PinnedVersion)
+		}
+		m.mu.Unlock()
 		cur := m.StatusSnapshot()
+		if localPin != "" && hdr.BundleVersion != localPin {
+			m.mu.Lock()
+			meta := m.readMetaLocked()
+			meta.LastCheckedAt = m.opts.Clock().UTC().Format(time.RFC3339)
+			m.writeMetaLocked(meta)
+			m.mu.Unlock()
+			return false, Loaded{}, nil
+		}
 		if CompareBundleVersion(hdr.BundleVersion, cur.ActiveVersion) <= 0 {
 			m.mu.Lock()
 			meta := m.readMetaLocked()

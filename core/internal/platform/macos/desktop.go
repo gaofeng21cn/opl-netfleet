@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -339,15 +340,18 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 	if sockPath == "" {
 		sum := sha256.Sum256([]byte(a.opts.StateDir))
 		sockDir := filepath.Join(os.TempDir(), fmt.Sprintf("opl-netfleet-%d-%s", os.Getuid(), hex.EncodeToString(sum[:6])))
-		_ = os.MkdirAll(sockDir, 0o700)
 		sockPath = filepath.Join(sockDir, "owner.sock")
 	}
-	_ = os.Remove(sockPath)
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err == nil {
-		if rpcLn, rerr := net.Listen("unix", sockPath); rerr == nil {
-			_ = os.Chmod(sockPath, 0o600)
-			a.rpcSrv = &http.Server{Handler: http.HandlerFunc(a.serveSocket)}
-			go func() { _ = a.rpcSrv.Serve(rpcLn) }()
+	sockDir := filepath.Dir(sockPath)
+	if err := os.MkdirAll(sockDir, 0o700); err == nil {
+		_ = os.Chmod(sockDir, 0o700)
+		if dirInfo, stErr := os.Lstat(sockDir); stErr == nil && dirInfo.IsDir() && (dirInfo.Mode()&os.ModeSymlink) == 0 {
+			_ = os.Remove(sockPath)
+			if rpcLn, rerr := net.Listen("unix", sockPath); rerr == nil {
+				_ = os.Chmod(sockPath, 0o600)
+				a.rpcSrv = &http.Server{Handler: http.HandlerFunc(a.serveSocket)}
+				go func() { _ = a.rpcSrv.Serve(rpcLn) }()
+			}
 		}
 	}
 
@@ -541,7 +545,9 @@ func (a *DesktopApp) serveWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		if r.Header.Get("Authorization") != "Bearer "+a.webToken {
+		gotAuth := sha256.Sum256([]byte(r.Header.Get("Authorization")))
+		wantAuth := sha256.Sum256([]byte("Bearer " + a.webToken))
+		if subtle.ConstantTimeCompare(gotAuth[:], wantAuth[:]) != 1 {
 			writeJSONResp(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"})
 			return
 		}
