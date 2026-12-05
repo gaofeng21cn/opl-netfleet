@@ -202,6 +202,8 @@ class MacOSReleaseTests(unittest.TestCase):
             path = Path(filename)
             self.put_asset(tag, path.name, path.read_bytes())
             return result()
+        if args[:2] == ("release", "edit"):
+            return result()
         if args[1] == "--include":
             tag = args[2].rsplit("/", 1)[1]
             if tag == release.STABLE and self.stable_error:
@@ -275,7 +277,8 @@ class MacOSReleaseTests(unittest.TestCase):
         for name, asset in before.items():
             self.assertEqual(self.releases[self.tag][name], asset)
         self.assertEqual(self.releases[release.STABLE][release.APPCAST][1], self.xml)
-        self.assertEqual(set(self.releases[release.STABLE]), {release.APPCAST})
+        self.assertEqual(self.releases[release.STABLE][release.DMG][1], self.bundle)
+        self.assertEqual(set(self.releases[release.STABLE]), set(release.VERSION_ASSETS))
         self.mutations.clear()
         self.publish()
         self.assertEqual(self.mutations, [])
@@ -422,6 +425,20 @@ class MacOSReleaseTests(unittest.TestCase):
         self.fail_publish_rename = False
         self.publish()
         self.assertEqual(self.releases[release.STABLE][release.APPCAST][1], self.xml)
+        self.assertEqual(self.releases[release.STABLE][release.DMG][1], self.bundle)
+        self.assertEqual(set(self.releases[release.STABLE]), set(release.VERSION_ASSETS))
+
+    def test_stable_channel_rotates_existing_dmg_and_checksum_on_upgrade(self):
+        self.put_asset(release.STABLE, release.DMG, b"Old DMG")
+        self.put_asset(release.STABLE, release.CHECKSUM, b"oldchecksum  OPL-NetFleet-macos-arm64.dmg\n")
+        self.publish()
+        self.assertEqual(self.releases[release.STABLE][release.DMG][1], self.bundle)
+        self.assertEqual(
+            self.releases[release.STABLE][release.CHECKSUM][1].decode(),
+            f"{hashlib.sha256(self.bundle).hexdigest()}  {release.DMG}\n",
+        )
+        self.assertEqual(self.releases[release.STABLE][release.APPCAST][1], self.xml)
+        self.assertEqual(set(self.releases[release.STABLE]), set(release.VERSION_ASSETS))
 
 
 if __name__ == "__main__":

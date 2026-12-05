@@ -17,7 +17,8 @@
 
 <p align="center">
   <a href="https://github.com/gaofeng21cn/opl-netfleet/actions"><img src="https://img.shields.io/github/actions/workflow/status/gaofeng21cn/opl-netfleet/netfleet-check.yml?label=checks" alt="Checks" /></a>
-  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/opl-netfleet" alt="最新版本" /></a>
+  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/opl-netfleet?label=OpenWrt%20latest" alt="OpenWrt 最新版本" /></a>
+  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/tag/macos-stable"><img src="https://img.shields.io/badge/macOS%20arm64-stable-blue.svg" alt="macOS arm64 稳定版" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 许可证" /></a>
   <img src="https://img.shields.io/badge/platforms-OpenWrt%20%7C%20macOS%20%7C%20Cloud-blue.svg" alt="支持平台" />
 </p>
@@ -128,6 +129,32 @@ uclient-fetch -q -O /tmp/install-netfleet.sh https://github.com/gaofeng21cn/opl-
 日常组件检查、自治更新策略（`notify_only` / `auto_patch` / `manual`）与回滚可在 LuCI **系统与更新** 页或 `/usr/bin/netfleetd upgrade` 完成；固件跨版本升级支持原生 Attended Sysupgrade 保留第三方源与配置，详见[OpenWrt 平台实现](docs/platform/openwrt.md)与[设备独立管理](docs/architecture/management.md)。
 
 ### 2. macOS 原生桌面端
+
+系统要求：macOS 13+ 与 Apple Silicon（arm64）。
+
+**方式 A：Homebrew（推荐）**
+
+```sh
+brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet
+```
+
+**方式 B：固定直链下载**
+
+从 `macos-stable` 通道下载 `OPL-NetFleet-macos-arm64.dmg` 与 `OPL-NetFleet-macos-arm64.dmg.sha256`，将两个文件放在同一目录并校验：
+
+```sh
+curl -fLO https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg
+curl -fLO https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg.sha256
+shasum -a 256 -c OPL-NetFleet-macos-arm64.dmg.sha256
+```
+
+校验通过后打开 DMG，将 OPL NetFleet 拖入 `/Applications`。`releases/latest` 常指向高频 OpenWrt 补丁，而 macOS 首次安装应走 Homebrew 或 `macos-stable`，以免把路由器版本当作桌面端版本。后续更新可在应用内使用 Sparkle 检查更新，或运行 `brew upgrade --cask opl-netfleet`。
+
+首次打开：
+
+1. 在「机场」页粘贴订阅，应用会自动拉取并编译配置；
+2. 在「概览」页点击启动 NetFleet；
+3. 选择显式端口、系统代理或 TUN 接入本机流量；TUN 模式按需完成一次性管理员授权。
 
 macOS 客户端复用同一 `netfleetd` 控制面与通用业务卡片交互语义，提供原生 AppKit 窗口、菜单栏快捷控制、Sparkle 应用签名自更新、独立 Zashboard 观察窗口，以及显式端口、系统代理与特权 TUN 三种流量接入方式（可选配 [OPL NetFleet Connector](integrations/opl-netfleet-connector/README.md) 接入 OPL Mini App）。本机构建、签名公证与 DMG 验收流程见[macOS 开发指南](docs/development/macos.md)与[双平台交付](docs/development/delivery.md)。
 

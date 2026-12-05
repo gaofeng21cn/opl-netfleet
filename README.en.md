@@ -17,7 +17,8 @@
 
 <p align="center">
   <a href="https://github.com/gaofeng21cn/opl-netfleet/actions"><img src="https://img.shields.io/github/actions/workflow/status/gaofeng21cn/opl-netfleet/netfleet-check.yml?label=checks" alt="Checks" /></a>
-  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/opl-netfleet" alt="Latest release" /></a>
+  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/latest"><img src="https://img.shields.io/github/v/release/gaofeng21cn/opl-netfleet?label=OpenWrt%20latest" alt="OpenWrt latest release" /></a>
+  <a href="https://github.com/gaofeng21cn/opl-netfleet/releases/tag/macos-stable"><img src="https://img.shields.io/badge/macOS%20arm64-stable-blue.svg" alt="macOS arm64 stable release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0 license" /></a>
   <img src="https://img.shields.io/badge/platforms-OpenWrt%20%7C%20macOS%20%7C%20Cloud-blue.svg" alt="Platforms" />
 </p>
@@ -128,6 +129,32 @@ The installer never mutates policy or hijacks traffic automatically. Open **Serv
 Component checks, autonomous update policies (`notify_only` / `auto_patch` / `manual`), and rollbacks are available under **System & Updates** or `/usr/bin/netfleetd upgrade`. Firmware upgrades integrate with OpenWrt Attended Sysupgrade; see [OpenWrt platform implementation](docs/platform/openwrt.md) and [Independent device management](docs/architecture/management.md).
 
 ### 2. macOS Native Desktop
+
+Requirements: macOS 13+ on Apple Silicon (arm64).
+
+**Option A: Homebrew (recommended)**
+
+```sh
+brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet
+```
+
+**Option B: Fixed direct download**
+
+Download `OPL-NetFleet-macos-arm64.dmg` and `OPL-NetFleet-macos-arm64.dmg.sha256` from the `macos-stable` channel, place both files in the same directory, and verify the image:
+
+```sh
+curl -fLO https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg
+curl -fLO https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg.sha256
+shasum -a 256 -c OPL-NetFleet-macos-arm64.dmg.sha256
+```
+
+After verification succeeds, open the DMG and drag OPL NetFleet into `/Applications`. `releases/latest` often points to a frequent OpenWrt patch, so first-time macOS users should install through Homebrew or `macos-stable` instead of treating a router release as the desktop version. Later, check for updates with Sparkle in the app or run `brew upgrade --cask opl-netfleet`.
+
+On first launch:
+
+1. Paste your subscription on the Providers page; the app fetches and compiles it automatically;
+2. Click Start NetFleet on the Overview page;
+3. Choose Explicit Port, System Proxy, or TUN to connect local traffic; complete the one-time administrator authorization when TUN requires it.
 
 The macOS app embeds the same `netfleetd` engine and Universal Service Cards workflow in a native AppKit host with menu bar controls, Sparkle signed updates, standalone Zashboard window integration, and Explicit Port / System Proxy / privileged TUN modes (plus the optional [OPL NetFleet Connector](integrations/opl-netfleet-connector/README.md) for OPL Mini App). See the [macOS guide](docs/development/macos.md) and [delivery workflow](docs/development/delivery.md).
 
