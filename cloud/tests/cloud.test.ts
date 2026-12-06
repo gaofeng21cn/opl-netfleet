@@ -690,7 +690,7 @@ test("CloudApp disables legacy web password login and issues 30-day sessions via
       email: "operator@example.invalid",
       password: "demo-pass",
     });
-    assert.equal(disabled.status, 400);
+    assert.equal(disabled.status, 410);
     assert.deepEqual(disabled.body, { error: "password_login_disabled" });
     assert.equal(disabled.session, undefined);
 

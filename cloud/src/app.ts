@@ -413,7 +413,7 @@ export class CloudApp {
 
     if ("email" in input || "password" in input || "totp_code" in input) {
       if (this.identity.mode !== "self-hosted") {
-        return { status: 400, body: { error: "password_login_disabled" } };
+        return { status: 410, body: { error: "password_login_disabled" } };
       }
       if (
         !only(input, ["email", "password"]) ||
