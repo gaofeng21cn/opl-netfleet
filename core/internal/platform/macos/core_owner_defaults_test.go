@@ -44,8 +44,14 @@ func TestProjectProfileAppliesGoldenDefaultsAndTailscaleExclusion(t *testing.T) 
 		t.Fatalf("unexpected golden macOS dns: %+v", dnsMap)
 	}
 	nsPol := dnsMap["nameserver-policy"].(map[string]any)
-	if _, ok := nsPol["rule-set:geolocation-non-cn,openai-domain"]; !ok {
-		t.Fatalf("expected overseas rule-set policy, got %+v", nsPol)
+	if _, ok := nsPol["rule-set:openai-domain"]; !ok {
+		t.Fatalf("expected overseas rule-set policy without geolocation-non-cn, got %+v", nsPol)
+	}
+	if _, hasGeoNonCN := nsPol["rule-set:geolocation-non-cn,openai-domain"]; hasGeoNonCN {
+		t.Fatalf("geolocation-non-cn must never be placed in overseas nameserver-policy: %+v", nsPol)
+	}
+	if !reflect.DeepEqual(dnsMap["direct-nameserver"], []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}) {
+		t.Fatalf("unexpected direct-nameserver: %+v", dnsMap["direct-nameserver"])
 	}
 }
 

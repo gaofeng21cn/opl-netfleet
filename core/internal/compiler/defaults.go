@@ -6,12 +6,10 @@ import (
 )
 
 var goldenOverseasRuleSets = []string{
-	"geolocation-non-cn",
 	"google-domain",
 	"gemini-domain",
 	"openai-domain",
 	"anthropic-domain",
-	"apple-intelligence-domain",
 	"youtube-domain",
 	"github-domain",
 	"telegram-domain",
@@ -72,24 +70,33 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 		if sliceEmpty(dnsMap["nameserver"]) {
 			dnsMap["nameserver"] = []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
 		}
-		if !onlyLoopbackResolvers(dnsMap["nameserver"]) {
+		if !onlyLoopbackOrSystemResolvers(dnsMap["nameserver"]) {
+			if sliceEmpty(dnsMap["direct-nameserver"]) {
+				dnsMap["direct-nameserver"] = []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
+			}
 			nsPolicy := toAnyMap(dnsMap["nameserver-policy"])
+			directRuleSetsInRules := collectDirectRuleSetPolicyNames(cfg)
 			if overseasGroup := findOverseasGroup(cfg["proxy-groups"]); overseasGroup != "" {
 				overseasResolvers := []any{
 					"https://1.1.1.1/dns-query#" + overseasGroup,
 					"https://8.8.8.8/dns-query#" + overseasGroup,
 				}
 				if !hasRuleSetPolicy(nsPolicy) {
-					present := presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets)
-					seenRS := make(map[string]bool, len(present))
-					for _, rs := range present {
+					var present []string
+					seenRS := make(map[string]bool)
+					for _, rs := range presentRuleSets(cfg["rule-providers"], goldenOverseasRuleSets) {
+						if rs == "geolocation-non-cn" || directRuleSetsInRules[rs] || seenRS[rs] {
+							continue
+						}
 						seenRS[rs] = true
+						present = append(present, rs)
 					}
 					for _, rs := range collectProxyRuleSetPolicyNames(cfg) {
-						if !seenRS[rs] {
-							seenRS[rs] = true
-							present = append(present, rs)
+						if rs == "geolocation-non-cn" || directRuleSetsInRules[rs] || seenRS[rs] {
+							continue
 						}
+						seenRS[rs] = true
+						present = append(present, rs)
 					}
 					if len(present) > 0 {
 						if nsPolicy == nil {
@@ -187,13 +194,16 @@ func sliceEmpty(v any) bool {
 	}
 }
 
-func onlyLoopbackResolvers(v any) bool {
+func onlyLoopbackOrSystemResolvers(v any) bool {
 	items := resolverStrings(v)
 	if len(items) == 0 {
 		return false
 	}
 	for _, item := range items {
 		s := strings.ToLower(strings.TrimSpace(item))
+		if s == "system" {
+			continue
+		}
 		if !strings.HasPrefix(s, "127.0.0.1") && !strings.HasPrefix(s, "udp://127.0.0.1") && !strings.HasPrefix(s, "[::1]") && !strings.HasPrefix(s, "::1") {
 			return false
 		}
@@ -331,6 +341,40 @@ func collectProxyDNSPolicyDomains(cfg map[string]any) []string {
 	return out
 }
 
+func collectDirectRuleSetPolicyNames(cfg map[string]any) map[string]bool {
+	rawRules, ok := cfg["rules"].([]any)
+	if !ok {
+		if stringsRules, ok := cfg["rules"].([]string); ok {
+			rawRules = make([]any, len(stringsRules))
+			for i, rule := range stringsRules {
+				rawRules[i] = rule
+			}
+		} else {
+			return nil
+		}
+	}
+	out := map[string]bool{}
+	for _, raw := range rawRules {
+		rule, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rule, ",")
+		if len(parts) < 3 {
+			continue
+		}
+		if strings.ToUpper(strings.TrimSpace(parts[0])) != "RULE-SET" {
+			continue
+		}
+		rpID := strings.TrimSpace(parts[1])
+		target := strings.TrimSpace(parts[len(parts)-1])
+		if rpID != "" && strings.EqualFold(target, "DIRECT") {
+			out[rpID] = true
+		}
+	}
+	return out
+}
+
 func collectProxyRuleSetPolicyNames(cfg map[string]any) []string {
 	rawRules, ok := cfg["rules"].([]any)
 	if !ok {
@@ -360,7 +404,7 @@ func collectProxyRuleSetPolicyNames(cfg map[string]any) []string {
 		}
 		rpID := strings.TrimSpace(parts[1])
 		target := strings.TrimSpace(parts[len(parts)-1])
-		if rpID == "" || !strings.HasSuffix(rpID, "-domain") || seen[rpID] {
+		if rpID == "" || rpID == "geolocation-non-cn" || !strings.HasSuffix(rpID, "-domain") || seen[rpID] {
 			continue
 		}
 		if target == "" || strings.EqualFold(target, "DIRECT") {

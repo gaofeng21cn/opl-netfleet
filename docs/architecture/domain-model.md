@@ -108,12 +108,12 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 - **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、**Steam 商店与社区**（`steam-domain`）、`youtube`、`google-drive`、`telegram`、`social`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
 - **特殊规则（`special`，按分组独立开启、1:1 扁平选路）**：
   - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务（覆盖 Gemini、DeepMind、Jules、Labs 等域名及 `gemini-domain`），必填 `ai-gemini`；
-  - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot `githubcopilot.com`、Sora、Chat.com、LiveKit 域名）、`ai-other`（`ai-domain`，关闭 `openai` 时自动折回 `overseas`）与 `apple-intelligence` 服务，必填 `ai-openai` + 观测 `ai-openai-web`；
+  - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot `githubcopilot.com`、Sora、Chat.com、LiveKit 域名）与 `ai-other`（`ai-domain`，关闭 `openai` 时自动折回 `overseas`）服务，必填 `ai-openai` + 观测 `ai-openai-web`；
   - `claude`（默认关闭预备，启用时默认排除香港/澳门/俄罗斯）：承接 `claude` 服务（`claude.ai`、`claude.com`、`claudeusercontent.com`、`anthropic.com` 与 `anthropic-domain`），启用后必填 `ai-claude`；
   - `gmail`（默认开启，全地区）：承接 `gmail` 服务，必填 `gmail-imap` + `gmail-smtp`（双探针 AND 门禁）；
   - `disney`（默认开启，全地区）：承接 `disney-plus` 服务（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`），必填 `disney-region` 三步播放解锁探针；
   - `netflix`（默认关闭预备，全地区）：承接 `netflix` 服务，启用后必填 `netflix-region`。
-- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 与游戏下载 CDN（`xbox-cdn`、`steam-cdn` 含 `steam-cn-domain` 与国内下载节点、`game-cdn`）固定直连；**`apple`（不含 Apple Intelligence）、`microsoft`（不含 GitHub 与 Copilot）、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`（同生态下载子服务自动继承父生态覆写）。
+- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 与游戏下载 CDN（`xbox-cdn`、`steam-cdn` 含 `steam-cn-domain` 与国内下载节点、`game-cdn`）固定直连；**`apple`（统一承接 App Store、Siri、iCloud、Apple Intelligence 与系统更新）、`microsoft`（不含 GitHub 与 Copilot）、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`（同生态下载子服务自动继承父生态覆写）。所有归属 `DIRECT` 出口的服务与卡片由编译器严格按路由派生国内 DoH 解析，严禁将 `geolocation-non-cn` 或直连规则集放入海外 DNS `nameserver-policy`。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 

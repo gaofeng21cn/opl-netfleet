@@ -79,9 +79,15 @@ func TestRenderProfileGoldenDefaultsAndPreservation(t *testing.T) {
 			t.Fatalf("unexpected golden dns fields: %+v", dnsMap)
 		}
 		nsPol := dnsMap["nameserver-policy"].(map[string]any)
-		gotRulePol, ok := nsPol["rule-set:geolocation-non-cn,gemini-domain,openai-domain"].([]any)
+		gotRulePol, ok := nsPol["rule-set:gemini-domain,openai-domain"].([]any)
 		if !ok || !reflect.DeepEqual(gotRulePol, []any{"https://1.1.1.1/dns-query#海外加速", "https://8.8.8.8/dns-query#海外加速"}) {
 			t.Fatalf("unexpected rule-set nameserver-policy: %+v", nsPol)
+		}
+		if _, hasGeoNonCN := nsPol["rule-set:geolocation-non-cn,gemini-domain,openai-domain"]; hasGeoNonCN {
+			t.Fatalf("geolocation-non-cn must not enter nameserver-policy: %+v", nsPol)
+		}
+		if len(dnsMap["direct-nameserver"].([]any)) != 2 {
+			t.Fatalf("expected direct-nameserver populated, got %+v", dnsMap["direct-nameserver"])
 		}
 	})
 

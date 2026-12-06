@@ -170,12 +170,6 @@
       "format": "mrs",
       "path": "./rulesets/github-domain.mrs"
     },
-    "apple-intelligence-domain": {
-      "type": "file",
-      "behavior": "domain",
-      "format": "mrs",
-      "path": "./rulesets/apple-intelligence-domain.mrs"
-    },
     "game-platforms-download": {
       "type": "file",
       "behavior": "domain",
@@ -291,15 +285,6 @@
         "DOMAIN-SUFFIX,copilot-telemetry-service.githubusercontent.com",
         "DOMAIN-SUFFIX,copilot-telemetry.githubusercontent.com",
         "RULE-SET,openai-domain"
-      ]
-    },
-    {
-      "id": "apple-intelligence",
-      "display_name": "Apple Intelligence",
-      "business_group": "special",
-      "default_egress": "openai",
-      "rules": [
-        "RULE-SET,apple-intelligence-domain"
       ]
     },
     {
