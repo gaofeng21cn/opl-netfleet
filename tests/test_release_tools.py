@@ -158,27 +158,6 @@ class ReleaseToolsTests(unittest.TestCase):
             (root / 'manifest.json').write_text(json.dumps(manifest))
             self.assertTrue(verifier.verify(root, 'a' * 40, 'b' * 40)['ok'])
 
-    def test_update_fixtures_exercise_old_revision_to_numeric_upgrade(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('numeric_fixtures', ROOT / 'scripts/openwrt-vm/component-fixtures.py')
-        fixtures = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(fixtures)
-        self.assertEqual(fixtures.fixture_versions('0.6.1'), ('0.6.0-r1', '0.6.2', '0.6.3'))
-        self.assertEqual(fixtures.fixture_versions('1.19.30-r1'), ('1.19.30-r0', '1.19.30-r2', '1.19.30-r3'))
-        with self.assertRaises(ValueError):
-            fixtures.fixture_versions('bad')
-        self.assertEqual(fixtures.prior_dependencies(
-            ['models>=0.7.12', 'models>=0.7.6', 'models', 'libc', 'external>=1.0'],
-            {'models': '0.7.12'}),
-            ['models>=0.7.11-r1', 'models>=0.7.6', 'models', 'libc', 'external>=1.0'])
-        self.assertEqual(fixtures.prior_dependencies(
-            ['!opl-netfleet<0.9.10', '!network<0.8.5', 'mihomo>=0.9.11',
-             '!external<0.8.5', '!network<0.8.1', 'network<0.8.5'],
-            {'opl-netfleet': '0.9.10', 'network': '0.8.5', 'mihomo': '0.9.11'}),
-            ['!opl-netfleet<0.9.9-r1', '!network<0.8.4-r1', 'mihomo>=0.9.10-r1',
-             '!external<0.8.5', '!network<0.8.1', 'network<0.8.5'])
-
-
     def test_luci_release_versions_all_shell_modules_without_cross_version_urls(self):
         package = ROOT / 'openwrt/luci-app-netfleet'
         with tempfile.TemporaryDirectory() as directory:
@@ -1186,21 +1165,45 @@ exit "$code"
                 subprocess.run([str(self.root / 'etc/init.d' / name), action],
                                env=self.env, check=True, capture_output=True)
 
-    def test_native_upgrade_reloads_both_running_owners(self):
+    def test_native_upgrade_preserves_ready_core_and_reloads_supervisor(self):
         before = self.read_state()
         result = self.hook('preinst')
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertFalse(self.read_state()['opl-netfleet-core']['running'])
+        self.assertTrue(self.read_state()['opl-netfleet-core']['running'])
         self.default_postinst()
-        self.assertFalse(self.read_state()['opl-netfleet-core']['running'])
+        self.assertTrue(self.read_state()['opl-netfleet-core']['running'])
         result = self.hook('postinst')
         self.assertEqual(0, result.returncode, result.stderr)
         after = self.read_state()
-        for name in ('opl-netfleet', 'opl-netfleet-core'):
-            self.assertTrue(after[name]['running'])
-            self.assertTrue(after[name]['enabled'])
-            self.assertGreater(after[name]['generation'], before[name]['generation'])
+        self.assertTrue(after['opl-netfleet']['running'])
+        self.assertTrue(after['opl-netfleet']['enabled'])
+        self.assertGreater(after['opl-netfleet']['generation'], before['opl-netfleet']['generation'])
+        self.assertTrue(after['opl-netfleet-core']['running'])
+        self.assertEqual(after['opl-netfleet-core']['generation'], before['opl-netfleet-core']['generation'])
         self.assertFalse((self.root / 'tmp/opl-netfleet-package-upgrade-state').exists())
+
+    def test_native_upgrade_restarts_core_when_runtime_changes_or_forced(self):
+        before = self.read_state()
+        result = self.hook('preinst')
+        self.assertEqual(0, result.returncode, result.stderr)
+        (self.root / 'etc/init.d/opl-netfleet-core').write_text(
+            (self.root / 'etc/init.d/opl-netfleet-core').read_text() + '\n# core-changed\n'
+        )
+        (self.root / 'etc/init.d/opl-netfleet-core').chmod(0o755)
+        result = self.hook('postinst')
+        self.assertEqual(0, result.returncode, result.stderr)
+        after = self.read_state()
+        self.assertTrue(after['opl-netfleet-core']['running'])
+        self.assertGreater(after['opl-netfleet-core']['generation'], before['opl-netfleet-core']['generation'])
+
+        before2 = self.read_state()
+        result2 = self.hook('preinst', NETFLEET_UPGRADE_STOP_CORE='1')
+        self.assertEqual(0, result2.returncode, result2.stderr)
+        self.assertFalse(self.read_state()['opl-netfleet-core']['running'])
+        result2 = self.hook('postinst')
+        self.assertEqual(0, result2.returncode, result2.stderr)
+        after2 = self.read_state()
+        self.assertGreater(after2['opl-netfleet-core']['generation'], before2['opl-netfleet-core']['generation'])
 
     def test_upgrade_preserves_enabled_but_stopped_services(self):
         for enabled in (True, False):
@@ -1238,14 +1241,14 @@ exit "$code"
         self.assertFalse(self.read_state()['opl-netfleet-core']['enabled'])
 
     def test_failed_native_readback_preserves_recovery_state(self):
-        self.assertEqual(0, self.hook('preinst').returncode)
+        self.assertEqual(0, self.hook('preinst', NETFLEET_UPGRADE_STOP_CORE='1').returncode)
         self.update_state(not_ready=True)
         self.assertNotEqual(0, self.hook('postinst').returncode)
         self.assertTrue((self.root / 'tmp/opl-netfleet-package-upgrade-state').exists())
         self.assertFalse(self.read_state()['opl-netfleet']['running'])
 
     def test_preupgrade_refuses_unclean_native_dataplane(self):
-        self.update_state(dirty=True)
+        self.update_state(dirty=True, not_ready=True)
         self.assertNotEqual(0, self.hook('preinst').returncode)
         self.assertTrue((self.root / 'tmp/opl-netfleet-package-upgrade-state').exists())
 
@@ -1377,46 +1380,6 @@ class DeliveryPreflightTests(unittest.TestCase):
         self.assertTrue(module.is_test_only_path('scripts/openwrt-vm/guest-qualify.sh'))
         self.assertTrue(module.is_test_only_path('tests/fixture.uc'))
         self.assertFalse(module.is_test_only_path('core/cmd/netfleetd/main.go'))
-
-
-class PrebuiltComponentFixtures(unittest.TestCase):
-    def setUp(self):
-        spec = importlib.util.spec_from_file_location('component_fixtures', ROOT / 'scripts/openwrt-vm/component-fixtures.py')
-        self.fixtures = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.fixtures)
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.candidate = self.root / 'candidate'
-        self.output = self.root / 'fixtures'
-        self.candidate.mkdir(); self.output.mkdir()
-        self.manifest = {'source_commit': 'a' * 40, 'source_tree': 'b' * 40, 'package_version': '1.2.3'}
-        (self.candidate / 'manifest.json').write_text(json.dumps(self.manifest))
-        (self.output / 'fixture.json').write_text(json.dumps({'schema_version': 1, 'version': '1.2.3', **self.manifest}))
-        (self.output / 'old').mkdir()
-        (self.output / 'old/package.apk').write_bytes(b'synthetic update bytes')
-        self.fixtures.seal_prebuilt(self.candidate, self.output)
-
-    def test_frozen_candidate_and_complete_fixture_resources_are_reusable(self):
-        self.fixtures.validate_prebuilt(self.candidate, self.output)
-        for kind in ('changed', 'extra', 'symlink'):
-            path = self.output / ('old/package.apk' if kind == 'changed' else kind)
-            if kind == 'changed': path.write_bytes(b'different bytes')
-            elif kind == 'extra': path.write_bytes(b'undeclared resource')
-            else: path.symlink_to(self.candidate / 'manifest.json')
-            with self.assertRaises(SystemExit): self.fixtures.validate_prebuilt(self.candidate, self.output)
-            if kind == 'changed': path.write_bytes(b'synthetic update bytes')
-            else: path.unlink()
-        self.fixtures.validate_prebuilt(self.candidate, self.output)
-
-    def test_other_candidate_bytes_cannot_reuse_the_fixture(self):
-        (self.candidate / 'manifest.json').write_text(json.dumps({**self.manifest, 'package_version': '1.2.4'}))
-        with self.assertRaises(SystemExit): self.fixtures.validate_prebuilt(self.candidate, self.output)
-        (self.candidate / 'manifest.json').write_text(json.dumps(self.manifest))
-        path = self.output / 'fixture.json'
-        value = json.loads(path.read_text()); value['version'] = '9.9.9'
-        path.write_text(json.dumps(value))
-        with self.assertRaises(SystemExit): self.fixtures.validate_prebuilt(self.candidate, self.output)
 
 
 class IncrementalPackagingTests(unittest.TestCase):

@@ -218,6 +218,12 @@ type RuleBundleAdapter interface {
 	ApplySignedRuleBundle(ctx context.Context, rawBundle []byte, sigUsign string, pinnedVersion *string, origin, bearerToken string) error
 }
 
+// SoftwareUpdateAdapter is an optional extension implemented by hosts that support remote OTA check and upgrade commands.
+type SoftwareUpdateAdapter interface {
+	CheckSoftwareUpdate(ctx context.Context) (map[string]any, error)
+	ApplySoftwareUpdate(ctx context.Context, component, version string) (map[string]any, error)
+}
+
 // EventRecord is a minimal event summary consumed by heartbeat event mapping.
 type EventRecord struct {
 	Action string `json:"action"`
@@ -271,6 +277,9 @@ type HeartbeatPayload struct {
 	AppliedRuleBundleVersion string                   `json:"applied_rule_bundle_version,omitempty"`
 	RuleBundleSource         string                   `json:"rule_bundle_source,omitempty"`
 	DirectCDNDegradedPools   []string                 `json:"direct_cdn_degraded_pools,omitempty"`
+	SoftwareVersion          string                   `json:"software_version,omitempty"`
+	AvailableSoftwareVersion string                   `json:"available_software_version,omitempty"`
+	UpgradeState             string                   `json:"upgrade_state,omitempty"`
 }
 
 type HeartbeatServiceCard struct {

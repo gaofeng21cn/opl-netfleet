@@ -287,6 +287,8 @@ const commandKinds: RemoteCommandKind[] = [
   "refresh_subscriptions",
   "run_selection",
   "set_mode",
+  "check_software_update",
+  "apply_software_update",
 ];
 
 export function validRoutingRule(value: unknown): value is RoutingRule {
@@ -361,6 +363,11 @@ export function validAutomationFields(
 
 const validBundleVer = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(value);
+
+const validSoftwareVer = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9.+_-]{1,32}$/.test(value);
+
+const upgradeStates = ["idle", "queued", "running", "succeeded", "failed"] as const;
 
 function validFleetSafety(value: unknown): value is FleetPolicySafety {
   return (
@@ -650,6 +657,9 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
       "applied_rule_bundle_version",
       "rule_bundle_source",
       "direct_cdn_degraded_pools",
+      "software_version",
+      "available_software_version",
+      "upgrade_state",
     ]) ||
     !siteId(value.site_id) ||
     !magnitude(value.applied_revision) ||
@@ -781,6 +791,22 @@ export function validHeartbeat(value: unknown): value is Heartbeat {
   if (
     value.direct_cdn_degraded_pools !== undefined &&
     !boundedIds(value.direct_cdn_degraded_pools, 32)
+  )
+    return false;
+  if (
+    value.software_version !== undefined &&
+    !validSoftwareVer(value.software_version)
+  )
+    return false;
+  if (
+    value.available_software_version !== undefined &&
+    !validSoftwareVer(value.available_software_version)
+  )
+    return false;
+  if (
+    value.upgrade_state !== undefined &&
+    (typeof value.upgrade_state !== "string" ||
+      !upgradeStates.includes(value.upgrade_state as (typeof upgradeStates)[number]))
   )
     return false;
   return (

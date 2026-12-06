@@ -14,6 +14,79 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: 检测平台影响范围
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      run_macos: ${{ steps.detect.outputs.run_macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, subprocess
+          from pathlib import Path
+
+          def set_run(val: bool, reason: str) -> None:
+              print(f"run_macos={str(val).lower()} ({reason})")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"run_macos={'true' if val else 'false'}\n")
+
+          event = os.environ["EVENT_NAME"]
+          if event == "workflow_dispatch":
+              set_run(True, "workflow_dispatch")
+              raise SystemExit(0)
+
+          base = os.environ.get("PR_BASE") if event == "pull_request" else os.environ.get("PUSH_BEFORE", "")
+          if not base or base == "0" * 40:
+              set_run(True, "no base commit")
+              raise SystemExit(0)
+
+          p = subprocess.run(["git", "diff", "--name-only", base, "HEAD"], text=True, capture_output=True)
+          if p.returncode != 0:
+              set_run(True, "git diff failed")
+              raise SystemExit(0)
+
+          changed = [line.strip() for line in p.stdout.splitlines() if line.strip()]
+          if not changed:
+              set_run(False, "no files changed")
+              raise SystemExit(0)
+
+          for path in changed:
+              if path.startswith(("core/", "scripts/macos/")) or path in (
+                  "scripts/check-platform.sh",
+                  ".github/workflows/netfleet-check.yml",
+              ):
+                  set_run(True, f"touched {path}")
+                  raise SystemExit(0)
+              if path.startswith("desktop/"):
+                  if path != "desktop/app/Info.plist":
+                      set_run(True, f"touched {path}")
+                      raise SystemExit(0)
+                  # Check if Info.plist only bumped CFBundleShortVersionString / CFBundleVersion
+                  old_raw = subprocess.run(["git", "show", f"{base}:{path}"], capture_output=True)
+                  if old_raw.returncode != 0:
+                      set_run(True, "new Info.plist")
+                      raise SystemExit(0)
+                  old_plist = plistlib.loads(old_raw.stdout)
+                  new_plist = plistlib.loads(Path(path).read_bytes())
+                  for k in ("CFBundleShortVersionString", "CFBundleVersion"):
+                      old_plist.pop(k, None)
+                      new_plist.pop(k, None)
+                  if old_plist != new_plist:
+                      set_run(True, "Info.plist changed beyond version fields")
+                      raise SystemExit(0)
+
+          set_run(False, "no macOS or Go core changes")
+          PY
+
   shared:
     name: 共享核心与双平台检查
     runs-on: ubuntu-24.04
@@ -34,6 +107,8 @@ jobs:
 
   macos:
     name: macOS arm64 本机链路与应用构建
+    needs: changes
+    if: ${{ needs.changes.outputs.run_macos == 'true' }}
     runs-on: macos-15
     timeout-minutes: 30
     steps:

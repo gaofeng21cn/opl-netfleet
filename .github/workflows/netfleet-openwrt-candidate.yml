@@ -56,6 +56,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: core/go.sum
 
       - name: Resolve checked-out source identity
         id: identity
@@ -98,12 +100,20 @@ jobs:
           path: ${{ env.NETFLEET_SDK }}/dl
           key: netfleet-mihomo-prebuilt-${{ hashFiles('openwrt/mihomo-meta/source.json') }}
 
+      - name: Restore cached mihomo APK packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mihomo-apk-cache
+          key: netfleet-mihomo-apk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/**', 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE') }}
+
       - name: Build signed package set
         env:
           NETFLEET_APK_PRIVATE_KEY: ${{ secrets.NETFLEET_APK_PRIVATE_KEY }}
           NETFLEET_BUNDLE_SIGN_KEY: ${{ secrets.NETFLEET_BUNDLE_SIGN_KEY }}
+          NETFLEET_MIHOMO_APK_CACHE: ${{ runner.temp }}/mihomo-apk-cache
         run: |
           set -euo pipefail
+          mkdir -p "$NETFLEET_MIHOMO_APK_CACHE"
           key="$RUNNER_TEMP/netfleet-apk-private.pem"
           bundle_key="$RUNNER_TEMP/netfleet-bundle-sign-key.pem"
           if [ -n "$NETFLEET_APK_PRIVATE_KEY" ]; then
@@ -129,21 +139,11 @@ jobs:
             --source-commit "$NETFLEET_SOURCE_COMMIT" \
             --source-tree "$NETFLEET_SOURCE_TREE"
 
-      - name: Build and seal disposable VM update fixtures
-        run: |
-          sudo env "NETFLEET_SDK=$NETFLEET_SDK" python3 scripts/openwrt-vm/component-fixtures.py \
-            "$RUNNER_TEMP/netfleet-output" "$RUNNER_TEMP/netfleet-vm-components"
-          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/netfleet-vm-components"
-          python3 scripts/openwrt-vm/component-fixtures.py \
-            "$RUNNER_TEMP/netfleet-output" "$RUNNER_TEMP/netfleet-vm-components" --verify-existing
-
       - name: Upload candidate for ARM64 VM qualification
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.identity.outputs.candidate_name }}
-          path: |
-            ${{ runner.temp }}/netfleet-output
-            ${{ runner.temp }}/netfleet-vm-components
+          path: ${{ runner.temp }}/netfleet-output
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

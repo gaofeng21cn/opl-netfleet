@@ -92,7 +92,8 @@ type Daemon struct {
 	healthReselect   func(context.Context, uint64, string) error
 	healthNow        func() time.Time
 	healthCooldown   time.Duration
-	lastHealthCheck  time.Time
+	lastHealthCheck             time.Time
+	postUpgradeRecompileAttempted bool
 }
 
 func RunDaemon(ctx context.Context, opts DaemonOptions) error {
@@ -123,6 +124,12 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	}
 	gw := NewGateway(gwCfg)
 	plat := NewPlatform(opts.StateDir, gw)
+	plat.BuildVersion = opts.Version
+	if meta := readBuildMetaFromDisk(opts.Version); meta != nil {
+		if sc, ok := meta["source_commit"].(string); ok {
+			plat.BuildCommit = sc
+		}
+	}
 
 	rbMgr := rulebundle.NewManager(rulebundle.ManagerOptions{
 		StateDir:       opts.StateDir,
@@ -146,6 +153,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		probesPtr = &pCopy
 		directCDNRaw = loaded.DirectCDNRaw
 		plat.RulesetsLockBytes = loaded.RulesetsLockRaw
+		plat.RuleBundleVersion = loaded.Version
 	}
 	if opts.BundleFile != "" {
 		if b, err := policy.LoadBaseV2(opts.BundleFile); err == nil {
@@ -290,6 +298,7 @@ func (d *Daemon) applyLoadedBundleLocked(loaded rulebundle.Loaded) {
 	d.probes = &pCopy
 	d.plat.Probes = d.probes
 	d.plat.RulesetsLockBytes = loaded.RulesetsLockRaw
+	d.plat.RuleBundleVersion = loaded.Version
 	if d.apiSrv != nil {
 		d.apiSrv.SetBaseBundle(d.base)
 		d.apiSrv.SetProbes(d.probes)
@@ -623,6 +632,9 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 	if !manifestReady || !runtimeActive {
 		return nil
 	}
+	if startup {
+		d.maybePostUpgradeHotRecompile(ctx, generation, p)
+	}
 	if p.Automation.Enabled {
 		selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
 		if lastSelect.IsZero() || now.Sub(*lastSelect) >= selEvery {
@@ -648,6 +660,48 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 		}
 	}
 	return nil
+}
+
+func (d *Daemon) needsPostUpgradeRecompileLocked() bool {
+	if d.manifest == nil {
+		return false
+	}
+	if d.plat.BuildVersion != "" && d.plat.BuildVersion != "dev" && d.manifest.BuiltByVersion != d.plat.BuildVersion {
+		return true
+	}
+	if d.plat.BuildCommit != "" && d.manifest.BuiltByCommit != d.plat.BuildCommit {
+		return true
+	}
+	if d.plat.RuleBundleVersion != "" && d.manifest.RuleBundleVersion != d.plat.RuleBundleVersion {
+		return true
+	}
+	return false
+}
+
+func (d *Daemon) maybePostUpgradeHotRecompile(ctx context.Context, generation uint64, p policy.PolicyDocumentV3) {
+	d.mu.Lock()
+	if d.postUpgradeRecompileAttempted || !d.needsPostUpgradeRecompileLocked() {
+		d.mu.Unlock()
+		return
+	}
+	d.postUpgradeRecompileAttempted = true
+	prevVersion := d.manifest.BuiltByVersion
+	prevBundle := d.manifest.RuleBundleVersion
+	d.mu.Unlock()
+
+	if err := d.compileAndReloadUnderBG(ctx, generation, p, true); err != nil {
+		fmt.Fprintf(os.Stderr, "netfleetd: post-upgrade hot recompile skipped/failed: %v\n", err)
+		d.apiSrv.EmitEvent("runtime.post_upgrade_recompile_failed", "版本升级后自动热重编失败，继续沿用现有配置", map[string]any{
+			"error": err.Error(),
+		})
+		return
+	}
+	d.apiSrv.EmitEvent("runtime.post_upgrade_recompiled", "检测到版本或规则包升级，已完成无感热重编", map[string]any{
+		"previous_version":      prevVersion,
+		"version":               d.plat.BuildVersion,
+		"previous_rule_bundle":  prevBundle,
+		"rule_bundle_version":   d.plat.RuleBundleVersion,
+	})
 }
 
 func (d *Daemon) resetRuntimeHealth() {
@@ -2158,7 +2212,7 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 	} else if gwReady || coreRunning {
 		mode = "mihomo"
 	}
-	return d.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{
+	out := d.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{
 		BackendID:     d.plat.BackendKind(),
 		BackendName:   "Mihomo 核心",
 		OperatingMode: mode,
@@ -2175,6 +2229,8 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 			"passthrough_ready": boolVal(gw["clean"]),
 		},
 	})
+	out["updater"] = d.updaterStatusSummary()
+	return out
 }
 
 func (d *Daemon) configPayload(ctx context.Context) map[string]any {

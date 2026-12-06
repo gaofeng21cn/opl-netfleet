@@ -1697,7 +1697,9 @@ export class CloudApp {
       kind !== "adopt_local_subscriptions" &&
       kind !== "select_exit" &&
       kind !== "service_card_set" &&
-      kind !== "set_mode"
+      kind !== "set_mode" &&
+      kind !== "check_software_update" &&
+      kind !== "apply_software_update"
     ) {
       return { status: 400, body: { error: "invalid_action" } };
     }
@@ -1732,6 +1734,29 @@ export class CloudApp {
           typeof payload.allow_offline_disconnect !== "boolean")
       ) {
         return { status: 400, body: { error: "invalid_operating_mode" } };
+      }
+    } else if (kind === "apply_software_update") {
+      if (payload) {
+        if (!only(payload, ["component", "version"])) {
+          return { status: 400, body: { error: "invalid_action" } };
+        }
+        if (
+          payload.component !== undefined &&
+          payload.component !== "netfleet" &&
+          payload.component !== "all" &&
+          payload.component !== "mihomo" &&
+          payload.component !== "opl-netfleet" &&
+          payload.component !== "luci-app-netfleet"
+        ) {
+          return { status: 400, body: { error: "invalid_action" } };
+        }
+        if (
+          payload.version !== undefined &&
+          (typeof payload.version !== "string" ||
+            !/^[A-Za-z0-9.+_-]{1,32}$/.test(payload.version))
+        ) {
+          return { status: 400, body: { error: "invalid_action" } };
+        }
       }
     } else if (payload && Object.keys(payload).length > 0) {
       return { status: 400, body: { error: "invalid_action" } };

@@ -6,9 +6,8 @@
 
 ## 共享检查，独立交付
 
-PR 与 `main` 更新运行 `NetFleet 双平台检查`。检查结果只证明所指向源码的验证结果；
-不会自动创建 Release、替换本机应用或更新设备。不按 `openwrt/` 路径跳过 macOS 检查：
-共享业务代码也位于这个目录。所需本地检查按[开发验证](validation.md)选择。
+PR 与 `main` 更新运行 `NetFleet 双平台检查`（先由 `changes` 作业判断改动范围：涉及 `core/`、`scripts/macos/`、构建脚本或实质改动 `desktop/` 时执行 `macos` 与 `shared` 双检查；仅改 OpenWrt、Cloud、文档或仅同步版本号的 `Info.plist` 时仅跑 `shared` 检查，节省冗余 `macos-15` 构建等待）。检查结果只证明所指向源码的验证结果；
+不会自动创建 Release、替换本机应用或更新设备。所需本地检查按[开发验证](validation.md)选择。
 
 | 改动 | 验证范围 | 交付选择 |
 | --- | --- | --- |
@@ -41,12 +40,11 @@ OpenWrt SDK 工具链按主机平台自动选择：非 Linux x86_64 宿主自动
 
 ### 资格冻结与阶段化交付
 
-长资格开始前先冻结四个身份：源 commit/tree、候选 `manifest.json`、测试 ref 和资格输入
-目录。可以把以下只读预检作为长 QEMU 资格的第一步：
+长资格开始前先冻结源 commit/tree、候选 `manifest.json` 与测试 ref。可以把以下只读预检作为长 QEMU 资格的第一步：
 
 ```sh
 python3 scripts/netfleet-delivery-preflight.py \
-  --ref <source-commit> --candidate <candidate-dir> --fixture <fixture-dir> \
+  --ref <source-commit> --candidate <candidate-dir> \
   --require-clean --output <private-preflight.json>
 ```
 
@@ -66,22 +64,18 @@ python3 scripts/netfleet-delivery-preflight.py \
 
 | Actions 阶段 | 运行位置 | 验证内容及输出 |
 | --- | --- | --- |
-| 锁定源码与构建候选 | GitHub 托管 Ubuntu x64 | 核对 tag、产品版本和主线归属。用固定 SDK 构建签名薄壳 APK、零 SDK IPK 及签名纯源码 Release Bundle，封存候选和摘要。 |
-| 并行运行四组基础资格 | 四个 GitHub 托管 Ubuntu ARM64 job | 独立启动干净 OpenWrt VM，分别验证原生运行、首次设置及组件事务、管理与运行及迁移、签名薄壳安装与运行。ARM64 Linux 有 KVM 时使用 KVM，否则使用 TCG。各组记录阶段耗时和结果。 |
-| 汇总发布回执 | GitHub 托管 Ubuntu x64 | 核对四组回执绑定本次源码、候选清单和夹具，生成统一发布资格回执。 |
-| 发布与公开回读 | GitHub 托管 Ubuntu x64 | 发布同一套签名包、`Packages*`/`packages.adb` 与 Release Bundle 资产，随后从公开地址下载并核对源码身份、文件集合和逐字节摘要。 |
+| 锁定源码并选路 (`identity`) | GitHub 托管 Ubuntu | 核对 tag、产品版本和主线归属；探测专用本地 Apple Silicon HVF runner（`opl-netfleet-openwrt-hvf`）是否在线空闲，失败或离线自动回退云端 `ubuntu-24.04-arm`。 |
+| 构建签名候选 (`candidate`) | GitHub 托管 Ubuntu x64 | 复用由 `main` 分支工作流（`.github/workflows/openwrt-cache-warmup.yml`）预热的 OpenWrt SDK 与 Mihomo APK 缓存，交叉编译静态 `netfleetd` 并生成双架构签名 `.apk`、`packages.adb`、`index.json`（仅上传约 39.5 MB 实包制品）。 |
+| OpenWrt VM 硬件/云端验收 (`qualify-hvf` ∥ `qualify-base`) | 本机 Apple Silicon HVF runner 或双路 GitHub Ubuntu ARM64 | 若命中本机 HVF runner，仅单向下行拉取 39.5 MB 候选并在 ~63 秒内并行跑完 `native` + `package` 两条纯净 OpenWrt VM 验收，仅回传 KB 级回执；回退云端时利用预热的 `openwrt-vm` 与 Go 缓存并行跑两条 lane。 |
+| 汇总验证并公开 Feed (`publish`) | GitHub 托管 Ubuntu | 校验唯一合格回执与候选清单签名一致，发布至公开不可变 GitHub Release 并下载公网资产逐字节回读验真。 |
 
 先看 Actions 的 job 名称定位当前验收内容，再看对应阶段日志和回执。候选与回执仍在保留期内时，
 用 **Re-run failed jobs** 续跑失败阶段和下游任务，复用同一运行中的成功候选与回执。
 如果验收脚本已修复并合入主线，从 `main` 手动触发 `Release NetFleet`，填写原产品 tag、
-tag 运行 ID、签名候选 artifact ID 和摘要。基础资格验收使用同一主线提交的 VM runner
-与客体验收脚本，回执记录该提交，产品源码、签名包和封存夹具仍绑定原候选。
-首次设置验收为已进入回滚的组件事务预留独立的有界观察窗口，直到读到同一事务的终态。
-组件验收只在 RPC 明确返回启动前的 `mutation_busy` 时重试请求。LAN 故障验收在取得部署锁后注入故障，
-持锁覆盖完整观察窗口。
-坏包用例还会核对预期失败原因、旧包版本、配置和代理连通性。
+tag 运行 ID、签名候选 artifact ID 和摘要（亦可通过 `github_hosted=true` 强制切换云端验收）。基础资格验收使用同一主线提交的 VM runner
+与客体验收脚本，回执记录该提交，产品源码和签名包仍绑定原候选。
 仅修改客体验收脚本时，每日发布不生成新产品版本。已有候选可使用上述入口复验。
-APK 和夹具按原字节免二次压缩上传。`netfleet-output/` 保存默认包，`netfleet-vm-components/` 保存与候选绑定的升级和回滚夹具。`scripts/openwrt-sdk.json` 固定构建所用 SDK 的 URL 和 SHA-256。
+签名 APK 按原字节免二次压缩只保存在 `netfleet-output/` 上传（已退役冗余的 `netfleet-vm-components` 夹具）。`scripts/openwrt-sdk.json` 固定构建所用 SDK 的 URL 和 SHA-256。
 
 #### 定向诊断和本地验收
 

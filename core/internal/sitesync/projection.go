@@ -28,6 +28,8 @@ var (
 		"refresh_subscriptions":     true,
 		"run_selection":             true,
 		"set_mode":                  true,
+		"check_software_update":     true,
+		"apply_software_update":     true,
 	}
 )
 
@@ -446,6 +448,23 @@ func ProjectHeartbeat(
 		if len(degraded) > 0 {
 			payload.DirectCDNDegradedPools = degraded
 		}
+	}
+	if buildMap, ok := status["build"].(map[string]any); ok {
+		if ver := str(buildMap["version"]); ver != "" && len(ver) <= 32 {
+			payload.SoftwareVersion = ver
+		}
+	}
+	if updMap, ok := status["updater"].(map[string]any); ok {
+		if avail := str(updMap["available_version"]); avail != "" && len(avail) <= 32 {
+			payload.AvailableSoftwareVersion = avail
+		}
+		state := "idle"
+		if lastOp, ok := updMap["last_op"].(map[string]any); ok {
+			if st := str(lastOp["state"]); st != "" {
+				state = st
+			}
+		}
+		payload.UpgradeState = state
 	}
 	return payload
 }

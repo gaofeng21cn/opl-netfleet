@@ -9,17 +9,25 @@ on:
         description: Existing annotated product tag
         required: true
         type: string
+      github_hosted:
+        description: Force GitHub-hosted ARM64 qualification instead of local HVF runner
+        required: false
+        default: false
+        type: boolean
       candidate_run:
-        description: Original tag-triggered release run ID
-        required: true
+        description: Original tag-triggered release run ID (recovery only)
+        required: false
+        default: ''
         type: string
       candidate_artifact:
-        description: Original signed candidate artifact ID
-        required: true
+        description: Original signed candidate artifact ID (recovery only)
+        required: false
+        default: ''
         type: string
       candidate_digest:
-        description: Original candidate artifact SHA-256 in sha256:<hex> form
-        required: true
+        description: Original candidate artifact SHA-256 in sha256:<hex> form (recovery only)
+        required: false
+        default: ''
         type: string
 permissions:
   contents: read
@@ -40,6 +48,7 @@ jobs:
       recovery: ${{ steps.source.outputs.recovery }}
       harness: ${{ steps.source.outputs.harness }}
       harness_tree: ${{ steps.source.outputs.harness_tree }}
+      qualify_mode: ${{ steps.select_runner.outputs.qualify_mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -64,17 +73,25 @@ jobs:
           harness_tree=
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$GITHUB_REF" = refs/heads/main
-            recovery=true
-            harness=$(git rev-parse HEAD)
-            harness_tree=$(git rev-parse 'HEAD^{tree}')
-            git fetch --quiet origin "refs/tags/$RELEASE_TAG"
-            test "$(git cat-file -t FETCH_HEAD)" = tag
-            tag_object=$(git rev-parse FETCH_HEAD)
-            source=$(git rev-parse 'FETCH_HEAD^{commit}')
-            git merge-base --is-ancestor "$source" "$harness"
-            python3 scripts/openwrt-vm/recover-candidate.py --tag "$RELEASE_TAG" --source "$source" \
-              --run-id "$CANDIDATE_RUN" --artifact-id "$CANDIDATE_ARTIFACT" --digest "$CANDIDATE_DIGEST"
-            git checkout --detach "$source"
+            if [[ -n "$CANDIDATE_RUN" ]]; then
+              recovery=true
+              harness=$(git rev-parse HEAD)
+              harness_tree=$(git rev-parse 'HEAD^{tree}')
+              git fetch --quiet origin "refs/tags/$RELEASE_TAG"
+              test "$(git cat-file -t FETCH_HEAD)" = tag
+              tag_object=$(git rev-parse FETCH_HEAD)
+              source=$(git rev-parse 'FETCH_HEAD^{commit}')
+              git merge-base --is-ancestor "$source" "$harness"
+              python3 scripts/openwrt-vm/recover-candidate.py --tag "$RELEASE_TAG" --source "$source" \
+                --run-id "$CANDIDATE_RUN" --artifact-id "$CANDIDATE_ARTIFACT" --digest "$CANDIDATE_DIGEST"
+              git checkout --detach "$source"
+            else
+              git fetch --quiet origin "refs/tags/$RELEASE_TAG"
+              test "$(git cat-file -t FETCH_HEAD)" = tag
+              source=$(git rev-parse 'FETCH_HEAD^{commit}')
+              git merge-base --is-ancestor "$source" origin/main
+              git checkout --detach "$source"
+            fi
           else
             test "$(git cat-file -t "refs/tags/$RELEASE_TAG")" = tag
           fi
@@ -94,6 +111,44 @@ jobs:
               stream.write('sdk_url=' + sdk['url'] + '\n')
               stream.write('sdk_sha256=' + sdk['sha256'] + '\n')
           PY
+      - name: Mint read-only Ops GitHub App token for runner inventory
+        id: ops_app_token
+        if: ${{ vars.OPL_CI_LOCAL_RUNNER == 'opl-netfleet-openwrt-hvf' && !inputs.github_hosted && vars.OPL_OPS_READONLY_APP_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.OPL_OPS_READONLY_APP_ID }}
+          private-key: ${{ secrets.OPL_OPS_READONLY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - name: Select OpenWrt VM qualification runner
+        id: select_runner
+        env:
+          GH_TOKEN: ${{ steps.ops_app_token.outputs.token || secrets.OPL_CI_RUNNER_INVENTORY_TOKEN }}
+          LOCAL_RUNNER_LABEL: ${{ vars.OPL_CI_LOCAL_RUNNER }}
+          FORCE_GITHUB_HOSTED: ${{ inputs.github_hosted }}
+          REQUIRED_LABELS: '["self-hosted","macOS","ARM64","opl-netfleet-openwrt-hvf"]'
+        run: |
+          set -eo pipefail
+          mode="github-arm"
+          if [[ "$FORCE_GITHUB_HOSTED" != "true" && "$LOCAL_RUNNER_LABEL" == "opl-netfleet-openwrt-hvf" ]]; then
+            if [[ -n "$GH_TOKEN" ]] && inventory=$(timeout 20s gh api --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" 2>/dev/null); then
+              if printf '%s' "$inventory" | jq -e --argjson labels "$REQUIRED_LABELS" '
+                any(.[].runners[]; .status == "online" and .busy == false
+                  and ([.labels[].name | ascii_downcase] as $available
+                    | all($labels[] | ascii_downcase; . as $label | $available | index($label) != null)))
+              ' >/dev/null; then
+                mode="local-hvf"
+                echo "::notice::Routing OpenWrt VM qualification to online local Apple Silicon HVF runner."
+              else
+                echo "::notice::Local HVF runner offline or busy; falling back to GitHub-hosted ubuntu-24.04-arm."
+              fi
+            else
+              echo "::notice::Runner inventory unavailable; falling back to GitHub-hosted ubuntu-24.04-arm."
+            fi
+          fi
+          printf 'qualify_mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
   candidate:
     needs: identity
     if: needs.identity.outputs.recovery == 'false'
@@ -105,10 +160,63 @@ jobs:
     secrets:
       NETFLEET_APK_PRIVATE_KEY: ${{ secrets.NETFLEET_APK_PRIVATE_KEY }}
       NETFLEET_BUNDLE_SIGN_KEY: ${{ secrets.NETFLEET_BUNDLE_SIGN_KEY }}
+  qualify-hvf:
+    name: OpenWrt HVF qualification (local Apple Silicon)
+    needs: [identity, candidate]
+    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.candidate.result == 'success' || needs.identity.outputs.recovery == 'true') && needs.identity.outputs.qualify_mode == 'local-hvf' }}
+    runs-on: [self-hosted, macOS, ARM64, opl-netfleet-openwrt-hvf]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.identity.outputs.harness || needs.identity.outputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.candidate.outputs.candidate_name }}
+          artifact-ids: ${{ inputs.candidate_artifact }}
+          run-id: ${{ inputs.candidate_run || github.run_id }}
+          github-token: ${{ needs.identity.outputs.recovery == 'true' && github.token || '' }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the candidate before booting HVF QEMU
+        env:
+          SOURCE: ${{ needs.identity.outputs.source }}
+        run: |
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
+          python3 scripts/netfleet-delivery-preflight.py --ref "$SOURCE" --require-clean \
+            --candidate "$CAND_DIR"
+      - name: Run parallel native + package lanes under Apple Silicon HVF
+        env:
+          SOURCE: ${{ needs.identity.outputs.source }}
+        run: |
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
+          mkdir -p "$RUNNER_TEMP/qualification"
+          env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+            scripts/openwrt-vm.sh --ref "$SOURCE" \
+              --packages "$CAND_DIR" \
+              --output "$RUNNER_TEMP/qualification/receipt.json" | tail -n 1 > /dev/null
+          python3 - "$RUNNER_TEMP/qualification/receipt.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          r = json.loads(open(sys.argv[1]).read())
+          assert r.get("qualified") is True and r.get("package_qualified") is True
+          qm = r["qualification_metrics"]
+          print(f"OpenWrt HVF qualification passed in {qm['total_ms']/1000:.1f}s (boot {qm['boot_ms']/1000:.1f}s, native guest {qm['native_guest_ms']/1000:.1f}s, package guest {qm['package_guest_ms']/1000:.1f}s)")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: netfleet-release-qualification-${{ needs.identity.outputs.source }}
+          path: ${{ runner.temp }}/qualification/receipt.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
   qualify-base:
     name: OpenWrt base qualification / ${{ matrix.lane }}
     needs: [identity, candidate]
-    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.candidate.result == 'success' || needs.identity.outputs.recovery == 'true') }}
+    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.candidate.result == 'success' || needs.identity.outputs.recovery == 'true') && needs.identity.outputs.qualify_mode != 'local-hvf' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     strategy:
@@ -121,6 +229,16 @@ jobs:
           ref: ${{ needs.identity.outputs.harness || needs.identity.outputs.source }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache: true
+          cache-dependency-path: core/go.sum
+      - name: Restore OpenWrt VM runtime asset cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/opl-netfleet/openwrt-vm
+          key: netfleet-openwrt-vm-assets-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/source.json', 'openwrt/files/etc/opl-netfleet/rulesets.lock.json', 'scripts/openwrt-vm/qualify.sh') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ needs.candidate.outputs.candidate_name }}
@@ -129,13 +247,14 @@ jobs:
           github-token: ${{ needs.identity.outputs.recovery == 'true' && github.token || '' }}
           digest-mismatch: error
           path: ${{ runner.temp }}/candidate
-      - name: Verify the candidate and component fixtures before booting QEMU
+      - name: Verify the candidate before booting QEMU
         env:
           SOURCE: ${{ needs.identity.outputs.source }}
         run: |
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
           python3 scripts/netfleet-delivery-preflight.py --ref "$SOURCE" --require-clean \
-            --candidate "$RUNNER_TEMP/candidate/netfleet-output" \
-            --fixture "$RUNNER_TEMP/candidate/netfleet-vm-components"
+            --candidate "$CAND_DIR"
       - name: Prepare the isolated ARM64 QEMU host
         run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-utils qemu-efi-aarch64 gdisk e2fsprogs mtools
       - name: Run the ${{ matrix.lane }} lane on a clean guest
@@ -143,13 +262,14 @@ jobs:
           SOURCE: ${{ needs.identity.outputs.source }}
           LANE: ${{ matrix.lane }}
           HARNESS: ${{ needs.identity.outputs.harness }}
-          NETFLEET_VM_COMPONENT_FIXTURES: ${{ runner.temp }}/candidate/netfleet-vm-components
         run: |
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
           mkdir -p "$RUNNER_TEMP/qualification"
           args=()
           if [[ -n "$HARNESS" ]]; then args+=(--release-harness "$HARNESS"); fi
           scripts/openwrt-vm.sh --ref "$SOURCE" --release-lane "$LANE" "${args[@]}" \
-            --packages "$RUNNER_TEMP/candidate/netfleet-output" \
+            --packages "$CAND_DIR" \
             --output "$RUNNER_TEMP/qualification/$LANE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -158,12 +278,15 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-  qualify-receipt:
-    name: OpenWrt release receipt validation
-    needs: [identity, candidate, qualify-base]
-    if: ${{ !cancelled() && needs.qualify-base.result == 'success' }}
+  publish:
+    name: Validate Qualification & Publish OpenWrt Feed
+    needs: [identity, candidate, qualify-hvf, qualify-base]
+    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.candidate.result == 'success' || needs.identity.outputs.recovery == 'true') && (needs.qualify-hvf.result == 'success' || needs.qualify-base.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -178,61 +301,46 @@ jobs:
           github-token: ${{ needs.identity.outputs.recovery == 'true' && github.token || '' }}
           digest-mismatch: error
           path: ${{ runner.temp }}/candidate
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Download combined HVF qualification receipt
+        if: needs.identity.outputs.qualify_mode == 'local-hvf'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: netfleet-release-qualification-${{ needs.identity.outputs.source }}
+          path: ${{ runner.temp }}/qualification
+      - name: Download cloud ARM64 lane receipts
+        if: needs.identity.outputs.qualify_mode != 'local-hvf'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: netfleet-openwrt-lane-*
           path: ${{ runner.temp }}/lanes
           merge-multiple: true
-      - name: Validate the four base receipts against the sealed candidate
-        shell: bash
+      - name: Validate lane receipts against sealed candidate
+        if: needs.identity.outputs.qualify_mode != 'local-hvf'
         env:
           SOURCE: ${{ needs.identity.outputs.source }}
           SOURCE_TREE: ${{ needs.identity.outputs.tree }}
           HARNESS: ${{ needs.identity.outputs.harness }}
           HARNESS_TREE: ${{ needs.identity.outputs.harness_tree }}
         run: |
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
           mkdir -p "$RUNNER_TEMP/qualification"
           args=()
           if [[ -n "$HARNESS" ]]; then args+=(--harness-commit "$HARNESS" --harness-tree "$HARNESS_TREE"); fi
           python3 scripts/openwrt-vm/release-receipt.py --commit "$SOURCE" --tree "$SOURCE_TREE" \
             "${args[@]}" \
-            --candidate-manifest "$RUNNER_TEMP/candidate/netfleet-output/manifest.json" \
-            --fixture-manifest "$RUNNER_TEMP/candidate/netfleet-vm-components/fixture.json" \
+            --candidate-manifest "$CAND_DIR/manifest.json" \
             --lane-receipts "$RUNNER_TEMP/lanes/"*.json \
             --output "$RUNNER_TEMP/qualification/receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - name: Upload combined qualification receipt
+        if: needs.identity.outputs.qualify_mode != 'local-hvf'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: netfleet-release-qualification-${{ needs.identity.outputs.source }}
           path: ${{ runner.temp }}/qualification/receipt.json
           if-no-files-found: error
           overwrite: true
           retention-days: 7
-  publish:
-    name: Publish the qualified OpenWrt Feed
-    needs: [identity, candidate, qualify-receipt]
-    if: ${{ !cancelled() && needs.qualify-receipt.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.identity.outputs.source }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: ${{ needs.candidate.outputs.candidate_name }}
-          artifact-ids: ${{ inputs.candidate_artifact }}
-          run-id: ${{ inputs.candidate_run || github.run_id }}
-          github-token: ${{ needs.identity.outputs.recovery == 'true' && github.token || '' }}
-          digest-mismatch: error
-          path: ${{ runner.temp }}/candidate
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: netfleet-release-qualification-${{ needs.identity.outputs.source }}
-          path: ${{ runner.temp }}/qualification
       - name: Publish and verify the public OpenWrt Feed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,11 +349,14 @@ jobs:
           HARNESS: ${{ needs.identity.outputs.harness }}
           RECOVERY: ${{ needs.identity.outputs.recovery }}
         run: |
+          git checkout --detach "${{ needs.identity.outputs.source }}"
+          CAND_DIR="$RUNNER_TEMP/candidate"
+          [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
           args=()
           if [[ "$RECOVERY" == true ]]; then
             git show "$HARNESS:scripts/publish-netfleet-release.sh" > scripts/publish-netfleet-release.sh
             args+=(--require-existing-tag "$TAG_OBJECT")
           fi
           scripts/publish-netfleet-release.sh --tag "$RELEASE_TAG" "${args[@]}" \
-            --candidate "$RUNNER_TEMP/candidate/netfleet-output" \
+            --candidate "$CAND_DIR" \
             --qualification "$RUNNER_TEMP/qualification/receipt.json"

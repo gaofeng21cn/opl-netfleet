@@ -33,6 +33,7 @@ import {
   formatSourceDisplay,
   formatUserAgent,
   formatUserMode,
+  hasSoftwareUpdate,
   hasUnadoptedLocalSubscriptions,
   heartbeatDisabledEgresses,
   heartbeatEgresses,
@@ -1489,6 +1490,18 @@ export function SiteDetailView({
   const selecting = (site.pending_commands ?? []).some(
     (cmd) => cmd.kind === "run_selection",
   );
+  const checkingUpdate = (site.pending_commands ?? []).some(
+    (cmd) => cmd.kind === "check_software_update",
+  );
+  const applyingUpdate =
+    latest?.upgrade_state === "running" ||
+    (site.pending_commands ?? []).some(
+      (cmd) => cmd.kind === "apply_software_update",
+    );
+  const softwareUpdateAvailable = hasSoftwareUpdate(
+    latest?.software_version,
+    latest?.available_software_version,
+  );
 
   return (
     <div className={dirtyCount > 0 ? "page-stack has-apply-bar" : "page-stack"}>
@@ -1500,7 +1513,15 @@ export function SiteDetailView({
             {shouldShowSiteId(site, sites) && (
               <code className="mono-pill">{site.id}</code>
             )}
+            {latest?.software_version && (
+              <code className="mono-pill">
+                v{latest.software_version.replace(/^v/, "")}
+              </code>
+            )}
             <span className={`status-pill is-${health}`}>{siteHealthLabel(health)}</span>
+            {latest?.upgrade_state === "running" && (
+              <span className="poll-pill is-burst">固件/软件升级中</span>
+            )}
             {(site.pending_commands?.length ?? 0) > 0 && (
               <span className="poll-pill is-burst tabular">
                 {site.pending_commands?.length} 条指令执行中
@@ -1514,6 +1535,35 @@ export function SiteDetailView({
           </p>
         </div>
         <div className="header-actions">
+          {softwareUpdateAvailable && latest?.available_software_version && (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || applyingUpdate}
+              onClick={() =>
+                void onDispatchAction(site.id, "apply_software_update", {
+                  component: "netfleet",
+                  version: latest.available_software_version,
+                })
+              }
+            >
+              <IconRefresh spinning={applyingUpdate} />
+              <span>
+                {applyingUpdate
+                  ? "升级中…"
+                  : `升级到 v${latest.available_software_version.replace(/^v/, "")}`}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy || checkingUpdate}
+            onClick={() => void onDispatchAction(site.id, "check_software_update")}
+          >
+            <IconRefresh spinning={checkingUpdate} />
+            <span>{checkingUpdate ? "检查中…" : "检查更新"}</span>
+          </button>
           <button
             type="button"
             className="btn secondary"

@@ -31,7 +31,7 @@ qemu_version=${NETFLEET_QEMU_VERSION:?}
 package_archive=${NETFLEET_PACKAGE_ARCHIVE:-}
 package_manifest_sha=${NETFLEET_PACKAGE_MANIFEST_SHA256:-}
 lane_mode=${NETFLEET_VM_LANE:-all}
-release_fixture_sha=${NETFLEET_VM_RELEASE_FIXTURE_SHA256:-}
+release_lane=${NETFLEET_VM_RELEASE_LANE:-}
 package_mirror=${NETFLEET_VM_PACKAGE_MIRROR:-}
 if [ -n "$package_mirror" ]; then
 	python3 - "$package_mirror" <<'PY'
@@ -43,15 +43,15 @@ PY
 fi
 case "$lane_mode" in all|native|package) ;; *) echo 'Unknown VM lane' >&2; exit 1 ;; esac
 [ "$lane_mode" != package ] || [ -n "$package_archive" ] || { echo 'Package lane requires candidate' >&2; exit 1; }
-if [ -n "$release_fixture_sha" ]; then
+if [ -n "$release_lane" ]; then
 	case "$lane_mode" in
 		native) [ -z "$package_archive" ] ;;
 		package) [ -n "$package_archive" ] ;;
 		*) echo 'Unsupported release lane' >&2; exit 1 ;;
 	esac
 fi
-if { [ -z "$package_archive$release_fixture_sha" ] && [ -n "$package_manifest_sha" ]; } ||
-	{ [ -n "$package_archive$release_fixture_sha" ] && [ -z "$package_manifest_sha" ]; }; then
+if { [ -z "$package_archive$release_lane" ] && [ -n "$package_manifest_sha" ]; } ||
+	{ [ -n "$package_archive$release_lane" ] && [ -z "$package_manifest_sha" ]; }; then
 	echo "Package archive and manifest identity must be provided together" >&2
 	exit 1
 fi
@@ -195,11 +195,15 @@ fetch_asset() {
 
 fetch_asset "$mihomo_name" "$mihomo_sha" "$mihomo_url"
 nf_version=$(awk -F':=' '/^PKG_VERSION[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$workspace/openwrt/Makefile")
-(
-	cd "$workspace/core"
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
-		go build -trimpath -ldflags="-s -w -X main.version=${nf_version:-0.9.51}" -o "$work/netfleetd" ./cmd/netfleetd
-)
+if [ -n "${NETFLEET_PREBUILT_NETFLEETD:-}" ] && [ -x "${NETFLEET_PREBUILT_NETFLEETD}" ]; then
+	cp "${NETFLEET_PREBUILT_NETFLEETD}" "$work/netfleetd"
+else
+	(
+		cd "$workspace/core"
+		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+			go build -trimpath -ldflags="-s -w -X main.version=${nf_version:-0.9.51}" -o "$work/netfleetd" ./cmd/netfleetd
+	)
+fi
 chmod 0755 "$work/netfleetd"
 mkdir -p "$work/runtime-rulesets"
 python3 - "$workspace/openwrt/files/etc/opl-netfleet/rulesets.lock.json" >"$work/ruleset-assets.tsv" <<'PY'
@@ -330,7 +334,7 @@ root_size=256M
 disk_size=512M
 # Core update qualification keeps archives, an extracted core and rollback bytes.
 # Its explicit disk-fill fixture still verifies rejection before stopping the core.
-if [ -n "$release_fixture_sha" ] || [ "$lane_mode" = all ] ||
+if [ -n "$release_lane" ] || [ "$lane_mode" = all ] ||
 	[ "$lane_mode" = package ]; then
 	root_size=512M
 	disk_size=768M
@@ -594,7 +598,7 @@ for name in sorted(required):
 native_lane = lanes.get("native", {})
 value = {
     "schema": "opl-netfleet-openwrt-vm-qualification.v2" if "package" in lanes else "opl-netfleet-openwrt-vm-qualification.v1",
-    "qualified": mode == "all" and not os.environ.get("NETFLEET_VM_RELEASE_FIXTURE_SHA256"),
+    "qualified": mode == "all" and not os.environ.get("NETFLEET_VM_RELEASE_LANE"),
     "source_commit": sys.argv[2],
     "source_tree": sys.argv[3],
     "openwrt_version": sys.argv[4],
@@ -630,22 +634,21 @@ value = {
         **{f"{name}_guest_ms": int((work / f"{name}-ms").read_text()) for name in lanes},
     },
 }
-release_fixture_sha = os.environ.get("NETFLEET_VM_RELEASE_FIXTURE_SHA256", "")
-if release_fixture_sha:
+release_lane = os.environ.get("NETFLEET_VM_RELEASE_LANE", "")
+if release_lane:
     value.update(
         schema="opl-netfleet-openwrt-vm-release-lane.v1",
         release_lane=mode,
         qualified=False,
         package_qualified=False,
         candidate_manifest_sha256=package_sha,
-        component_fixtures_sha256=release_fixture_sha,
         started_at_ms=int(sys.argv[19]),
         release_harness=json.loads(os.environ.get("NETFLEET_VM_RELEASE_HARNESS_IDENTITY") or "null"),
     )
 elif "package" in lanes and mode == "all":
     value["package_qualified"] = True
     value["package"] = lanes["package"]
-if not release_fixture_sha and mode != "all":
+if not release_lane and mode != "all":
     value.update(schema="opl-netfleet-openwrt-vm-diagnostic.v1", diagnostic_passed=True,
                  diagnostic_lane=mode)
 target = Path(sys.argv[1])
