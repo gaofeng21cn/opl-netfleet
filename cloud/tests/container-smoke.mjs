@@ -49,7 +49,7 @@ try {
   await request("/api/v1/agent/subscriptions", 401, { credential: "invalid" });
   const login = await request("/api/v1/auth/login", 200, { method: "POST", data: { token: "fixture-access" } });
   const header = login.headers.get("set-cookie");
-  assert.match(header, /HttpOnly; SameSite=Lax; Max-Age=604800; Secure/);
+  assert.match(header, /HttpOnly; SameSite=Lax; Max-Age=2592000; Secure/);
   cookie = header.split(";")[0];
   await request("/api/v1/auth/me", 200, { manage: true });
   const tokens = {};

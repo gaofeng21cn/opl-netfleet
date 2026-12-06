@@ -88,9 +88,13 @@ export type ViewMode = "table" | "cards";
 export type SiteHealth = "online" | "attention" | "offline";
 
 const ERROR_MESSAGES: Record<string, string> = {
-  unauthorized: "账号、密码或验证码校验未通过，或会话已过期。",
+  unauthorized: "登录状态校验未通过或会话已过期，请使用 OPL Cloud 重新登录。",
   service_not_entitled:
-    "当前 OPL Gateway 账号尚未开通 OPL NetFleet Cloud 服务权限，请联系平台管理员在 OPL Cloud 控制台开通。",
+    "当前 OPL Cloud 账号尚未开通 OPL NetFleet Cloud 服务权限，请联系平台管理员在 OPL Cloud 控制台开通。",
+  oidc_state_invalid: "单点登录校验参数已过期或不匹配，请重新发起 OPL Cloud 登录。",
+  oidc_denied: "OPL Cloud 授权未完成或已被取消，请重试。",
+  oidc_unconfigured: "当前服务尚未完成 OPL Cloud OIDC 配置，请联系管理员。",
+  password_login_disabled: "已全面启用 OPL Cloud 统一单点登录，请点击按钮跳转登录。",
   rate_limited: "登录尝试过于频繁，请稍后再试。",
   origin_forbidden: "同源策略已拦截跨站状态修改请求。",
   invalid_site: "站点 ID 须符合 ^[a-z][a-z0-9-]{1,47}$，显示名称须为 1–120 个可打印字符。",
@@ -113,6 +117,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   mode_switch_cloud_unreachable_rolled_back: "切换模式后 15 秒内无法连接云端控制面，已自动回滚至原运行模式以防失联。",
   service_unavailable: "云端控制面暂时不可用，请稍后重试。",
 };
+
+export function resolveAuthErrorMessage(code: string | null | undefined): string {
+  if (!code) return "";
+  return ERROR_MESSAGES[code] ?? `单点登录失败（${code}）。`;
+}
 
 export class ApiError extends Error {
   readonly code?: string;

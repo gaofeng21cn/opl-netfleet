@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -23,6 +23,8 @@ import {
   OplCloudIdentityProvider,
   OplGatewayIdentityProvider,
 } from "../src/identity.js";
+import { OIDC_TX_COOKIE_NAME, OplCloudOidcClient } from "../src/oidc.js";
+import { RuleBundleRegistry } from "../src/rule-bundle.js";
 import { FirestoreStore, SqliteStore } from "../src/store.js";
 import { createCloudServer } from "../src/server.js";
 import {
@@ -580,75 +582,165 @@ test("OplCloudIdentityProvider handles requires_2fa, service_not_entitled, rate_
   );
 });
 
-test("CloudApp password login issues a seven-day session and surfaces 2FA and service_not_entitled", async (t) => {
+test("CloudApp disables legacy web password login and issues 30-day sessions via OPL Cloud OIDC PKCE", async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "netfleet-cloud-auth-"));
   const sessionPath = path.join(directory, "session-key");
   writeFileSync(sessionPath, Buffer.alloc(32, 4));
   process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE = sessionPath;
-  const app = new CloudApp(new MemoryStore(), {
-    mode: "cloud",
-    authenticate: async () => null,
-    authenticatePasswordDetailed: async (email, password, totpCode) => {
-      if (email === "denied@example.invalid") return { status: "not_entitled" };
-      if (email === "operator@example.invalid" && password === "demo-pass") {
-        if (!totpCode) return { status: "requires_2fa" };
-        if (totpCode === "654321") {
-          return {
-            status: "ok",
-            identity: { subject: "43", email, role: "user" },
-          };
-        }
+
+  const rsaKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pubJwk = rsaKeys.publicKey.export({ format: "jwk" }) as {
+    n: string;
+    e: string;
+  };
+  let capturedChallenge = "";
+  let capturedNonce = "";
+
+  const oidc = new OplCloudOidcClient({
+    issuer: "https://cloud.example.invalid",
+    clientId: "netfleet-web",
+    clientSecret: "oidc-secret-xyz",
+    redirectUri: "https://netfleet.example.invalid/api/v1/auth/oidc/callback",
+    request: async (input, init) => {
+      const url = typeof input === "string" ? input : input.url;
+      if (url === "https://cloud.example.invalid/.well-known/jwks.json") {
+        return new Response(
+          JSON.stringify({
+            keys: [
+              {
+                kty: "RSA",
+                alg: "RS256",
+                use: "sig",
+                kid: "oidc-k1",
+                n: pubJwk.n,
+                e: pubJwk.e,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       }
-      return { status: "unauthorized" };
+      if (url === "https://cloud.example.invalid/oauth2/token") {
+        const authHdr = new Headers(init?.headers).get("authorization");
+        const expectedAuth = `Basic ${Buffer.from("netfleet-web:oidc-secret-xyz").toString("base64")}`;
+        if (authHdr !== expectedAuth) {
+          return new Response(JSON.stringify({ error: "invalid_client" }), {
+            status: 401,
+          });
+        }
+        const form = new URLSearchParams(String(init?.body ?? ""));
+        const verifier = form.get("code_verifier") ?? "";
+        const computedChallenge = createHash("sha256")
+          .update(verifier)
+          .digest("base64url");
+        assert.equal(computedChallenge, capturedChallenge);
+        assert.equal(form.get("code"), "auth-code-1");
+        assert.equal(
+          form.get("redirect_uri"),
+          "https://netfleet.example.invalid/api/v1/auth/oidc/callback",
+        );
+        const nowSec = Math.floor(Date.now() / 1000);
+        const headerB64 = Buffer.from(
+          JSON.stringify({ alg: "RS256", typ: "JWT", kid: "oidc-k1" }),
+        ).toString("base64url");
+        const claimsB64 = Buffer.from(
+          JSON.stringify({
+            iss: "https://cloud.example.invalid",
+            sub: "43",
+            aud: "netfleet-web",
+            iat: nowSec,
+            exp: nowSec + 300,
+            nonce: capturedNonce,
+            email: "operator@example.invalid",
+            opl_role: "admin",
+            opl_limits: { max_sites: 5 },
+          }),
+        ).toString("base64url");
+        const sigB64 = sign(
+          "RSA-SHA256",
+          Buffer.from(`${headerB64}.${claimsB64}`),
+          rsaKeys.privateKey,
+        ).toString("base64url");
+        return new Response(
+          JSON.stringify({
+            access_token: "oidc-access-1",
+            token_type: "Bearer",
+            expires_in: 3600,
+            id_token: `${headerB64}.${claimsB64}.${sigB64}`,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
     },
   });
+
+  const app = new CloudApp(
+    new MemoryStore(),
+    {
+      mode: "cloud",
+      authenticate: async () => null,
+    },
+    new RuleBundleRegistry(),
+    oidc,
+  );
+
   try {
-    const bad = await app.login({
-      email: "operator@example.invalid",
-      password: "bad",
-    });
-    assert.equal(bad.status, 401);
-    assert.equal(bad.session, undefined);
-
-    const notEntitled = await app.login({
-      email: "denied@example.invalid",
-      password: "demo-pass",
-    });
-    assert.equal(notEntitled.status, 403);
-    assert.deepEqual(notEntitled.body, { error: "service_not_entitled" });
-
-    const twoFa = await app.login({
+    const disabled = await app.login({
       email: "operator@example.invalid",
       password: "demo-pass",
     });
-    assert.equal(twoFa.status, 200);
-    assert.deepEqual(twoFa.body, { ok: false, requires_2fa: true });
-    assert.equal(twoFa.session, undefined);
+    assert.equal(disabled.status, 400);
+    assert.deepEqual(disabled.body, { error: "password_login_disabled" });
+    assert.equal(disabled.session, undefined);
+
+    const started = app.oidcStart("/#/policy");
+    assert.equal(started.status, 302);
+    assert.ok(started.location);
+    assert.ok(started.txCookie);
+    const authUrl = new URL(started.location);
+    assert.equal(authUrl.origin, "https://cloud.example.invalid");
+    assert.equal(authUrl.pathname, "/oauth2/authorize");
+    assert.equal(authUrl.searchParams.get("client_id"), "netfleet-web");
+    assert.equal(authUrl.searchParams.get("code_challenge_method"), "S256");
+    const state = authUrl.searchParams.get("state") ?? "";
+    capturedChallenge = authUrl.searchParams.get("code_challenge") ?? "";
+    capturedNonce = authUrl.searchParams.get("nonce") ?? "";
+    assert.ok(state.length >= 24);
+
+    const badState = await app.oidcCallback(
+      new URLSearchParams({ code: "auth-code-1", state: "tampered" }),
+      new Headers({ cookie: `${OIDC_TX_COOKIE_NAME}=${started.txCookie}` }),
+    );
+    assert.equal(badState.location, "/?auth_error=oidc_state_invalid");
+    assert.equal(badState.session, undefined);
+
+    const denied = await app.oidcCallback(
+      new URLSearchParams({ error: "access_denied", state }),
+      new Headers({ cookie: `${OIDC_TX_COOKIE_NAME}=${started.txCookie}` }),
+    );
+    assert.equal(denied.location, "/?auth_error=service_not_entitled");
+    assert.equal(denied.session, undefined);
 
     const issuedAt = Date.now();
     let now = issuedAt;
     t.mock.method(Date, "now", () => now);
-    const login = await app.login({
-      email: "operator@example.invalid",
-      password: "demo-pass",
-      totp_code: "654321",
-    });
-    assert.equal(login.status, 200);
-    assert.deepEqual(login.body.user, {
-      email: "operator@example.invalid",
-      role: "user",
-    });
-    assert.ok(login.session);
+    const okCb = await app.oidcCallback(
+      new URLSearchParams({ code: "auth-code-1", state }),
+      new Headers({ cookie: `${OIDC_TX_COOKIE_NAME}=${started.txCookie}` }),
+    );
+    assert.equal(okCb.location, "/#/policy");
+    assert.ok(okCb.session);
     const cookieHeader = new Headers({
-      cookie: `opl_netfleet_session=${login.session}`,
+      cookie: `opl_netfleet_session=${okCb.session}`,
     });
     assert.deepEqual(await app.me(cookieHeader), {
       status: 200,
-      body: { email: "operator@example.invalid", role: "user" },
+      body: { email: "operator@example.invalid", role: "admin" },
     });
     assert.equal((await app.overview(cookieHeader)).status, 200);
 
-    now = issuedAt + 7 * 24 * 60 * 60 * 1000 - 1;
+    now = issuedAt + 30 * 24 * 60 * 60 * 1000 - 1;
     assert.equal((await app.me(cookieHeader)).status, 200);
     now += 1;
     assert.equal((await app.me(cookieHeader)).status, 401);

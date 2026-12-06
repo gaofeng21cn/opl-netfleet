@@ -13,6 +13,11 @@ import {
   type AuthOutcome,
   type IdentityProvider,
 } from "./identity.js";
+import {
+  createOidcProviderFromEnv,
+  OIDC_TX_COOKIE_NAME,
+  type OidcProvider,
+} from "./oidc.js";
 import { open, randomToken, readKey, seal, sha256 } from "./crypto.js";
 import {
   identifier,
@@ -47,7 +52,7 @@ const timeout = Number(
   process.env.OPL_NETFLEET_CLOUD_HEARTBEAT_TIMEOUT_MS ?? 180000,
 );
 const DEFAULT_MAX_SITES = 64;
-export const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
 function deriveSiteId(
   name: string,
@@ -213,6 +218,7 @@ export class CloudApp {
     private readonly store: Store,
     private readonly identity: IdentityProvider = createIdentityProviderFromEnv(),
     private readonly ruleBundles: RuleBundleRegistry = new RuleBundleRegistry(),
+    private readonly oidc: OidcProvider = createOidcProviderFromEnv(),
   ) {}
 
   private owner(identity: Identity) {
@@ -335,6 +341,68 @@ export class CloudApp {
     }
   }
 
+  oidcStart(
+    returnTo?: string | null,
+    requestOrigin?: string,
+  ): {
+    status: number;
+    location?: string;
+    txCookie?: string;
+    body?: Record<string, unknown>;
+  } {
+    if (!this.oidc.configured) {
+      return { status: 503, body: { error: "oidc_unconfigured" } };
+    }
+    const started = this.oidc.startLogin(
+      this.sessionKey(),
+      returnTo,
+      requestOrigin,
+    );
+    if (!started) {
+      return { status: 503, body: { error: "oidc_unconfigured" } };
+    }
+    return {
+      status: 302,
+      location: started.authorizeUrl,
+      txCookie: started.txCookie,
+    };
+  }
+
+  async oidcCallback(
+    query: URLSearchParams,
+    headers: Headers,
+    requestOrigin?: string,
+  ): Promise<{
+    status: 302;
+    location: string;
+    session?: string;
+  }> {
+    const txCookie = headers
+      .get("cookie")
+      ?.split(";")
+      .map((value) => value.trim())
+      .find((value) => value.startsWith(`${OIDC_TX_COOKIE_NAME}=`))
+      ?.slice(OIDC_TX_COOKIE_NAME.length + 1);
+    const outcome = await this.oidc.finishCallback(
+      query,
+      txCookie,
+      this.sessionKey(),
+      requestOrigin,
+    );
+    if (!outcome.ok) {
+      return {
+        status: 302,
+        location: `/?auth_error=${encodeURIComponent(outcome.errorCode)}`,
+      };
+    }
+    this.owner(outcome.identity);
+    return {
+      status: 302,
+      location: outcome.returnTo || "/",
+      session: this.session(outcome.identity),
+    };
+  }
+
   async login(body: unknown): Promise<{
     status: number;
     body: Record<string, unknown>;
@@ -344,44 +412,28 @@ export class CloudApp {
     if (!input) return unauthorized;
 
     if ("email" in input || "password" in input || "totp_code" in input) {
+      if (this.identity.mode !== "self-hosted") {
+        return { status: 400, body: { error: "password_login_disabled" } };
+      }
       if (
-        !only(input, ["email", "password", "totp_code"]) ||
+        !only(input, ["email", "password"]) ||
         typeof input.email !== "string" ||
         typeof input.password !== "string" ||
         !input.email.trim() ||
         input.email.length > 254 ||
         !input.password ||
         input.password.length > 512 ||
-        (input.totp_code !== undefined &&
-          (typeof input.totp_code !== "string" ||
-            input.totp_code.trim().length > 16))
+        !this.identity.authenticatePassword
       ) {
         return unauthorized;
       }
-      const totp =
-        typeof input.totp_code === "string" && input.totp_code.trim()
-          ? input.totp_code.trim()
-          : undefined;
-      if (this.identity.authenticatePasswordDetailed) {
-        return this.loginResponse(
-          await this.identity.authenticatePasswordDetailed(
-            input.email,
-            input.password,
-            totp,
-          ),
-        );
-      }
-      if (this.identity.authenticatePassword) {
-        const identity = await this.identity.authenticatePassword(
-          input.email,
-          input.password,
-          totp,
-        );
-        return this.loginResponse(
-          identity ? { status: "ok", identity } : { status: "unauthorized" },
-        );
-      }
-      return unauthorized;
+      const identity = await this.identity.authenticatePassword(
+        input.email,
+        input.password,
+      );
+      return this.loginResponse(
+        identity ? { status: "ok", identity } : { status: "unauthorized" },
+      );
     }
 
     if (only(input, ["grant_token"]) && typeof input.grant_token === "string") {

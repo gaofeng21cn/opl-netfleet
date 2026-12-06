@@ -6,6 +6,7 @@ import {
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CloudApp, SESSION_MAX_AGE_SECONDS } from "./app.js";
+import { OIDC_TX_COOKIE_NAME, OIDC_TX_MAX_AGE_SECONDS } from "./oidc.js";
 import { FirestoreStore, SqliteStore } from "./store.js";
 
 const files = { js: "text/javascript", css: "text/css", html: "text/html" };
@@ -64,9 +65,57 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
     ) {
       return json(response, 403, { error: "origin_forbidden" });
     }
+    const sessionCookieString = (value: string, age: number) =>
+      `opl_netfleet_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
+    const oidcTxCookieString = (value: string, age: number) =>
+      `${OIDC_TX_COOKIE_NAME}=${value}; Path=/api/v1/auth/oidc; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
     const cookie = (value: string, age: number) => ({
-      "set-cookie": `opl_netfleet_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`,
+      "set-cookie": sessionCookieString(value, age),
     });
+    const loopbackOrigin = (() => {
+      const rawHost = headers.get("host")?.trim() ?? "";
+      if (/^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(rawHost)) {
+        return `http://${rawHost}`;
+      }
+      return undefined;
+    })();
+    if (method === "GET" && path === "/api/v1/auth/oidc/login") {
+      const started = app.oidcStart(
+        parsedUrl.searchParams.get("return_to"),
+        loopbackOrigin,
+      );
+      if (started.status === 302 && started.location && started.txCookie) {
+        response.writeHead(302, {
+          location: started.location,
+          "cache-control": "no-store",
+          "set-cookie": oidcTxCookieString(
+            started.txCookie,
+            OIDC_TX_MAX_AGE_SECONDS,
+          ),
+        });
+        return response.end();
+      }
+      return json(response, started.status, started.body ?? { error: "oidc_unconfigured" });
+    }
+    if (method === "GET" && path === "/api/v1/auth/oidc/callback") {
+      const callback = await app.oidcCallback(
+        parsedUrl.searchParams,
+        headers,
+        loopbackOrigin,
+      );
+      const setCookies = [oidcTxCookieString("", 0)];
+      if (callback.session) {
+        setCookies.push(
+          sessionCookieString(callback.session, SESSION_MAX_AGE_SECONDS),
+        );
+      }
+      response.writeHead(302, {
+        location: callback.location,
+        "cache-control": "no-store",
+        "set-cookie": setCookies,
+      });
+      return response.end();
+    }
     if (method === "POST" && path === "/api/v1/auth/login") {
       const login = await app.login(await body(request));
       return json(

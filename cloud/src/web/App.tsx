@@ -8,6 +8,7 @@ import {
   formatSiteOptionLabel,
   isPolicySynced,
   isRevisionSynced,
+  resolveAuthErrorMessage,
   type AuthUser,
   type FleetPolicy,
   type FleetPolicyInput,
@@ -94,7 +95,21 @@ export function App() {
   const [sources, setSources] = useState<Source[]>([]);
   const [fleetPolicy, setFleetPolicy] = useState<FleetPolicy | null>(null);
   const [route, setRoute] = useState<Route>(() => parseHashRoute());
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get("auth_error");
+    if (authError) {
+      params.delete("auth_error");
+      const nextQuery = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash}`,
+      );
+      return resolveAuthErrorMessage(authError);
+    }
+    return "";
+  });
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>("");
@@ -158,7 +173,6 @@ export function App() {
     source: null,
   });
   const [issuedToken, setIssuedToken] = useState<{ id: string; device_token: string } | null>(null);
-  const [needsTotp, setNeedsTotp] = useState(false);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -222,7 +236,6 @@ export function App() {
     setConfirmState(null);
     setConnectOpen(false);
     setRenameSiteTarget(null);
-    setNeedsTotp(false);
   }, []);
 
   const report = useCallback(
@@ -323,35 +336,13 @@ export function App() {
     }
   }
 
-  async function handleLogin(
-    email: string,
-    password: string,
-    totpCode?: string,
-  ) {
+  function handleLogin() {
     setBusy(true);
     setError("");
-    try {
-      const result = await api<{ ok?: boolean; requires_2fa?: boolean }>(
-        "/auth/login",
-        "POST",
-        {
-          email,
-          password,
-          ...(totpCode ? { totp_code: totpCode } : {}),
-        },
-      );
-      if (result?.requires_2fa) {
-        setNeedsTotp(true);
-        setError("该账号已开启两步验证，请输入 6 位动态验证码后继续登录。");
-        return;
-      }
-      setNeedsTotp(false);
-      await load();
-    } catch (cause) {
-      report(cause);
-    } finally {
-      setBusy(false);
-    }
+    const returnTo = window.location.hash ? `/${window.location.hash}` : "/";
+    window.location.assign(
+      `/api/v1/auth/oidc/login?return_to=${encodeURIComponent(returnTo)}`,
+    );
   }
 
   async function handleLogout() {
@@ -595,7 +586,6 @@ export function App() {
       <LoginView
         busy={busy}
         error={error}
-        needsTotp={needsTotp}
         onLogin={handleLogin}
       />
     );

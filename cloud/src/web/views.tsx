@@ -70,7 +70,6 @@ import {
   IconCheck,
   IconClose,
   IconEdit,
-  IconEye,
   IconGlobe,
   IconGrid,
   IconKey,
@@ -92,29 +91,12 @@ import type { InspectorTarget } from "./inspector.js";
 export function LoginView({
   busy,
   error,
-  needsTotp,
   onLogin,
 }: {
   busy: boolean;
   error: string;
-  needsTotp: boolean;
-  onLogin: (email: string, password: string, totpCode?: string) => Promise<void>;
+  onLogin: () => void;
 }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [totpCode, setTotpCode] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = email.trim();
-    if (!trimmed || !password) return;
-    const submittedTotp = needsTotp ? totpCode.trim() : undefined;
-    if (needsTotp && !submittedTotp) return;
-    if (needsTotp) setTotpCode("");
-    await onLogin(trimmed, password, submittedTotp);
-  }
-
   return (
     <main className="login-shell">
       <section className="login-card" aria-labelledby="login-title">
@@ -125,73 +107,24 @@ export function LoginView({
             <p className="muted">多站点网关性能监视与加密订阅同步控制面</p>
           </div>
         </div>
-        <form className="form-stack" onSubmit={submit}>
-          <div className="field-group">
-            <label htmlFor="gateway-email">OPL Gateway 账号（邮箱）</label>
-            <input
-              id="gateway-email"
-              name="email"
-              type="email"
-              autoComplete="username"
-              required
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="name@example.com"
-            />
-          </div>
-          <div className="field-group">
-            <label htmlFor="gateway-password">密码</label>
-            <div className="input-with-action">
-              <input
-                id="gateway-password"
-                name="password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="输入 OPL Gateway 登录密码"
-              />
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={showPassword ? "隐藏密码" : "显示密码"}
-                onClick={() => setShowPassword((prev) => !prev)}
-              >
-                <IconEye open={showPassword} />
-              </button>
-            </div>
-            <p className="field-hint">
-              通过 OPL Cloud 统一验证 OPL Gateway 身份与服务开通权限；各账号站点与订阅严格隔离，登录成功后仅签发短期{" "}
-              <code>HttpOnly; SameSite=Lax</code> 会话 Cookie，服务端不保留登录密码。
-            </p>
-          </div>
-          {needsTotp && (
-            <div className="field-group">
-              <label htmlFor="gateway-totp">两步验证码</label>
-              <input
-                id="gateway-totp"
-                name="totp_code"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={16}
-                required
-                value={totpCode}
-                onChange={(event) => setTotpCode(event.target.value)}
-                placeholder="输入 6 位动态验证码"
-              />
-            </div>
-          )}
+        <div className="form-stack">
+          <p className="field-hint">
+            通过 OPL Cloud 统一身份认证（支持通行密钥免密与 30 天单点登录），自动校验服务开通权限并严格隔离各账号站点与加密订阅。
+          </p>
           {error && (
             <p className="inline-error" role="alert">
               {error}
             </p>
           )}
-          <button type="submit" className="btn primary btn-full" disabled={busy}>
-            {busy ? "正在验证身份…" : needsTotp ? "验证并登录" : "登录"}
+          <button
+            type="button"
+            className="btn primary btn-full"
+            disabled={busy}
+            onClick={onLogin}
+          >
+            {busy ? "正在跳转至 OPL Cloud…" : "使用 OPL Cloud 登录"}
           </button>
-        </form>
+        </div>
       </section>
     </main>
   );
