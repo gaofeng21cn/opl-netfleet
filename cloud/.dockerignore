@@ -1,5 +1,5 @@
-node_modules
-dist
-web
-tests
+/node_modules
+/dist
+/web
+/tests
 *.sqlite*
