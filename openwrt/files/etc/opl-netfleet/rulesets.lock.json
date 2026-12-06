@@ -34,7 +34,6 @@
     {"id":"apple-cn-domain","behavior":"domain","format":"mrs","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9c68fb13603fa4678cc34735db76cabb8/geo/geosite/apple%40cn.mrs","size_bytes":2380,"sha256":"e92c43d1c966bab094b46e10a0c4d6e41cf7e29cb629215a4d1747ed871a70eb"},
     {"id":"microsoft-cn-domain","behavior":"domain","format":"mrs","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9c68fb13603fa4678cc34735db76cabb8/geo/geosite/microsoft%40cn.mrs","size_bytes":1983,"sha256":"ba61438136448454859e2eda5e1c0500a2415e6f794c4b0cdc35d2353b0bc009"},
     {"id":"github-domain","behavior":"domain","format":"mrs","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9c68fb13603fa4678cc34735db76cabb8/geo/geosite/github.mrs","size_bytes":825,"sha256":"7409141df2e34091427c4dfc880635131b69e33dd4655d0854b67430ce211984"},
-    {"id":"apple-intelligence-domain","behavior":"domain","format":"mrs","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9c68fb13603fa4678cc34735db76cabb8/geo/geosite/apple-intelligence.mrs","size_bytes":151,"sha256":"5a154d9d82c847357bb260399c2ff5e2c63e75f9f9524dbd36967aab78c6510a"},
     {"id":"game-platforms-download","behavior":"domain","format":"mrs","url":"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/4d065eb9c68fb13603fa4678cc34735db76cabb8/geo/geosite/category-game-platforms-download.mrs","size_bytes":1934,"sha256":"c319bbd273546703afc40419e622d08a77caaa1fc3a6c69ee88c303c1056193c"}
   ]
 }

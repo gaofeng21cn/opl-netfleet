@@ -284,7 +284,6 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"DOMAIN,content-push.googleapis.com,Gemini",
 		"DOMAIN,assistant-s3-pa.googleapis.com,Gemini",
 		"DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com,OpenAI",
-		"RULE-SET,apple-intelligence-domain,OpenAI",
 		"RULE-SET,anthropic-domain,海外加速",
 		"RULE-SET,disney-domain,Disney+",
 		"RULE-SET,netflix-domain,海外加速",
@@ -298,11 +297,9 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,netflix-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,openai-domain)),REJECT",
-		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,apple-intelligence-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,anthropic-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,ai-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,steam-domain)),REJECT",
-		"AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
 		"DOMAIN-SUFFIX,ts.net,DIRECT",
 		"AND,((NETWORK,udp),(SRC-PORT,40000)),DIRECT",
 		"AND,((NETWORK,udp),(DST-PORT,40000)),DIRECT",
@@ -314,7 +311,7 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 	}
 	// Verify ordering: direct custom rules precede QUIC REJECT, which precedes proxy custom rules,
 	// and all custom rules precede private-ip DIRECT so explicit CIDR proxy overrides still match;
-	// apple-intelligence precedes apple; github precedes microsoft.
+	// github precedes microsoft.
 	idxDirect := slices.Index(compiled.Manifest.Rules, "IP-CIDR,192.0.2.0/24,DIRECT,no-resolve")
 	idxQUIC := slices.Index(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,gemini-domain)),REJECT")
 	idxCustomProxy := slices.Index(compiled.Manifest.Rules, "DOMAIN-SUFFIX,custom.example,海外加速")
@@ -325,13 +322,8 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		t.Fatalf("expected direct (%d) < QUIC REJECT (%d) < custom proxy (%d) < custom cidr proxy (%d) < private-ip (%d)",
 			idxDirect, idxQUIC, idxCustomProxy, idxCustomCIDRProxy, idxPrivateIP)
 	}
-	idxAI := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-intelligence-domain,OpenAI")
-	idxApple := slices.Index(compiled.Manifest.Rules, "RULE-SET,apple-domain,DIRECT")
 	idxGH := slices.Index(compiled.Manifest.Rules, "RULE-SET,github-domain,海外加速")
 	idxMS := slices.Index(compiled.Manifest.Rules, "RULE-SET,microsoft-domain,DIRECT")
-	if idxAI < 0 || idxApple < 0 || idxAI >= idxApple {
-		t.Fatalf("expected apple-intelligence rule (%d) before apple rule (%d)", idxAI, idxApple)
-	}
 	if idxGH < 0 || idxMS < 0 || idxGH >= idxMS {
 		t.Fatalf("expected github rule (%d) before microsoft rule (%d)", idxGH, idxMS)
 	}
@@ -415,7 +407,7 @@ func TestCompileSteamAndAIOtherRoutingAndQUICBoundary(t *testing.T) {
 		"RULE-SET,steam-domain,海外加速",
 		"RULE-SET,steam-cn-domain,DIRECT",
 		"RULE-SET,ai-domain,OpenAI",
-		"RULE-SET,apple-intelligence-domain,OpenAI",
+		"RULE-SET,apple-domain,DIRECT",
 	} {
 		if !slices.Contains(compiled.Manifest.Rules, rule) {
 			t.Fatalf("missing rule %q", rule)
@@ -424,19 +416,32 @@ func TestCompileSteamAndAIOtherRoutingAndQUICBoundary(t *testing.T) {
 	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,geolocation-non-cn)),REJECT") {
 		t.Fatalf("early geolocation-non-cn QUIC reject must not precede DIRECT services")
 	}
+	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT") {
+		t.Fatalf("bare catch-all UDP/443 QUIC reject must not be emitted")
+	}
+	for _, unexpected := range []string{
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,apple-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,microsoft-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,xbox-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,playstation-domain)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,nintendo-domain)),REJECT",
+	} {
+		if slices.Contains(compiled.Manifest.Rules, unexpected) {
+			t.Fatalf("unexpected direct-ecosystem QUIC reject %q", unexpected)
+		}
+	}
 	idxLastDirect := -1
 	for i, rule := range compiled.Manifest.Rules {
 		if strings.HasSuffix(rule, ",DIRECT") || strings.HasSuffix(rule, ",DIRECT,no-resolve") {
 			idxLastDirect = i
 		}
 	}
-	idxCatchAll := slices.Index(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
 	idxOverseasNonCN := slices.Index(compiled.Manifest.Rules, "RULE-SET,geolocation-non-cn,海外加速")
 	idxMatch := slices.Index(compiled.Manifest.Rules, "MATCH,海外加速")
-	if idxLastDirect < 0 || idxCatchAll < 0 || idxOverseasNonCN < 0 || idxMatch < 0 ||
-		!(idxLastDirect < idxCatchAll && idxCatchAll < idxOverseasNonCN && idxOverseasNonCN < idxMatch) {
-		t.Fatalf("expected DIRECT (%d) < catch-all QUIC REJECT (%d) < geolocation-non-cn (%d) < MATCH (%d)",
-			idxLastDirect, idxCatchAll, idxOverseasNonCN, idxMatch)
+	if idxLastDirect < 0 || idxOverseasNonCN < 0 || idxMatch < 0 ||
+		!(idxLastDirect < idxOverseasNonCN && idxOverseasNonCN < idxMatch) {
+		t.Fatalf("expected DIRECT (%d) < geolocation-non-cn (%d) < MATCH (%d)",
+			idxLastDirect, idxOverseasNonCN, idxMatch)
 	}
 
 	openai := p.Egresses["openai"]
@@ -457,14 +462,16 @@ func TestApplyMihomoDefaultsPreservesExplicitDNSAndSkipsDirectRules(t *testing.T
 			map[string]any{"name": "海外加速", "type": "select", "proxies": []any{"DIRECT"}},
 		},
 		"rule-providers": map[string]any{
-			"apple-intelligence-domain": map[string]any{"type": "file"},
-			"steam-domain":              map[string]any{"type": "file"},
+			"geolocation-non-cn": map[string]any{"type": "file"},
+			"openai-domain":      map[string]any{"type": "file"},
+			"steam-domain":       map[string]any{"type": "file"},
 		},
 		"rules": []any{
 			"DOMAIN,new-ai.example,OpenAI",
 			"DOMAIN-SUFFIX,direct.example,DIRECT",
 			"DOMAIN-SUFFIX,explicit.example,海外加速",
 			"RULE-SET,steam-domain,海外加速",
+			"RULE-SET,geolocation-non-cn,海外加速",
 			"MATCH,海外加速",
 		},
 		"dns": map[string]any{
@@ -489,9 +496,123 @@ func TestApplyMihomoDefaultsPreservesExplicitDNSAndSkipsDirectRules(t *testing.T
 	if _, ok := nsPol["+.direct.example"]; ok {
 		t.Fatalf("direct domain received proxy DNS policy")
 	}
-	rsKey := "rule-set:apple-intelligence-domain,steam-domain"
+	rsKey := "rule-set:openai-domain,steam-domain"
 	if got, ok := nsPol[rsKey].([]any); !ok || !slices.Equal(got, overseasResolvers) {
-		t.Fatalf("expected overseas DNS for Apple Intelligence and Steam storefront, got %v", nsPol[rsKey])
+		t.Fatalf("expected overseas DNS for OpenAI and Steam storefront without geolocation-non-cn, got %v", nsPol)
+	}
+	for k := range nsPol {
+		if strings.Contains(k, "geolocation-non-cn") {
+			t.Fatalf("geolocation-non-cn must not appear in nameserver-policy: %v", nsPol)
+		}
+	}
+}
+
+func TestFailOpenDirectDNSAndScopedQUICInvariants(t *testing.T) {
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Main.BlockProxyQUIC = true
+	compiled, err := Compile(CompileOptions{Policy: p, Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compiled.Config["dns"] == nil {
+		compiled.Config["dns"] = map[string]any{"enable": true}
+	}
+	ApplyMihomoDefaults(compiled.Config, true)
+	dnsMap := compiled.Config["dns"].(map[string]any)
+	domesticResolvers := []any{"https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"}
+	overseasResolvers := []any{"https://1.1.1.1/dns-query#海外加速", "https://8.8.8.8/dns-query#海外加速"}
+	if got, _ := dnsMap["direct-nameserver"].([]any); !slices.Equal(got, domesticResolvers) {
+		t.Fatalf("expected domestic DoH in dns.direct-nameserver, got %v", dnsMap["direct-nameserver"])
+	}
+	nsPol, _ := dnsMap["nameserver-policy"].(map[string]any)
+	forbiddenOverseas := []string{
+		"geolocation-non-cn",
+		"apple-domain",
+		"apple-cn-domain",
+		"microsoft-domain",
+		"microsoft-cn-domain",
+		"xbox-domain",
+		"playstation-domain",
+		"nintendo-domain",
+		"apple-intelligence-domain",
+	}
+	for k, v := range nsPol {
+		for _, bad := range forbiddenOverseas {
+			if strings.Contains(k, bad) {
+				if vals, ok := v.([]any); ok && slices.Equal(vals, overseasResolvers) {
+					t.Fatalf("direct/catch-all ruleset %q leaked into overseas nameserver-policy key %q", bad, k)
+				}
+			}
+		}
+	}
+	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT") {
+		t.Fatalf("bare catch-all UDP/443 REJECT must not be emitted")
+	}
+	for _, badRS := range []string{"apple-domain", "microsoft-domain", "playstation-domain", "xbox-domain", "nintendo-domain"} {
+		rule := "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET," + badRS + ")),REJECT"
+		if slices.Contains(compiled.Manifest.Rules, rule) {
+			t.Fatalf("unexpected direct ecosystem QUIC reject: %s", rule)
+		}
+	}
+
+	// Dynamic service card parity: switch github to direct, switch xbox to overseas,
+	// add custom DIRECT and custom overseas cards, and verify route-derived DNS matches.
+	dynPol := p
+	dynPol.ServiceOverrides = map[string]policy.ServiceOverride{
+		"github": {BaseTrunk: "direct"},
+		"xbox":   {BaseTrunk: "overseas", Egress: "overseas"},
+	}
+	dynPol.CustomServices = []policy.CustomService{
+		{
+			ID:          "direct-card",
+			DisplayName: "Direct Card",
+			BaseTrunk:   "direct",
+			Rules:       []policy.RoutingRule{{Kind: "domain_suffix", Value: "direct-card.example"}},
+		},
+		{
+			ID:          "proxy-card",
+			DisplayName: "Proxy Card",
+			BaseTrunk:   "overseas",
+			Rules:       []policy.RoutingRule{{Kind: "domain_suffix", Value: "proxy-card.example"}},
+		},
+	}
+	dynCompiled, err := Compile(CompileOptions{Policy: dynPol, Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dynCompiled.Config["dns"] == nil {
+		dynCompiled.Config["dns"] = map[string]any{"enable": true}
+	}
+	ApplyMihomoDefaults(dynCompiled.Config, true)
+	dynNS := dynCompiled.Config["dns"].(map[string]any)["nameserver-policy"].(map[string]any)
+	hasXbox := false
+	for k, v := range dynNS {
+		if strings.HasPrefix(k, "rule-set:") {
+			if strings.Contains(k, "github-domain") {
+				t.Fatalf("expected direct-overridden github-domain removed from overseas rule-set DNS: %s", k)
+			}
+			if strings.Contains(k, "xbox-domain") {
+				if vals, ok := v.([]any); ok && slices.Equal(vals, overseasResolvers) {
+					hasXbox = true
+				}
+			}
+		}
+	}
+	if !hasXbox {
+		t.Fatalf("expected overseas-overridden xbox-domain added to overseas rule-set DNS: %v", dynNS)
+	}
+	if got, _ := dynNS["+.direct-card.example"].([]any); !slices.Equal(got, domesticResolvers) {
+		t.Fatalf("expected custom DIRECT card domain on domestic DoH, got %v", dynNS["+.direct-card.example"])
+	}
+	if got, _ := dynNS["+.proxy-card.example"].([]any); !slices.Equal(got, overseasResolvers) {
+		t.Fatalf("expected custom overseas card domain on overseas DoH, got %v", dynNS["+.proxy-card.example"])
 	}
 }
 

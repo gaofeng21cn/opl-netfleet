@@ -27,7 +27,7 @@ import (
 
 const (
 	SchemaV1           = "opl-netfleet-rule-bundle.v1"
-	DefaultSeedVersion = "2026.12.04.1"
+	DefaultSeedVersion = "2026.12.06.1"
 	maxBundleBytes     = 8 << 20
 )
 

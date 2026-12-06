@@ -125,7 +125,7 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       business_groups: [{ id: 'special', display_name: '特殊规则' }],
       services: [
         { id: 'openai', display_name: 'OpenAI', business_group: 'special', egress_id: 'openai', selected_egress_id: 'openai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', delay_ms: 29, state: 'normal', data_path: 'preferred', qualification: { state: 'passed', results: [{ id: 'ai-openai', label: 'OpenAI API', eligibility: 'supported', country: 'TW', ok: true, delay_ms: 68 }] } },
-        { id: 'apple-intelligence', display_name: 'Apple Intelligence', business_group: 'special', egress_id: 'openai', selected_egress_id: 'openai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', state: 'normal', data_path: 'preferred', qualification: { state: 'not_required', results: [] } },
+        { id: 'ai-other', display_name: '其他 AI 服务', business_group: 'special', egress_id: 'openai', selected_egress_id: 'openai', region_id: 'tw', provider_id: 'p1', selected_leaf: 'Taiwan 01', state: 'normal', data_path: 'preferred', qualification: { state: 'not_required', results: [] } },
       ],
     };
     const panel = views.egressPanel(status, status.egresses[1], null);

@@ -937,7 +937,6 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		rules = append(rules, localProxy...)
 	}
 	emitted := false
-	catchAllQUICEmitted := false
 	for _, svc := range effServices {
 		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
 			continue
@@ -945,10 +944,6 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		if !emitted && svc.ID != "tailscale-direct" {
 			emitBlock()
 			emitted = true
-		}
-		if svc.ID == "overseas-default" && p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
-			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
-			catchAllQUICEmitted = true
 		}
 		target := serviceTargets[svc.ID]
 		for _, rule := range svc.Rules {
@@ -958,24 +953,14 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 	if !emitted {
 		emitBlock()
 	}
-	matchIndex := -1
-	for i, raw := range rules {
+	hasMatch := false
+	for _, raw := range rules {
 		if rule, ok := raw.(string); ok && strings.HasPrefix(rule, "MATCH,") {
-			matchIndex = i
+			hasMatch = true
 			break
 		}
 	}
-	if matchIndex >= 0 {
-		matchRule := rules[matchIndex]
-		rules = append(rules[:matchIndex], rules[matchIndex+1:]...)
-		if p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
-			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
-		}
-		rules = append(rules, matchRule)
-	} else {
-		if p.Main.BlockProxyQUIC && !catchAllQUICEmitted {
-			rules = append(rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT")
-		}
+	if !hasMatch {
 		target := groups["overseas"]
 		if target == "" {
 			target = "DIRECT"
@@ -1007,7 +992,7 @@ func blockProxyQUICRules(services []policy.Service, serviceTargets map[string]st
 				continue
 			}
 			rpID := strings.TrimSpace(parts[1])
-			if !strings.HasSuffix(rpID, "-domain") || seenRuleSets[rpID] {
+			if rpID == "geolocation-non-cn" || strings.HasPrefix(rpID, "apple-") || !strings.HasSuffix(rpID, "-domain") || seenRuleSets[rpID] {
 				continue
 			}
 			if _, ok := providers[rpID]; ok {
@@ -1030,6 +1015,18 @@ func serviceTarget(p policy.PolicyDocumentV3, svc policy.Service) string {
 
 func collectDirectDNSMeta(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, serviceGroups map[string]string) map[string]any {
 	var domains, ruleSets, fakeIPFilters []string
+	customIDs := make(map[string]bool, len(p.CustomServices))
+	for _, cs := range p.CustomServices {
+		customIDs[cs.ID] = true
+	}
+	appendRuleDomain := func(r policy.RoutingRule) {
+		if r.Kind != "domain_suffix" {
+			return
+		}
+		if dom := policy.NormalizeDomainSuffix(r.Value); dom != "" {
+			domains = append(domains, "+."+dom)
+		}
+	}
 	for _, svc := range policy.EffectiveServices(p, b.Services) {
 		if svc.ID == "tailscale-direct" && !p.Main.TailscaleBypassEnabled() {
 			continue
@@ -1044,6 +1041,34 @@ func collectDirectDNSMeta(p policy.PolicyDocumentV3, b policy.BaseBundle, groups
 		domains = append(domains, svc.DNSDomains...)
 		ruleSets = append(ruleSets, svc.DNSRuleSets...)
 		fakeIPFilters = append(fakeIPFilters, svc.FakeIPFilter...)
+		if customIDs[svc.ID] {
+			for _, raw := range svc.Rules {
+				parts := strings.Split(raw, ",")
+				if len(parts) < 2 {
+					continue
+				}
+				kind := strings.ToUpper(strings.TrimSpace(parts[0]))
+				val := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(parts[1]), "."))
+				if val == "" {
+					continue
+				}
+				switch kind {
+				case "DOMAIN":
+					domains = append(domains, val)
+				case "DOMAIN-SUFFIX":
+					domains = append(domains, "+."+val)
+				}
+			}
+		} else if ov, ok := p.ServiceOverrides[svc.ID]; ok && len(ov.ExtraRules) > 0 {
+			for _, r := range ov.ExtraRules {
+				appendRuleDomain(r)
+			}
+		}
+	}
+	for _, r := range p.RoutingRules {
+		if strings.EqualFold(strings.TrimSpace(r.Target), "direct") {
+			appendRuleDomain(r)
+		}
 	}
 	domains = dedupeStrings(domains)
 	ruleSets = dedupeStrings(ruleSets)

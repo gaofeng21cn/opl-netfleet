@@ -155,7 +155,7 @@ func EffectiveServices(p PolicyDocumentV3, base []Service) []Service {
 }
 
 // ResolveServiceTarget determines the configured target egress ID (or "direct") for svc under policy p,
-// preserving existing base-v2 semantics (e.g. apple-intelligence -> openai) while supporting universal
+// preserving existing base-v2 semantics (e.g. ai-other -> openai) while supporting universal
 // Service Cards (customizable base_trunk + independent card egress activation).
 func ResolveServiceTarget(p PolicyDocumentV3, svc Service, enabledEgresses map[string]bool) string {
 	ov, hasOv := p.ServiceOverrides[svc.ID]
@@ -608,7 +608,7 @@ func ApplyServiceCardMutation(cur PolicyDocumentV3, baseServices []Service, rawI
 		ov.Egress = ""
 		ov.Temporary = false
 		ov.ExpiresAt = nil
-		// Ensure services like apple-intelligence (DefaultEgress="openai") explicitly follow their trunk when deactivated.
+		// Ensure services like ai-other (DefaultEgress="openai") explicitly follow their trunk when deactivated.
 		if builtinSvc != nil && builtinSvc.DefaultEgress != effTrunk {
 			ov.BaseTrunk = effTrunk
 		}
