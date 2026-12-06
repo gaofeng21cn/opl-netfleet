@@ -2397,3 +2397,88 @@ test("signed rule-bundle distribution, ruleset mirror SHA-256 verification, rule
     store.close();
   }
 });
+
+test("Software Update Telemetry & Remote Commands: heartbeat validation, enqueueing, and receipt ack", async () => {
+  const { validHeartbeat } = await import("../src/heartbeat.js");
+  const { hasSoftwareUpdate } = await import("../src/web/api.js");
+  assert.equal(hasSoftwareUpdate("0.9.73", "0.9.74"), true);
+  assert.equal(hasSoftwareUpdate("0.9.74", "0.9.74"), false);
+  assert.equal(
+    validHeartbeat({
+      ...heartbeat,
+      software_version: "0.9.73",
+      available_software_version: "0.9.74",
+      upgrade_state: "succeeded",
+    }),
+    true,
+  );
+  assert.equal(
+    validHeartbeat({ ...heartbeat, upgrade_state: "bogus" }),
+    false,
+  );
+
+  const store = new SqliteStore(":memory:");
+  const httpApp = new CloudApp(store, {
+    authenticate: async (tok) => (tok === "owner-44" ? { ...identity, owner: "owner-44" } : null),
+  });
+  const server = createCloudServer(httpApp);
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const req = (route: string, opts: { method?: string; token?: string; body?: unknown } = {}) =>
+      fetch(origin + route, {
+        method: opts.method ?? "GET",
+        headers: {
+          ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+          ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+      });
+
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-44", body: { id: "router1", name: "Router 1" } })).status, 201);
+    const devToken = ((await (await req("/api/v1/sites/router1/token", { method: "POST", token: "owner-44" })).json()) as { device_token: string }).device_token;
+
+    // Enqueue check_software_update & apply_software_update, verify invalid payload rejected.
+    assert.equal(
+      (await req("/api/v1/sites/router1/actions", { method: "POST", token: "owner-44", body: { kind: "check_software_update" } })).status,
+      200,
+    );
+    assert.equal(
+      (await req("/api/v1/sites/router1/actions", { method: "POST", token: "owner-44", body: { kind: "apply_software_update", payload: { component: "invalid-pkg" } } })).status,
+      400,
+    );
+    const upgRes = await req("/api/v1/sites/router1/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "apply_software_update", payload: { component: "netfleet", version: "0.9.74" } },
+    });
+    assert.equal(upgRes.status, 200);
+    const upgCmd = ((await upgRes.json()) as { command: { id: string; kind: string; payload?: Record<string, unknown> } }).command;
+    assert.equal(upgCmd.kind, "apply_software_update");
+    assert.equal(upgCmd.payload?.version, "0.9.74");
+
+    const hbResp = await req("/api/v1/agent/heartbeat", {
+      method: "POST",
+      token: devToken,
+      body: { ...heartbeat, site_id: "router1", software_version: "0.9.73", available_software_version: "0.9.74", upgrade_state: "idle" },
+    });
+    assert.equal(hbResp.status, 200);
+    const hbJson = (await hbResp.json()) as { pending_commands: Array<{ id: string; kind: string }> };
+    assert.equal(hbJson.pending_commands.length, 2);
+
+    for (const cmd of hbJson.pending_commands) {
+      const recResp = await req("/api/v1/agent/command-receipt", {
+        method: "POST",
+        token: devToken,
+        body: { id: cmd.id, kind: cmd.kind, ok: true, finished_at: new Date().toISOString() },
+      });
+      assert.equal(recResp.status, 200);
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.close();
+  }
+});

@@ -64,6 +64,16 @@ stop_core() {
 	[ -x /etc/init.d/opl-netfleet-core ] || return 0
 	/etc/init.d/opl-netfleet-core stop >/dev/null 2>&1 || return 1
 }
+hash_core_runtime() {
+	out=$$( (
+		if command -v sha256sum >/dev/null 2>&1; then
+			sha256sum /etc/init.d/opl-netfleet-core /usr/libexec/mihomo 2>/dev/null || true
+		elif command -v shasum >/dev/null 2>&1; then
+			shasum -a 256 /etc/init.d/opl-netfleet-core /usr/libexec/mihomo 2>/dev/null || true
+		fi
+	) | awk '{printf "%s;", $$1}')
+	printf '%s\n' "$${out:-none}"
+}
 is_upgrade=0
 [ "$${PKG_UPGRADE:-0}" != 1 ] || is_upgrade=1
 [ "$${1:-}" != upgrade ] || is_upgrade=1
@@ -86,23 +96,35 @@ if [ "$$backend" = native-mihomo ] && [ -x /etc/init.d/opl-netfleet-core ]; then
 	/etc/init.d/opl-netfleet-core enabled >/dev/null 2>&1 && core_enabled=1 || true
 	/etc/init.d/opl-netfleet-core running >/dev/null 2>&1 && core_running=1 || true
 fi
+core_preserved=0
+old_core_sha=$$(hash_core_runtime)
+if [ "$$backend" = native-mihomo ] && [ "$$core_running" = 1 ] && [ "$${NETFLEET_UPGRADE_STOP_CORE:-0}" != 1 ] && [ -x /usr/bin/netfleetd ]; then
+	core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+	core_run=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
+	core_ready=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.ready' 2>/dev/null || true)
+	if [ "$$core_run" = true ] && [ "$$core_ready" = true ]; then
+		core_preserved=1
+	fi
+fi
 umask 077
-printf '%s %s %s %s %s\n' "$$backend" "$$enabled" "$$running" "$$core_enabled" "$$core_running" >"$$upgrade_state" || exit 1
+printf '%s %s %s %s %s %s %s\n' "$$backend" "$$enabled" "$$running" "$$core_enabled" "$$core_running" "$$core_preserved" "$$old_core_sha" >"$$upgrade_state" || exit 1
 stop_netfleet || exit 1
-[ "$$backend" != native-mihomo ] || stop_core || exit 1
-if [ "$$backend" = native-mihomo ] && [ -x /usr/bin/netfleetd ]; then
-	core_run=""; core_clean=""
-	for _ in 1 2 3 4 5; do
-		core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
-		core_run=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
-		core_clean=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.clean' 2>/dev/null || true)
-		[ "$$core_run" != true ] && [ "$$core_clean" != false ] && break
-		[ "$$core_run" != true ] && break
-		sleep 1
-	done
-	if [ "$$core_run" = true ] || [ "$$core_clean" = false ]; then
-		printf '%s\n' 'opl-netfleet: dataplane cleanup unconfirmed; refusing upgrade' >&2
-		exit 1
+if [ "$$backend" = native-mihomo ] && [ "$$core_preserved" != 1 ]; then
+	stop_core || exit 1
+	if [ -x /usr/bin/netfleetd ]; then
+		core_run=""; core_clean=""
+		for _ in 1 2 3 4 5; do
+			core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+			core_run=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
+			core_clean=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.clean' 2>/dev/null || true)
+			[ "$$core_run" != true ] && [ "$$core_clean" != false ] && break
+			[ "$$core_run" != true ] && break
+			sleep 1
+		done
+		if [ "$$core_run" = true ] || [ "$$core_clean" = false ]; then
+			printf '%s\n' 'opl-netfleet: dataplane cleanup unconfirmed; refusing upgrade' >&2
+			exit 1
+		fi
 	fi
 fi
 for legacy_path in /usr/share/opl-netfleet/nikki /usr/share/opl-netfleet/system.json /usr/share/opl-netfleet/plugins /usr/bin/netfleetd; do
@@ -114,6 +136,16 @@ endef
 define Package/opl-netfleet/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+hash_core_runtime() {
+	out=$$( (
+		if command -v sha256sum >/dev/null 2>&1; then
+			sha256sum /etc/init.d/opl-netfleet-core /usr/libexec/mihomo 2>/dev/null || true
+		elif command -v shasum >/dev/null 2>&1; then
+			shasum -a 256 /etc/init.d/opl-netfleet-core /usr/libexec/mihomo 2>/dev/null || true
+		fi
+	) | awk '{printf "%s;", $$1}')
+	printf '%s\n' "$${out:-none}"
+}
 for path in \
 	/etc/opl-netfleet/policy.example.json \
 	/etc/opl-netfleet/probes.v1.json \
@@ -149,7 +181,7 @@ if [ "$$is_upgrade" != 1 ]; then
 	/etc/init.d/opl-netfleet start >/dev/null 2>&1 || exit 1
 	rm -f "$$upgrade_state"
 elif [ -s "$$upgrade_state" ]; then
-	read -r backend was_enabled was_running core_enabled core_running <"$$upgrade_state"
+	read -r backend was_enabled was_running core_enabled core_running core_preserved old_core_sha <"$$upgrade_state"
 	if [ "$$backend" = native-mihomo ]; then
 		if [ "$$core_enabled" = 1 ]; then
 			/etc/init.d/opl-netfleet-core enable >/dev/null 2>&1 || exit 1
@@ -157,18 +189,30 @@ elif [ -s "$$upgrade_state" ]; then
 			/etc/init.d/opl-netfleet-core disable >/dev/null 2>&1 || exit 1
 		fi
 		if [ "$$core_running" = 1 ]; then
-			NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet-core restart >/dev/null 2>&1 || exit 1
-			if [ -x /usr/bin/netfleetd ]; then
-				ready=false
-				for _ in 1 2 3 4 5 6 7 8 9 10; do
-					core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
-					ready=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.ready' 2>/dev/null || true)
-					[ "$$ready" = true ] && break
-					sleep 1
-				done
-				if [ "$$ready" != true ]; then
-					/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
-					exit 1
+			need_core_restart=1
+			new_core_sha=$$(hash_core_runtime)
+			if [ "$${core_preserved:-0}" = 1 ] && [ -n "$${old_core_sha:-}" ] && [ "$$old_core_sha" = "$$new_core_sha" ] && [ -x /usr/bin/netfleetd ]; then
+				core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+				core_run=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.core_running' 2>/dev/null || true)
+				core_ready=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.ready' 2>/dev/null || true)
+				if [ "$$core_run" = true ] && [ "$$core_ready" = true ]; then
+					need_core_restart=0
+				fi
+			fi
+			if [ "$$need_core_restart" = 1 ]; then
+				NETFLEET_PACKAGE_RESTORE=1 /etc/init.d/opl-netfleet-core restart >/dev/null 2>&1 || exit 1
+				if [ -x /usr/bin/netfleetd ]; then
+					ready=false
+					for _ in 1 2 3 4 5 6 7 8 9 10; do
+						core_status=$$(/usr/bin/netfleetd gateway status 2>/dev/null || true)
+						ready=$$(printf '%s' "$$core_status" | jsonfilter -e '@.result.ready' 2>/dev/null || true)
+						[ "$$ready" = true ] && break
+						sleep 1
+					done
+					if [ "$$ready" != true ]; then
+						/etc/init.d/opl-netfleet stop >/dev/null 2>&1 || true
+						exit 1
+					fi
 				fi
 			fi
 		else

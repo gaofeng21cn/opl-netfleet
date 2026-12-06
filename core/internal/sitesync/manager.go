@@ -1097,6 +1097,41 @@ func (m *Manager) executeCommand(ctx context.Context, cfg *Config, adapter Devic
 			return false, err.Error(), nil
 		}
 		return true, "", nil
+	case "check_software_update":
+		sua, ok := adapter.(SoftwareUpdateAdapter)
+		if !ok {
+			return false, "unsupported_command", nil
+		}
+		res, err := sua.CheckSoftwareUpdate(ctx)
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		avail := str(res["available_version"])
+		if avail == "" {
+			if updMap, _ := res["updater"].(map[string]any); updMap != nil {
+				avail = str(updMap["available_version"])
+			}
+		}
+		return true, "", map[string]any{"available_version": avail}
+	case "apply_software_update":
+		sua, ok := adapter.(SoftwareUpdateAdapter)
+		if !ok {
+			return false, "unsupported_command", nil
+		}
+		comp := firstNonEmpty(str(cmd.Payload["component"]), "netfleet")
+		ver := str(cmd.Payload["version"])
+		res, err := sua.ApplySoftwareUpdate(ctx, comp, ver)
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		detail := map[string]any{"component": comp}
+		if ver != "" {
+			detail["target"] = ver
+		}
+		if started, ok := res["started"].(bool); ok {
+			detail["started"] = started
+		}
+		return true, "", detail
 	case "set_mode":
 		target := str(cmd.Payload["mode"])
 		if target != "netfleet" && target != "mihomo" && target != "openwrt" {

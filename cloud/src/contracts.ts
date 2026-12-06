@@ -161,7 +161,9 @@ export type RemoteCommandKind =
   | "apply_policy"
   | "refresh_subscriptions"
   | "run_selection"
-  | "set_mode";
+  | "set_mode"
+  | "check_software_update"
+  | "apply_software_update";
 export type RemoteCommand = {
   id: string;
   kind: RemoteCommandKind;
@@ -320,6 +322,9 @@ export type Heartbeat = {
   applied_rule_bundle_version?: string;
   rule_bundle_source?: "cloud" | "release_feed" | "bundled_seed";
   direct_cdn_degraded_pools?: string[];
+  software_version?: string;
+  available_software_version?: string;
+  upgrade_state?: "idle" | "queued" | "running" | "succeeded" | "failed";
 };
 export type Trend = Traffic & { at: string; rtt_ms?: number };
 export type Snapshot = {

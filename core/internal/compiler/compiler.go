@@ -77,18 +77,21 @@ type CompileOptions struct {
 }
 
 type Manifest struct {
-	Schema      string              `json:"schema"`
-	Version     int                 `json:"version"`
-	PolicySHA   string              `json:"policy_sha256"`
-	ArtifactSHA string              `json:"artifact_sha256,omitempty"`
-	GeneratedAt int64               `json:"generated_at"`
-	Providers   []ManifestProvider  `json:"providers"`
-	Nodes       []ManifestNode      `json:"nodes"`
-	RouteUnits  []RouteUnit         `json:"route_units"`
-	Groups      map[string]string   `json:"groups"`
-	Slots       []ProbeSlot         `json:"probe_slots"`
-	Rules       []string            `json:"rules,omitempty"`
-	DNS         map[string][]string `json:"dns,omitempty"`
+	Schema            string              `json:"schema"`
+	Version           int                 `json:"version"`
+	PolicySHA         string              `json:"policy_sha256"`
+	ArtifactSHA       string              `json:"artifact_sha256,omitempty"`
+	BuiltByVersion    string              `json:"built_by_version,omitempty"`
+	BuiltByCommit     string              `json:"built_by_commit,omitempty"`
+	RuleBundleVersion string              `json:"rule_bundle_version,omitempty"`
+	GeneratedAt       int64               `json:"generated_at"`
+	Providers         []ManifestProvider  `json:"providers"`
+	Nodes             []ManifestNode      `json:"nodes"`
+	RouteUnits        []RouteUnit         `json:"route_units"`
+	Groups            map[string]string   `json:"groups"`
+	Slots             []ProbeSlot         `json:"probe_slots"`
+	Rules             []string            `json:"rules,omitempty"`
+	DNS               map[string][]string `json:"dns,omitempty"`
 }
 
 type ManifestProvider struct {

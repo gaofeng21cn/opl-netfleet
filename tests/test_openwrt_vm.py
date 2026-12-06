@@ -179,8 +179,7 @@ ssh() {
             runner = 'scripts/openwrt-vm/qualify.sh'
             guest = 'scripts/openwrt-vm/guest-native-qualify.sh'
             retired = 'scripts/openwrt-vm/guest-retired.sh'
-            inputs = ('openwrt/Makefile', 'scripts/deploy-openwrt-remote.sh',
-                      'scripts/openwrt-vm/component-fixtures.py')
+            inputs = ('openwrt/Makefile', 'scripts/deploy-openwrt-remote.sh')
             for name in (runner, guest, retired, *inputs):
                 write(name, 'frozen\n')
             git('add', '.')
@@ -283,11 +282,8 @@ ssh() {
             work = Path(directory)
             identity = {'source_commit': 'a' * 40, 'source_tree': 'b' * 40}
             manifest = work / 'manifest.json'
-            fixture = work / 'fixture.json'
             manifest.write_text(json.dumps(identity))
-            fixture.write_text('{}')
             manifest_sha = hashlib.sha256(manifest.read_bytes()).hexdigest()
-            fixture_sha = hashlib.sha256(fixture.read_bytes()).hexdigest()
             lane_receipts = []
             harness = {'source_commit': '2' * 40, 'source_tree': '3' * 40}
             for offset, (lane, guests) in enumerate(groups.items()):
@@ -303,7 +299,7 @@ ssh() {
                         '', 'aarch64', 'aarch64', '8.2.2', '1', '1', '1', '1', '50',
                         lane, manifest_sha, str(1000 + offset)]
                 env = {**os.environ, 'NETFLEET_QEMU_ACCELERATOR': 'tcg',
-                       'NETFLEET_VM_RELEASE_FIXTURE_SHA256': fixture_sha,
+                       'NETFLEET_VM_RELEASE_LANE': lane,
                        'NETFLEET_VM_RELEASE_HARNESS_IDENTITY': json.dumps(harness)}
                 result = subprocess.run(['python3', '-c', program, *args], text=True, capture_output=True, env=env)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -312,7 +308,7 @@ ssh() {
             output = work / 'qualification.json'
             command = ['python3', str(RUNNER.with_name('release-receipt.py')), '--commit', identity['source_commit'],
                        '--tree', identity['source_tree'], '--candidate-manifest', str(manifest),
-                       '--fixture-manifest', str(fixture), '--output', str(output),
+                       '--output', str(output),
                        '--harness-commit', harness['source_commit'], '--harness-tree', harness['source_tree'],
                        '--lane-receipts']
             result = subprocess.run([*command, *lane_receipts], text=True, capture_output=True)
@@ -332,7 +328,6 @@ ssh() {
                 ('schema', 'opl-netfleet-openwrt-vm-diagnostic.v1'),
                 ('source_tree', 'c' * 40),
                 ('candidate_manifest_sha256', 'd' * 64),
-                ('component_fixtures_sha256', 'e' * 64),
                 ('release_harness', {**harness, 'source_tree': '4' * 40}),
                 ('lanes', {}),
                 ('release_lane', 'native'),

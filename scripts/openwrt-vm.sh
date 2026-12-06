@@ -97,8 +97,8 @@ done
 if [[ -n "$release_lane" ]]; then
 	[[ "$diagnostic" == all && -z "$test_ref" ]] ||
 		die 'release lanes require the candidate source and cannot be combined with diagnostics'
-	[[ -n "$packages" && -n "${NETFLEET_VM_COMPONENT_FIXTURES:-}" ]] ||
-		die 'release lanes require the signed candidate and its sealed component fixtures'
+	[[ -n "$packages" ]] ||
+		die 'release lanes require the signed candidate directory'
 	diagnostic=$release_lane
 elif [[ -n "$release_harness" ]]; then
 	die '--release-harness requires a release lane'
@@ -217,7 +217,6 @@ fi
 
 package_archive=""
 package_manifest_sha=""
-release_fixture_sha=""
 if [[ -n "$packages" ]]; then
 	packages=$(cd "$packages" 2>/dev/null && pwd) || die "package candidate directory is unavailable"
 	"$source_dir/scripts/verify-netfleet-release.py" \
@@ -235,11 +234,6 @@ if (
     raise SystemExit("openwrt-vm: package candidate must be a direct-binary APK set built for aarch64_generic")
 PY
 	package_manifest_sha=$(shasum -a 256 "$packages/manifest.json" | awk '{print $1}')
-	if [[ -n "$release_lane" ]]; then
-		python3 "$source_dir/scripts/openwrt-vm/component-fixtures.py" \
-			"$packages" "$NETFLEET_VM_COMPONENT_FIXTURES" --verify-existing
-		release_fixture_sha=$(shasum -a 256 "$NETFLEET_VM_COMPONENT_FIXTURES/fixture.json" | awk '{print $1}')
-	fi
 	if [[ "$release_lane" != native ]]; then
 		package_archive=$work_dir/package-candidate.tar
 		tar -cf "$package_archive" -C "$packages" .
@@ -260,7 +254,7 @@ NETFLEET_QEMU_VERSION=$qemu_version \
 NETFLEET_QEMU_ACCELERATOR=$qemu_accelerator \
 NETFLEET_QEMU_CPU=$qemu_cpu \
 	NETFLEET_VM_LANE=$diagnostic \
-	NETFLEET_VM_RELEASE_FIXTURE_SHA256="$release_fixture_sha" \
+	NETFLEET_VM_RELEASE_LANE="$release_lane" \
 	NETFLEET_VM_RELEASE_HARNESS_IDENTITY="$release_harness_identity" \
 	NETFLEET_PACKAGE_ARCHIVE="$package_archive" \
 	NETFLEET_PACKAGE_MANIFEST_SHA256="$package_manifest_sha" \

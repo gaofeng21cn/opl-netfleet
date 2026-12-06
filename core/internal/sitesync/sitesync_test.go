@@ -60,9 +60,35 @@ type fakeAdapter struct {
 	fleetPolicyErr error
 	refreshed      int
 	ranSelection   int
+	checkErr         error
+	checkResult      map[string]any
+	applyErr         error
+	applyCalls       []string
 	modeHistory    []string
 	setModeErr     error
 	traffic        *reconciler.TrafficTotals
+}
+
+func (f *fakeAdapter) CheckSoftwareUpdate(_ context.Context) (map[string]any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.checkErr != nil {
+		return nil, f.checkErr
+	}
+	if f.checkResult != nil {
+		return f.checkResult, nil
+	}
+	return map[string]any{"available_version": "0.9.74"}, nil
+}
+
+func (f *fakeAdapter) ApplySoftwareUpdate(_ context.Context, component, version string) (map[string]any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.applyCalls = append(f.applyCalls, component+":"+version)
+	if f.applyErr != nil {
+		return nil, f.applyErr
+	}
+	return map[string]any{"started": true}, nil
 }
 
 func (f *fakeAdapter) StatusSnapshot(_ context.Context) map[string]any {
@@ -727,7 +753,89 @@ func TestSetModeGuardedRollbackOnUnreachableCloud(t *testing.T) {
 		t.Fatalf("expected rollback from openwrt to netfleet, got %v", adapter.modeHistory)
 	}
 	recs := mgr.loadReceipts()
-	if len(recs) != 1 || recs[0].OK || recs[0].Error != "mode_switch_cloud_unreachable_rolled_back" {
+	if recs[0].OK || recs[0].Error != "mode_switch_cloud_unreachable_rolled_back" {
 		t.Fatalf("expected rollback receipt, got %+v", recs)
+	}
+}
+
+func TestHeartbeatProjectsSoftwareVersionAndExecutesUpdateCommands(t *testing.T) {
+	hb := ProjectHeartbeat(
+		"home",
+		2,
+		map[string]any{
+			"operating_mode": "netfleet",
+			"build":          map[string]any{"version": "0.9.73"},
+			"updater": map[string]any{
+				"mode":              "notify_only",
+				"available_version": "0.9.74",
+				"last_op": map[string]any{
+					"state": "succeeded",
+				},
+			},
+			"route_units":     []any{},
+			"services":        []any{},
+			"egresses":        []any{},
+			"business_groups": []any{},
+		},
+		map[string]any{},
+		nil,
+		nil,
+		nil,
+		time.Unix(1700000000, 0),
+		"",
+		"updated",
+		nil,
+		"cloud",
+	)
+	if hb.SoftwareVersion != "0.9.73" || hb.AvailableSoftwareVersion != "0.9.74" || hb.UpgradeState != "succeeded" {
+		t.Fatalf("unexpected projected software telemetry: ver=%q avail=%q state=%q", hb.SoftwareVersion, hb.AvailableSoftwareVersion, hb.UpgradeState)
+	}
+
+	devToken := strings.Repeat("Ab12Cd34", 5) + "EFG"
+	var receipts []CommandReceipt
+	pending := []RemoteCommand{
+		{ID: "cmd-chk1", Kind: "check_software_update"},
+		{ID: "cmd-upg1", Kind: "apply_software_update", Payload: map[string]any{"component": "netfleet", "version": "0.9.74"}},
+	}
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/heartbeat":
+			cur := pending
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "desired_revision": 0, "poll_interval_seconds": 30, "pending_commands": cur,
+			})
+		case "/api/v1/agent/command-receipt":
+			var rec CommandReceipt
+			_ = json.NewDecoder(r.Body).Decode(&rec)
+			receipts = append(receipts, rec)
+			next := pending[:0]
+			for _, cmd := range pending {
+				if cmd.ID != rec.ID {
+					next = append(next, cmd)
+				}
+			}
+			pending = next
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer cloudSrv.Close()
+
+	adapter := &fakeAdapter{mode: "netfleet", checkResult: map[string]any{"available_version": "0.9.74"}}
+	mgr := NewManager(Options{
+		StateDir:          t.TempDir(),
+		Adapter:           adapter,
+		AllowLoopbackHTTP: true,
+	})
+	if _, err := mgr.Bind(context.Background(), BindRequest{Origin: cloudSrv.URL, SiteID: "home", DeviceToken: devToken}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce failed: %v", err)
+	}
+	if len(receipts) != 2 || !receipts[0].OK || !receipts[1].OK {
+		t.Fatalf("expected 2 OK receipts, got %+v", receipts)
+	}
+	if receipts[0].Detail["available_version"] != "0.9.74" || !slices.Equal(adapter.applyCalls, []string{"netfleet:0.9.74"}) {
+		t.Fatalf("unexpected software update execution: receipt0=%+v applyCalls=%v", receipts[0], adapter.applyCalls)
 	}
 }

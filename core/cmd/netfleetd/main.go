@@ -397,11 +397,12 @@ func runOpenWrtUpgrade(args []string) error {
 		opID := cfs.String("op-id", "", "operation id")
 		stageDir := cfs.String("stage-dir", "", "staged apk directory")
 		cStateDir := cfs.String("state-dir", *stateDir, "OpenWrt state directory")
+		component := cfs.String("component", "netfleet", "target component")
 		targetVer := cfs.String("target", "", "target version")
 		if err := cfs.Parse(fs.Args()[1:]); err != nil {
 			return err
 		}
-		return openwrt.RunUpgradeCommit(context.Background(), *opID, *stageDir, *cStateDir, *targetVer)
+		return openwrt.RunUpgradeCommit(context.Background(), *opID, *stageDir, *cStateDir, *component, *targetVer)
 	}
 	out, code := openwrt.RunUpgradeCLI(context.Background(), *socket, *stateDir, sub, fs.Args()[1:])
 	if _, err := os.Stdout.Write(out); err != nil {

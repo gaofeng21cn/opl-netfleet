@@ -479,9 +479,34 @@ export function formatCommandKind(kind: RemoteCommandKind | string): string {
       return "执行测速选优";
     case "set_mode":
       return "切换运行模式";
+    case "check_software_update":
+      return "检查软件更新";
+    case "apply_software_update":
+      return "在线升级软件";
     default:
       return kind;
   }
+}
+
+function parseSemverTuple(raw?: string): [number, number, number] | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^v/, "").split(/[-+]/, 1)[0];
+  const parts = cleaned.split(".");
+  if (parts.length !== 3) return null;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  return [nums[0], nums[1], nums[2]];
+}
+
+export function hasSoftwareUpdate(current?: string, available?: string): boolean {
+  const cur = parseSemverTuple(current);
+  const avail = parseSemverTuple(available);
+  if (!cur || !avail) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (avail[i] > cur[i]) return true;
+    if (avail[i] < cur[i]) return false;
+  }
+  return false;
 }
 
 export function shouldShowSiteId(

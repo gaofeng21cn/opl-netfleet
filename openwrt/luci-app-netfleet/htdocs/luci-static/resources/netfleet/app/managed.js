@@ -200,7 +200,7 @@ function button(label, click, disabled, destructive) {
 const PHASE_LABELS = {
 	snapshotting: '保存恢复点', deactivating: '退出旧配置', saving: '保存配置',
 	activating: '启用配置并检查网络',
-	preparing: '准备更新', checking: '检查更新源', downloading: '下载中', validating: '校验内容',
+	preparing: '准备更新', checking: '检查更新源', downloading: '下载中', simulating: '安装预检', staging: '准备更新', validating: '校验内容',
 	draining: '等待相关功能安全退出',
 	compiling: '生成运行配置', reloading: '重载运行配置', selecting: '重新选优',
 	measuring: '共享测速', applying: '应用出口', installing: '安装组件', verifying: '确认运行状态', rolling_back: '恢复更新前状态', done: '已完成'

@@ -616,6 +616,23 @@ func (a *daemonCloudAdapter) RunSelection(ctx context.Context) error {
 	return a.d.runSelectionBackground(ctx, a.d.currentGeneration(), "")
 }
 
+func (a *daemonCloudAdapter) CheckSoftwareUpdate(ctx context.Context) (map[string]any, error) {
+	res, err := a.d.upgradeCheck(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pol := loadUpdaterPolicy(a.d.opts.StateDir)
+	return map[string]any{
+		"available_version": pol.AvailableVersion,
+		"running_version":   a.d.opts.Version,
+		"components":        res,
+	}, nil
+}
+
+func (a *daemonCloudAdapter) ApplySoftwareUpdate(ctx context.Context, component, version string) (map[string]any, error) {
+	return a.d.upgradeApply(ctx, component, version)
+}
+
 func (a *daemonCloudAdapter) SetMode(ctx context.Context, targetMode string) error {
 	switch targetMode {
 	case "netfleet":

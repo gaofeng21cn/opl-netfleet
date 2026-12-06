@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 )
 
 func TestUpdaterPolicyAndFeedCheck(t *testing.T) {
@@ -213,5 +216,164 @@ func TestUpdaterDetectArchFromFileAndListVersions(t *testing.T) {
 		if it["installed_version"] != want[id] {
 			t.Fatalf("component %s installed_version = %v, want %s", id, it["installed_version"], want[id])
 		}
+	}
+}
+
+func TestUpdaterFallbackMirrorAndParallelStageVerify(t *testing.T) {
+	stateRoot := t.TempDir()
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+
+	apkA := []byte("apk-payload-opl-netfleet")
+	apkB := []byte("apk-payload-luci")
+	sumA := sha256.Sum256(apkA)
+	sumB := sha256.Sum256(apkB)
+
+	manifestBytes, _ := json.Marshal(map[string]any{
+		"schema":          "opl-netfleet-package-manifest.v3",
+		"package_version": "0.9.74",
+		"package_format":  "apk",
+		"artifacts": []map[string]any{
+			{"package": "opl-netfleet", "name": "opl-netfleet-0.9.74.apk", "sha256": hex.EncodeToString(sumA[:]), "size": len(apkA), "version": "0.9.74"},
+			{"package": "luci-app-netfleet", "name": "luci-app-netfleet-0.9.74.apk", "sha256": hex.EncodeToString(sumB[:]), "size": len(apkB), "version": "0.9.74"},
+		},
+	})
+
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream overloaded", http.StatusServiceUnavailable)
+	}))
+	defer primarySrv.Close()
+
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(manifestBytes)
+		case "/opl-netfleet-0.9.74.apk":
+			_, _ = w.Write(apkA)
+		case "/luci-app-netfleet-0.9.74.apk":
+			_, _ = w.Write(apkB)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallbackSrv.Close()
+
+	feedCfg, _ := json.Marshal(map[string]any{
+		"schema":         "opl-netfleet-release-feed.v1",
+		"url":            primarySrv.URL,
+		"fallback_urls":  []string{fallbackSrv.URL},
+		"allow_insecure": true,
+	})
+	_ = os.WriteFile(filepath.Join(stateRoot, "release-feed.json"), feedCfg, 0o600)
+
+	var verified []string
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name == "apk" && len(args) >= 2 && args[0] == "verify" {
+			verified = append(verified, filepath.Base(args[1]))
+		}
+		if name == "apk" && len(args) >= 2 && args[0] == "list" {
+			return []byte("opl-netfleet-0.9.73 aarch64_generic [installed]\n"), nil
+		}
+		return nil, nil
+	}}
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	gwCfg.Runner = runner
+
+	d, err := NewDaemon(DaemonOptions{
+		Version:    "0.9.73",
+		StateDir:   stateRoot,
+		SocketPath: filepath.Join(t.TempDir(), "sock"),
+		GatewayCfg: &gwCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.rec.Close()
+	d.plat.HTTPClient = fallbackSrv.Client()
+
+	res, err := d.upgradeCheck(context.Background())
+	if err != nil {
+		t.Fatalf("upgradeCheck fallback failed: %v", err)
+	}
+	comps := res["components"].([]map[string]any)
+	if comps[0]["available_version"] != "0.9.74" || comps[0]["update_available"] != true {
+		t.Fatalf("unexpected component status from fallback: %+v", comps[0])
+	}
+
+	stageDir := t.TempDir()
+	feed := d.readReleaseFeed()
+	targets := []releaseManifestArtifact{
+		{Package: "opl-netfleet", Name: "opl-netfleet-0.9.74.apk", SHA256: hex.EncodeToString(sumA[:]), Size: int64(len(apkA)), Version: "0.9.74"},
+		{Package: "luci-app-netfleet", Name: "luci-app-netfleet-0.9.74.apk", SHA256: hex.EncodeToString(sumB[:]), Size: int64(len(apkB)), Version: "0.9.74"},
+	}
+	staged, err := stageAndVerifyArtifactsWith(context.Background(), runner, feed, fallbackSrv.Client(), stageDir, targets)
+	if err != nil {
+		t.Fatalf("parallel stageAndVerifyArtifactsWith failed: %v", err)
+	}
+	if len(staged) != 2 || len(verified) != 2 {
+		t.Fatalf("expected 2 staged and verified APKs, got staged=%v verified=%v", staged, verified)
+	}
+	if data, rerr := os.ReadFile(staged[0]); rerr != nil || string(data) != string(apkA) {
+		t.Fatalf("staged payload mismatch: %v", rerr)
+	}
+}
+
+func TestDaemonNeedsPostUpgradeRecompileAndUpdaterSummary(t *testing.T) {
+	stateRoot := t.TempDir()
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+
+	d, err := NewDaemon(DaemonOptions{
+		Version:    "0.9.74",
+		StateDir:   stateRoot,
+		SocketPath: filepath.Join(t.TempDir(), "sock"),
+		GatewayCfg: &gwCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.rec.Close()
+
+	d.plat.BuildCommit = "abc123"
+	d.plat.RuleBundleVersion = "2026.12.06.2"
+	d.manifest = &compiler.Manifest{
+		BuiltByVersion:    "0.9.73",
+		BuiltByCommit:     "old000",
+		RuleBundleVersion: "2026.12.06.1",
+	}
+	if !d.needsPostUpgradeRecompileLocked() {
+		t.Fatal("expected recompile needed on version mismatch")
+	}
+
+	d.manifest.BuiltByVersion = "0.9.74"
+	if !d.needsPostUpgradeRecompileLocked() {
+		t.Fatal("expected recompile needed on commit mismatch")
+	}
+
+	d.manifest.BuiltByCommit = "abc123"
+	if !d.needsPostUpgradeRecompileLocked() {
+		t.Fatal("expected recompile needed on rule bundle mismatch")
+	}
+
+	d.manifest.RuleBundleVersion = "2026.12.06.2"
+	if d.needsPostUpgradeRecompileLocked() {
+		t.Fatal("did not expect recompile when version, commit, and bundle all match")
+	}
+
+	_ = saveUpdaterPolicy(stateRoot, UpdaterPolicy{
+		Mode:             "auto_patch",
+		AvailableVersion: "0.9.75",
+		LastOp: &UpgradeOpStatus{
+			ID:     "upg-1",
+			State:  "succeeded",
+			Target: "0.9.74",
+		},
+	})
+	summary := d.updaterStatusSummary()
+	if summary["available_version"] != "0.9.75" || !strings.Contains(string(marshalMust(summary)), `"succeeded"`) {
+		t.Fatalf("unexpected updater summary: %+v", summary)
 	}
 }

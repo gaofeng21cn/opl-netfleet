@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -56,9 +57,10 @@ type UpgradeOpStatus struct {
 }
 
 type releaseFeedConfig struct {
-	Schema        string `json:"schema"`
-	URL           string `json:"url"`
-	AllowInsecure bool   `json:"allow_insecure,omitempty"`
+	Schema        string   `json:"schema"`
+	URL           string   `json:"url"`
+	FallbackURLs  []string `json:"fallback_urls,omitempty"`
+	AllowInsecure bool     `json:"allow_insecure,omitempty"`
 }
 
 type releaseManifestArtifact struct {
@@ -139,12 +141,20 @@ func saveUpdaterPolicy(stateDir string, pol UpdaterPolicy) error {
 	return atomicWriteFile(updaterPolicyPath(stateDir), marshalMust(pol), 0o600)
 }
 
-func (d *Daemon) readReleaseFeed() releaseFeedConfig {
-	feedPath := filepath.Join(d.opts.StateDir, "release-feed.json")
+func readReleaseFeedFromDir(stateDir string) releaseFeedConfig {
+	feedPath := filepath.Join(nonEmptyStr(stateDir, "/etc/opl-netfleet"), "release-feed.json")
 	if b, err := os.ReadFile(feedPath); err == nil {
 		var cfg releaseFeedConfig
-		if json.Unmarshal(b, &cfg) == nil && cfg.URL != "" {
+		if json.Unmarshal(b, &cfg) == nil && strings.TrimSpace(cfg.URL) != "" {
 			cfg.URL = strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+			cleaned := make([]string, 0, len(cfg.FallbackURLs))
+			for _, u := range cfg.FallbackURLs {
+				u = strings.TrimRight(strings.TrimSpace(u), "/")
+				if u != "" && u != cfg.URL {
+					cleaned = append(cleaned, u)
+				}
+			}
+			cfg.FallbackURLs = cleaned
 			return cfg
 		}
 	}
@@ -162,6 +172,10 @@ func (d *Daemon) readReleaseFeed() releaseFeedConfig {
 		}
 	}
 	return releaseFeedConfig{}
+}
+
+func (d *Daemon) readReleaseFeed() releaseFeedConfig {
+	return readReleaseFeedFromDir(d.opts.StateDir)
 }
 
 func (d *Daemon) dashboardInfo(ctx context.Context) map[string]any {
@@ -323,27 +337,36 @@ func (d *Daemon) detectPackageManager(ctx context.Context) (string, bool) {
 	return "unknown", false
 }
 
-func (d *Daemon) detectArch(ctx context.Context) string {
+func detectArchWithRunner(ctx context.Context, runner CommandRunner, buildMeta map[string]any) string {
 	if b, err := os.ReadFile(apkArchFile); err == nil {
 		if arch := strings.TrimSpace(string(b)); arch != "" {
 			return arch
 		}
 	}
-	if meta := d.readBuildMeta(); meta != nil {
-		if a, ok := meta["target_arch"].(string); ok && a != "" {
+	if buildMeta != nil {
+		if a, ok := buildMeta["target_arch"].(string); ok && a != "" {
 			return a
 		}
 	}
-	if out, err := d.plat.Runner.Run(ctx, "apk", "--print-arch"); err == nil {
-		if s := strings.TrimSpace(string(out)); s != "" {
-			return s
+	if runner != nil {
+		if out, err := runner.Run(ctx, "apk", "--print-arch"); err == nil {
+			if s := strings.TrimSpace(string(out)); s != "" {
+				return s
+			}
 		}
 	}
 	return "unknown"
 }
 
-func (d *Daemon) readBuildMeta() map[string]any {
-	out := map[string]any{"version": d.opts.Version}
+func (d *Daemon) detectArch(ctx context.Context) string {
+	return detectArchWithRunner(ctx, d.plat.Runner, d.readBuildMeta())
+}
+
+func readBuildMetaFromDisk(version string) map[string]any {
+	out := map[string]any{}
+	if version != "" {
+		out["version"] = version
+	}
 	if b, err := os.ReadFile(defaultBuildJSON); err == nil {
 		var parsed map[string]any
 		if json.Unmarshal(b, &parsed) == nil {
@@ -353,6 +376,10 @@ func (d *Daemon) readBuildMeta() map[string]any {
 		}
 	}
 	return out
+}
+
+func (d *Daemon) readBuildMeta() map[string]any {
+	return readBuildMetaFromDisk(d.opts.Version)
 }
 
 func extractAPKVersion(pkgName, line string) string {
@@ -370,18 +397,18 @@ func extractAPKVersion(pkgName, line string) string {
 	return ver
 }
 
-func (d *Daemon) installedPackageVersion(ctx context.Context, pkgMgr, pkgName string) string {
-	if pkgMgr != "apk" {
+func installedPackageVersionWithRunner(ctx context.Context, runner CommandRunner, pkgMgr, pkgName string) string {
+	if pkgMgr != "apk" || runner == nil {
 		return ""
 	}
-	if out, err := d.plat.Runner.Run(ctx, "apk", "list", "-I", pkgName); err == nil {
+	if out, err := runner.Run(ctx, "apk", "list", "-I", pkgName); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if version := extractAPKVersion(pkgName, line); version != "" {
 				return version
 			}
 		}
 	}
-	if out, err := d.plat.Runner.Run(ctx, "apk", "info", "-e", pkgName); err == nil {
+	if out, err := runner.Run(ctx, "apk", "info", "-e", pkgName); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if version := extractAPKVersion(pkgName, line); version != "" {
 				return version
@@ -389,6 +416,10 @@ func (d *Daemon) installedPackageVersion(ctx context.Context, pkgMgr, pkgName st
 		}
 	}
 	return ""
+}
+
+func (d *Daemon) installedPackageVersion(ctx context.Context, pkgMgr, pkgName string) string {
+	return installedPackageVersionWithRunner(ctx, d.plat.Runner, pkgMgr, pkgName)
 }
 
 func (d *Daemon) detectMihomoVersion(ctx context.Context) string {
@@ -411,37 +442,91 @@ func (d *Daemon) detectMihomoVersion(ctx context.Context) string {
 	return ""
 }
 
+func allowedFeedURLs(feed releaseFeedConfig) ([]string, error) {
+	if strings.TrimSpace(feed.URL) == "" && len(feed.FallbackURLs) == 0 {
+		return nil, errors.New("feed_not_configured")
+	}
+	raw := make([]string, 0, 1+len(feed.FallbackURLs))
+	if u := strings.TrimRight(strings.TrimSpace(feed.URL), "/"); u != "" {
+		raw = append(raw, u)
+	}
+	for _, fb := range feed.FallbackURLs {
+		if u := strings.TrimRight(strings.TrimSpace(fb), "/"); u != "" {
+			raw = append(raw, u)
+		}
+	}
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, u := range raw {
+		if seen[u] {
+			continue
+		}
+		seen[u] = true
+		if !strings.HasPrefix(u, "https://") && !feed.AllowInsecure {
+			continue
+		}
+		out = append(out, u)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("feed_https_required")
+	}
+	return out, nil
+}
+
+func fetchFeedBytes(ctx context.Context, httpCli *http.Client, feed releaseFeedConfig, relPath string, limit int64) ([]byte, int, error) {
+	bases, err := allowedFeedURLs(feed)
+	if err != nil {
+		return nil, 0, err
+	}
+	if httpCli == nil {
+		httpCli = &http.Client{Timeout: 60 * time.Second}
+	}
+	relPath = strings.TrimLeft(relPath, "/")
+	var lastErr error
+	var lastCode int
+	for _, base := range bases {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+relPath, nil)
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		resp, derr := httpCli.Do(req)
+		if derr != nil {
+			lastErr = derr
+			continue
+		}
+		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, limit))
+		_ = resp.Body.Close()
+		if rerr2 == nil && resp.StatusCode == http.StatusOK {
+			return data, resp.StatusCode, nil
+		}
+		lastCode = resp.StatusCode
+		if rerr2 != nil {
+			lastErr = rerr2
+		} else {
+			lastErr = fmt.Errorf("http_%d", resp.StatusCode)
+		}
+	}
+	return nil, lastCode, lastErr
+}
+
 func (d *Daemon) upgradeCheck(ctx context.Context) (map[string]any, error) {
 	pol := loadUpdaterPolicy(d.opts.StateDir)
 	feed := d.readReleaseFeed()
-	if feed.URL == "" {
-		return nil, errors.New("feed_not_configured")
-	}
-	if !strings.HasPrefix(feed.URL, "https://") && !feed.AllowInsecure {
-		return nil, errors.New("feed_https_required")
+	if _, err := allowedFeedURLs(feed); err != nil {
+		return nil, err
 	}
 	httpCli := d.plat.HTTPClient
 	if httpCli == nil {
 		httpCli = &http.Client{Timeout: 20 * time.Second}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, feed.URL+"/manifest.json", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := httpCli.Do(req)
+	body, statusCode, err := fetchFeedBytes(ctx, httpCli, feed, "manifest.json", 2<<20)
 	pol.LastCheckAt = time.Now().Unix()
 	pol.CheckedAt = pol.LastCheckAt
 	if err != nil {
-		pol.LastError = err.Error()
-		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("feed_manifest_http_%d", resp.StatusCode)
-		if err != nil {
-			msg = err.Error()
+		msg := err.Error()
+		if statusCode > 0 {
+			msg = fmt.Sprintf("feed_manifest_http_%d", statusCode)
 		}
 		pol.LastError = msg
 		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
@@ -519,37 +604,58 @@ func isSafeAPKArtifactName(name string) bool {
 	return filepath.Base(name) == name && strings.HasSuffix(name, ".apk")
 }
 
-func (d *Daemon) stageAndVerifyArtifacts(ctx context.Context, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
-	apkArgs := make([]string, 0, len(targets))
+func stageAndVerifyArtifactsWith(ctx context.Context, runner CommandRunner, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
+	if _, err := allowedFeedURLs(feed); err != nil {
+		return nil, err
+	}
+	if httpCli == nil {
+		httpCli = &http.Client{Timeout: 90 * time.Second}
+	}
 	for _, art := range targets {
 		if !isSafeAPKArtifactName(art.Name) {
 			return nil, fmt.Errorf("unsafe artifact name %q", art.Name)
 		}
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, feed.URL+"/"+art.Name, nil)
-		if rerr != nil {
-			return nil, rerr
+	}
+
+	payloads := make([][]byte, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for idx, art := range targets {
+		wg.Add(1)
+		go func(i int, item releaseManifestArtifact) {
+			defer wg.Done()
+			data, _, derr := fetchFeedBytes(ctx, httpCli, feed, item.Name, 64<<20)
+			if derr != nil {
+				errs[i] = fmt.Errorf("download %s failed: %w", item.Name, derr)
+				return
+			}
+			sum := sha256.Sum256(data)
+			if !strings.EqualFold(hex.EncodeToString(sum[:]), item.SHA256) {
+				errs[i] = fmt.Errorf("sha256 mismatch for %s", item.Name)
+				return
+			}
+			if item.Size > 0 && int64(len(data)) != item.Size {
+				errs[i] = fmt.Errorf("size mismatch for %s", item.Name)
+				return
+			}
+			payloads[i] = data
+		}(idx, art)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
 		}
-		resp, derr := httpCli.Do(req)
-		if derr != nil {
-			return nil, derr
-		}
-		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		_ = resp.Body.Close()
-		if rerr2 != nil || resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("download %s failed", art.Name)
-		}
-		sum := sha256.Sum256(data)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), art.SHA256) {
-			return nil, fmt.Errorf("sha256 mismatch for %s", art.Name)
-		}
-		if art.Size > 0 && int64(len(data)) != art.Size {
-			return nil, fmt.Errorf("size mismatch for %s", art.Name)
-		}
+	}
+
+	apkArgs := make([]string, 0, len(targets))
+	for i, art := range targets {
 		dst := filepath.Join(stageDir, art.Name)
-		if werr := atomicWriteFile(dst, data, 0o600); werr != nil {
+		if werr := atomicWriteFile(dst, payloads[i], 0o600); werr != nil {
 			return nil, werr
 		}
-		if out, verr := d.plat.Runner.Run(ctx, "apk", "verify", dst); verr != nil {
+		if out, verr := runner.Run(ctx, "apk", "verify", dst); verr != nil {
 			return nil, fmt.Errorf("apk verify failed for %s: %s", art.Name, strings.TrimSpace(string(out)))
 		}
 		apkArgs = append(apkArgs, dst)
@@ -557,30 +663,12 @@ func (d *Daemon) stageAndVerifyArtifacts(ctx context.Context, feed releaseFeedCo
 	return apkArgs, nil
 }
 
-func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion string) (map[string]any, error) {
-	feed := d.readReleaseFeed()
-	if feed.URL == "" {
-		return nil, errors.New("feed_not_configured")
-	}
-	lockFd, err := acquireOperatorLock()
-	if err != nil {
-		return nil, err
-	}
-	defer releaseOperatorLock(lockFd)
+func (d *Daemon) stageAndVerifyArtifacts(ctx context.Context, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
+	return stageAndVerifyArtifactsWith(ctx, d.plat.Runner, feed, httpCli, stageDir, targets)
+}
 
-	if _, err := d.upgradeCheck(ctx); err != nil {
-		return nil, err
-	}
-	rawMan, err := os.ReadFile(filepath.Join(d.opts.StateDir, "latest-manifest.json"))
-	if err != nil {
-		return nil, err
-	}
-	var man releaseManifestDoc
-	if err := json.Unmarshal(rawMan, &man); err != nil {
-		return nil, errors.New("invalid_feed_manifest")
-	}
-
-	arts, deps := selectManifestArtifacts(man, d.detectArch(ctx))
+func selectUpgradeTargets(man releaseManifestDoc, arch, component string) []releaseManifestArtifact {
+	arts, deps := selectManifestArtifacts(man, arch)
 	var targets []releaseManifestArtifact
 	for _, a := range arts {
 		if component == "" || component == "all" || component == "netfleet" || component == a.Package {
@@ -588,46 +676,63 @@ func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion s
 		}
 	}
 	for _, a := range deps {
-		if component == "mihomo" && a.Package == "mihomo-meta" {
+		if (component == "mihomo" || component == "all") && a.Package == "mihomo-meta" {
 			targets = append(targets, a)
 		}
 	}
-	if len(targets) == 0 {
-		return nil, errors.New("no_matching_upgrade_artifacts")
+	return targets
+}
+
+func acquireOperatorLockTimeout(ctx context.Context, wait time.Duration) (*os.File, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		lockFd, err := acquireOperatorLock()
+		if err == nil {
+			return lockFd, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
-	if requestedVersion != "" && man.PackageVersion != requestedVersion && component != "mihomo" {
-		return nil, errors.New("requested_version_unavailable")
+}
+
+func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion string) (map[string]any, error) {
+	feed := d.readReleaseFeed()
+	if _, err := allowedFeedURLs(feed); err != nil {
+		return nil, err
+	}
+	lockFd, err := acquireOperatorLock()
+	if err != nil {
+		return nil, err
 	}
 
+	if cur := d.currentUpgradeOp(); cur != nil && cur.State == "running" && cur.StartedAt > 0 && time.Since(time.Unix(cur.StartedAt, 0)) < 10*time.Minute {
+		releaseOperatorLock(lockFd)
+		return nil, errors.New("mutation_busy")
+	}
+
+	component = strings.TrimSpace(component)
+	if component == "" {
+		component = "netfleet"
+	}
 	opID := fmt.Sprintf("upg-%d", time.Now().Unix())
 	opDir := filepath.Join(upgradeWorkRoot, opID)
 	stageDir := filepath.Join(opDir, "staging")
 	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		releaseOperatorLock(lockFd)
 		return nil, err
 	}
-	httpCli := d.plat.HTTPClient
-	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 90 * time.Second}
-	}
-
-	apkArgs, err := d.stageAndVerifyArtifacts(ctx, feed, httpCli, stageDir, targets)
-	if err != nil {
-		return nil, err
-	}
-	simArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--simulate"}, apkArgs...)
-	if out, serr := d.plat.Runner.Run(ctx, "apk", simArgs...); serr != nil {
-		return nil, fmt.Errorf("apk simulate failed: %s", strings.TrimSpace(string(out)))
-	}
-
-	pol := loadUpdaterPolicy(d.opts.StateDir)
-	pol.PreviousVersion = nonEmptyStr(d.installedPackageVersion(ctx, "apk", "opl-netfleet"), d.opts.Version)
-	_ = saveUpdaterPolicy(d.opts.StateDir, pol)
 
 	opStatus := UpgradeOpStatus{
 		ID:        opID,
 		State:     "running",
-		Phase:     "staging",
-		Target:    man.PackageVersion,
+		Phase:     "checking",
+		Target:    strings.TrimSpace(requestedVersion),
 		StartedAt: time.Now().Unix(),
 	}
 	writeUpgradeOpStatus(opStatus)
@@ -638,78 +743,185 @@ func (d *Daemon) upgradeApply(ctx context.Context, component, requestedVersion s
 	}
 	exeBytes, err := os.ReadFile(exePath)
 	if err != nil {
+		releaseOperatorLock(lockFd)
 		return nil, err
 	}
 	workerBin := filepath.Join(opDir, "netfleetd-worker")
 	if err := atomicWriteFile(workerBin, exeBytes, 0o755); err != nil {
+		releaseOperatorLock(lockFd)
 		return nil, err
 	}
 
 	logPath := filepath.Join(opDir, "worker.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
+		releaseOperatorLock(lockFd)
 		return nil, err
 	}
 	cmd := exec.Command(workerBin, "upgrade", "_commit",
 		"--op-id", opID,
 		"--stage-dir", stageDir,
 		"--state-dir", d.opts.StateDir,
-		"--target", man.PackageVersion,
+		"--component", component,
+		"--target", strings.TrimSpace(requestedVersion),
 	)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
+		opStatus.State = "failed"
+		opStatus.Error = err.Error()
+		opStatus.FinishedAt = time.Now().Unix()
+		writeUpgradeOpStatus(opStatus)
+		releaseOperatorLock(lockFd)
 		return nil, err
 	}
 	_ = cmd.Process.Release()
 	_ = logFile.Close()
+	releaseOperatorLock(lockFd)
 
-	d.apiSrv.EmitEvent("upgrade.started", "开始升级到 "+man.PackageVersion, map[string]any{"op_id": opID})
+	targetLabel := nonEmptyStr(strings.TrimSpace(requestedVersion), component)
+	d.apiSrv.EmitEvent("upgrade.started", "开始异步升级 "+targetLabel, map[string]any{"op_id": opID, "component": component})
 	return map[string]any{"started": true, "operation": opStatus}, nil
 }
 
-// RunUpgradeCommit executes the detached upgrade transaction after copying netfleetd to /tmp.
-func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, targetVer string) error {
+func recordFailedUpgradeOp(stateDir string, op UpgradeOpStatus, errCode, recovery string) {
+	op.State = "failed"
+	op.Error = errCode
+	if recovery != "" {
+		op.Recovery = recovery
+	}
+	op.FinishedAt = time.Now().Unix()
+	writeUpgradeOpStatus(op)
+	pol := loadUpdaterPolicy(stateDir)
+	pol.LastResult = "failed"
+	pol.LastError = errCode
+	pol.LastOp = &op
+	_ = saveUpdaterPolicy(stateDir, pol)
+}
+
+// RunUpgradeCommit executes the detached async upgrade transaction after copying netfleetd to /tmp.
+func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, targetVer string) error {
+	stateDir = nonEmptyStr(stateDir, "/etc/opl-netfleet")
+	component = nonEmptyStr(strings.TrimSpace(component), "netfleet")
+	targetVer = strings.TrimSpace(targetVer)
+
 	op := UpgradeOpStatus{
 		ID:        opID,
 		State:     "running",
-		Phase:     "applying",
+		Phase:     "checking",
 		Target:    targetVer,
 		StartedAt: time.Now().Unix(),
 	}
-	writeUpgradeOpStatus(op)
-
-	ents, err := os.ReadDir(stageDir)
-	if err != nil || len(ents) == 0 {
-		op.State = "failed"
-		op.Error = "staging_empty"
-		op.FinishedAt = time.Now().Unix()
-		writeUpgradeOpStatus(op)
-		return errors.New("staging_empty")
+	lockFd, lerr := acquireOperatorLockTimeout(ctx, 5*time.Second)
+	if lerr != nil {
+		recordFailedUpgradeOp(stateDir, op, lerr.Error(), "unchanged")
+		return lerr
 	}
-	apks := make([]string, 0, len(ents))
-	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), ".apk") {
-			apks = append(apks, filepath.Join(stageDir, e.Name()))
+	defer releaseOperatorLock(lockFd)
+
+	var apks []string
+	if ents, err := os.ReadDir(stageDir); err == nil {
+		for _, e := range ents {
+			if strings.HasSuffix(e.Name(), ".apk") {
+				apks = append(apks, filepath.Join(stageDir, e.Name()))
+			}
 		}
 	}
+
+	runner := ExecRunner{}
 	if len(apks) == 0 {
-		op.State = "failed"
-		op.Error = "no_apk_staged"
-		op.FinishedAt = time.Now().Unix()
 		writeUpgradeOpStatus(op)
+		feed := readReleaseFeedFromDir(stateDir)
+		if _, err := allowedFeedURLs(feed); err != nil {
+			recordFailedUpgradeOp(stateDir, op, err.Error(), "unchanged")
+			return err
+		}
+		httpCli := &http.Client{Timeout: 90 * time.Second}
+		body, statusCode, err := fetchFeedBytes(ctx, httpCli, feed, "manifest.json", 2<<20)
+		if err != nil {
+			msg := err.Error()
+			if statusCode > 0 {
+				msg = fmt.Sprintf("feed_manifest_http_%d", statusCode)
+			}
+			recordFailedUpgradeOp(stateDir, op, msg, "unchanged")
+			return errors.New(msg)
+		}
+		var man releaseManifestDoc
+		if err := json.Unmarshal(body, &man); err != nil || man.PackageVersion == "" {
+			recordFailedUpgradeOp(stateDir, op, "invalid_feed_manifest", "unchanged")
+			return errors.New("invalid_feed_manifest")
+		}
+		buildMeta := readBuildMetaFromDisk("")
+		arch := detectArchWithRunner(ctx, runner, buildMeta)
+		targets := selectUpgradeTargets(man, arch, component)
+		if len(targets) == 0 {
+			recordFailedUpgradeOp(stateDir, op, "no_matching_upgrade_artifacts", "unchanged")
+			return errors.New("no_matching_upgrade_artifacts")
+		}
+		if targetVer != "" && man.PackageVersion != targetVer && component != "mihomo" {
+			recordFailedUpgradeOp(stateDir, op, "requested_version_unavailable", "unchanged")
+			return errors.New("requested_version_unavailable")
+		}
+
+		avail := map[string]any{}
+		allArts, allDeps := selectManifestArtifacts(man, arch)
+		for _, a := range allArts {
+			avail[a.Package] = a.Version
+		}
+		for _, a := range allDeps {
+			avail[a.Package] = a.Version
+		}
+		pol := loadUpdaterPolicy(stateDir)
+		now := time.Now().Unix()
+		pol.LastCheckAt = now
+		pol.CheckedAt = now
+		pol.AvailableVersion = man.PackageVersion
+		pol.AvailableArtifacts = avail
+		pol.LastError = ""
+		if curMetaVer, _ := buildMeta["version"].(string); true {
+			pol.PreviousVersion = nonEmptyStr(installedPackageVersionWithRunner(ctx, runner, "apk", "opl-netfleet"), curMetaVer)
+		}
+		_ = saveUpdaterPolicy(stateDir, pol)
+		_ = atomicWriteFile(filepath.Join(stateDir, "latest-manifest.json"), body, 0o600)
+
+		if op.Target == "" {
+			op.Target = man.PackageVersion
+		}
+		op.Phase = "downloading"
+		writeUpgradeOpStatus(op)
+		staged, derr := stageAndVerifyArtifactsWith(ctx, runner, feed, httpCli, stageDir, targets)
+		if derr != nil {
+			recordFailedUpgradeOp(stateDir, op, derr.Error(), "unchanged")
+			return derr
+		}
+		apks = staged
+
+		op.Phase = "simulating"
+		writeUpgradeOpStatus(op)
+		simArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--simulate"}, apks...)
+		if out, serr := runner.Run(ctx, "apk", simArgs...); serr != nil {
+			msg := fmt.Sprintf("apk simulate failed: %s", strings.TrimSpace(string(out)))
+			recordFailedUpgradeOp(stateDir, op, msg, "unchanged")
+			return errors.New(msg)
+		}
+	}
+
+	if len(apks) == 0 {
+		recordFailedUpgradeOp(stateDir, op, "no_apk_staged", "unchanged")
 		return errors.New("no_apk_staged")
 	}
 
+	op.Phase = "applying"
+	writeUpgradeOpStatus(op)
 	args := append([]string{"add", "--no-network", "--repositories-file", "/dev/null"}, apks...)
-	if out, err := exec.CommandContext(ctx, "apk", args...).CombinedOutput(); err != nil {
-		op.State = "failed"
-		op.Error = strings.TrimSpace(string(out))
-		op.Recovery = "unchanged"
-		op.FinishedAt = time.Now().Unix()
-		writeUpgradeOpStatus(op)
+	if out, err := runner.Run(ctx, "apk", args...); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		recordFailedUpgradeOp(stateDir, op, msg, "unchanged")
 		return err
 	}
 
@@ -748,13 +960,13 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, targetVer s
 		writeUpgradeOpStatus(op)
 		pol := loadUpdaterPolicy(stateDir)
 		pol.LastResult = "succeeded"
+		pol.LastError = ""
 		pol.LastOp = &op
 		_ = saveUpdaterPolicy(stateDir, pol)
 		return nil
 	}
 
 	// Health verification timed out: attempt rollback to cached previous APKs, else DIRECT Fail-Open.
-	op.Error = "post_upgrade_health_timeout"
 	prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
 	if prevEnts, rerr := os.ReadDir(prevDir); rerr == nil && len(prevEnts) > 0 {
 		prevAPKs := []string{}
@@ -766,19 +978,13 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, targetVer s
 		if len(prevAPKs) > 0 {
 			rbArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--force-downgrade"}, prevAPKs...)
 			if exec.CommandContext(ctx, "apk", rbArgs...).Run() == nil {
-				op.State = "failed"
-				op.Recovery = "restored"
-				op.FinishedAt = time.Now().Unix()
-				writeUpgradeOpStatus(op)
+				recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "restored")
 				return errors.New("post_upgrade_health_timeout_restored")
 			}
 		}
 	}
 	_, _ = RunAction(ctx, DefaultDaemonSocket, stateDir, "disable", nil)
-	op.State = "failed"
-	op.Recovery = "direct"
-	op.FinishedAt = time.Now().Unix()
-	writeUpgradeOpStatus(op)
+	recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "direct")
 	return errors.New("post_upgrade_health_timeout_fail_open")
 }
 
@@ -1030,6 +1236,24 @@ func RunUpgradeCLI(ctx context.Context, socketPath, stateDir, action string, arg
 	default:
 		return mustMarshal(map[string]any{"ok": false, "error": "unknown_upgrade_action"}), 1
 	}
+}
+
+func (d *Daemon) updaterStatusSummary() map[string]any {
+	pol := loadUpdaterPolicy(d.opts.StateDir)
+	out := map[string]any{
+		"mode":              pol.Mode,
+		"available_version": pol.AvailableVersion,
+	}
+	if op := d.currentUpgradeOp(); op != nil {
+		out["last_op"] = map[string]any{
+			"id":     op.ID,
+			"state":  op.State,
+			"phase":  op.Phase,
+			"target": op.Target,
+			"error":  op.Error,
+		}
+	}
+	return out
 }
 
 func nullableTimestamp(ts int64) any {

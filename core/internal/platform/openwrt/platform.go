@@ -33,6 +33,9 @@ type Platform struct {
 	Probes            *prober.ProbePackage
 	DirectCDN         *directcdn.Manager
 	RulesetsLockBytes []byte
+	BuildVersion      string
+	BuildCommit       string
+	RuleBundleVersion string
 }
 
 func NewPlatform(stateRoot string, gw *Gateway) *Platform {
@@ -206,6 +209,9 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 	if err != nil {
 		return compiler.Compiled{}, err
 	}
+	compiled.Manifest.BuiltByVersion = p.BuildVersion
+	compiled.Manifest.BuiltByCommit = p.BuildCommit
+	compiled.Manifest.RuleBundleVersion = p.RuleBundleVersion
 	if p.DirectCDN != nil {
 		_ = p.DirectCDN.ReconcilePolicy(pol)
 		p.DirectCDN.ApplyConfigOverlay(compiled.Config, pol, p.BackendKind() == "nikki-mihomo")
@@ -425,8 +431,12 @@ func (p *Platform) EnsureRulesetsFromLock(ctx context.Context, lockBytes []byte,
 	}
 
 	var failed []string
+	lockIDs := map[string]bool{}
 	trimmedMirror := strings.TrimRight(strings.TrimSpace(mirrorOrigin), "/")
 	for _, rs := range lock.Rulesets {
+		if rs.ID != "" {
+			lockIDs[rs.ID] = true
+		}
 		if rs.ID == "" || (len(onlyIDs) > 0 && !onlyIDs[rs.ID]) {
 			continue
 		}
@@ -473,6 +483,22 @@ func (p *Platform) EnsureRulesetsFromLock(ctx context.Context, lockBytes []byte,
 	if len(failed) > 0 {
 		sort.Strings(failed)
 		return fmt.Errorf("missing or invalid rulesets: %s", strings.Join(failed, ", "))
+	}
+	// Clean up retired .mrs rulesets that are no longer referenced by the active lock or compile pass.
+	if len(onlyIDs) > 0 {
+		for _, dir := range []string{rsDir, cacheDir} {
+			if entries, rerr := os.ReadDir(dir); rerr == nil {
+				for _, entry := range entries {
+					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".mrs") {
+						continue
+					}
+					id := strings.TrimSuffix(entry.Name(), ".mrs")
+					if !lockIDs[id] && !onlyIDs[id] {
+						_ = os.Remove(filepath.Join(dir, entry.Name()))
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
