@@ -126,7 +126,7 @@ uclient-fetch -q -O /tmp/install-netfleet.sh https://github.com/gaofeng21cn/opl-
 2. 预览识别出的机场、地区与推荐业务卡片策略；
 3. 确认接管后由设备在本地完成编译、启动、直连 CDN 优选探测与保护探针回读。
 
-日常组件检查、自治更新策略（`notify_only` / `auto_patch` / `manual`）与回滚可在 LuCI **系统与更新** 页或 `/usr/bin/netfleetd upgrade` 完成；固件跨版本升级支持原生 Attended Sysupgrade 保留第三方源与配置，详见[OpenWrt 平台实现](docs/platform/openwrt.md)与[设备独立管理](docs/architecture/management.md)。
+日常组件检查、异步零中断 OTA 升级（`notify_only` / `auto_patch` / `manual`，通过独立后台事务完成 SHA-256 + `apk verify` + 离线模拟预检，升级控制面期间保持 Mihomo 数据面不断流，60 秒健康回读超时自动回滚至上一版本缓存或降级直连）可在 LuCI **系统与更新** 页、NetFleet Cloud 远程更新面板或 `/usr/bin/netfleetd upgrade` 完成；固件跨版本升级支持原生 Attended Sysupgrade 保留第三方源与配置，详见[OpenWrt 平台实现](docs/platform/openwrt.md)与[设备独立管理](docs/architecture/management.md)。
 
 ### 2. macOS 原生桌面端
 

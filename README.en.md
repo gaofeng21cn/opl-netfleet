@@ -126,7 +126,7 @@ The installer never mutates policy or hijacks traffic automatically. Open **Serv
 2. Review discovered providers, regions, and recommended service card defaults;
 3. Confirm takeover to compile, activate, trigger initial Direct CDN discovery, and read back live runtime and probe evidence locally.
 
-Component checks, autonomous update policies (`notify_only` / `auto_patch` / `manual`), and rollbacks are available under **System & Updates** or `/usr/bin/netfleetd upgrade`. Firmware upgrades integrate with OpenWrt Attended Sysupgrade; see [OpenWrt platform implementation](docs/platform/openwrt.md) and [Independent device management](docs/architecture/management.md).
+Component checks, asynchronous zero-downtime OTA updates (`notify_only` / `auto_patch` / `manual`—running detached SHA-256 + `apk verify` + offline `--simulate` preflight while keeping Mihomo data-plane forwarding uninterrupted, with automatic rollback to cached previous APKs or Fail-Open `DIRECT` if the 60s health readback times out), and manual rollbacks are available under **System & Updates**, NetFleet Cloud remote actions, or `/usr/bin/netfleetd upgrade`. Firmware upgrades integrate with OpenWrt Attended Sysupgrade; see [OpenWrt platform implementation](docs/platform/openwrt.md) and [Independent device management](docs/architecture/management.md).
 
 ### 2. macOS Native Desktop
 
