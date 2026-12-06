@@ -293,6 +293,16 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.identity.outputs.harness || needs.identity.outputs.source }}
           persist-credentials: false
+      - name: Checkout OPL release toolchain
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ vars.OPL_FAMILY_OWNER || github.repository_owner }}/opl-release
+          ref: v1
+          path: .opl-release-toolchain
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ${{ needs.candidate.outputs.candidate_name }}
@@ -344,15 +354,27 @@ jobs:
       - name: Publish and verify the public OpenWrt Feed
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          OPL_RELEASE_NOTES_CODEX_API_KEY: ${{ secrets.OPL_RELEASE_NOTES_CODEX_API_KEY }}
           RELEASE_TAG: ${{ needs.identity.outputs.tag }}
+          SOURCE_SHA: ${{ needs.identity.outputs.source }}
           TAG_OBJECT: ${{ needs.identity.outputs.tag_object }}
           HARNESS: ${{ needs.identity.outputs.harness }}
           RECOVERY: ${{ needs.identity.outputs.recovery }}
         run: |
-          git checkout --detach "${{ needs.identity.outputs.source }}"
+          node .opl-release-toolchain/scripts/release-note-writer/writer.mjs --prepare || true
+          node .opl-release-toolchain/scripts/release-note-writer/generate-product-notes.mjs \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --current-ref "$SOURCE_SHA" \
+            --product-name "OPL NetFleet" \
+            --distribution-profile openwrt-feed \
+            --output "$RUNNER_TEMP/netfleet-release-notes.md"
+          rm -rf .opl-release-toolchain
+          git checkout --detach "$SOURCE_SHA"
           CAND_DIR="$RUNNER_TEMP/candidate"
           [[ -d "$CAND_DIR/netfleet-output" ]] && CAND_DIR="$CAND_DIR/netfleet-output"
-          args=()
+          args=(--notes-file "$RUNNER_TEMP/netfleet-release-notes.md")
           if [[ "$RECOVERY" == true ]]; then
             git show "$HARNESS:scripts/publish-netfleet-release.sh" > scripts/publish-netfleet-release.sh
             args+=(--require-existing-tag "$TAG_OBJECT")

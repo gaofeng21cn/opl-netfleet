@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: scripts/publish-netfleet-release.sh --tag <tag> --candidate <dir> --qualification <receipt.json> [--repo <owner/name>] [--require-existing-tag <tag-object>]'
+  printf '%s\n' 'Usage: scripts/publish-netfleet-release.sh --tag <tag> --candidate <dir> --qualification <receipt.json> [--notes-file <path>] [--repo <owner/name>] [--require-existing-tag <tag-object>]'
 }
 
 die() {
@@ -15,11 +15,13 @@ candidate=''
 qualification=''
 repo=''
 expected_tag_object=''
+notes_file=''
 while (($#)); do
   case "$1" in
     --tag) (($# >= 2)) || die '--tag requires a value'; tag=$2; shift 2;;
     --candidate) (($# >= 2)) || die '--candidate requires a directory'; candidate=$2; shift 2;;
     --qualification) (($# >= 2)) || die '--qualification requires a receipt'; qualification=$2; shift 2;;
+    --notes-file) (($# >= 2)) || die '--notes-file requires a path'; notes_file=$2; shift 2;;
     --repo) (($# >= 2)) || die '--repo requires owner/name'; repo=$2; shift 2;;
     --require-existing-tag)
       (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || die '--require-existing-tag requires a Git tag object ID'
@@ -127,11 +129,17 @@ else
   git -C "$repo_dir" push origin "refs/tags/$tag"
 fi
 
-gh release create "$tag" --repo "$repo" --verify-tag --draft \
-  --title "NetFleet $tag" \
-  --notes "Versioned NetFleet OpenWrt thin-shell APK/IPK packages and signed pure-source Release Bundle qualified for ARM64 OpenWrt 25.12 (apk) and 24.10 (opkg).
+if [[ -n "$notes_file" && -s "$notes_file" ]]; then
+  gh release create "$tag" --repo "$repo" --verify-tag --draft \
+    --title "NetFleet $tag" \
+    --notes-file "$notes_file"
+else
+  gh release create "$tag" --repo "$repo" --verify-tag --draft \
+    --title "NetFleet $tag" \
+    --notes "Versioned NetFleet OpenWrt thin-shell APK/IPK packages and signed pure-source Release Bundle qualified for ARM64 OpenWrt 25.12 (apk) and 24.10 (opkg).
 
-macOS Apple Silicon (`arm64`) builds are released after isolated VM qualification. For first-time installation, run \`brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet\`, or download the fixed \`macos-stable\` assets: [\`OPL-NetFleet-macos-arm64.dmg\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg) and [\`OPL-NetFleet-macos-arm64.dmg.sha256\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg.sha256)."
+macOS Apple Silicon (\`arm64\`) builds are released after isolated VM qualification. For first-time installation, run \`brew tap gaofeng21cn/one-person-lab && brew install --cask opl-netfleet\`, or download the fixed \`macos-stable\` assets: [\`OPL-NetFleet-macos-arm64.dmg\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg) and [\`OPL-NetFleet-macos-arm64.dmg.sha256\`](https://github.com/$repo/releases/download/macos-stable/OPL-NetFleet-macos-arm64.dmg.sha256)."
+fi
 draft_created=1
 release_id=$(gh release view "$tag" --repo "$repo" --json databaseId --jq .databaseId)
 [[ "$release_id" =~ ^[0-9]+$ ]] || die 'cannot resolve draft release id'
