@@ -95,6 +95,10 @@ build_identity=/usr/share/opl-netfleet/build.json
 ! apk info -L luci-app-netfleet | grep -q 'plugin-host'
 ! grep -q 'opl-netfleet.plugins' /usr/share/rpcd/acl.d/luci-app-netfleet.json
 apk info -L luci-app-netfleet | grep -q 'app/entry.js'
+entry_js=$(find /www/luci-static/resources/netfleet -path '*/app/entry.js' | head -n 1)
+[ -n "$entry_js" ]
+ls -ld "$(dirname "$entry_js")" | grep -q '^drwxr-xr-x'
+ls -l "$entry_js" | grep -q '^-rw-r--r--'
 
 stage=rpcd_and_rss
 nf_pid=$(pidof netfleetd | awk '{print $1}')
