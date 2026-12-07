@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-logo.png" />
-    <img src="assets/branding/opl-netfleet-logo.png" alt="OPL NetFleet logo" width="136" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-logo.webp" />
+    <img src="assets/branding/opl-netfleet-logo.webp" alt="OPL NetFleet logo" width="136" decoding="async" />
   </picture>
 </p>
 
@@ -24,23 +24,23 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme-gallery/cloud-overview-hero.png" alt="OPL NetFleet Cloud multi-site overview and slide-over exit inspector" width="100%" />
+  <img src="./docs/assets/readme-gallery/cloud-overview-hero.webp" alt="OPL NetFleet Cloud multi-site overview and slide-over exit inspector" width="100%" decoding="async" loading="lazy" />
 </p>
 
 <p align="center"><sub>NetFleet Cloud multi-site overview, universal service card cluster, and slide-over exit inspector (rendered with sanitized demo data)</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.png" alt="NetFleet Cloud universal service cards workbench and network guardrails" /></td>
-    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-subscriptions.png" alt="NetFleet Cloud encrypted subscription vault and per-site grant matrix" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.webp" alt="NetFleet Cloud universal service cards workbench and network guardrails" decoding="async" loading="lazy" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-subscriptions.webp" alt="NetFleet Cloud encrypted subscription vault and per-site grant matrix" decoding="async" loading="lazy" /></td>
   </tr>
   <tr>
     <td align="center"><sub><strong>Unified Policy &amp; Service Cards</strong> · Dual-trunk switching, custom cards, Direct CDN &amp; signed rule bundles</sub></td>
     <td align="center"><sub><strong>Encrypted Subscription Vault</strong> · AES-256-GCM envelopes &amp; least-privilege grants</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.png" alt="OpenWrt native LuCI dual-trunk overview and temporary TTL service capsules" /></td>
-    <td width="50%"><img src="./docs/assets/readme-gallery/macos-desktop-providers.png" alt="macOS native desktop provider probing and quota view" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.webp" alt="OpenWrt native LuCI dual-trunk overview and temporary TTL service capsules" decoding="async" loading="lazy" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/macos-desktop-providers.webp" alt="macOS native desktop provider probing and quota view" decoding="async" loading="lazy" /></td>
   </tr>
   <tr>
     <td align="center"><sub><strong>OpenWrt Native LuCI</strong> · Interactive service capsules, TTL temporary overrides &amp; three operating modes</sub></td>
@@ -69,9 +69,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.png" />
-    <img src="assets/branding/opl-netfleet-overview.png" alt="OPL NetFleet control-plane architecture" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.webp" />
+    <img src="assets/branding/opl-netfleet-overview.webp" alt="OPL NetFleet control-plane architecture" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 

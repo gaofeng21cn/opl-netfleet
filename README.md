@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-logo-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-logo.png" />
-    <img src="assets/branding/opl-netfleet-logo.png" alt="OPL NetFleet 标志" width="136" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-logo-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-logo.webp" />
+    <img src="assets/branding/opl-netfleet-logo.webp" alt="OPL NetFleet 标志" width="136" decoding="async" />
   </picture>
 </p>
 
@@ -24,23 +24,23 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme-gallery/cloud-overview-hero.png" alt="OPL NetFleet Cloud 多站点运行总览与滑出出口检查器" width="100%" />
+  <img src="./docs/assets/readme-gallery/cloud-overview-hero.webp" alt="OPL NetFleet Cloud 多站点运行总览与滑出出口检查器" width="100%" decoding="async" loading="lazy" />
 </p>
 
 <p align="center"><sub>NetFleet Cloud 多站点运行总览、通用业务卡片态势与右侧滑出式出口检查器（脱敏演示环境渲染）</sub></p>
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.png" alt="NetFleet Cloud 通用业务卡片库与全局网络能力控制面" /></td>
-    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-subscriptions.png" alt="NetFleet Cloud 加密订阅库与站点授权矩阵" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-fleet-policy.webp" alt="NetFleet Cloud 通用业务卡片库与全局网络能力控制面" decoding="async" loading="lazy" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/cloud-subscriptions.webp" alt="NetFleet Cloud 加密订阅库与站点授权矩阵" decoding="async" loading="lazy" /></td>
   </tr>
   <tr>
     <td align="center"><sub><strong>统一策略与通用业务卡片库</strong> · 双底座自由切换、自建卡片、直连 CDN 优选与签名规则包</sub></td>
     <td align="center"><sub><strong>加密订阅库与站点矩阵</strong> · AES-256-GCM 密文保管与最小权限分发</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.png" alt="OpenWrt 原生 LuCI 双主干与临时切区胶囊总览" /></td>
-    <td width="50%"><img src="./docs/assets/readme-gallery/macos-desktop-providers.png" alt="macOS 原生桌面端多机场实时测速与配额管理" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/openwrt-luci-overview.webp" alt="OpenWrt 原生 LuCI 双主干与临时切区胶囊总览" decoding="async" loading="lazy" /></td>
+    <td width="50%"><img src="./docs/assets/readme-gallery/macos-desktop-providers.webp" alt="macOS 原生桌面端多机场实时测速与配额管理" decoding="async" loading="lazy" /></td>
   </tr>
   <tr>
     <td align="center"><sub><strong>OpenWrt 原生 LuCI</strong> · 双主干业务胶囊、TTL 临时切区自动归位与三态运行模式</sub></td>
@@ -69,9 +69,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.png" />
-    <img src="assets/branding/opl-netfleet-overview.png" alt="OPL NetFleet 跨平台控制面总览" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.webp" />
+    <img src="assets/branding/opl-netfleet-overview.webp" alt="OPL NetFleet 跨平台控制面总览" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
