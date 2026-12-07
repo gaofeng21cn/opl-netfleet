@@ -247,6 +247,7 @@
         "DOMAIN,daily-cloudcode-pa.sandbox.googleapis.com",
         "DOMAIN,autopush-cloudcode-pa.sandbox.googleapis.com",
         "DOMAIN,aicode.googleapis.com",
+        "DOMAIN,oauth2.googleapis.com",
         "DOMAIN,alkalimakersuite-pa.clients6.google.com",
         "DOMAIN,alkalicore-pa.clients6.google.com",
         "DOMAIN,proactivebackend-pa.googleapis.com",

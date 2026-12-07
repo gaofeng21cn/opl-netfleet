@@ -276,6 +276,7 @@ func TestCompileFoldsDisabledEgressesAndHonorsTailscaleBypass(t *testing.T) {
 		"DOMAIN,cloudcode-pa.googleapis.com,Gemini",
 		"DOMAIN,daily-cloudcode-pa.googleapis.com,Gemini",
 		"DOMAIN,aicode.googleapis.com,Gemini",
+		"DOMAIN,oauth2.googleapis.com,Gemini",
 		"DOMAIN,jetski-webchannel.googleapis.com,Gemini",
 		"DOMAIN,signaler-pa.googleapis.com,Gemini",
 		"DOMAIN,play.googleapis.com,Gemini",
