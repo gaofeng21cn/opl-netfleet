@@ -118,10 +118,7 @@ macOS 使用同一产品 `vX.Y.Z` tag，版本对应应用 `Info.plist`。旧 `m
 macOS VM 验收后才发布。应用签名、两次公证、最终 DMG 摘要、源码身份和 VM 结果分别
 回读；发布后下载公开资产并核对相同摘要。内部验收日志与订阅数据不进入 Release。
 
-每日产品发布创建 `vX.Y.Z` tag 后自动启动 `.github/workflows/macos-sparkle-release.yml`，
-与 OpenWrt 包资格验证并行。构建绑定同一 annotated tag 指向的 `main` 源码。
-已有 tag 补建候选或需要提前验证时，从远端 `main` 手动运行同一工作流，传入
-`release_tag=vX.Y.Z` 和已进入 `main` 的完整 `source_sha`。
+日常 OpenWrt 发版创建 `vX.Y.Z` tag 时不再自动触发 macOS 构建，以避免无 macOS 改动时的冗余构建与公证耗时。仅当需要发布或更新 macOS 桌面端时，从远端 `main` 按需手动运行 `.github/workflows/macos-sparkle-release.yml`（传 `release_tag=vX.Y.Z`；若该 tag 尚未创建可再传 `source_sha`）。构建绑定同一 annotated tag 指向的 `main` 源码。
 工作流在 GitHub Environment `release` 使用 Apple Developer ID 的单身份 `.p12`、对应密码、
 公证账号与 App-Specific Password，以及应用的 `SPARKLE_ED25519_PRIVATE_KEY`。
 构建前检查当前 `macos-stable` 及已有的目标 tag 和 Release。tag 指向其他源码或已有版本化 macOS 资产时停止构建。
