@@ -226,9 +226,15 @@ export function App() {
     setToast(message);
   }, []);
 
+  const userRef = useRef<AuthUser | null>(null);
+  const lastUserFetchAtRef = useRef(0);
+  const lastLoadAtRef = useRef(0);
+
   const signedOut = useCallback(() => {
     setAuth("signed-out");
     setMobileNavOpen(false);
+    userRef.current = null;
+    lastUserFetchAtRef.current = 0;
     setUser(null);
     setSites([]);
     setSources([]);
@@ -253,12 +259,20 @@ export function App() {
   );
 
   const load = useCallback(async () => {
+    const now = Date.now();
+    const shouldFetchUser =
+      !userRef.current || now - lastUserFetchAtRef.current >= 60_000;
     const [meRes, siteRes, subRes, polRes] = await Promise.all([
-      api<AuthUser>("/auth/me"),
+      shouldFetchUser
+        ? api<AuthUser>("/auth/me")
+        : Promise.resolve(userRef.current as AuthUser),
       api<{ sites: Site[] }>("/sites"),
       api<{ subscriptions: Source[] }>("/subscriptions"),
       api<{ policy: FleetPolicy | null }>("/policy"),
     ]);
+    userRef.current = meRes;
+    if (shouldFetchUser) lastUserFetchAtRef.current = now;
+    lastLoadAtRef.current = Date.now();
     setUser(meRes);
     setSites(siteRes.sites);
     setSources(subRes.subscriptions);
@@ -288,9 +302,10 @@ export function App() {
     () =>
       sites.some(
         (s) =>
-          (s.pending_commands?.length ?? 0) > 0 ||
-          s.burst_active ||
-          !isPolicySynced(s, fleetPolicy),
+          s.online &&
+          ((s.pending_commands?.length ?? 0) > 0 ||
+            s.burst_active ||
+            !isPolicySynced(s, fleetPolicy)),
       ),
     [sites, fleetPolicy],
   );
@@ -301,7 +316,16 @@ export function App() {
     const timer = window.setInterval(() => {
       if (!document.hidden) void load().catch(report);
     }, pollMs);
-    return () => window.clearInterval(timer);
+    const onVisibilityChange = () => {
+      if (!document.hidden && Date.now() - lastLoadAtRef.current >= 2000) {
+        void load().catch(report);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [auth, busy, modalOpen, pollMs, load, report]);
 
   useEffect(() => {

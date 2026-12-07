@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ import type {
   Snapshot,
   Store,
 } from "../src/contracts.js";
-import { open, seal, sha256 } from "../src/crypto.js";
+import { open, readKey, seal, sha256 } from "../src/crypto.js";
 import { OplCloudGrantVerifier, type GrantScope } from "../src/grant.js";
 import {
   OplCloudIdentityProvider,
@@ -2678,5 +2678,106 @@ test("Software Update Telemetry & Remote Commands: heartbeat validation, enqueue
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store.close();
+  }
+});
+
+test("readKey caches unchanged key files and invalidates when overwritten", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "opl-netfleet-key-cache-"));
+  try {
+    const keyPath = path.join(dir, "master.key");
+    const first = Buffer.alloc(32, 0x11);
+    writeFileSync(keyPath, first);
+    const cachedA = readKey(keyPath);
+    const cachedB = readKey(keyPath);
+    assert.equal(cachedA, cachedB);
+    assert.deepEqual(cachedA, first);
+
+    const second = Buffer.alloc(32, 0x22);
+    writeFileSync(keyPath, second);
+    const future = new Date(Date.now() + 5_000);
+    utimesSync(keyPath, future, future);
+    const updated = readKey(keyPath);
+    assert.notEqual(updated, cachedA);
+    assert.deepEqual(updated, second);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RuleBundleRegistry caches disk bundles, discovers new drops, and caps .ruleset-cache", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "opl-netfleet-bundle-cache-"));
+  try {
+    const bundleDir = path.join(dir, "bundles");
+    const cacheDir = path.join(dir, "cache");
+    const v1Dir = path.join(bundleDir, "2026.12.01.1");
+    mkdirSync(v1Dir, { recursive: true });
+    writeFileSync(
+      path.join(v1Dir, "rule-bundle.v1.json"),
+      JSON.stringify({ schema: "opl-netfleet-rule-bundle.v1", bundle_version: "2026.12.01.1" }),
+    );
+    writeFileSync(path.join(v1Dir, "rule-bundle.v1.json.sig"), "sig1");
+
+    const reg = new RuleBundleRegistry(bundleDir, cacheDir, false);
+    assert.equal(reg.latestVersion(), "2026.12.01.1");
+    assert.equal(reg.latestVersion(), "2026.12.01.1");
+
+    const v2Dir = path.join(bundleDir, "2026.12.02.1");
+    mkdirSync(v2Dir, { recursive: true });
+    writeFileSync(
+      path.join(v2Dir, "rule-bundle.v1.json"),
+      JSON.stringify({ schema: "opl-netfleet-rule-bundle.v1", bundle_version: "2026.12.02.1" }),
+    );
+    writeFileSync(path.join(v2Dir, "rule-bundle.v1.json.sig"), "sig2");
+    assert.equal(reg.latestVersion(), "2026.12.02.1");
+
+    mkdirSync(cacheDir, { recursive: true });
+    for (let i = 0; i < 66; i += 1) {
+      const p = path.join(cacheDir, `${i.toString(16).padStart(64, "0")}.mrs`);
+      writeFileSync(p, Buffer.from([i]));
+      const ts = new Date(1_700_000_000_000 + i * 1000);
+      utimesSync(p, ts, ts);
+    }
+    (reg as unknown as { pruneRulesetCache(root: string, max?: number): void }).pruneRulesetCache(cacheDir, 64);
+    assert.equal(readdirSync(cacheDir).filter((f) => f.endsWith(".mrs")).length, 64);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SqliteStore deviceContext and selective change keep device auth scoped", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "opl-netfleet-sqlite-"));
+  const store = new SqliteStore(path.join(dir, "state.sqlite"));
+  try {
+    await store.change("owner-ctx", (catalog) => {
+      catalog.sites["s1"] = {
+        id: "s1",
+        name: "Site 1",
+        owner: "owner-ctx",
+        grants: ["sub1"],
+        revision: 1,
+        token_hash: "tok-hash-1",
+        created_at: "2026-12-07T00:00:00Z",
+      };
+      catalog.subscriptions["sub1"] = {
+        id: "sub1",
+        name: "Sub 1",
+        user_agent: "clash",
+        has_info_url: false,
+        fingerprint: "fp1",
+        envelope: "env1",
+        owner: "owner-ctx",
+      };
+      return { result: true, write: true };
+    });
+    const ctx = await store.deviceContext("owner-ctx", "s1");
+    assert.equal(ctx.site?.id, "s1");
+    assert.equal(ctx.fleet_policy, undefined);
+    const unchanged = await store.change("owner-ctx", () => ({ result: "noop", write: true }));
+    assert.equal(unchanged, "noop");
+    const cat = await store.catalog("owner-ctx");
+    assert.equal(cat.subscriptions["sub1"]?.name, "Sub 1");
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

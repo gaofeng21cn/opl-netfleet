@@ -369,6 +369,10 @@ export type DeviceTokenBinding = {
 };
 export interface Store {
   catalog(ownerId: string): Promise<Catalog>;
+  deviceContext?(
+    ownerId: string,
+    siteId: string,
+  ): Promise<{ site: Site | null; fleet_policy?: FleetPolicy }>;
   change<T>(ownerId: string, fn: (catalog: Catalog) => Change<T>): Promise<T>;
   snapshots(ownerId: string, ids: string[]): Promise<(Snapshot | null)[]>;
   heartbeat<T>(

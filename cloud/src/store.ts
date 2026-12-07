@@ -39,6 +39,20 @@ export function writeFleetPolicy(
   });
 }
 
+function serializeSortedRecord<T>(record: Record<string, T>): string {
+  const keys = Object.keys(record).sort();
+  return JSON.stringify(keys.map((k) => [k, record[k]]));
+}
+
+function serializeSiteTokens(sites: Record<string, Site>): string {
+  return JSON.stringify(
+    Object.values(sites)
+      .filter((s) => Boolean(s.token_hash))
+      .map((s) => [s.token_hash, s.id])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  );
+}
+
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) return value.map((item) => stripUndefined(item)) as T;
   if (value !== null && typeof value === "object") {
@@ -69,6 +83,7 @@ export class SqliteStore implements Store {
     this.db = new DatabaseSync(path);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS tenants (
         owner_id TEXT PRIMARY KEY,
@@ -101,6 +116,7 @@ export class SqliteStore implements Store {
         owner_id TEXT NOT NULL,
         site_id TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_device_tokens_owner_id ON device_tokens(owner_id);
     `);
   }
 
@@ -153,6 +169,20 @@ export class SqliteStore implements Store {
     return this.readCatalog(ownerId);
   }
 
+  async deviceContext(
+    ownerId: string,
+    siteId: string,
+  ): Promise<{ site: Site | null; fleet_policy?: FleetPolicy }> {
+    const siteRow = this.db
+      .prepare("SELECT data FROM sites WHERE owner_id = ? AND site_id = ?")
+      .get(ownerId, siteId) as DataRow | undefined;
+    const fleet_policy = this.readFleetPolicy(ownerId);
+    return {
+      site: siteRow ? (JSON.parse(siteRow.data) as Site) : null,
+      fleet_policy,
+    };
+  }
+
   async snapshots(ownerId: string, ids: string[]): Promise<(Snapshot | null)[]> {
     const stmt = this.db.prepare(
       "SELECT data FROM snapshots WHERE owner_id = ? AND site_id = ?",
@@ -166,55 +196,75 @@ export class SqliteStore implements Store {
   async change<T>(ownerId: string, fn: (catalog: Catalog) => Change<T>) {
     return this.transaction(() => {
       const catalog = this.readCatalog(ownerId);
+      const beforeSites = serializeSortedRecord(catalog.sites);
+      const beforeSubs = serializeSortedRecord(catalog.subscriptions);
+      const beforeTokens = serializeSiteTokens(catalog.sites);
+      const beforePolicy = JSON.stringify(catalog.fleet_policy ?? null);
+      const beforeHadTenant =
+        Object.keys(catalog.sites).length > 0 ||
+        Object.keys(catalog.subscriptions).length > 0 ||
+        Boolean(catalog.fleet_policy);
       const change = fn(catalog);
       if (change.write) {
-        this.db.prepare("DELETE FROM sites WHERE owner_id = ?").run(ownerId);
-        this.db
-          .prepare("DELETE FROM subscriptions WHERE owner_id = ?")
-          .run(ownerId);
-        this.db
-          .prepare("DELETE FROM device_tokens WHERE owner_id = ?")
-          .run(ownerId);
+        const sitesChanged = serializeSortedRecord(catalog.sites) !== beforeSites;
+        const subsChanged = serializeSortedRecord(catalog.subscriptions) !== beforeSubs;
+        const tokensChanged = serializeSiteTokens(catalog.sites) !== beforeTokens;
+        const policyChanged = JSON.stringify(catalog.fleet_policy ?? null) !== beforePolicy;
 
-        const insertSite = this.db.prepare(
-          "INSERT INTO sites (owner_id, site_id, data) VALUES (?, ?, ?)",
-        );
-        const insertToken = this.db.prepare(
-          "INSERT INTO device_tokens (token_hash, owner_id, site_id) VALUES (?, ?, ?)",
-        );
-        for (const site of Object.values(catalog.sites)) {
-          insertSite.run(ownerId, site.id, JSON.stringify(site));
-          if (site.token_hash) {
-            insertToken.run(site.token_hash, ownerId, site.id);
+        if (sitesChanged) {
+          this.db.prepare("DELETE FROM sites WHERE owner_id = ?").run(ownerId);
+          const insertSite = this.db.prepare(
+            "INSERT INTO sites (owner_id, site_id, data) VALUES (?, ?, ?)",
+          );
+          for (const site of Object.values(catalog.sites)) {
+            insertSite.run(ownerId, site.id, JSON.stringify(site));
+          }
+        }
+        if (tokensChanged) {
+          this.db
+            .prepare("DELETE FROM device_tokens WHERE owner_id = ?")
+            .run(ownerId);
+          const insertToken = this.db.prepare(
+            "INSERT INTO device_tokens (token_hash, owner_id, site_id) VALUES (?, ?, ?)",
+          );
+          for (const site of Object.values(catalog.sites)) {
+            if (site.token_hash) {
+              insertToken.run(site.token_hash, ownerId, site.id);
+            }
+          }
+        }
+        if (subsChanged) {
+          this.db
+            .prepare("DELETE FROM subscriptions WHERE owner_id = ?")
+            .run(ownerId);
+          const insertSub = this.db.prepare(
+            "INSERT INTO subscriptions (owner_id, subscription_id, data) VALUES (?, ?, ?)",
+          );
+          for (const sub of Object.values(catalog.subscriptions)) {
+            insertSub.run(ownerId, sub.id, JSON.stringify(sub));
+          }
+        }
+        if (policyChanged) {
+          if (catalog.fleet_policy) {
+            this.db
+              .prepare("INSERT OR REPLACE INTO tenant_policies (owner_id, data) VALUES (?, ?)")
+              .run(ownerId, JSON.stringify(catalog.fleet_policy));
+          } else {
+            this.db.prepare("DELETE FROM tenant_policies WHERE owner_id = ?").run(ownerId);
           }
         }
 
-        const insertSub = this.db.prepare(
-          "INSERT INTO subscriptions (owner_id, subscription_id, data) VALUES (?, ?, ?)",
-        );
-        for (const sub of Object.values(catalog.subscriptions)) {
-          insertSub.run(ownerId, sub.id, JSON.stringify(sub));
-        }
-
-        if (catalog.fleet_policy) {
-          this.db
-            .prepare("INSERT OR REPLACE INTO tenant_policies (owner_id, data) VALUES (?, ?)")
-            .run(ownerId, JSON.stringify(catalog.fleet_policy));
-        } else {
-          this.db.prepare("DELETE FROM tenant_policies WHERE owner_id = ?").run(ownerId);
-        }
-
-        if (
-          Object.keys(catalog.sites).length ||
-          Object.keys(catalog.subscriptions).length ||
-          catalog.fleet_policy
-        ) {
+        const hasTenant =
+          Object.keys(catalog.sites).length > 0 ||
+          Object.keys(catalog.subscriptions).length > 0 ||
+          Boolean(catalog.fleet_policy);
+        if (hasTenant && (sitesChanged || subsChanged || policyChanged || !beforeHadTenant)) {
           this.db
             .prepare(
               "INSERT OR REPLACE INTO tenants (owner_id, updated_at) VALUES (?, ?)",
             )
             .run(ownerId, new Date().toISOString());
-        } else {
+        } else if (!hasTenant && beforeHadTenant) {
           this.db
             .prepare("DELETE FROM tenants WHERE owner_id = ?")
             .run(ownerId);
@@ -338,6 +388,20 @@ export class FirestoreStore implements Store {
       if (data) out.subscriptions[id] = data;
     });
     return out;
+  }
+
+  async deviceContext(
+    ownerId: string,
+    siteId: string,
+  ): Promise<{ site: Site | null; fleet_policy?: FleetPolicy }> {
+    const [siteSnap, policySnap] = await this.db.getAll(
+      this.siteDoc(ownerId, siteId),
+      this.policyDoc(ownerId),
+    );
+    return {
+      site: (siteSnap?.data() as Site | undefined) ?? null,
+      fleet_policy: policySnap?.data() as FleetPolicy | undefined,
+    };
   }
 
   async snapshots(ownerId: string, ids: string[]) {
