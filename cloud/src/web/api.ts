@@ -87,6 +87,24 @@ export type SiteFilter = "all" | "online" | "attention" | "offline";
 export type ViewMode = "table" | "cards";
 export type SiteHealth = "online" | "attention" | "offline";
 
+export type FleetActionResult = {
+  ok: true;
+  kind: "check_software_update" | "apply_software_update";
+  dispatched_count: number;
+  skipped_count: number;
+  dispatched: Array<{
+    site_id: string;
+    name: string;
+    command_id: string;
+    config_revision: number;
+  }>;
+  skipped: Array<{
+    site_id: string;
+    name: string;
+    reason: "offline" | "already_running" | "already_pending" | "up_to_date";
+  }>;
+};
+
 const ERROR_MESSAGES: Record<string, string> = {
   unauthorized: "登录状态校验未通过或会话已过期，请使用 OPL Cloud 重新登录。",
   service_not_entitled:

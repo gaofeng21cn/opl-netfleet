@@ -1,14 +1,19 @@
 package openwrt
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -375,5 +380,266 @@ func TestDaemonNeedsPostUpgradeRecompileAndUpdaterSummary(t *testing.T) {
 	summary := d.updaterStatusSummary()
 	if summary["available_version"] != "0.9.75" || !strings.Contains(string(marshalMust(summary)), `"succeeded"`) {
 		t.Fatalf("unexpected updater summary: %+v", summary)
+	}
+}
+
+func makeTestIPK(t *testing.T, pkg, ver string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	members := map[string][]byte{
+		"./debian-binary":  []byte("2.0\n"),
+		"./control.tar.gz": []byte("control-bytes-" + pkg + "-" + ver),
+		"./data.tar.gz":    []byte("data-bytes-" + pkg + "-" + ver),
+	}
+	for _, name := range []string{"./debian-binary", "./control.tar.gz", "./data.tar.gz"} {
+		body := members[name]
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func withOnlyOPKGDetection(t *testing.T) {
+	t.Helper()
+	origLook := pkgMgrLookPath
+	origStat := pkgMgrStat
+	origAPKArch := apkArchFile
+	origRel := openwrtReleaseFile
+	t.Cleanup(func() {
+		pkgMgrLookPath = origLook
+		pkgMgrStat = origStat
+		apkArchFile = origAPKArch
+		openwrtReleaseFile = origRel
+	})
+	pkgMgrLookPath = func(file string) (string, error) {
+		if file == "opkg" {
+			return "/bin/opkg", nil
+		}
+		return "", errors.New("not found")
+	}
+	pkgMgrStat = func(name string) (os.FileInfo, error) {
+		return nil, os.ErrNotExist
+	}
+	apkArchFile = filepath.Join(t.TempDir(), "missing-apk-arch")
+	openwrtReleaseFile = filepath.Join(t.TempDir(), "missing-openwrt-release")
+}
+
+func TestUpdaterOPKGDetectArchAndInstalledVersions(t *testing.T) {
+	withOnlyOPKGDetection(t)
+
+	relPath := filepath.Join(t.TempDir(), "openwrt_release")
+	if err := os.WriteFile(relPath, []byte("DISTRIB_ID='iStoreOS'\nDISTRIB_ARCH='aarch64_generic'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name == "opkg" && len(args) == 1 && args[0] == "print-architecture" {
+			return []byte("arch all 1\narch noarch 1\narch aarch64_generic 10\narch aarch64_cortex-a53 15\n"), nil
+		}
+		if name == "opkg" && len(args) >= 2 && args[0] == "list-installed" {
+			switch args[1] {
+			case "opl-netfleet":
+				return []byte("opl-netfleet-old - 0.1.0\nopl-netfleet - 0.9.75\n"), nil
+			case "luci-app-netfleet":
+				return []byte("luci-app-netfleet - 0.9.75\n"), nil
+			case "mihomo-meta":
+				return []byte("mihomo-meta - 1.19.30-r1\n"), nil
+			}
+		}
+		return nil, errors.New("unexpected command")
+	}}
+
+	mgr, ok := detectPackageManagerWithRunner(context.Background(), runner)
+	if !ok || mgr != "opkg" {
+		t.Fatalf("detectPackageManagerWithRunner = (%q, %v), want (opkg, true)", mgr, ok)
+	}
+	if got := detectArchWithRunner(context.Background(), runner, nil); got != "aarch64_cortex-a53" {
+		t.Fatalf("fallback opkg print-architecture = %q, want aarch64_cortex-a53", got)
+	}
+	openwrtReleaseFile = relPath
+	if got := detectArchWithRunner(context.Background(), runner, nil); got != "aarch64_generic" {
+		t.Fatalf("openwrt_release arch = %q, want aarch64_generic", got)
+	}
+
+	if v := installedPackageVersionWithRunner(context.Background(), runner, "opkg", "opl-netfleet"); v != "0.9.75" {
+		t.Fatalf("opkg opl-netfleet version = %q, want 0.9.75", v)
+	}
+	if v := installedPackageVersionWithRunner(context.Background(), runner, "opkg", "mihomo-meta"); v != "1.19.30" {
+		t.Fatalf("opkg mihomo-meta version = %q, want 1.19.30", v)
+	}
+}
+
+func TestUpdaterOPKGUpgradeCheckStageAndRollback(t *testing.T) {
+	withOnlyOPKGDetection(t)
+
+	relPath := filepath.Join(t.TempDir(), "openwrt_release")
+	if err := os.WriteFile(relPath, []byte("DISTRIB_ARCH='aarch64_generic'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openwrtReleaseFile = relPath
+
+	oplIPK := makeTestIPK(t, "opl-netfleet", "0.9.76")
+	luciIPK := makeTestIPK(t, "luci-app-netfleet", "0.9.76")
+	oplSum := sha256.Sum256(oplIPK)
+	luciSum := sha256.Sum256(luciIPK)
+	badIPK := []byte("not-a-valid-ipk")
+	badSum := sha256.Sum256(badIPK)
+
+	manifestDoc := map[string]any{
+		"schema":            "opl-netfleet-package-manifest.v3",
+		"delivery_model":    "direct-binary",
+		"package_version":   "0.9.76",
+		"package_format":    "apk",
+		"package_arch":      "aarch64_generic",
+		"build_target_arch": "aarch64_generic",
+		"artifacts": []map[string]any{
+			{"package": "opl-netfleet", "name": "opl-netfleet-0.9.76.apk", "sha256": strings.Repeat("a", 64), "size": 10, "version": "0.9.76"},
+			{"package": "luci-app-netfleet", "name": "luci-app-netfleet-0.9.76.apk", "sha256": strings.Repeat("b", 64), "size": 10, "version": "0.9.76"},
+		},
+		"ipk_artifacts": []map[string]any{
+			{"package": "opl-netfleet", "name": "opl-netfleet_0.9.76_aarch64_generic.ipk", "package_arch": "aarch64_generic", "sha256": hex.EncodeToString(oplSum[:]), "size": len(oplIPK), "version": "0.9.76"},
+			{"package": "luci-app-netfleet", "name": "luci-app-netfleet_0.9.76_all.ipk", "package_arch": "all", "sha256": hex.EncodeToString(luciSum[:]), "size": len(luciIPK), "version": "0.9.76"},
+		},
+		"ipk_artifact_files": map[string]string{
+			"opl-netfleet":      "opl-netfleet_0.9.76_aarch64_generic.ipk",
+			"luci-app-netfleet": "luci-app-netfleet_0.9.76_all.ipk",
+		},
+	}
+	apkOnlyManifest := map[string]any{
+		"schema":          "opl-netfleet-package-manifest.v3",
+		"package_version": "0.9.76",
+		"package_format":  "apk",
+		"artifacts":       manifestDoc["artifacts"],
+	}
+
+	serveAPKOnly := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			doc := manifestDoc
+			if serveAPKOnly {
+				doc = apkOnlyManifest
+			}
+			b, _ := json.Marshal(doc)
+			_, _ = w.Write(b)
+		case "/opl-netfleet_0.9.76_aarch64_generic.ipk":
+			_, _ = w.Write(oplIPK)
+		case "/luci-app-netfleet_0.9.76_all.ipk":
+			_, _ = w.Write(luciIPK)
+		case "/corrupt_0.9.76_aarch64_generic.ipk":
+			_, _ = w.Write(badIPK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	stateRoot := t.TempDir()
+	_ = os.WriteFile(filepath.Join(stateRoot, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(stateRoot, "release-feed.json"), []byte(`{"schema":"opl-netfleet-release-feed.v1","url":"`+srv.URL+`","allow_insecure":true}`), 0o600)
+
+	var opkgCalls [][]string
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateRoot
+	gwCfg.BackendFile = filepath.Join(stateRoot, "backend.json")
+	gwCfg.Runner = &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name != "opkg" {
+			return nil, errors.New("unexpected binary " + name)
+		}
+		if len(args) >= 2 && args[0] == "list-installed" {
+			switch args[1] {
+			case "opl-netfleet":
+				return []byte("opl-netfleet - 0.9.75\n"), nil
+			case "luci-app-netfleet":
+				return []byte("luci-app-netfleet - 0.9.75\n"), nil
+			}
+			return nil, nil
+		}
+		opkgCalls = append(opkgCalls, append([]string{name}, args...))
+		return []byte("Upgrading\n"), nil
+	}}
+
+	d, err := NewDaemon(DaemonOptions{
+		Version:    "0.9.75",
+		StateDir:   stateRoot,
+		SocketPath: filepath.Join(t.TempDir(), "sock"),
+		GatewayCfg: &gwCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.rec.Close()
+	d.plat.HTTPClient = srv.Client()
+
+	res, err := d.upgradeCheck(context.Background())
+	if err != nil {
+		t.Fatalf("opkg upgradeCheck failed: %v", err)
+	}
+	if res["supported"] != true || res["package_manager"] != "opkg" || res["architecture"] != "aarch64_generic" {
+		t.Fatalf("unexpected components_get header: supported=%v mgr=%v arch=%v", res["supported"], res["package_manager"], res["architecture"])
+	}
+	comps := res["components"].([]map[string]any)
+	if comps[0]["available_version"] != "0.9.76" || comps[0]["update_available"] != true {
+		t.Fatalf("expected 0.9.76 update available for opkg, got %+v", comps[0])
+	}
+
+	var parsedMan releaseManifestDoc
+	rawMan, _ := json.Marshal(manifestDoc)
+	_ = json.Unmarshal(rawMan, &parsedMan)
+	targets := selectUpgradeTargetsForPkgMgr(parsedMan, "opkg", "aarch64_generic", "netfleet")
+	if len(targets) != 2 || targets[0].Package != "opl-netfleet" {
+		t.Fatalf("expected opl-netfleet ordered first, got %+v", targets)
+	}
+
+	stageDir := t.TempDir()
+	staged, err := stageAndVerifyArtifactsForPkgMgrWith(context.Background(), gwCfg.Runner, "opkg", d.readReleaseFeed(), srv.Client(), stageDir, targets)
+	if err != nil {
+		t.Fatalf("stageAndVerifyArtifactsForPkgMgrWith failed: %v", err)
+	}
+	if len(staged) != 2 || filepath.Base(staged[0]) != "opl-netfleet_0.9.76_aarch64_generic.ipk" {
+		t.Fatalf("unexpected staged IPKs: %v", staged)
+	}
+
+	_, corruptErr := stageAndVerifyArtifactsForPkgMgrWith(context.Background(), gwCfg.Runner, "opkg", d.readReleaseFeed(), srv.Client(), t.TempDir(), []releaseManifestArtifact{
+		{Package: "opl-netfleet", Name: "corrupt_0.9.76_aarch64_generic.ipk", SHA256: hex.EncodeToString(badSum[:]), Size: int64(len(badIPK)), Version: "0.9.76"},
+	})
+	if corruptErr == nil || !strings.Contains(corruptErr.Error(), "ipk verify failed") {
+		t.Fatalf("expected ipk verify failure on corrupt ipk, got %v", corruptErr)
+	}
+
+	prevDir := filepath.Join(stateRoot, "upgrade-cache", "previous")
+	_ = os.MkdirAll(prevDir, 0o700)
+	_ = os.WriteFile(filepath.Join(prevDir, "luci-app-netfleet_0.9.75_all.ipk"), luciIPK, 0o600)
+	_ = os.WriteFile(filepath.Join(prevDir, "opl-netfleet_0.9.75_aarch64_generic.ipk"), oplIPK, 0o600)
+	rbRes, err := d.upgradeRollback(context.Background())
+	if err != nil || rbRes["rolled_back"] != true {
+		t.Fatalf("opkg upgradeRollback failed: res=%v err=%v", rbRes, err)
+	}
+	if len(opkgCalls) != 1 {
+		t.Fatalf("expected 1 opkg rollback call, got %v", opkgCalls)
+	}
+	wantPrefix := []string{"opkg", "install", "--force-downgrade", "--force-reinstall",
+		filepath.Join(prevDir, "opl-netfleet_0.9.75_aarch64_generic.ipk"),
+		filepath.Join(prevDir, "luci-app-netfleet_0.9.75_all.ipk"),
+	}
+	if !reflect.DeepEqual(opkgCalls[0], wantPrefix) {
+		t.Fatalf("unexpected opkg rollback invocation: got %v want %v", opkgCalls[0], wantPrefix)
+	}
+
+	serveAPKOnly = true
+	if _, err := d.upgradeCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "opkg_artifacts_unavailable") {
+		t.Fatalf("expected opkg_artifacts_unavailable on APK-only manifest, got %v", err)
 	}
 }

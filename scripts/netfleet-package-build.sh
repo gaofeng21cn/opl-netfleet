@@ -176,7 +176,7 @@ done
 git -C "$repo_dir" archive "$commit" \
   LICENSE product-version.json openwrt \
   scripts/install-netfleet.sh scripts/verify-native-runtime.py \
-  scripts/openwrt-feed-metadata.py | tar -C "$work" -xf -
+  scripts/openwrt-feed-metadata.py scripts/build-openwrt-ipk.py | tar -C "$work" -xf -
 chmod -R go-w "$work/openwrt"
 version=$(awk -F':=' '/^PKG_VERSION[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$work/openwrt/Makefile")
 release=$(awk -F':=' '/^PKG_RELEASE[[:space:]]*:=/{gsub(/[[:space:]]/,"",$2); print $2; exit}' "$work/openwrt/Makefile")
@@ -579,6 +579,40 @@ manifest['feed_index'] = {'name': index_path.name, 'sha256': hashlib.sha256(inde
 manifest['feed_metadata'] = {'name': metadata_path.name, 'sha256': hashlib.sha256(metadata_path.read_bytes()).hexdigest()}
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
+  if [[ "$skip_ipk" == 0 ]]; then
+    mihomo_canon_name=$(basename "${artifacts[2]}")
+    "$sdk/staging_dir/host/bin/apk" --allow-untrusted extract \
+      --destination "$work/mihomo-primary-extract" "$output/$mihomo_canon_name"
+    primary_mihomo_bin="$work/mihomo-primary-extract/usr/libexec/mihomo"
+    [[ -f "$primary_mihomo_bin" ]] || die 'extracted primary mihomo binary is missing'
+    ipk_args=(
+      --output-dir "$output"
+      --payload-dir "$payload"
+      --makefile "$work/openwrt/Makefile"
+      --luci-dir "$work/openwrt/luci-app-netfleet"
+      --version "$version"
+      --release "$release"
+      --luci-version "$luci_version"
+      --luci-release "$luci_release"
+      --arch "$build_target_arch"
+      --mihomo-bin "$primary_mihomo_bin"
+      --mihomo-source "$core_lock"
+      --mihomo-license "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE"
+    )
+    python3 "$work/scripts/build-openwrt-ipk.py" "${ipk_args[@]}" >"$work/ipk-primary.json"
+    python3 - "$output/manifest.json" "$work/ipk-primary.json" <<'PYIPKM'
+import json, sys
+from pathlib import Path
+manifest_path, ipk_json_path = map(Path, sys.argv[1:])
+manifest = json.loads(manifest_path.read_text())
+ipk_meta = json.loads(ipk_json_path.read_text())
+manifest['ipk_artifacts'] = ipk_meta['artifacts']
+manifest['ipk_artifact_files'] = {item['package']: item['name'] for item in ipk_meta['artifacts']}
+manifest['ipk_dependency_artifacts'] = ipk_meta['dependency_artifacts']
+manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+manifest_path.chmod(0o644)
+PYIPKM
+  fi
   if [[ -n "$extra_arch_targets" ]]; then
     opl_canon=$(basename "${artifacts[0]}")
     luci_canon=$(basename "${artifacts[1]}")
@@ -662,10 +696,29 @@ PYVARCH
       cp "$vwork/$opl_canon" "$output/$opl_variant_name"
       cp "$vwork/$mihomo_canon" "$output/$mihomo_variant_name"
       chmod 0644 "$output/$opl_variant_name" "$output/$mihomo_variant_name"
-      python3 - "$output" "$varch" "$core_lock" "$opl_canon" "$opl_variant_name" "$luci_canon" "$mihomo_canon" "$mihomo_variant_name" <<'PYMV'
+      v_ipk_json=''
+      if [[ "$skip_ipk" == 0 ]]; then
+        "$sdk/staging_dir/host/bin/apk" --allow-untrusted extract \
+          --destination "$vwork/mihomo-extract" "$vwork/$mihomo_canon"
+        v_mihomo_bin="$vwork/mihomo-extract/usr/libexec/mihomo"
+        [[ -f "$v_mihomo_bin" ]] || die "extracted $varch mihomo binary is missing"
+        v_ipk_json="$vwork/ipk-$varch.json"
+        python3 "$work/scripts/build-openwrt-ipk.py" \
+          --output-dir "$output" \
+          --payload-dir "$payload" \
+          --makefile "$work/openwrt/Makefile" \
+          --version "$version" \
+          --release "$release" \
+          --arch "$varch" \
+          --mihomo-bin "$v_mihomo_bin" \
+          --mihomo-source "$core_lock" \
+          --mihomo-license "$work/openwrt/files/usr/share/opl-netfleet/nikki/LICENSE" \
+          --skip-luci >"$v_ipk_json"
+      fi
+      python3 - "$output" "$varch" "$core_lock" "$opl_canon" "$opl_variant_name" "$luci_canon" "$mihomo_canon" "$mihomo_variant_name" "$v_ipk_json" <<'PYMV'
 import hashlib, json, sys
 from pathlib import Path
-out, varch, core_lock, opl_canon, opl_var, luci_canon, mihomo_canon, mihomo_var = sys.argv[1:]
+out, varch, core_lock, opl_canon, opl_var, luci_canon, mihomo_canon, mihomo_var, v_ipk_json = sys.argv[1:]
 out_dir = Path(out)
 manifest_path = out_dir / 'manifest.json'
 manifest = json.loads(manifest_path.read_text())
@@ -701,7 +754,7 @@ luci_item = {
 }
 if 'release' in primary_artifacts['luci-app-netfleet']:
     luci_item['release'] = primary_artifacts['luci-app-netfleet']['release']
-manifest.setdefault('arch_variants', {})[varch] = {
+variant_entry = {
     'package_arch': varch,
     'feed_index': {'name': f'packages-{varch}.adb', 'sha256': idx_sha},
     'feed_metadata': {'name': f'index-{varch}.json', 'sha256': meta_sha},
@@ -722,6 +775,15 @@ manifest.setdefault('arch_variants', {})[varch] = {
         'mihomo-meta': {'name': mihomo_var, 'canonical_name': mihomo_canon, 'sha256': mihomo_sha},
     },
 }
+if v_ipk_json:
+    ipk_var = json.loads(Path(v_ipk_json).read_text())
+    v_ipk_arts = list(ipk_var['artifacts'])
+    primary_luci_ipk = next((item for item in manifest.get('ipk_artifacts', []) if item.get('package') == 'luci-app-netfleet'), None)
+    if primary_luci_ipk:
+        v_ipk_arts.append(primary_luci_ipk)
+    variant_entry['ipk_artifacts'] = v_ipk_arts
+    variant_entry['ipk_dependency_artifacts'] = ipk_var['dependency_artifacts']
+manifest.setdefault('arch_variants', {})[varch] = variant_entry
 manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 manifest_path.chmod(0o644)
 PYMV

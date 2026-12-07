@@ -1,6 +1,8 @@
 package openwrt
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +31,12 @@ const (
 	defaultAPKRepoFile = "/etc/apk/repositories.d/opl-netfleet.list"
 )
 
-var apkArchFile = "/etc/apk/arch"
+var (
+	apkArchFile        = "/etc/apk/arch"
+	openwrtReleaseFile = "/etc/openwrt_release"
+	pkgMgrLookPath     = exec.LookPath
+	pkgMgrStat         = os.Stat
+)
 
 type UpdaterPolicy struct {
 	Mode                 string           `json:"mode"`
@@ -74,23 +82,42 @@ type releaseManifestArtifact struct {
 }
 
 type releaseManifestVariant struct {
-	PackageArch         string                    `json:"package_arch"`
-	Artifacts           []releaseManifestArtifact `json:"artifacts"`
-	DependencyArtifacts []releaseManifestArtifact `json:"dependency_artifacts"`
+	PackageArch            string                    `json:"package_arch"`
+	Artifacts              []releaseManifestArtifact `json:"artifacts"`
+	DependencyArtifacts    []releaseManifestArtifact `json:"dependency_artifacts"`
+	IPKArtifacts           []releaseManifestArtifact `json:"ipk_artifacts,omitempty"`
+	IPKDependencyArtifacts []releaseManifestArtifact `json:"ipk_dependency_artifacts,omitempty"`
 }
 
 type releaseManifestDoc struct {
-	Schema              string                            `json:"schema"`
-	PackageVersion      string                            `json:"package_version"`
-	PackageFormat       string                            `json:"package_format"`
-	PackageArch         string                            `json:"package_arch"`
-	BuildTargetArch     string                            `json:"build_target_arch"`
-	Artifacts           []releaseManifestArtifact         `json:"artifacts"`
-	DependencyArtifacts []releaseManifestArtifact         `json:"dependency_artifacts"`
-	ArchVariants        map[string]releaseManifestVariant `json:"arch_variants,omitempty"`
+	Schema                 string                            `json:"schema"`
+	PackageVersion         string                            `json:"package_version"`
+	PackageFormat          string                            `json:"package_format"`
+	PackageArch            string                            `json:"package_arch"`
+	BuildTargetArch        string                            `json:"build_target_arch"`
+	Artifacts              []releaseManifestArtifact         `json:"artifacts"`
+	DependencyArtifacts    []releaseManifestArtifact         `json:"dependency_artifacts"`
+	IPKArtifacts           []releaseManifestArtifact         `json:"ipk_artifacts,omitempty"`
+	IPKDependencyArtifacts []releaseManifestArtifact         `json:"ipk_dependency_artifacts,omitempty"`
+	ArchVariants           map[string]releaseManifestVariant `json:"arch_variants,omitempty"`
 }
 
 func selectManifestArtifacts(man releaseManifestDoc, arch string) ([]releaseManifestArtifact, []releaseManifestArtifact) {
+	return selectManifestArtifactsForPkgMgr(man, "apk", arch)
+}
+
+func selectManifestArtifactsForPkgMgr(man releaseManifestDoc, pkgMgr, arch string) ([]releaseManifestArtifact, []releaseManifestArtifact) {
+	if pkgMgr == "opkg" {
+		if man.PackageFormat == "ipk" {
+			return man.Artifacts, man.DependencyArtifacts
+		}
+		if arch != "" && arch != "unknown" {
+			if variant, ok := man.ArchVariants[arch]; ok && len(variant.IPKArtifacts) > 0 {
+				return variant.IPKArtifacts, variant.IPKDependencyArtifacts
+			}
+		}
+		return man.IPKArtifacts, man.IPKDependencyArtifacts
+	}
 	if arch != "" && arch != "unknown" {
 		if variant, ok := man.ArchVariants[arch]; ok {
 			return variant.Artifacts, variant.DependencyArtifacts
@@ -321,20 +348,75 @@ func (d *Daemon) componentsGet(ctx context.Context) map[string]any {
 	}
 }
 
-func (d *Daemon) detectPackageManager(ctx context.Context) (string, bool) {
-	if _, err := exec.LookPath("apk"); err == nil {
+func detectPackageManagerWithRunner(ctx context.Context, runner CommandRunner) (string, bool) {
+	if _, err := pkgMgrLookPath("apk"); err == nil {
 		return "apk", true
 	}
-	if _, err := os.Stat("/usr/bin/apk"); err == nil {
+	if _, err := pkgMgrStat("/usr/bin/apk"); err == nil {
 		return "apk", true
 	}
-	if _, err := d.plat.Runner.Run(ctx, "apk", "--print-arch"); err == nil {
-		return "apk", true
+	if runner != nil {
+		if _, err := runner.Run(ctx, "apk", "--print-arch"); err == nil {
+			return "apk", true
+		}
 	}
-	if _, err := exec.LookPath("opkg"); err == nil {
-		return "opkg", false
+	if _, err := pkgMgrLookPath("opkg"); err == nil {
+		return "opkg", true
+	}
+	for _, cand := range []string{"/bin/opkg", "/usr/bin/opkg"} {
+		if _, err := pkgMgrStat(cand); err == nil {
+			return "opkg", true
+		}
+	}
+	if runner != nil {
+		if _, err := runner.Run(ctx, "opkg", "--version"); err == nil {
+			return "opkg", true
+		}
 	}
 	return "unknown", false
+}
+
+func (d *Daemon) detectPackageManager(ctx context.Context) (string, bool) {
+	return detectPackageManagerWithRunner(ctx, d.plat.Runner)
+}
+
+func parseOpenWrtReleaseArch(content string) string {
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "DISTRIB_ARCH=") {
+			continue
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(line, "DISTRIB_ARCH="))
+		val = strings.Trim(val, `"'`)
+		if val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
+func parseOPKGArchOutput(out string) string {
+	bestArch := ""
+	bestPrio := -1
+	for _, raw := range strings.Split(out, "\n") {
+		fields := strings.Fields(raw)
+		if len(fields) != 3 || fields[0] != "arch" {
+			continue
+		}
+		archName := fields[1]
+		if archName == "all" || archName == "noarch" {
+			continue
+		}
+		prio, err := strconv.Atoi(fields[2])
+		if err != nil {
+			continue
+		}
+		if prio > bestPrio {
+			bestPrio = prio
+			bestArch = archName
+		}
+	}
+	return bestArch
 }
 
 func detectArchWithRunner(ctx context.Context, runner CommandRunner, buildMeta map[string]any) string {
@@ -348,10 +430,20 @@ func detectArchWithRunner(ctx context.Context, runner CommandRunner, buildMeta m
 			return a
 		}
 	}
+	if b, err := os.ReadFile(openwrtReleaseFile); err == nil {
+		if arch := parseOpenWrtReleaseArch(string(b)); arch != "" {
+			return arch
+		}
+	}
 	if runner != nil {
 		if out, err := runner.Run(ctx, "apk", "--print-arch"); err == nil {
 			if s := strings.TrimSpace(string(out)); s != "" {
 				return s
+			}
+		}
+		if out, err := runner.Run(ctx, "opkg", "print-architecture"); err == nil {
+			if arch := parseOPKGArchOutput(string(out)); arch != "" {
+				return arch
 			}
 		}
 	}
@@ -397,8 +489,36 @@ func extractAPKVersion(pkgName, line string) string {
 	return ver
 }
 
+func extractOPKGVersion(pkgName, line string) string {
+	fields := strings.Fields(line)
+	if len(fields) < 3 || fields[0] != pkgName || fields[1] != "-" {
+		return ""
+	}
+	ver := fields[2]
+	if len(ver) == 0 || ver[0] < '0' || ver[0] > '9' {
+		return ""
+	}
+	if idx := strings.Index(ver, "-r"); idx > 0 {
+		ver = ver[:idx]
+	}
+	return ver
+}
+
 func installedPackageVersionWithRunner(ctx context.Context, runner CommandRunner, pkgMgr, pkgName string) string {
-	if pkgMgr != "apk" || runner == nil {
+	if runner == nil {
+		return ""
+	}
+	if pkgMgr == "opkg" {
+		if out, err := runner.Run(ctx, "opkg", "list-installed", pkgName); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				if version := extractOPKGVersion(pkgName, line); version != "" {
+					return version
+				}
+			}
+		}
+		return ""
+	}
+	if pkgMgr != "apk" {
 		return ""
 	}
 	if out, err := runner.Run(ctx, "apk", "list", "-I", pkgName); err == nil {
@@ -538,8 +658,19 @@ func (d *Daemon) upgradeCheck(ctx context.Context) (map[string]any, error) {
 		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
 		return nil, errors.New("invalid_feed_manifest")
 	}
+	pkgMgr, supported := d.detectPackageManager(ctx)
+	if !supported {
+		return nil, errors.New("unsupported_package_manager")
+	}
 	avail := map[string]any{}
-	arts, deps := selectManifestArtifacts(man, d.detectArch(ctx))
+	arts, deps := selectManifestArtifactsForPkgMgr(man, pkgMgr, d.detectArch(ctx))
+	if len(arts) == 0 {
+		pol.LastError = pkgMgr + "_artifacts_unavailable"
+		pol.AvailableVersion = ""
+		pol.AvailableArtifacts = nil
+		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
+		return nil, errors.New(pol.LastError)
+	}
 	for _, a := range arts {
 		avail[a.Package] = a.Version
 	}
@@ -593,7 +724,7 @@ func (d *Daemon) upgradePolicySet(raw json.RawMessage) (map[string]any, error) {
 	return map[string]any{"saved": true, "updater": pol}, nil
 }
 
-func isSafeAPKArtifactName(name string) bool {
+func isSafePackageArtifactName(name, pkgMgr string) bool {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" || trimmed != name {
 		return false
@@ -601,10 +732,63 @@ func isSafeAPKArtifactName(name string) bool {
 	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
 		return false
 	}
-	return filepath.Base(name) == name && strings.HasSuffix(name, ".apk")
+	ext := ".apk"
+	if pkgMgr == "opkg" {
+		ext = ".ipk"
+	}
+	return filepath.Base(name) == name && strings.HasSuffix(name, ext)
+}
+
+func isSafeAPKArtifactName(name string) bool {
+	return isSafePackageArtifactName(name, "apk")
+}
+
+func verifyIPKArchive(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("invalid ipk gzip header: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	var hasControl, hasData, validDebian bool
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("invalid ipk tar archive: %w", err)
+		}
+		clean := strings.TrimPrefix(hdr.Name, "./")
+		switch clean {
+		case "debian-binary":
+			raw, rerr := io.ReadAll(io.LimitReader(tr, 64))
+			if rerr != nil {
+				return rerr
+			}
+			validDebian = strings.TrimSpace(string(raw)) == "2.0"
+		case "control.tar.gz":
+			hasControl = hdr.Size > 0
+		case "data.tar.gz":
+			hasData = hdr.Size > 0
+		}
+	}
+	if !validDebian || !hasControl || !hasData {
+		return errors.New("incomplete ipk archive members")
+	}
+	return nil
 }
 
 func stageAndVerifyArtifactsWith(ctx context.Context, runner CommandRunner, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
+	return stageAndVerifyArtifactsForPkgMgrWith(ctx, runner, "apk", feed, httpCli, stageDir, targets)
+}
+
+func stageAndVerifyArtifactsForPkgMgrWith(ctx context.Context, runner CommandRunner, pkgMgr string, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
 	if _, err := allowedFeedURLs(feed); err != nil {
 		return nil, err
 	}
@@ -612,7 +796,7 @@ func stageAndVerifyArtifactsWith(ctx context.Context, runner CommandRunner, feed
 		httpCli = &http.Client{Timeout: 90 * time.Second}
 	}
 	for _, art := range targets {
-		if !isSafeAPKArtifactName(art.Name) {
+		if !isSafePackageArtifactName(art.Name, pkgMgr) {
 			return nil, fmt.Errorf("unsafe artifact name %q", art.Name)
 		}
 	}
@@ -649,38 +833,56 @@ func stageAndVerifyArtifactsWith(ctx context.Context, runner CommandRunner, feed
 		}
 	}
 
-	apkArgs := make([]string, 0, len(targets))
+	staged := make([]string, 0, len(targets))
 	for i, art := range targets {
 		dst := filepath.Join(stageDir, art.Name)
 		if werr := atomicWriteFile(dst, payloads[i], 0o600); werr != nil {
 			return nil, werr
 		}
-		if out, verr := runner.Run(ctx, "apk", "verify", dst); verr != nil {
-			return nil, fmt.Errorf("apk verify failed for %s: %s", art.Name, strings.TrimSpace(string(out)))
+		if pkgMgr == "opkg" {
+			if verr := verifyIPKArchive(dst); verr != nil {
+				return nil, fmt.Errorf("ipk verify failed for %s: %w", art.Name, verr)
+			}
+		} else {
+			if out, verr := runner.Run(ctx, "apk", "verify", dst); verr != nil {
+				return nil, fmt.Errorf("apk verify failed for %s: %s", art.Name, strings.TrimSpace(string(out)))
+			}
 		}
-		apkArgs = append(apkArgs, dst)
+		staged = append(staged, dst)
 	}
-	return apkArgs, nil
+	return staged, nil
 }
 
 func (d *Daemon) stageAndVerifyArtifacts(ctx context.Context, feed releaseFeedConfig, httpCli *http.Client, stageDir string, targets []releaseManifestArtifact) ([]string, error) {
-	return stageAndVerifyArtifactsWith(ctx, d.plat.Runner, feed, httpCli, stageDir, targets)
+	pkgMgr, supported := d.detectPackageManager(ctx)
+	if !supported {
+		return nil, errors.New("unsupported_package_manager")
+	}
+	return stageAndVerifyArtifactsForPkgMgrWith(ctx, d.plat.Runner, pkgMgr, feed, httpCli, stageDir, targets)
 }
 
 func selectUpgradeTargets(man releaseManifestDoc, arch, component string) []releaseManifestArtifact {
-	arts, deps := selectManifestArtifacts(man, arch)
-	var targets []releaseManifestArtifact
+	return selectUpgradeTargetsForPkgMgr(man, "apk", arch, component)
+}
+
+func selectUpgradeTargetsForPkgMgr(man releaseManifestDoc, pkgMgr, arch, component string) []releaseManifestArtifact {
+	arts, deps := selectManifestArtifactsForPkgMgr(man, pkgMgr, arch)
+	var oplTargets, otherTargets []releaseManifestArtifact
 	for _, a := range arts {
 		if component == "" || component == "all" || component == "netfleet" || component == a.Package {
-			targets = append(targets, a)
+			if a.Package == "opl-netfleet" {
+				oplTargets = append(oplTargets, a)
+			} else {
+				otherTargets = append(otherTargets, a)
+			}
 		}
 	}
 	for _, a := range deps {
 		if (component == "mihomo" || component == "all") && a.Package == "mihomo-meta" {
-			targets = append(targets, a)
+			oplTargets = append(oplTargets, a)
 		}
 	}
-	return targets
+	return append(oplTargets, otherTargets...)
 }
 
 func acquireOperatorLockTimeout(ctx context.Context, wait time.Duration) (*os.File, error) {
@@ -801,6 +1003,60 @@ func recordFailedUpgradeOp(stateDir string, op UpgradeOpStatus, errCode, recover
 	_ = saveUpdaterPolicy(stateDir, pol)
 }
 
+func collectPackageFiles(dir, ext string) []string {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ext) {
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+	}
+	// Install core daemon/mihomo packages before luci-app-netfleet for deterministic opkg dep order.
+	rank := func(p string) int {
+		base := filepath.Base(p)
+		switch {
+		case strings.HasPrefix(base, "opl-netfleet"):
+			return 0
+		case strings.HasPrefix(base, "mihomo-meta"):
+			return 1
+		default:
+			return 2
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, rj := rank(out[i]), rank(out[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return filepath.Base(out[i]) < filepath.Base(out[j])
+	})
+	return out
+}
+
+func packageInstallArgs(pkgMgr string, simulate, downgrade bool, pkgs []string) (string, []string) {
+	if pkgMgr == "opkg" {
+		args := []string{"install"}
+		if simulate {
+			args = append(args, "--noaction")
+		}
+		if downgrade {
+			args = append(args, "--force-downgrade", "--force-reinstall")
+		}
+		return "opkg", append(args, pkgs...)
+	}
+	args := []string{"add", "--no-network", "--repositories-file", "/dev/null"}
+	if simulate {
+		args = append(args, "--simulate")
+	}
+	if downgrade {
+		args = append(args, "--force-downgrade")
+	}
+	return "apk", append(args, pkgs...)
+}
+
 // RunUpgradeCommit executes the detached async upgrade transaction after copying netfleetd to /tmp.
 func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, targetVer string) error {
 	stateDir = nonEmptyStr(stateDir, "/etc/opl-netfleet")
@@ -821,17 +1077,19 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 	}
 	defer releaseOperatorLock(lockFd)
 
-	var apks []string
-	if ents, err := os.ReadDir(stageDir); err == nil {
-		for _, e := range ents {
-			if strings.HasSuffix(e.Name(), ".apk") {
-				apks = append(apks, filepath.Join(stageDir, e.Name()))
-			}
-		}
+	runner := ExecRunner{}
+	pkgMgr, supported := detectPackageManagerWithRunner(ctx, runner)
+	if !supported {
+		recordFailedUpgradeOp(stateDir, op, "unsupported_package_manager", "unchanged")
+		return errors.New("unsupported_package_manager")
+	}
+	ext := ".apk"
+	if pkgMgr == "opkg" {
+		ext = ".ipk"
 	}
 
-	runner := ExecRunner{}
-	if len(apks) == 0 {
+	pkgs := collectPackageFiles(stageDir, ext)
+	if len(pkgs) == 0 {
 		writeUpgradeOpStatus(op)
 		feed := readReleaseFeedFromDir(stateDir)
 		if _, err := allowedFeedURLs(feed); err != nil {
@@ -855,7 +1113,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		}
 		buildMeta := readBuildMetaFromDisk("")
 		arch := detectArchWithRunner(ctx, runner, buildMeta)
-		targets := selectUpgradeTargets(man, arch, component)
+		targets := selectUpgradeTargetsForPkgMgr(man, pkgMgr, arch, component)
 		if len(targets) == 0 {
 			recordFailedUpgradeOp(stateDir, op, "no_matching_upgrade_artifacts", "unchanged")
 			return errors.New("no_matching_upgrade_artifacts")
@@ -866,7 +1124,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		}
 
 		avail := map[string]any{}
-		allArts, allDeps := selectManifestArtifacts(man, arch)
+		allArts, allDeps := selectManifestArtifactsForPkgMgr(man, pkgMgr, arch)
 		for _, a := range allArts {
 			avail[a.Package] = a.Version
 		}
@@ -881,7 +1139,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		pol.AvailableArtifacts = avail
 		pol.LastError = ""
 		if curMetaVer, _ := buildMeta["version"].(string); true {
-			pol.PreviousVersion = nonEmptyStr(installedPackageVersionWithRunner(ctx, runner, "apk", "opl-netfleet"), curMetaVer)
+			pol.PreviousVersion = nonEmptyStr(installedPackageVersionWithRunner(ctx, runner, pkgMgr, "opl-netfleet"), curMetaVer)
 		}
 		_ = saveUpdaterPolicy(stateDir, pol)
 		_ = atomicWriteFile(filepath.Join(stateDir, "latest-manifest.json"), body, 0o600)
@@ -891,32 +1149,32 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		}
 		op.Phase = "downloading"
 		writeUpgradeOpStatus(op)
-		staged, derr := stageAndVerifyArtifactsWith(ctx, runner, feed, httpCli, stageDir, targets)
+		staged, derr := stageAndVerifyArtifactsForPkgMgrWith(ctx, runner, pkgMgr, feed, httpCli, stageDir, targets)
 		if derr != nil {
 			recordFailedUpgradeOp(stateDir, op, derr.Error(), "unchanged")
 			return derr
 		}
-		apks = staged
+		pkgs = staged
 
 		op.Phase = "simulating"
 		writeUpgradeOpStatus(op)
-		simArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--simulate"}, apks...)
-		if out, serr := runner.Run(ctx, "apk", simArgs...); serr != nil {
-			msg := fmt.Sprintf("apk simulate failed: %s", strings.TrimSpace(string(out)))
+		simBin, simArgs := packageInstallArgs(pkgMgr, true, false, pkgs)
+		if out, serr := runner.Run(ctx, simBin, simArgs...); serr != nil {
+			msg := fmt.Sprintf("%s simulate failed: %s", pkgMgr, strings.TrimSpace(string(out)))
 			recordFailedUpgradeOp(stateDir, op, msg, "unchanged")
 			return errors.New(msg)
 		}
 	}
 
-	if len(apks) == 0 {
-		recordFailedUpgradeOp(stateDir, op, "no_apk_staged", "unchanged")
-		return errors.New("no_apk_staged")
+	if len(pkgs) == 0 {
+		recordFailedUpgradeOp(stateDir, op, "no_package_staged", "unchanged")
+		return errors.New("no_package_staged")
 	}
 
 	op.Phase = "applying"
 	writeUpgradeOpStatus(op)
-	args := append([]string{"add", "--no-network", "--repositories-file", "/dev/null"}, apks...)
-	if out, err := runner.Run(ctx, "apk", args...); err != nil {
+	appBin, appArgs := packageInstallArgs(pkgMgr, false, false, pkgs)
+	if out, err := runner.Run(ctx, appBin, appArgs...); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			msg = err.Error()
@@ -945,11 +1203,11 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		time.Sleep(1 * time.Second)
 	}
 	if healthy {
-		// Cache staged APKs for future rollback.
+		// Cache staged packages for future rollback.
 		prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
 		_ = os.RemoveAll(prevDir)
 		_ = os.MkdirAll(prevDir, 0o700)
-		for _, src := range apks {
+		for _, src := range pkgs {
 			if b, rerr := os.ReadFile(src); rerr == nil {
 				_ = atomicWriteFile(filepath.Join(prevDir, filepath.Base(src)), b, 0o600)
 			}
@@ -966,21 +1224,13 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		return nil
 	}
 
-	// Health verification timed out: attempt rollback to cached previous APKs, else DIRECT Fail-Open.
+	// Health verification timed out: attempt rollback to cached previous packages, else DIRECT Fail-Open.
 	prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
-	if prevEnts, rerr := os.ReadDir(prevDir); rerr == nil && len(prevEnts) > 0 {
-		prevAPKs := []string{}
-		for _, pe := range prevEnts {
-			if strings.HasSuffix(pe.Name(), ".apk") {
-				prevAPKs = append(prevAPKs, filepath.Join(prevDir, pe.Name()))
-			}
-		}
-		if len(prevAPKs) > 0 {
-			rbArgs := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--force-downgrade"}, prevAPKs...)
-			if exec.CommandContext(ctx, "apk", rbArgs...).Run() == nil {
-				recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "restored")
-				return errors.New("post_upgrade_health_timeout_restored")
-			}
+	if prevPkgs := collectPackageFiles(prevDir, ext); len(prevPkgs) > 0 {
+		rbBin, rbArgs := packageInstallArgs(pkgMgr, false, true, prevPkgs)
+		if exec.CommandContext(ctx, rbBin, rbArgs...).Run() == nil {
+			recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "restored")
+			return errors.New("post_upgrade_health_timeout_restored")
 		}
 	}
 	_, _ = RunAction(ctx, DefaultDaemonSocket, stateDir, "disable", nil)
@@ -989,22 +1239,21 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 }
 
 func (d *Daemon) upgradeRollback(ctx context.Context) (map[string]any, error) {
+	pkgMgr, supported := d.detectPackageManager(ctx)
+	if !supported {
+		return nil, errors.New("unsupported_package_manager")
+	}
+	ext := ".apk"
+	if pkgMgr == "opkg" {
+		ext = ".ipk"
+	}
 	prevDir := filepath.Join(d.opts.StateDir, "upgrade-cache", "previous")
-	ents, err := os.ReadDir(prevDir)
-	if err != nil || len(ents) == 0 {
+	prevPkgs := collectPackageFiles(prevDir, ext)
+	if len(prevPkgs) == 0 {
 		return nil, errors.New("rollback_archive_unavailable")
 	}
-	apks := []string{}
-	for _, e := range ents {
-		if strings.HasSuffix(e.Name(), ".apk") {
-			apks = append(apks, filepath.Join(prevDir, e.Name()))
-		}
-	}
-	if len(apks) == 0 {
-		return nil, errors.New("rollback_archive_unavailable")
-	}
-	args := append([]string{"add", "--no-network", "--repositories-file", "/dev/null", "--force-downgrade"}, apks...)
-	if out, err := d.plat.Runner.Run(ctx, "apk", args...); err != nil {
+	rbBin, rbArgs := packageInstallArgs(pkgMgr, false, true, prevPkgs)
+	if out, err := d.plat.Runner.Run(ctx, rbBin, rbArgs...); err != nil {
 		return nil, fmt.Errorf("rollback_failed: %s", strings.TrimSpace(string(out)))
 	}
 	return map[string]any{"rolled_back": true}, nil
@@ -1042,7 +1291,11 @@ func (d *Daemon) maybeAutoUpgrade(ctx context.Context) {
 	if !withinWindowHHMM(time.Now(), pol.WindowStart, pol.WindowEnd) {
 		return
 	}
-	curVer := nonEmptyStr(d.installedPackageVersion(ctx, "apk", "opl-netfleet"), d.opts.Version)
+	pkgMgr, supported := d.detectPackageManager(ctx)
+	if !supported {
+		return
+	}
+	curVer := nonEmptyStr(d.installedPackageVersion(ctx, pkgMgr, "opl-netfleet"), d.opts.Version)
 	if !isPatchOrMinorUpgrade(curVer, pol.AvailableVersion) {
 		return
 	}

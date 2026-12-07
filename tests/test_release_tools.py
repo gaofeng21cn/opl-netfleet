@@ -1824,5 +1824,202 @@ raise SystemExit(f'unexpected apk cmd: {args}')
         self.assertNotEqual(0, bad_origin.returncode)
         self.assertIn('HTTPS', bad_origin.stderr)
 
+    def test_build_openwrt_ipk_structure_and_verifier_companion_ipk(self):
+        import tarfile
+
+        builder = ROOT / 'scripts/build-openwrt-ipk.py'
+        self.assertTrue(builder.is_file())
+        upstream = json.loads((ROOT / 'openwrt/mihomo-meta/source.json').read_text())
+        version = '0.9.75'
+        core_ver = upstream['version']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / 'payload'
+            (payload / 'etc/init.d').mkdir(parents=True)
+            (payload / 'usr/bin').mkdir(parents=True)
+            (payload / 'usr/share/opl-netfleet').mkdir(parents=True)
+            (payload / 'etc/init.d/opl-netfleet').write_text('#!/bin/sh\nexit 0\n')
+            (payload / 'etc/init.d/opl-netfleet').chmod(0o755)
+            (payload / 'usr/bin/netfleetd').write_bytes(b'\x7fELFnetfleetd')
+            (payload / 'usr/bin/netfleetd').chmod(0o755)
+            (payload / 'usr/share/opl-netfleet/build.json').write_text('{"version":"0.9.75"}\n')
+            mihomo_bin = root / 'mihomo'
+            mihomo_bin.write_bytes(b'\x7fELFmihomo')
+            mihomo_bin.chmod(0o755)
+
+            ipk_out = root / 'ipk-out'
+            res = subprocess.run(
+                [
+                    sys.executable, str(builder),
+                    '--output-dir', str(ipk_out),
+                    '--payload-dir', str(payload),
+                    '--makefile', str(ROOT / 'openwrt/Makefile'),
+                    '--luci-dir', str(ROOT / 'openwrt/luci-app-netfleet'),
+                    '--version', version,
+                    '--arch', 'aarch64_generic',
+                    '--mihomo-bin', str(mihomo_bin),
+                    '--mihomo-source', str(ROOT / 'openwrt/mihomo-meta/source.json'),
+                    '--mihomo-license', str(ROOT / 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE'),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(0, res.returncode, res.stderr)
+            built = json.loads(res.stdout)
+            self.assertEqual(2, len(built['artifacts']))
+            self.assertEqual(1, len(built['dependency_artifacts']))
+
+            opl_ipk = ipk_out / f'opl-netfleet_{version}_aarch64_generic.ipk'
+            luci_ipk = ipk_out / f'luci-app-netfleet_{version}_all.ipk'
+            mihomo_ipk = ipk_out / f'mihomo-meta_{core_ver}-r1_aarch64_generic.ipk'
+            self.assertTrue(opl_ipk.is_file() and luci_ipk.is_file() and mihomo_ipk.is_file())
+
+            with tarfile.open(opl_ipk, 'r:gz') as tf:
+                names = set(tf.getnames())
+                self.assertTrue({'./debian-binary', './control.tar.gz', './data.tar.gz'}.issubset(names))
+                self.assertEqual(b'2.0\n', tf.extractfile('./debian-binary').read())
+                with tarfile.open(fileobj=tf.extractfile('./control.tar.gz'), mode='r:gz') as cf:
+                    ctrl_names = set(cf.getnames())
+                    self.assertTrue({'./control', './preinst', './postinst', './prerm', './postrm'}.issubset(ctrl_names))
+                    ctrl_txt = cf.extractfile('./control').read().decode('utf-8')
+                    self.assertIn('Architecture: aarch64_generic', ctrl_txt)
+                    self.assertNotIn('nftables-json', ctrl_txt)
+                    for hook in ('./preinst', './postinst', './prerm', './postrm'):
+                        script_txt = cf.extractfile(hook).read().decode('utf-8')
+                        self.assertNotIn('$$', script_txt)
+                        chk = subprocess.run(['sh', '-n'], input=script_txt, text=True, capture_output=True, check=False)
+                        self.assertEqual(0, chk.returncode, f'{hook}: {chk.stderr}')
+
+            with tarfile.open(luci_ipk, 'r:gz') as tf:
+                with tarfile.open(fileobj=tf.extractfile('./control.tar.gz'), mode='r:gz') as cf:
+                    ctrl_txt = cf.extractfile('./control').read().decode('utf-8')
+                    self.assertIn('Architecture: all', ctrl_txt)
+                    self.assertNotIn('luci-app-attendedsysupgrade', ctrl_txt)
+                with tarfile.open(fileobj=tf.extractfile('./data.tar.gz'), mode='r:gz') as df:
+                    data_names = set(df.getnames())
+                    self.assertTrue(any(n.endswith('/overview-v0_9_75.js') for n in data_names), data_names)
+                    self.assertFalse(any('netfleet-firmware' in n or 'firmware.js' in n for n in data_names), data_names)
+
+            # Verify variant --skip-luci build + verify-netfleet-release.py companion IPK validation
+            var_res = subprocess.run(
+                [
+                    sys.executable, str(builder),
+                    '--output-dir', str(ipk_out),
+                    '--payload-dir', str(payload),
+                    '--makefile', str(ROOT / 'openwrt/Makefile'),
+                    '--version', version,
+                    '--arch', 'aarch64_cortex-a53',
+                    '--mihomo-bin', str(mihomo_bin),
+                    '--mihomo-source', str(ROOT / 'openwrt/mihomo-meta/source.json'),
+                    '--mihomo-license', str(ROOT / 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE'),
+                    '--skip-luci',
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(0, var_res.returncode, var_res.stderr)
+            var_built = json.loads(var_res.stdout)
+            opl_var_ipk = ipk_out / f'opl-netfleet_{version}_aarch64_cortex-a53.ipk'
+            mihomo_var_ipk = ipk_out / f'mihomo-meta_{core_ver}-r1_aarch64_cortex-a53.ipk'
+            self.assertTrue(opl_var_ipk.is_file() and mihomo_var_ipk.is_file())
+
+            # Construct minimal valid direct-binary release with companion IPKs
+            rel = root / 'rel'
+            rel.mkdir()
+            for p in ipk_out.iterdir():
+                shutil.copy2(p, rel / p.name)
+            commit, tree = 'c' * 40, 'd' * 40
+            for fname, content in (
+                (f'opl-netfleet-{version}.apk', b'apk-opl'),
+                (f'luci-app-netfleet-{version}.apk', b'apk-luci'),
+                (f'mihomo-meta-{core_ver}-r1.apk', b'apk-mihomo'),
+                (f'opl-netfleet-{version}-aarch64_cortex-a53.apk', b'apk-opl-v'),
+                (f'mihomo-meta-{core_ver}-r1-aarch64_cortex-a53.apk', b'apk-mihomo-v'),
+                ('packages.adb', b'adb'),
+                ('packages-aarch64_cortex-a53.adb', b'adb-v'),
+                ('FILES.sha256', b'0' * 64 + b'  usr/bin/netfleetd\n'),
+                ('opl-netfleet-apk.pem', b'-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----\n'),
+                ('install-netfleet.sh', b'#!/bin/sh\nexit 0\n'),
+            ):
+                (rel / fname).write_bytes(content)
+            (rel / 'native-runtime.json').write_text(json.dumps({
+                'ok': True,
+                'packages': [
+                    {'package': 'opl-netfleet', 'artifact': f'opl-netfleet-{version}.apk', 'sha256': sha256(rel / f'opl-netfleet-{version}.apk')},
+                    {'package': 'luci-app-netfleet', 'artifact': f'luci-app-netfleet-{version}.apk', 'sha256': sha256(rel / f'luci-app-netfleet-{version}.apk')},
+                ],
+            }))
+            (rel / 'index.json').write_text(json.dumps({
+                'version': 2, 'architecture': 'aarch64_generic',
+                'packages': {'opl-netfleet': version, 'luci-app-netfleet': version, 'mihomo-meta': f'{core_ver}-r1'},
+            }))
+            (rel / 'index-aarch64_cortex-a53.json').write_text(json.dumps({
+                'version': 2, 'architecture': 'aarch64_cortex-a53',
+                'packages': {'opl-netfleet': version, 'luci-app-netfleet': version, 'mihomo-meta': f'{core_ver}-r1'},
+            }))
+            manifest = {
+                'schema': 'opl-netfleet-package-manifest.v3',
+                'delivery_model': 'direct-binary',
+                'source_commit': commit,
+                'source_tree': tree,
+                'package_version': version,
+                'package_format': 'apk',
+                'package_arch': 'aarch64_generic',
+                'build_target_arch': 'aarch64_generic',
+                'policy_schema': 3,
+                'runtime_payload_sha256': '1' * 64,
+                'files_manifest': {'name': 'FILES.sha256', 'sha256': sha256(rel / 'FILES.sha256')},
+                'native_runtime': {'name': 'native-runtime.json', 'sha256': sha256(rel / 'native-runtime.json')},
+                'artifacts': [
+                    {'package': 'opl-netfleet', 'name': f'opl-netfleet-{version}.apk', 'package_arch': 'aarch64_generic', 'version': version, 'sha256': sha256(rel / f'opl-netfleet-{version}.apk'), 'size': 7},
+                    {'package': 'luci-app-netfleet', 'name': f'luci-app-netfleet-{version}.apk', 'package_arch': 'noarch', 'version': version, 'sha256': sha256(rel / f'luci-app-netfleet-{version}.apk'), 'size': 8},
+                ],
+                'artifact_files': {'opl-netfleet': f'opl-netfleet-{version}.apk', 'luci-app-netfleet': f'luci-app-netfleet-{version}.apk'},
+                'dependency_artifacts': [
+                    {'package': 'mihomo-meta', 'name': f'mihomo-meta-{core_ver}-r1.apk', 'package_arch': 'aarch64_generic', 'version': core_ver, 'sha256': sha256(rel / f'mihomo-meta-{core_ver}-r1.apk'), 'size': 10, 'upstream': upstream},
+                ],
+                'ipk_artifacts': built['artifacts'],
+                'ipk_artifact_files': {item['package']: item['name'] for item in built['artifacts']},
+                'ipk_dependency_artifacts': built['dependency_artifacts'],
+                'apk_public_key': {'name': 'opl-netfleet-apk.pem', 'sha256': sha256(rel / 'opl-netfleet-apk.pem')},
+                'feed_index': {'name': 'packages.adb', 'sha256': sha256(rel / 'packages.adb')},
+                'feed_metadata': {'name': 'index.json', 'sha256': sha256(rel / 'index.json')},
+                'feed_bootstrap': {'name': 'install-netfleet.sh', 'sha256': sha256(rel / 'install-netfleet.sh')},
+                'arch_variants': {
+                    'aarch64_cortex-a53': {
+                        'package_arch': 'aarch64_cortex-a53',
+                        'feed_index': {'name': 'packages-aarch64_cortex-a53.adb', 'sha256': sha256(rel / 'packages-aarch64_cortex-a53.adb')},
+                        'feed_metadata': {'name': 'index-aarch64_cortex-a53.json', 'sha256': sha256(rel / 'index-aarch64_cortex-a53.json')},
+                        'artifacts': [
+                            {'package': 'opl-netfleet', 'name': f'opl-netfleet-{version}-aarch64_cortex-a53.apk', 'canonical_name': f'opl-netfleet-{version}.apk', 'package_arch': 'aarch64_cortex-a53', 'version': version, 'sha256': sha256(rel / f'opl-netfleet-{version}-aarch64_cortex-a53.apk'), 'size': 9},
+                            {'package': 'luci-app-netfleet', 'name': f'luci-app-netfleet-{version}.apk', 'canonical_name': f'luci-app-netfleet-{version}.apk', 'package_arch': 'noarch', 'version': version, 'sha256': sha256(rel / f'luci-app-netfleet-{version}.apk'), 'size': 8},
+                        ],
+                        'dependency_artifacts': [
+                            {'package': 'mihomo-meta', 'name': f'mihomo-meta-{core_ver}-r1-aarch64_cortex-a53.apk', 'canonical_name': f'mihomo-meta-{core_ver}-r1.apk', 'package_arch': 'aarch64_cortex-a53', 'version': core_ver, 'sha256': sha256(rel / f'mihomo-meta-{core_ver}-r1-aarch64_cortex-a53.apk'), 'size': 12, 'upstream': upstream},
+                        ],
+                        'packages': {
+                            'opl-netfleet': {'name': f'opl-netfleet-{version}-aarch64_cortex-a53.apk', 'canonical_name': f'opl-netfleet-{version}.apk', 'sha256': sha256(rel / f'opl-netfleet-{version}-aarch64_cortex-a53.apk')},
+                            'luci-app-netfleet': {'name': f'luci-app-netfleet-{version}.apk', 'canonical_name': f'luci-app-netfleet-{version}.apk', 'sha256': sha256(rel / f'luci-app-netfleet-{version}.apk')},
+                            'mihomo-meta': {'name': f'mihomo-meta-{core_ver}-r1-aarch64_cortex-a53.apk', 'canonical_name': f'mihomo-meta-{core_ver}-r1.apk', 'sha256': sha256(rel / f'mihomo-meta-{core_ver}-r1-aarch64_cortex-a53.apk')},
+                        },
+                        'ipk_artifacts': [var_built['artifacts'][0], built['artifacts'][1]],
+                        'ipk_dependency_artifacts': var_built['dependency_artifacts'],
+                    },
+                },
+            }
+            (rel / 'manifest.json').write_text(json.dumps(manifest))
+
+            ver_ok = subprocess.run(
+                [sys.executable, str(VERIFIER), '--directory', str(rel), '--source-commit', commit, '--source-tree', tree],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(0, ver_ok.returncode, ver_ok.stderr)
+            self.assertEqual(19, json.loads(ver_ok.stdout)['file_count'])
+
+            (rel / opl_ipk.name).write_bytes(b'tampered-ipk')
+            ver_bad = subprocess.run(
+                [sys.executable, str(VERIFIER), '--directory', str(rel), '--source-commit', commit, '--source-tree', tree],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(0, ver_bad.returncode)
+
 
 if __name__ == '__main__': unittest.main()

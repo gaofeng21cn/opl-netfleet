@@ -10,6 +10,7 @@ import {
   isRevisionSynced,
   resolveAuthErrorMessage,
   type AuthUser,
+  type FleetActionResult,
   type FleetPolicy,
   type FleetPolicyInput,
   type Site,
@@ -485,6 +486,58 @@ export function App() {
     return !!res;
   }
 
+  async function handleDispatchFleetAction(
+    kind: "check_software_update" | "apply_software_update",
+    options?: {
+      payload?: Record<string, unknown>;
+      site_ids?: string[];
+      only_outdated?: boolean;
+      include_offline?: boolean;
+    },
+  ): Promise<boolean> {
+    const label = kind === "check_software_update" ? "全网更新检查" : "全网批量升级";
+    const res = await mutate<FleetActionResult>(
+      "/sites/actions",
+      "POST",
+      { kind, ...options },
+    );
+    if (!res) return false;
+    if (res.dispatched_count > 0 && res.skipped_count > 0) {
+      showToast(`已向 ${res.dispatched_count} 个站点下发${label}（另有 ${res.skipped_count} 个站点跳过）。`);
+    } else if (res.dispatched_count > 0) {
+      showToast(`已向 ${res.dispatched_count} 个站点下发${label}，正在等待设备回执。`);
+    } else {
+      showToast(`本次未下发${label}（${res.skipped_count} 个站点已跳过或无需升级）。`);
+    }
+    return true;
+  }
+
+  function requestFleetUpgrade(targets: Site[]) {
+    if (targets.length === 0) return;
+    const summary = targets
+      .slice(0, 5)
+      .map((s) => {
+        const cur = s.snapshot?.latest.software_version?.replace(/^v/, "") || "未知";
+        const avail = s.snapshot?.latest.available_software_version?.replace(/^v/, "") || "最新";
+        return `${s.name}（v${cur} → v${avail}）`;
+      })
+      .join("、");
+    const suffix = targets.length > 5 ? ` 等共 ${targets.length} 台在线站点` : "";
+    setConfirmState({
+      title: `一键升级 ${targets.length} 个站点`,
+      message: `确认向以下在线站点推送软件升级：${summary}${suffix}？路由器将校验 SHA-256/包结构并保留 60 秒健康回退保护，离线或升级中站点会自动跳过。`,
+      confirmLabel: `确认升级（${targets.length}）`,
+      action: async () => {
+        await handleDispatchFleetAction("apply_software_update", {
+          payload: { component: "netfleet" },
+          only_outdated: true,
+          include_offline: false,
+        });
+        setConfirmState(null);
+      },
+    });
+  }
+
   function requestRotateToken(site: Site) {
     if (!site.token_active) {
       void mutate<{ id: string; device_token: string }>(
@@ -883,6 +936,8 @@ export function App() {
               onConnectDevice={() => setConnectOpen(true)}
               onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
               onDispatchAction={handleDispatchAction}
+              onDispatchFleetCheck={() => handleDispatchFleetAction("check_software_update")}
+              onRequestFleetUpgrade={requestFleetUpgrade}
               onInspect={setInspector}
             />
           )}

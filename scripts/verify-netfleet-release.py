@@ -374,6 +374,54 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
                 fail("release arch variant ASU feed metadata differs from declared packages")
             seen_variant_files.add(expected_meta_name)
             expected_names.add(expected_meta_name)
+
+            v_ipk_artifacts = variant.get("ipk_artifacts")
+            if v_ipk_artifacts is not None:
+                if not isinstance(v_ipk_artifacts, list):
+                    fail("release arch variant ipk artifacts list is invalid")
+                v_ipk_seen: set[str] = set()
+                primary_ipk_map = manifest.get("ipk_artifact_files") or {}
+                for item in v_ipk_artifacts:
+                    if not isinstance(item, dict):
+                        fail("release arch variant ipk artifact entry is invalid")
+                    pkg = item.get("package")
+                    name = item.get("name")
+                    if not isinstance(pkg, str) or pkg not in BUNDLE_PACKAGE_NAMES or pkg in v_ipk_seen:
+                        fail("release arch variant ipk artifact package identity is invalid")
+                    if not isinstance(name, str) or Path(name).name != name or not name.endswith(".ipk") or name not in files:
+                        fail("release arch variant ipk artifact file is missing")
+                    expected_ipk_arch = "all" if pkg == "luci-app-netfleet" else varch
+                    if item.get("package_arch") not in ({expected_ipk_arch} | ({"noarch"} if pkg == "luci-app-netfleet" else set())):
+                        fail("release arch variant ipk artifact architecture is invalid")
+                    if pkg == "luci-app-netfleet" and primary_ipk_map.get("luci-app-netfleet") and name != primary_ipk_map.get("luci-app-netfleet"):
+                        fail("release arch variant luci ipk differs from primary all artifact")
+                    if pkg != "luci-app-netfleet" and name in seen_variant_files:
+                        fail("release arch variant ipk collides with another package file")
+                    if item.get("size") != files[name].stat().st_size or require_digest(item.get("sha256"), name) != digest(files[name]):
+                        fail(f"release arch variant ipk bytes do not match manifest: {name}")
+                    v_ipk_seen.add(pkg)
+                    if pkg != "luci-app-netfleet":
+                        seen_variant_files.add(name)
+                    expected_names.add(name)
+                if not BUNDLE_PACKAGE_NAMES.issubset(v_ipk_seen):
+                    fail("release arch variant ipk artifact set is incomplete")
+
+            v_ipk_deps = variant.get("ipk_dependency_artifacts")
+            if v_ipk_deps is not None:
+                if not isinstance(v_ipk_deps, list):
+                    fail("release arch variant ipk dependency list is invalid")
+                for item in v_ipk_deps:
+                    if not isinstance(item, dict) or item.get("package") != "mihomo-meta":
+                        fail("release arch variant ipk dependency identity is invalid")
+                    name = item.get("name")
+                    if not isinstance(name, str) or Path(name).name != name or not name.endswith(".ipk") or name not in files or name in seen_variant_files:
+                        fail("release arch variant ipk dependency file is invalid")
+                    if item.get("package_arch") != varch:
+                        fail("release arch variant ipk dependency architecture is invalid")
+                    if item.get("size") != files[name].stat().st_size or require_digest(item.get("sha256"), name) != digest(files[name]):
+                        fail("release arch variant ipk dependency bytes do not match manifest")
+                    seen_variant_files.add(name)
+                    expected_names.add(name)
     usign = None
     if is_release_bundle:
         usign_spec = importlib.util.spec_from_file_location(
@@ -440,27 +488,38 @@ def verify(directory: Path, source_commit: str, source_tree: str) -> dict[str, o
             expected_names.add(expected_name)
         if not usign.verify_file(pub_file, files["Packages"], files["Packages.sig"]):
             fail("opkg index signature verification failed")
-        ipk_artifacts = manifest.get("ipk_artifacts")
-        if ipk_artifacts is not None:
-            if not isinstance(ipk_artifacts, list):
-                fail("ipk artifacts list is invalid")
-            ipk_files_map: dict[str, str] = {}
-            ipk_seen: set[str] = set()
-            for item in ipk_artifacts:
-                pkg = item.get("package")
-                name = item.get("name")
-                if not isinstance(pkg, str) or pkg not in BUNDLE_PACKAGE_NAMES or pkg in ipk_seen:
-                    fail("ipk artifact package identity is invalid")
-                if not isinstance(name, str) or Path(name).name != name or not name.endswith(".ipk") or name not in files:
-                    fail("ipk artifact file is missing")
-                if item.get("size") != files[name].stat().st_size or require_digest(item.get("sha256"), name) != digest(files[name]):
-                    fail(f"ipk artifact bytes do not match manifest: {name}")
-                ipk_seen.add(pkg)
-                ipk_files_map[pkg] = name
-                expected_names.add(name)
-            if not BUNDLE_PACKAGE_NAMES.issubset(ipk_seen) or manifest.get("ipk_artifact_files") != ipk_files_map:
-                fail("ipk artifact mapping is invalid")
-        for item in manifest.get("ipk_dependency_artifacts", []):
+
+    ipk_artifacts = manifest.get("ipk_artifacts")
+    ipk_deps = manifest.get("ipk_dependency_artifacts")
+    ipk_map = manifest.get("ipk_artifact_files")
+    if ipk_artifacts is not None or ipk_deps is not None or ipk_map is not None:
+        if not (is_release_bundle or (is_direct_binary and package_format == "apk")):
+            fail("ipk companion artifacts are only supported on bundle or direct-binary releases")
+        if ipk_artifacts is None or not isinstance(ipk_artifacts, list):
+            fail("ipk artifacts list is invalid")
+        ipk_files_map: dict[str, str] = {}
+        ipk_seen: set[str] = set()
+        for item in ipk_artifacts:
+            if not isinstance(item, dict):
+                fail("ipk artifact entry is invalid")
+            pkg = item.get("package")
+            name = item.get("name")
+            if not isinstance(pkg, str) or pkg not in BUNDLE_PACKAGE_NAMES or pkg in ipk_seen:
+                fail("ipk artifact package identity is invalid")
+            if not isinstance(name, str) or Path(name).name != name or not name.endswith(".ipk") or name not in files:
+                fail("ipk artifact file is missing")
+            if item.get("size") != files[name].stat().st_size or require_digest(item.get("sha256"), name) != digest(files[name]):
+                fail(f"ipk artifact bytes do not match manifest: {name}")
+            ipk_seen.add(pkg)
+            ipk_files_map[pkg] = name
+            expected_names.add(name)
+        if not BUNDLE_PACKAGE_NAMES.issubset(ipk_seen) or ipk_map != ipk_files_map:
+            fail("ipk artifact mapping is invalid")
+        if ipk_deps is not None and not isinstance(ipk_deps, list):
+            fail("ipk dependency artifacts list is invalid")
+        for item in ipk_deps or []:
+            if not isinstance(item, dict) or item.get("package") != "mihomo-meta":
+                fail("ipk dependency artifact identity is invalid")
             name = item.get("name")
             if not isinstance(name, str) or Path(name).name != name or not name.endswith(".ipk") or name not in files:
                 fail("ipk dependency artifact is missing")
