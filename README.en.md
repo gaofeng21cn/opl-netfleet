@@ -67,6 +67,15 @@
 
 ## Overview
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.png" />
+    <img src="assets/branding/opl-netfleet-overview.png" alt="OPL NetFleet control-plane architecture" width="100%" />
+  </picture>
+</p>
+
+
 NetFleet unifies multi-provider subscriptions, universal service-card routing, direct game/OS CDN download acceleration, concurrent capability probing, fail-open recovery, and multi-site cloud management under one declarative model:
 
 - **One Go control plane across every surface:** OpenWrt gateways, the native macOS desktop app, and multi-site cloud sync all consume `netfleetd` (`core/`) via strongly typed **Control API v1** (`/v1/*`), eliminating runtime `yq`, Node.js, or multi-plugin microkernel dependencies on routers.

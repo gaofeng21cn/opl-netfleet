@@ -67,6 +67,15 @@
 
 ## 产品概览
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-netfleet-overview-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-netfleet-overview.png" />
+    <img src="assets/branding/opl-netfleet-overview.png" alt="OPL NetFleet 跨平台控制面总览" width="100%" />
+  </picture>
+</p>
+
+
 NetFleet 将多机场订阅管理、通用业务卡片分流、直连游戏/系统下载加速、并发测速与资格探针、安全恢复以及跨站点云端运维整合到同一套声明式模型中：
 
 - **统一控制引擎，三端一致体验**：OpenWrt 路由器、macOS 桌面端与多站点同步共用 `core/` 下的 `netfleetd` 控制面与强类型 **Control API v1**（`/v1/*`），彻底移除运行时 `yq`、Node.js 或多插件微内核依赖。
