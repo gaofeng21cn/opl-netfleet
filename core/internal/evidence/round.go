@@ -18,6 +18,12 @@ type ProbeOutcome struct {
 // RecordSelectionRound aggregates node telemetry from health + manifest into both the
 // 2-hour in-memory stability timeline rings and the 30-day persistent reputation ledger.
 func RecordSelectionRound(health *prober.HealthTable, ledger *Ledger, man *compiler.Manifest, probes []ProbeOutcome, now time.Time) {
+	RecordSelectionRoundWithQuota(health, ledger, man, probes, nil, now)
+}
+
+// RecordSelectionRoundWithQuota aggregates node telemetry while exempting quota-exhausted
+// providers from false downtime rounds and excluding their dormant nodes from region denominators.
+func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, man *compiler.Manifest, probes []ProbeOutcome, quotaByProv map[string]string, now time.Time) {
 	if health == nil || man == nil {
 		return
 	}
@@ -53,7 +59,18 @@ func RecordSelectionRound(health *prober.HealthTable, ledger *Ledger, man *compi
 		return a
 	}
 
+	isQuotaFrozen := func(pid string) bool {
+		if len(quotaByProv) == 0 || pid == "" {
+			return false
+		}
+		st := quotaByProv[pid]
+		return st == "exhausted" || st == "disabled"
+	}
+
 	for _, mn := range man.Nodes {
+		if isQuotaFrozen(mn.ProviderID) {
+			continue
+		}
 		pa := ensure(provAgg, mn.ProviderID)
 		ra := ensure(regAgg, mn.RegionID)
 		if pa != nil {
@@ -92,6 +109,9 @@ func RecordSelectionRound(health *prober.HealthTable, ledger *Ledger, man *compi
 	}
 
 	for _, pr := range probes {
+		if isQuotaFrozen(pr.ProviderID) {
+			continue
+		}
 		if pa := provAgg[pr.ProviderID]; pa != nil {
 			pa.probeTotal += pr.Total
 			pa.probePassed += pr.Passed
@@ -139,21 +159,31 @@ func RecordSelectionRound(health *prober.HealthTable, ledger *Ledger, man *compi
 
 	if ledger == nil {
 		for pid, a := range provAgg {
-			_ = buildSnap("provider", pid, a)
+			if a.totalNodes > 0 {
+				_ = buildSnap("provider", pid, a)
+			}
 		}
 		for rid, a := range regAgg {
-			_ = buildSnap("region", rid, a)
+			if a.totalNodes > 0 {
+				_ = buildSnap("region", rid, a)
+			}
 		}
 		return
 	}
 
 	provSnaps := make(map[string]RoundEntitySnap, len(provAgg))
 	for pid, a := range provAgg {
-		provSnaps[pid] = buildSnap("provider", pid, a)
+		if a.totalNodes > 0 {
+			provSnaps[pid] = buildSnap("provider", pid, a)
+		}
 	}
 	regSnaps := make(map[string]RoundEntitySnap, len(regAgg))
 	for rid, a := range regAgg {
-		regSnaps[rid] = buildSnap("region", rid, a)
+		if a.totalNodes > 0 {
+			regSnaps[rid] = buildSnap("region", rid, a)
+		}
 	}
-	ledger.ObserveRound(provSnaps, regSnaps, now)
+	if len(provSnaps) > 0 || len(regSnaps) > 0 {
+		ledger.ObserveRound(provSnaps, regSnaps, now)
+	}
 }

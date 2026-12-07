@@ -62,33 +62,37 @@ it('states a candidate latency failure without inventing a cause', () => {
   expect(html).not.toContain('未提供底层错误');
 });
 
-it('collapses empty directory rows while keeping loaded, usable and selected regions visible', () => {
+it('collapses zero-available-node directory rows while keeping available-node, usable and selected regions visible', () => {
   const snapshot = structuredClone(fixtureScenarios.healthy.status);
   const empty = { id: 'empty', display_name: '空目录地区', mode: 'automatic', available_count: 0,
     available_provider_count: 0, provider_count: 0, node_count: null };
   snapshot.regions = [empty,
-    { ...empty, id: 'loaded', display_name: '已有机场地区', provider_count: 4, node_count: 5 },
+    { ...empty, id: 'zero-nodes', display_name: '零可用节点地区', provider_count: 4, available_node_count: 0, node_count: 5 },
+    { ...empty, id: 'has-nodes', display_name: '有可用节点地区', provider_count: 2, available_node_count: 2, node_count: 5 },
     { ...empty, id: 'usable', display_name: '节点未知但路径可用地区', available_count: 1, available_provider_count: 1, provider_count: 1 },
     { ...empty, id: 'selected', display_name: '当前使用地区', selected: true },
   ];
   const html = renderToStaticMarkup(<RegionTable snapshot={snapshot} />);
   expect(html).not.toContain('空目录地区');
-  expect(html).toContain('已有机场地区');
+  expect(html).not.toContain('零可用节点地区');
+  expect(html).toContain('有可用节点地区');
   expect(html).toContain('节点未知但路径可用地区');
   expect(html).toContain('当前使用地区');
   expect(html).toContain('显示 3 个');
   expect(html).toContain('aria-expanded="false"');
-  expect(html).toContain('展开暂无资源的地区（1）');
+  expect(html).toContain('展开无可用节点的地区（2）');
 
   snapshot.active = false;
   const inactive = renderToStaticMarkup(<RegionTable snapshot={snapshot} />);
   expect(inactive).toContain('空目录地区');
-  expect(inactive).not.toContain('展开暂无资源的地区');
+  expect(inactive).toContain('零可用节点地区');
+  expect(inactive).not.toContain('展开无可用节点的地区');
   snapshot.active = true;
   snapshot.runtime.controller_available = false;
   const unreadable = renderToStaticMarkup(<RegionTable snapshot={snapshot} />);
   expect(unreadable).toContain('空目录地区');
-  expect(unreadable).not.toContain('展开暂无资源的地区');
+  expect(unreadable).toContain('零可用节点地区');
+  expect(unreadable).not.toContain('展开无可用节点的地区');
 });
 
 it('renders region stability bars, node penalty breakdown, and 30-day provider reputation ledger', () => {

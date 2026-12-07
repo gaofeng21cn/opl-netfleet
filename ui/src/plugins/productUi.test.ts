@@ -187,8 +187,19 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     };
     const regRendered = textOf(views.regionsPage(regStatus, { regionTableState: {} }));
     assert.equal(regRendered.includes('地区稳定性概览'), true);
-    assert.equal(regRendered.includes('查看节点稳定性明细（1 个）'), true);
-    assert.equal(regRendered.includes('SG-01'), true);
+    assert.equal(regRendered.includes('地区选择'), false);
+    assert.equal(regRendered.includes('SG-01'), false);
+    const regInspected = textOf(views.regionsPage(regStatus, { regionTableState: { detail: 'sg' } }));
+    assert.equal(regInspected.includes('查看节点稳定性明细（1 个）'), true);
+    assert.equal(regInspected.includes('SG-01'), true);
+    const lockedStatus = {
+      ...regStatus,
+      egresses: [ { ...regStatus.egresses[0], user_mode: 'manual_region', manual_region_id: 'sg' } ],
+    };
+    const lockedRendered = textOf(views.regionsPage(lockedStatus, { regionTableState: {}, selectAuto() {} }));
+    assert.equal(lockedRendered.includes('当前已手动保持地区'), true);
+    assert.equal(lockedRendered.includes('恢复自动'), true);
+    assert.equal(panel.children[0].children[0].children.length, 1, 'normal egressPanel suppresses redundant static subtitle');
     const provMonthlyRendered = textOf(views.providersPage(regStatus, provCtrl));
     assert.equal(provMonthlyRendered.includes('近 30 天口碑账本（已累积 5 天实测）'), true);
     assert.equal(provMonthlyRendered.includes('连带罚时 +180ms'), true);

@@ -1249,12 +1249,29 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 	probes = prober.MergePackage(probes, p.ServiceProbes)
 	quota := map[string]string{}
 	remainingBytes := map[string]int64{}
+	subBySection := map[string]subscriptions.Source{}
 	for _, s := range a.subs.List() {
+		if s.Section != "" {
+			subBySection[s.Section] = s
+		}
 		if s.Quota.State != "" {
 			quota[s.ID] = s.Quota.State
 		}
 		if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
 			remainingBytes[s.ID] = *s.Quota.RemainingBytes
+		}
+	}
+	for pid, pr := range p.Providers {
+		if quota[pid] == "" && pr.Section != "" {
+			if src, ok := subBySection[pr.Section]; ok && src.Quota.State != "" {
+				quota[pid] = src.Quota.State
+				if src.Quota.State == "available" && src.Quota.RemainingBytes != nil && *src.Quota.RemainingBytes > 0 {
+					remainingBytes[pid] = *src.Quota.RemainingBytes
+				}
+			}
+		}
+		if quota[pid] == "" && pr.Quota != nil && pr.Quota.State != "" {
+			quota[pid] = pr.Quota.State
 		}
 	}
 	selErr := a.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
@@ -1270,7 +1287,7 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		Debounce:             prober.DefaultDebouncePolicy(),
 	})
 	if selErr == nil && targetEgressID == "" {
-		api.RecordRoundEvidence(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, time.Now())
+		api.RecordRoundEvidenceWithQuota(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, quota, time.Now())
 		_ = a.ledger.Flush(false)
 	}
 	return selErr

@@ -143,3 +143,90 @@ func TestRecordSelectionRoundPopulatesTimelineAndLedger(t *testing.T) {
 		t.Fatalf("unexpected provider ledger summary: %+v", sum)
 	}
 }
+
+func TestQuotaExhaustedIsolationAndDirtyLedgerSelfHealing(t *testing.T) {
+	health := prober.NewHealthTable()
+	ledger := NewLedger("")
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.Local)
+	health.Put(prober.Sample{Node: prober.Node{UID: "u-ok", ProviderID: "p-ok", RegionID: "hk"}, State: prober.Available, DelayMS: 22, At: now})
+
+	man := &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{UID: "u-ok", ProviderID: "p-ok", Name: "HK 01", RegionID: "hk", Role: "primary"},
+			{UID: "u-ex-1", ProviderID: "doggo", Name: "HK Doggo 01", RegionID: "hk", Role: "primary"},
+			{UID: "u-ex-2", ProviderID: "doggo", Name: "HK Doggo 02", RegionID: "hk", Role: "primary"},
+			{UID: "u-ex-3", ProviderID: "doggo", Name: "JP Doggo 01", RegionID: "jp", Role: "primary"},
+		},
+	}
+	quota := map[string]string{
+		"p-ok":  "available",
+		"doggo": "exhausted",
+	}
+	RecordSelectionRoundWithQuota(health, ledger, man, nil, quota, now)
+
+	// Shared region HK must NOT have its denominator diluted by doggo's dormant nodes.
+	hkTL := health.Timeline2h("region", "hk", now)
+	if hkTL[23].State != "ok" || hkTL[23].HealthyNodes != 1 || hkTL[23].TotalNodes != 1 {
+		t.Fatalf("expected shared region hk 1/1 ok without exhausted dilution, got %+v", hkTL[23])
+	}
+	// Exhausted provider must NOT receive a false down slot or observed failed round.
+	doggoTL := health.Timeline2h("provider", "doggo", now)
+	if doggoTL[23].State != "unknown" {
+		t.Fatalf("expected exhausted provider timeline slot to stay unknown, got %+v", doggoTL[23])
+	}
+	doggoSum := ledger.ProviderSummaryWithQuota("doggo", "primary", true, now)
+	if doggoSum.ObservedDays != 0 || doggoSum.Grade != "insufficient" || doggoSum.GradeLabel != "流量已耗尽" {
+		t.Fatalf("expected fresh exhausted provider graded insufficient/流量已耗尽, got %+v", doggoSum)
+	}
+
+	// Simulate pre-existing polluted evidence.json:
+	// 1) doggo_a had 5 steady days, ran out mid-day on day -2 (10/30 rounds, 0 failovers), then 2 pure-zero days.
+	// 2) doggo_b only had 3 pure-zero polluted days.
+	for d := -7; d <= -3; d++ {
+		dt := now.AddDate(0, 0, d)
+		ledger.ObserveRound(map[string]RoundEntitySnap{
+			"doggo_a": {AvailableNodes: 8, TotalNodes: 8, BestEffectiveDelay: 35, BestRawDelay: 35, ProbeTotal: 2, ProbePassed: 2},
+		}, nil, dt)
+	}
+	midDay := now.AddDate(0, 0, -2)
+	for r := 0; r < 10; r++ {
+		ledger.ObserveRound(map[string]RoundEntitySnap{
+			"doggo_a": {AvailableNodes: 8, TotalNodes: 8, BestEffectiveDelay: 36, BestRawDelay: 36},
+		}, nil, midDay)
+	}
+	for r := 0; r < 20; r++ {
+		ledger.ObserveRound(map[string]RoundEntitySnap{
+			"doggo_a": {AvailableNodes: 0, TotalNodes: 8},
+		}, nil, midDay)
+	}
+	for d := -1; d <= 0; d++ {
+		dt := now.AddDate(0, 0, d)
+		for r := 0; r < 24; r++ {
+			ledger.ObserveRound(map[string]RoundEntitySnap{
+				"doggo_a": {AvailableNodes: 0, TotalNodes: 8},
+				"doggo_b": {AvailableNodes: 0, TotalNodes: 6},
+			}, nil, dt)
+		}
+	}
+
+	healedA := ledger.ProviderSummaryWithQuota("doggo_a", "primary", true, now)
+	if healedA.Grade != "excellent" || healedA.UptimePct == nil || *healedA.UptimePct < 99.9 {
+		t.Fatalf("expected polluted doggo_a to self-heal back to excellent (~100%% uptime), got %+v", healedA)
+	}
+	healedB := ledger.ProviderSummaryWithQuota("doggo_b", "reserve", true, now)
+	if healedB.Grade != "insufficient" || healedB.GradeLabel != "流量已耗尽" || healedB.ObservedDays != 0 {
+		t.Fatalf("expected pure-zero polluted doggo_b to self-heal to insufficient/流量已耗尽, got %+v", healedB)
+	}
+
+	review := ledger.BuildMonthlyReview([]ReviewEntity{
+		{ID: "doggo_a", DisplayName: "狗狗加速 · 主号", Role: "primary", Enabled: true, QuotaExhausted: true},
+		{ID: "doggo_b", DisplayName: "狗狗加速 · 副号", Role: "reserve", Enabled: true, QuotaExhausted: true},
+	}, nil, now)
+	joined := strings.Join(review.Recommendations, "\n")
+	if strings.Contains(joined, "评为不稳定") {
+		t.Fatalf("monthly review must never condemn quota-exhausted providers as unstable: %s", joined)
+	}
+	if !strings.Contains(joined, "建议升档套餐容量或补充流量包") {
+		t.Fatalf("expected quota upgrade recommendation for high-grade exhausted provider, got: %s", joined)
+	}
+}

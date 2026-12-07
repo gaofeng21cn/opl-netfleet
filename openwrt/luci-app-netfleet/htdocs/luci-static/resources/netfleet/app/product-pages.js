@@ -53,13 +53,35 @@ function writeDisplayCache(status, events, fetchedAt, readDurationMs) {
 	catch (error) {}
 }
 
-function ensureStyles() {
-	// Argon dark mode has no semantic colour tokens. Follow the rendered host,
-	// including an explicit theme choice that differs from the OS preference.
+let themeObserverBound = false;
+
+function syncHostTheme() {
+	// Follow explicit LuCI / Footstrap / Argon dark-mode flags first, then fall back
+	// to rendered background luminance when the host theme exposes no semantic flag.
+	const docEl = document.documentElement;
+	const explicitDark = docEl?.dataset?.darkmode === 'true' || document.body?.dataset?.darkmode === 'true';
+	const explicitLight = docEl?.dataset?.darkmode === 'false' || document.body?.dataset?.darkmode === 'false';
+	if (explicitDark) {
+		docEl.dataset.netfleetTheme = 'dark';
+		return;
+	}
+	if (explicitLight) {
+		docEl.dataset.netfleetTheme = 'light';
+		return;
+	}
 	const background = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g);
 	if (background && background.length >= 3) {
 		const brightness = Number(background[0]) * .2126 + Number(background[1]) * .7152 + Number(background[2]) * .0722;
-		document.documentElement.dataset.netfleetTheme = brightness < 128 && background[3] !== '0' ? 'dark' : 'light';
+		docEl.dataset.netfleetTheme = brightness < 128 && background[3] !== '0' ? 'dark' : 'light';
+	}
+}
+
+function ensureStyles() {
+	syncHostTheme();
+	if (!themeObserverBound && typeof MutationObserver === 'function' && document.documentElement?.addEventListener) {
+		themeObserverBound = true;
+		const obs = new MutationObserver(syncHostTheme);
+		obs.observe(document.documentElement, { attributes: true, attributeFilter: [ 'data-darkmode', 'class', 'style' ] });
 	}
 	const href = resourceUrl('native.css');
 	let link = document.getElementById('netfleet-native-style');

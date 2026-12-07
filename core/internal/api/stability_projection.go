@@ -22,7 +22,7 @@ type stabilityNodeView struct {
 	ActiveEgresses  []string `json:"active_egresses"`
 	Available       bool     `json:"available"`
 	Degraded        bool     `json:"degraded"`
-	State           string   `json:"state"` // healthy | degraded | down | unknown
+	State           string   `json:"state"` // healthy | degraded | down | exhausted | unknown
 	RawDelayMS      *int     `json:"raw_delay_ms,omitempty"`
 	JitterMS        int      `json:"jitter_ms"`
 	NodePenaltyMS   int      `json:"node_penalty_ms"`
@@ -34,6 +34,7 @@ type stabilityNodeView struct {
 
 type stabilityEntityAcc struct {
 	totalNodes       int
+	exhaustedNodes   int
 	availNodes       int
 	healthyNodes     int
 	degradedNodes    int
@@ -50,12 +51,13 @@ type stabilityContext struct {
 	active       bool
 	health       *prober.HealthTable
 	ledger       *evidence.Ledger
+	quotaByProv  map[string]string
 	byProvider   map[string]*stabilityEntityAcc
 	byRegion     map[string]*stabilityEntityAcc
 	activeLeaves map[string][]string
 }
 
-func newStabilityContext(active bool, manifest *compiler.Manifest, health *prober.HealthTable, ledger *evidence.Ledger, routeByID map[string]reconciler.RouteState, egressDisplayNames map[string]string, now time.Time) *stabilityContext {
+func newStabilityContext(active bool, manifest *compiler.Manifest, health *prober.HealthTable, ledger *evidence.Ledger, routeByID map[string]reconciler.RouteState, egressDisplayNames map[string]string, quotaByProv map[string]string, now time.Time) *stabilityContext {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -64,6 +66,7 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 		active:       active,
 		health:       health,
 		ledger:       ledger,
+		quotaByProv:  quotaByProv,
 		byProvider:   map[string]*stabilityEntityAcc{},
 		byRegion:     map[string]*stabilityEntityAcc{},
 		activeLeaves: map[string][]string{},
@@ -107,13 +110,22 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 	}
 
 	for _, mn := range manifest.Nodes {
+		provExhausted := quotaByProv[mn.ProviderID] == "exhausted"
 		pa := ensureAcc(sc.byProvider, mn.ProviderID)
 		ra := ensureAcc(sc.byRegion, mn.RegionID)
 		if pa != nil {
-			pa.totalNodes++
+			if provExhausted {
+				pa.exhaustedNodes++
+			} else {
+				pa.totalNodes++
+			}
 		}
 		if ra != nil {
-			ra.totalNodes++
+			if provExhausted {
+				ra.exhaustedNodes++
+			} else {
+				ra.totalNodes++
+			}
 		}
 		full := compiler.NodeName(mn.ProviderID, mn.Name)
 		activeOn := sc.activeLeaves[full]
@@ -132,19 +144,21 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 			provPenMS int
 			failEff   float64
 		)
-		if health != nil {
-			if smp, ok := health.Get(mn.UID); ok {
-				hasSample = true
-				avail = smp.State == prober.Available
-				rawDelay = smp.DelayMS
+		if !provExhausted {
+			if health != nil {
+				if smp, ok := health.Get(mn.UID); ok {
+					hasSample = true
+					avail = smp.State == prober.Available
+					rawDelay = smp.DelayMS
+				} else if mn.DelayMS > 0 {
+					rawDelay = mn.DelayMS
+				}
+				failEff = health.EffectiveFail(mn.UID, now)
+				effDelay, degraded, _, jitterMS, nodePenMS, provPenMS = health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, rawDelay, now)
 			} else if mn.DelayMS > 0 {
 				rawDelay = mn.DelayMS
+				effDelay = mn.DelayMS
 			}
-			failEff = health.EffectiveFail(mn.UID, now)
-			effDelay, degraded, _, jitterMS, nodePenMS, provPenMS = health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, rawDelay, now)
-		} else if mn.DelayMS > 0 {
-			rawDelay = mn.DelayMS
-			effDelay = mn.DelayMS
 		}
 
 		nodeState := "unknown"
@@ -153,7 +167,10 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 		if mn.Role == "reserve" {
 			roleText = "备用"
 		}
-		if avail {
+		if provExhausted {
+			nodeState = "exhausted"
+			bucketLabel = "流量耗尽 · " + roleText
+		} else if avail {
 			if degraded {
 				nodeState = "degraded"
 				bucketLabel = "降级 · " + roleText
@@ -194,32 +211,34 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 			BucketLabel:    bucketLabel,
 		}
 
-		recordEntity := func(a *stabilityEntityAcc, countProvider bool) {
-			if a == nil {
-				return
-			}
-			if avail {
-				a.availNodes++
-				if degraded {
-					a.degradedNodes++
-				} else {
-					a.healthyNodes++
-					if countProvider && mn.ProviderID != "" {
-						a.healthyProviders[mn.ProviderID] = true
+		if !provExhausted {
+			recordEntity := func(a *stabilityEntityAcc, countProvider bool) {
+				if a == nil {
+					return
+				}
+				if avail {
+					a.availNodes++
+					if degraded {
+						a.degradedNodes++
+					} else {
+						a.healthyNodes++
+						if countProvider && mn.ProviderID != "" {
+							a.healthyProviders[mn.ProviderID] = true
+						}
+						if effDelay > 0 && (a.bestHealthyEff == 0 || effDelay < a.bestHealthyEff) {
+							a.bestHealthyEff = effDelay
+							a.bestHealthyRaw = rawDelay
+						}
 					}
-					if effDelay > 0 && (a.bestHealthyEff == 0 || effDelay < a.bestHealthyEff) {
-						a.bestHealthyEff = effDelay
-						a.bestHealthyRaw = rawDelay
+					if effDelay > 0 && (a.bestAnyEff == 0 || effDelay < a.bestAnyEff) {
+						a.bestAnyEff = effDelay
+						a.bestAnyRaw = rawDelay
 					}
 				}
-				if effDelay > 0 && (a.bestAnyEff == 0 || effDelay < a.bestAnyEff) {
-					a.bestAnyEff = effDelay
-					a.bestAnyRaw = rawDelay
-				}
 			}
+			recordEntity(pa, false)
+			recordEntity(ra, true)
 		}
-		recordEntity(pa, false)
-		recordEntity(ra, true)
 		if ra != nil {
 			ra.nodes = append(ra.nodes, view)
 		}
@@ -245,7 +264,10 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 				if n.State == "down" {
 					return 3
 				}
-				return 4
+				if n.State == "exhausted" {
+					return 4
+				}
+				return 5
 			}
 			ti, tj := tier(ni), tier(nj)
 			if ti != tj {
@@ -273,8 +295,17 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 	return sc
 }
 
-func entityStabilityState(active bool, a *stabilityEntityAcc, provPenMS int) string {
-	if !active || a == nil || a.totalNodes == 0 {
+func entityStabilityState(active bool, a *stabilityEntityAcc, provPenMS int, quotaExhausted bool) string {
+	if quotaExhausted {
+		return "exhausted"
+	}
+	if !active || a == nil {
+		return "unknown"
+	}
+	if a.totalNodes == 0 {
+		if a.exhaustedNodes > 0 {
+			return "exhausted"
+		}
 		return "unknown"
 	}
 	if a.availNodes == 0 {
@@ -292,6 +323,12 @@ func entityStabilityState(active bool, a *stabilityEntityAcc, provPenMS int) str
 // RecordRoundEvidence aggregates post-selection health & probe verdicts into the
 // 2-hour memory timeline rings and 30-day persistent reputation ledger.
 func RecordRoundEvidence(health *prober.HealthTable, ledger *evidence.Ledger, man *compiler.Manifest, routes []reconciler.RouteState, now time.Time) {
+	RecordRoundEvidenceWithQuota(health, ledger, man, routes, nil, now)
+}
+
+// RecordRoundEvidenceWithQuota aggregates post-selection health & probe verdicts while
+// exempting quota-exhausted providers from false downtime rounds and region denominators.
+func RecordRoundEvidenceWithQuota(health *prober.HealthTable, ledger *evidence.Ledger, man *compiler.Manifest, routes []reconciler.RouteState, quotaByProv map[string]string, now time.Time) {
 	if health == nil || man == nil {
 		return
 	}
@@ -314,7 +351,7 @@ func RecordRoundEvidence(health *prober.HealthTable, ledger *evidence.Ledger, ma
 			Passed:     passed,
 		})
 	}
-	evidence.RecordSelectionRound(health, ledger, man, outcomes, now)
+	evidence.RecordSelectionRoundWithQuota(health, ledger, man, outcomes, quotaByProv, now)
 }
 
 func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID string, rawDelayMS int) map[string]any {
@@ -363,6 +400,7 @@ func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID stri
 
 func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 	pa := sc.byProvider[pid]
+	quotaExhausted := sc.quotaByProv[pid] == "exhausted"
 	var provPenMS int
 	var failEWMA float64
 	timeline := []prober.TimelineSlot{}
@@ -370,6 +408,16 @@ func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 		provPenMS = sc.health.ProviderPenaltyMS(pid, sc.now)
 		failEWMA = math.Round(sc.health.ProviderFailEWMA(pid, sc.now)*1000) / 1000
 		timeline = sc.health.Timeline2h("provider", pid, sc.now)
+		if quotaExhausted {
+			cleaned := make([]prober.TimelineSlot, len(timeline))
+			copy(cleaned, timeline)
+			for i := range cleaned {
+				if cleaned[i].State == "down" && cleaned[i].HealthyNodes == 0 && cleaned[i].BestEffectiveMS == 0 && cleaned[i].FailoverCount == 0 {
+					cleaned[i].State = "unknown"
+				}
+			}
+			timeline = cleaned
+		}
 	}
 	var bestEffPtr, bestRawPtr any
 	var healthyNodes, degradedNodes int
@@ -388,7 +436,7 @@ func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 		}
 	}
 	out := map[string]any{
-		"state":                   entityStabilityState(sc.active, pa, provPenMS),
+		"state":                   entityStabilityState(sc.active, pa, provPenMS, quotaExhausted),
 		"best_effective_delay_ms": bestEffPtr,
 		"best_raw_delay_ms":       bestRawPtr,
 		"healthy_node_count":      healthyNodes,
@@ -398,7 +446,7 @@ func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 		"timeline_2h":             timeline,
 	}
 	if sc.ledger != nil {
-		out["ledger_30d"] = sc.ledger.ProviderSummary(pid, role, sc.now)
+		out["ledger_30d"] = sc.ledger.ProviderSummaryWithQuota(pid, role, quotaExhausted, sc.now)
 	}
 	return out
 }
@@ -431,7 +479,7 @@ func (sc *stabilityContext) regionStability(rid string) map[string]any {
 		}
 	}
 	out := map[string]any{
-		"state":                   entityStabilityState(sc.active, ra, 0),
+		"state":                   entityStabilityState(sc.active, ra, 0, false),
 		"best_effective_delay_ms": bestEffPtr,
 		"best_raw_delay_ms":       bestRawPtr,
 		"healthy_node_count":      healthyNodes,
@@ -455,10 +503,11 @@ func (sc *stabilityContext) buildMonthlyReview(p policy.PolicyDocumentV3, provid
 			disp = pid
 		}
 		provEntities = append(provEntities, evidence.ReviewEntity{
-			ID:          pid,
-			DisplayName: disp,
-			Role:        pr.Role,
-			Enabled:     pr.Enabled,
+			ID:             pid,
+			DisplayName:    disp,
+			Role:           pr.Role,
+			Enabled:        pr.Enabled,
+			QuotaExhausted: sc.quotaByProv[pid] == "exhausted",
 		})
 	}
 	regEntities := make([]evidence.ReviewEntity, 0, len(p.Regions))

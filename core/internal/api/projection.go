@@ -488,12 +488,55 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		}
 	}
 
+	subByID := map[string]subscriptions.Source{}
+	subBySection := map[string]subscriptions.Source{}
+	subsOut := []map[string]any{}
+	if subMgr != nil {
+		for _, src := range subMgr.List() {
+			subByID[src.ID] = src
+			if src.Section != "" {
+				subBySection[src.Section] = src
+			}
+			display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, src.ID))
+			cachePresent := src.CachePath != "" || src.Digest != ""
+			normResult := subscriptions.NormalizeLastResult(src.LastResult, src.HasCache() || cachePresent)
+			subsOut = append(subsOut, map[string]any{
+				"id":            src.ID,
+				"section":       nonEmptyString(src.Section, src.ID),
+				"ref":           "subscription:" + nonEmptyString(src.Section, src.ID),
+				"name":          nonEmptyString(src.Name, src.ID),
+				"alias":         nullableString(src.Alias),
+				"display_name":  display,
+				"cache_present": cachePresent,
+				"cache_current": src.Digest != "",
+				"cache_sha256":  nullableString(src.Digest),
+				"node_count":    src.NodeCount,
+				"quota":         src.Quota,
+				"last_attempt":  src.LastAttempt,
+				"last_success":  src.LastSuccess,
+				"last_result":   nullableString(normResult),
+			})
+		}
+	}
+	quotaByProv := map[string]string{}
+	for pid, pr := range p.Providers {
+		src, ok := subByID[pid]
+		if !ok && pr.Section != "" {
+			src = subBySection[pr.Section]
+		}
+		if src.Quota.State != "" {
+			quotaByProv[pid] = src.Quota.State
+		} else if pr.Quota != nil && pr.Quota.State != "" {
+			quotaByProv[pid] = pr.Quota.State
+		}
+	}
+
 	selCfg := p.EffectiveSelection()
 	egressDisplayNames := map[string]string{}
 	for eid, eg := range p.Egresses {
 		egressDisplayNames[eid] = nonEmptyString(eg.DisplayName, eid)
 	}
-	stabCtx := newStabilityContext(active, manifest, health, ledger, routeByID, egressDisplayNames, time.Now())
+	stabCtx := newStabilityContext(active, manifest, health, ledger, routeByID, egressDisplayNames, quotaByProv, time.Now())
 
 	egressOrder := sortedEgressIDs(p)
 	egressesOut := make([]map[string]any, 0, len(egressOrder))
@@ -656,38 +699,14 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		}
 	}
 
-	subByID := map[string]subscriptions.Source{}
-	subsOut := []map[string]any{}
-	if subMgr != nil {
-		for _, src := range subMgr.List() {
-			subByID[src.ID] = src
-			display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, src.ID))
-			cachePresent := src.CachePath != "" || src.Digest != ""
-			normResult := subscriptions.NormalizeLastResult(src.LastResult, src.HasCache() || cachePresent)
-			subsOut = append(subsOut, map[string]any{
-				"id":            src.ID,
-				"section":       nonEmptyString(src.Section, src.ID),
-				"ref":           "subscription:" + nonEmptyString(src.Section, src.ID),
-				"name":          nonEmptyString(src.Name, src.ID),
-				"alias":         nullableString(src.Alias),
-				"display_name":  display,
-				"cache_present": cachePresent,
-				"cache_current": src.Digest != "",
-				"cache_sha256":  nullableString(src.Digest),
-				"node_count":    src.NodeCount,
-				"quota":         src.Quota,
-				"last_attempt":  src.LastAttempt,
-				"last_success":  src.LastSuccess,
-				"last_result":   nullableString(normResult),
-			})
-		}
-	}
-
 	providersOut := make([]map[string]any, 0, len(p.Providers))
 	providerDisplays := map[string]string{}
 	for _, pid := range policy.SortedIDs(p.Providers) {
 		pr := p.Providers[pid]
-		src := subByID[pid]
+		src, hasSrc := subByID[pid]
+		if !hasSrc && pr.Section != "" {
+			src = subBySection[pr.Section]
+		}
 		display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, pid))
 		providerDisplays[pid] = display
 		pa := provStats[pid]

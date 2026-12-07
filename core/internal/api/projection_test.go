@@ -536,3 +536,83 @@ func TestStabilityAndMonthlyReviewProjection(t *testing.T) {
 		t.Fatalf("expected monthly_review projection populated, got %+v", status["monthly_review"])
 	}
 }
+
+func TestExhaustedProviderProjectsNeutralStateWithoutPollutingRegions(t *testing.T) {
+	dir := t.TempDir()
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	total := int64(100 * 1024 * 1024)
+	subs := subscriptions.NewManager(filepath.Join(dir, "subs"))
+	_ = subs.Upsert(subscriptions.Source{
+		ID: "p1", Section: "p1", Name: "Healthy Airport", Enabled: true, NodeCount: 1,
+		Quota: subscriptions.Quota{State: "available"},
+	})
+	_ = subs.Upsert(subscriptions.Source{
+		ID: "doggo", Section: "doggo", Name: "狗狗加速", Enabled: true, NodeCount: 4,
+		Quota: subscriptions.Quota{State: "exhausted", RemainingBytes: &zero, TotalBytes: &total},
+	})
+
+	now := time.Now()
+	health := prober.NewHealthTable()
+	health.Put(prober.Sample{Node: prober.Node{UID: "u1", ProviderID: "p1", RegionID: "jp", Role: "primary"}, State: prober.Available, DelayMS: 38, At: now})
+	health.RecordTimelineSample("provider", "doggo", prober.TimelineSlot{BucketUnix: (now.Unix() / 300) * 300, State: "down", TotalNodes: 4})
+	ledger := evidence.NewLedger("")
+	ledger.ObserveRound(map[string]evidence.RoundEntitySnap{
+		"doggo": {AvailableNodes: 0, TotalNodes: 4},
+	}, nil, now)
+
+	man := &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{UID: "u1", ProviderID: "p1", Name: "jp-01", RegionID: "jp", Role: "primary"},
+			{UID: "d1", ProviderID: "doggo", Name: "jp-dog1", RegionID: "jp", Role: "reserve"},
+			{UID: "d2", ProviderID: "doggo", Name: "jp-dog2", RegionID: "jp", Role: "reserve"},
+			{UID: "d3", ProviderID: "doggo", Name: "jp-dog3", RegionID: "jp", Role: "reserve"},
+			{UID: "d4", ProviderID: "doggo", Name: "de-dog1", RegionID: "de", Role: "reserve"},
+		},
+		RouteUnits: []compiler.RouteUnit{{ID: "overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select"}},
+	}
+
+	p := samplePolicy()
+	p.Providers["doggo"] = policy.Provider{Section: "doggo", Enabled: true, Role: "reserve", Billing: "subscription"}
+	p.Regions["de"] = policy.Region{DisplayName: "德国", Mode: "automatic"}
+
+	srv, err := NewServer(Options{
+		StateDir: dir, Subscriptions: subs, BaseBundle: &base, Health: health, Ledger: ledger, Manifest: man,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, _ := p.Revision()
+	srv.SetPolicyState(p, rev)
+
+	active := true
+	status := srv.BuildStatusSnapshot(ProjectionOptions{Active: &active})
+	provs := map[string]map[string]any{}
+	for _, pr := range status["providers"].([]map[string]any) {
+		provs[pr["id"].(string)] = pr
+	}
+	doggoStab := provs["doggo"]["stability"].(map[string]any)
+	if doggoStab["state"] != "exhausted" {
+		t.Fatalf("expected doggo stability.state == 'exhausted', got %v", doggoStab["state"])
+	}
+	doggoLedger := doggoStab["ledger_30d"].(evidence.ReputationSummary)
+	if doggoLedger.Grade == "poor" || doggoLedger.GradeLabel != "流量已耗尽" {
+		t.Fatalf("expected doggo ledger_30d self-healed to 流量已耗尽, got %+v", doggoLedger)
+	}
+
+	regs := map[string]map[string]any{}
+	for _, rg := range status["regions"].([]map[string]any) {
+		regs[rg["id"].(string)] = rg
+	}
+	jpStab := regs["jp"]["stability"].(map[string]any)
+	if jpStab["state"] != "healthy" {
+		t.Fatalf("expected shared region jp to stay healthy despite 3 exhausted doggo nodes, got %v", jpStab["state"])
+	}
+	deStab := regs["de"]["stability"].(map[string]any)
+	if deStab["state"] != "exhausted" {
+		t.Fatalf("expected exhausted-only region de to project 'exhausted' instead of 'down', got %v", deStab["state"])
+	}
+}
