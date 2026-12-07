@@ -581,6 +581,7 @@ manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
 PY
   if [[ "$skip_ipk" == 0 ]]; then
     mihomo_canon_name=$(basename "${artifacts[2]}")
+    mkdir -p "$work/mihomo-primary-extract"
     "$sdk/staging_dir/host/bin/apk" --allow-untrusted extract \
       --destination "$work/mihomo-primary-extract" "$output/$mihomo_canon_name"
     primary_mihomo_bin="$work/mihomo-primary-extract/usr/libexec/mihomo"
@@ -698,6 +699,7 @@ PYVARCH
       chmod 0644 "$output/$opl_variant_name" "$output/$mihomo_variant_name"
       v_ipk_json=''
       if [[ "$skip_ipk" == 0 ]]; then
+        mkdir -p "$vwork/mihomo-extract"
         "$sdk/staging_dir/host/bin/apk" --allow-untrusted extract \
           --destination "$vwork/mihomo-extract" "$vwork/$mihomo_canon"
         v_mihomo_bin="$vwork/mihomo-extract/usr/libexec/mihomo"
