@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-netfleet
-PKG_VERSION:=0.9.75
+PKG_VERSION:=0.9.76
 PKG_RELEASE:=
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=OPL NetFleet
