@@ -438,19 +438,18 @@ func (c *CoreOwner) Start(ctx context.Context, authorize bool) (map[string]any, 
 		c.tunPID = intFromAny(res["corePid"])
 		c.mu.Unlock()
 	} else {
-		logFile, err := os.OpenFile(filepath.Join(c.StateDir, "core.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		logWriter, err := newBoundedLogWriter(filepath.Join(c.StateDir, "core.log"), maxCoreLogFileBytes)
 		if err != nil {
 			return nil, err
 		}
 		cmd := exec.Command(c.CorePath, "-d", c.RuntimeDir, "-f", cfgPath)
-		cmd.Stdout = logFile
-		cmd.Stderr = logFile
+		cmd.Stdout = logWriter
+		cmd.Stderr = logWriter
 		if err := cmd.Start(); err != nil {
-			logFile.Close()
+			_ = logWriter.Close()
 			c.setError("core_spawn_failed")
 			return nil, err
 		}
-		logFile.Close()
 		pid := cmd.Process.Pid
 		c.mu.Lock()
 		c.cmd = cmd
@@ -462,8 +461,9 @@ func (c *CoreOwner) Start(ctx context.Context, authorize bool) (map[string]any, 
 			PID: pid, UID: os.Getuid(), Start: processLStart(pid), Command: filepath.Base(c.CorePath),
 		})
 
-		go func(owned *exec.Cmd) {
+		go func(owned *exec.Cmd, lw *boundedLogWriter) {
 			_ = owned.Wait()
+			_ = lw.Close()
 			c.mu.Lock()
 			wasCurrent := c.cmd == owned
 			stopping := c.stopping
@@ -478,7 +478,7 @@ func (c *CoreOwner) Start(ctx context.Context, authorize bool) (map[string]any, 
 			if wasCurrent && !stopping && c.Network != nil {
 				_, _ = c.Network.Detach(context.Background(), false)
 			}
-		}(cmd)
+		}(cmd, logWriter)
 	}
 
 	ready := false

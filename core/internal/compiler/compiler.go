@@ -336,7 +336,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		"mixed-port":      opts.MixedPort,
 		"allow-lan":       false,
 		"mode":            "rule",
-		"log-level":       "silent",
+		"log-level":       "warning",
 		"proxies":         []any{},
 		"proxy-providers": map[string]any{},
 		"proxy-groups":    []any{},

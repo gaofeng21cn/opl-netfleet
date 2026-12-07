@@ -127,6 +127,7 @@ type Server struct {
 type Options struct {
 	StateDir      string
 	PolicyPath    string
+	EventsPath    string
 	BearerToken   string
 	EventCapacity int
 	Reconciler    *reconciler.Reconciler
@@ -152,6 +153,10 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	if opts.PolicyPath == "" {
 		opts.PolicyPath = filepath.Join(opts.StateDir, "policy.json")
+	}
+	eventsPath := opts.EventsPath
+	if eventsPath == "" {
+		eventsPath = filepath.Join(opts.StateDir, "events.json")
 	}
 	if opts.EventCapacity <= 0 {
 		opts.EventCapacity = 256
@@ -188,7 +193,7 @@ func NewServer(opts Options) (*Server, error) {
 		version:    opts.Version,
 		token:      opts.BearerToken,
 		eventCap:   opts.EventCapacity,
-		eventsPath: filepath.Join(opts.StateDir, "events.json"),
+		eventsPath: eventsPath,
 		mode:       opts.Mode,
 		cloudMgr:   cloudMgr,
 		started:    time.Now(),

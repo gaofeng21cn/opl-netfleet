@@ -396,9 +396,18 @@ func (c *MihomoClient) CloseConnectionsMatchingPayloads(ctx context.Context, rul
 type Candidate struct {
 	ProviderID, RegionID, NodeUID, NodeName, Role string
 	DelayMS                                       int
+	EffectiveDelayMS                              int
+	Degraded                                      bool
 	RemainingBytes                                *int64
 	Available                                     bool
 	Qualification                                 prober.Verdict
+}
+
+func (c Candidate) effectiveDelay() int {
+	if c.EffectiveDelayMS > 0 {
+		return c.EffectiveDelayMS
+	}
+	return c.DelayMS
 }
 
 type SelectionDecision struct {
@@ -407,12 +416,77 @@ type SelectionDecision struct {
 	Reason    string
 }
 
+// candidateBucket implements the 6-bucket region-sticky total order in warm
+// automatic mode (anchorRegion != "") and the 4-bucket health-role order on
+// cold start or manual-region switches:
+//
+//   Warm (anchorRegion != ""): 0=same+healthy+primary, 1=same+healthy+reserve,
+//     2=cross+healthy+primary, 3=cross+healthy+reserve, 4=same+degraded, 5=cross+degraded.
+//   Cold (anchorRegion == ""): 0=healthy+primary, 1=healthy+reserve,
+//     2=degraded+primary, 3=degraded+reserve.
+func candidateBucket(c Candidate, anchorRegion string) int {
+	if anchorRegion == "" {
+		if !c.Degraded {
+			if c.Role == "primary" {
+				return 0
+			}
+			return 1
+		}
+		if c.Role == "primary" {
+			return 2
+		}
+		return 3
+	}
+	sameReg := c.RegionID == anchorRegion
+	if !c.Degraded {
+		if sameReg {
+			if c.Role == "primary" {
+				return 0
+			}
+			return 1
+		}
+		if c.Role == "primary" {
+			return 2
+		}
+		return 3
+	}
+	if sameReg {
+		return 4
+	}
+	return 5
+}
+
+func compareCandidates(a, b Candidate, anchorRegion string) bool {
+	ba, bb := candidateBucket(a, anchorRegion), candidateBucket(b, anchorRegion)
+	if ba != bb {
+		return ba < bb
+	}
+	if roleRank(a.Role) != roleRank(b.Role) {
+		return roleRank(a.Role) < roleRank(b.Role)
+	}
+	da, db := a.effectiveDelay(), b.effectiveDelay()
+	if da != db {
+		return da < db
+	}
+	if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
+		return *a.RemainingBytes > *b.RemainingBytes
+	}
+	if a.ProviderID != b.ProviderID {
+		return a.ProviderID < b.ProviderID
+	}
+	return a.NodeUID < b.NodeUID
+}
+
 func SelectBest(candidates []Candidate, current *Candidate, manualRegion string, regionMargin, leafMargin int) SelectionDecision {
 	if regionMargin < 0 {
 		regionMargin = 0
 	}
 	if leafMargin < 0 {
 		leafMargin = 0
+	}
+	anchorRegion := ""
+	if manualRegion == "" && current != nil && current.RegionID != "" {
+		anchorRegion = current.RegionID
 	}
 	eligible := make([]Candidate, 0, len(candidates))
 	for _, c := range candidates {
@@ -425,20 +499,7 @@ func SelectBest(candidates []Candidate, current *Candidate, manualRegion string,
 		eligible = append(eligible, c)
 	}
 	sort.SliceStable(eligible, func(i, j int) bool {
-		a, b := eligible[i], eligible[j]
-		if roleRank(a.Role) != roleRank(b.Role) {
-			return roleRank(a.Role) < roleRank(b.Role)
-		}
-		if a.DelayMS != b.DelayMS {
-			return a.DelayMS < b.DelayMS
-		}
-		if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
-			return *a.RemainingBytes > *b.RemainingBytes
-		}
-		if a.ProviderID != b.ProviderID {
-			return a.ProviderID < b.ProviderID
-		}
-		return a.NodeUID < b.NodeUID
+		return compareCandidates(eligible[i], eligible[j], anchorRegion)
 	})
 	if len(eligible) == 0 {
 		return SelectionDecision{Reason: "no eligible candidate"}
@@ -447,20 +508,42 @@ func SelectBest(candidates []Candidate, current *Candidate, manualRegion string,
 	if current == nil {
 		return SelectionDecision{Candidate: best, Changed: true, Reason: "first eligible candidate"}
 	}
-	if same(current, best) {
-		return SelectionDecision{Candidate: *current, Changed: false, Reason: "current candidate retained"}
-	}
 	if manualRegion != "" && current.RegionID != manualRegion {
 		return SelectionDecision{Candidate: best, Changed: true, Reason: "manual region changed"}
 	}
-	if roleRank(best.Role) < roleRank(current.Role) {
-		return SelectionDecision{Candidate: best, Changed: true, Reason: "primary tier available"}
+	if !current.Available || current.Qualification == prober.Denied {
+		return SelectionDecision{Candidate: best, Changed: true, Reason: "current candidate unavailable"}
 	}
-	if manualRegion != "" || current.RegionID == "" || best.RegionID == current.RegionID {
-		if current.DelayMS-best.DelayMS < effectiveSwitchMargin(current.DelayMS, leafMargin) {
+	if same(current, best) {
+		return SelectionDecision{Candidate: *current, Changed: false, Reason: "current candidate retained"}
+	}
+	bestBucket := candidateBucket(best, anchorRegion)
+	curBucket := candidateBucket(*current, anchorRegion)
+	if bestBucket < curBucket {
+		reason := "higher stability tier available"
+		if current.Degraded && !best.Degraded {
+			reason = "degraded candidate escaped"
+		} else if roleRank(best.Role) < roleRank(current.Role) {
+			reason = "primary tier available"
+		}
+		return SelectionDecision{Candidate: best, Changed: true, Reason: reason}
+	}
+	if bestBucket > curBucket {
+		return SelectionDecision{Candidate: *current, Changed: false, Reason: "region stickiness retained"}
+	}
+	curEff := current.effectiveDelay()
+	bestEff := best.effectiveDelay()
+	if current.Degraded {
+		if curEff-bestEff < 35 {
 			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
 		}
-	} else if current.DelayMS-best.DelayMS < effectiveSwitchMargin(current.DelayMS, regionMargin) {
+		return SelectionDecision{Candidate: best, Changed: true, Reason: "candidate exceeds switch margin"}
+	}
+	if manualRegion != "" || current.RegionID == "" || best.RegionID == current.RegionID {
+		if curEff-bestEff < effectiveSwitchMargin(curEff, leafMargin) {
+			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
+		}
+	} else if curEff-bestEff < effectiveSwitchMargin(curEff, regionMargin) {
 		return SelectionDecision{Candidate: *current, Changed: false, Reason: "region switch margin not met"}
 	}
 	return SelectionDecision{Candidate: best, Changed: true, Reason: "candidate exceeds switch margin"}
@@ -513,6 +596,7 @@ type RouteState struct {
 	UnknownRounds                                                                                int
 	DegradedFailures                                                                             int
 	NextRetryAt                                                                                  int64
+	SwitchedAt                                                                                   time.Time
 }
 
 type RuntimeState struct {
@@ -739,6 +823,7 @@ func (r *Reconciler) HydrateFromLive(ctx context.Context, p policy.PolicyDocumen
 				route.DelayMS = prior.DelayMS
 				route.Qualification = prior.Qualification
 				route.UnknownRounds = prior.UnknownRounds
+				route.SwitchedAt = prior.SwitchedAt
 			}
 		}
 		r.state.Routes = routes
@@ -943,15 +1028,19 @@ func (r *Reconciler) EarlyCommit(ctx context.Context, routeGroup, leaf string) e
 		if err := r.mihomo.Select(ctx, routeGroup, leaf); err != nil {
 			return err
 		}
+		now := time.Now()
 		r.stateMu.Lock()
 		for i := range r.state.Routes {
 			if r.state.Routes[i].SelectedGroup == routeGroup || r.state.Routes[i].Name == routeGroup {
+				if r.state.Routes[i].SelectedLeaf != "" && r.state.Routes[i].SelectedLeaf != leaf {
+					r.state.Routes[i].SwitchedAt = now
+				}
 				r.state.Routes[i].SelectedLeaf = leaf
 				r.state.Routes[i].DataPath = "preferred"
 				r.state.Routes[i].State = "normal"
 			}
 		}
-		r.state.UpdatedAt = time.Now()
+		r.state.UpdatedAt = now
 		r.stateMu.Unlock()
 		return nil
 	})
@@ -1171,6 +1260,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		PerProviderConcurrency: sel.PerProviderProbeConcurrency,
 		URL:                    opts.LatencyURL,
 		Timeout:                2 * time.Second,
+		Now:                    opts.Now,
 	}
 	earlyCommitted := map[string]string{}
 	if client != nil && len(l1Nodes) > 0 {
@@ -1236,6 +1326,15 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		})
 	}
 	if opts.TargetEgressID == "" {
+		if len(opts.Manifest.Nodes) > 0 {
+			validUIDs := make(map[string]bool, len(opts.Manifest.Nodes))
+			for _, mn := range opts.Manifest.Nodes {
+				if mn.UID != "" {
+					validUIDs[mn.UID] = true
+				}
+			}
+			opts.Health.PruneNodes(validUIDs)
+		}
 		opts.Health.RecordLayer1Round(nodes, opts.QuotaByProv, opts.Now())
 	}
 
@@ -1258,6 +1357,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		}
 	}
 
+	nowAt := opts.Now()
 	egressBaseline := map[string]string{}
 	buildCandidates := func(ru compiler.RouteUnit) []Candidate {
 		eg := opts.Policy.Egresses[ru.EgressID]
@@ -1273,15 +1373,18 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			sample, hasSample := opts.Health.Get(mn.UID)
 			avail := hasSample && sample.State == prober.Available
+			effDelay, degraded := opts.Health.EffectiveDelay(mn.UID, sample.DelayMS, nowAt)
 			candidate := Candidate{
-				ProviderID:    mn.ProviderID,
-				RegionID:      mn.RegionID,
-				NodeUID:       mn.UID,
-				NodeName:      mn.Name,
-				Role:          mn.Role,
-				DelayMS:       sample.DelayMS,
-				Available:     avail,
-				Qualification: prober.Unknown,
+				ProviderID:       mn.ProviderID,
+				RegionID:         mn.RegionID,
+				NodeUID:          mn.UID,
+				NodeName:         mn.Name,
+				Role:             mn.Role,
+				DelayMS:          sample.DelayMS,
+				EffectiveDelayMS: effDelay,
+				Degraded:         degraded,
+				Available:        avail,
+				Qualification:    prober.Unknown,
 			}
 			if rem, ok := opts.RemainingBytesByProv[mn.ProviderID]; ok && opts.QuotaByProv[mn.ProviderID] != "exhausted" {
 				candidate.RemainingBytes = &rem
@@ -1289,6 +1392,18 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			candidates = append(candidates, candidate)
 		}
 		return candidates
+	}
+	regionAllowedInAuto := func(eg policy.Egress, regionID string) bool {
+		if regionID == "" {
+			return false
+		}
+		if reg, ok := opts.Policy.Regions[regionID]; ok && reg.Mode == "manual_only" {
+			return false
+		}
+		if eg.Scope != nil && eg.Scope.Regions != nil && !eg.Scope.Regions.Allows(regionID, false) {
+			return false
+		}
+		return true
 	}
 	egressMargins := func(eg policy.Egress) (int, int) {
 		regionMargin := sel.RegionSwitchMarginMS
@@ -1377,30 +1492,43 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 		var curCand *Candidate
 		if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
-			if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && (manualRegion == "" || mn.RegionID == manualRegion) {
-				if s, ok := opts.Health.Get(mn.UID); ok && s.State == prober.Available {
-					curCand = &Candidate{ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role, DelayMS: s.DelayMS, Available: true}
+			if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && ((manualRegion != "" && mn.RegionID == manualRegion) || (manualRegion == "" && candidateAllowedInAuto(opts.Policy, eg, mn))) {
+				s, hasS := opts.Health.Get(mn.UID)
+				avail := hasS && s.State == prober.Available
+				effDelay, degraded := opts.Health.EffectiveDelay(mn.UID, s.DelayMS, nowAt)
+				curCand = &Candidate{
+					ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role,
+					DelayMS: s.DelayMS, EffectiveDelayMS: effDelay, Degraded: degraded, Available: avail,
 				}
 			}
+		}
+		if curCand == nil && manualRegion == "" && regionAllowedInAuto(eg, prev.RegionID) {
+			curCand = &Candidate{RegionID: prev.RegionID, Available: false}
 		}
 		dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
 		if dec.Candidate.NodeName != "" {
 			full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
 			egressBaseline[ru.EgressID] = full
-			needsMihomoSelect := dec.Changed || prev.State != "normal" || (earlyCommitted[ru.ID] != "" && earlyCommitted[ru.ID] != full)
+			switchedFromPrev := (prev.SelectedLeaf != "" && prev.SelectedLeaf != full) || (earlyCommitted[ru.ID] != "" && earlyCommitted[ru.ID] != full)
+			needsMihomoSelect := dec.Changed || prev.State != "normal" || switchedFromPrev
 			if client != nil && needsMihomoSelect {
 				if err := client.Select(ctx, ru.Group, full); err != nil {
 					return err
 				}
 			}
-			if client != nil && (opts.TargetEgressID != "" || (prev.State != "" && prev.State != "normal")) {
+			if client != nil && (switchedFromPrev || opts.TargetEgressID != "" || (prev.State != "" && prev.State != "normal")) {
 				_, _ = client.CloseStaleGroupConnections(ctx, ru.Group, full)
+			}
+			var switchedAt time.Time
+			if switchedFromPrev {
+				switchedAt = nowAt
 			}
 			_ = r.applyRouteResult(ctx, RouteState{
 				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
 				SelectedGroup: ru.Group, SelectedLeaf: full,
 				ProviderID: dec.Candidate.ProviderID, RegionID: dec.Candidate.RegionID, Role: dec.Candidate.Role,
 				DataPath: "preferred", State: "normal", DelayMS: dec.Candidate.DelayMS, Qualification: prober.Passed,
+				SwitchedAt: switchedAt,
 			})
 			runAdvisory(ru, prober.Node{ProviderID: dec.Candidate.ProviderID, Name: dec.Candidate.NodeName, UID: dec.Candidate.NodeUID})
 		} else {
@@ -1434,21 +1562,26 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		candidates := buildCandidates(ru)
 
 		baselineLeaf := egressBaseline[ru.EgressID]
-		if baselineLeaf == "" {
-			baseDec := SelectBest(candidates, nil, manualRegion, regionMargin, leafMargin)
-			if baseDec.Candidate.NodeName != "" {
-				baselineLeaf = compiler.NodeName(baseDec.Candidate.ProviderID, baseDec.Candidate.NodeName)
-			}
-		}
 		prevLeaf := ""
 		if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
 			prevLeaf = prev.SelectedLeaf
 		}
-		ordered := orderCandidatesForProbing(candidates, prevLeaf, baselineLeaf, manualRegion, regionMargin, leafMargin)
+		anchorRegion := ""
+		if manualRegion == "" {
+			if prevLeaf != "" {
+				if mn, ok := nodeByFullName[prevLeaf]; ok && candidateAllowedInAuto(opts.Policy, eg, mn) {
+					anchorRegion = mn.RegionID
+				}
+			}
+			if anchorRegion == "" && regionAllowedInAuto(eg, prev.RegionID) {
+				anchorRegion = prev.RegionID
+			}
+		}
 		limit := sel.MaxProbeCandidatesPerUnit
 		if limit <= 0 {
 			limit = 8
 		}
+		ordered := orderCandidatesForProbingWithRegion(candidates, prevLeaf, baselineLeaf, manualRegion, anchorRegion, regionMargin, leafMargin, limit)
 		ordered = truncateProbeCandidates(ordered, prevLeaf, limit)
 
 		specs := make([]prober.ProbeSpec, 0, len(ru.RequiredProbeIDs))
@@ -1514,7 +1647,10 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					if err != nil {
 						anyUnknown = true
 						allPassed = false
+						opts.Health.ObserveFailure(cand.NodeUID, nowAt)
 					} else {
+						sawUnknownProbe := false
+						sawPassedProbe := false
 						for _, sp := range specs {
 							r := batchRes[sp.ID]
 							key := prober.QualificationKey{
@@ -1543,16 +1679,23 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 							}
 							switch r.State {
 							case prober.Passed:
+								sawPassedProbe = true
 							case prober.Denied:
 								anyDenied = true
 								allPassed = false
 							default:
 								anyUnknown = true
 								allPassed = false
+								sawUnknownProbe = true
 								if inUse && r.UnknownRounds > unknownRounds {
 									unknownRounds = r.UnknownRounds
 								}
 							}
+						}
+						if sawUnknownProbe {
+							opts.Health.ObserveFailure(cand.NodeUID, nowAt)
+						} else if sawPassedProbe && !anyDenied {
+							opts.Health.ObserveSuccess(cand.NodeUID, 0, false, nowAt)
 						}
 					}
 				}
@@ -1589,6 +1732,10 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			if chosenVerdict == prober.Unknown && sawUnknownInUse {
 				rounds = unknownRounds
 			}
+			var switchedAt time.Time
+			if prev.SelectedLeaf != "" && prev.SelectedLeaf != full {
+				switchedAt = nowAt
+			}
 			_ = r.applyRouteResult(ctx, RouteState{
 				ID: ru.ID, EgressID: ru.EgressID, Name: ru.Name,
 				SelectedGroup: ru.Group, SelectedLeaf: full,
@@ -1596,6 +1743,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				DataPath: "preferred", State: "normal",
 				DelayMS: chosen.DelayMS, Qualification: chosenVerdict,
 				FallbackRouteUnitID: ru.FallbackRouteUnitID, UnknownRounds: rounds,
+				SwitchedAt: switchedAt,
 			})
 			runAdvisory(ru, prober.Node{ProviderID: chosen.ProviderID, Name: chosen.NodeName, UID: chosen.NodeUID})
 			continue
@@ -1656,13 +1804,89 @@ func truncateProbeCandidates(ordered []Candidate, currentLeaf string, limit int)
 	return head
 }
 
+func diversifyCandidateTier(tier []Candidate) []Candidate {
+	if len(tier) <= 1 {
+		return append([]Candidate(nil), tier...)
+	}
+	type provQueue struct {
+		provider string
+		items    []Candidate
+	}
+	type regionQueue struct {
+		region    string
+		providers []*provQueue
+		nextProv  int
+	}
+	regionMap := map[string]*regionQueue{}
+	regionOrder := []*regionQueue{}
+	for _, c := range tier {
+		rq, ok := regionMap[c.RegionID]
+		if !ok {
+			rq = &regionQueue{region: c.RegionID}
+			regionMap[c.RegionID] = rq
+			regionOrder = append(regionOrder, rq)
+		}
+		var pq *provQueue
+		for _, existing := range rq.providers {
+			if existing.provider == c.ProviderID {
+				pq = existing
+				break
+			}
+		}
+		if pq == nil {
+			pq = &provQueue{provider: c.ProviderID}
+			rq.providers = append(rq.providers, pq)
+		}
+		pq.items = append(pq.items, c)
+	}
+	out := make([]Candidate, 0, len(tier))
+	for {
+		progressed := false
+		for _, rq := range regionOrder {
+			checked := 0
+			for checked < len(rq.providers) {
+				idx := (rq.nextProv + checked) % len(rq.providers)
+				pq := rq.providers[idx]
+				checked++
+				if len(pq.items) > 0 {
+					out = append(out, pq.items[0])
+					pq.items = pq.items[1:]
+					rq.nextProv = (idx + 1) % len(rq.providers)
+					progressed = true
+					break
+				}
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
+}
+
 func orderCandidatesForProbing(candidates []Candidate, currentLeaf, baselineLeaf, manualRegion string, regionMargin, leafMargin int) []Candidate {
+	return orderCandidatesForProbingWithRegion(candidates, currentLeaf, baselineLeaf, manualRegion, "", regionMargin, leafMargin, 0)
+}
+
+func orderCandidatesForProbingWithRegion(candidates []Candidate, currentLeaf, baselineLeaf, manualRegion, anchorRegion string, regionMargin, leafMargin, probeLimit int) []Candidate {
 	if regionMargin < 0 {
 		regionMargin = 0
 	}
 	if leafMargin < 0 {
 		leafMargin = 0
 	}
+	if manualRegion == "" && anchorRegion == "" && currentLeaf != "" {
+		for _, c := range candidates {
+			if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf && c.RegionID != "" {
+				anchorRegion = c.RegionID
+				break
+			}
+		}
+	}
+	if manualRegion != "" {
+		anchorRegion = ""
+	}
+
 	var inUse *Candidate
 	var baseline *Candidate
 	rest := make([]Candidate, 0, len(candidates))
@@ -1686,132 +1910,102 @@ func orderCandidatesForProbing(candidates []Candidate, currentLeaf, baselineLeaf
 		}
 		rest = append(rest, c)
 	}
+	if baseline != nil {
+		rest = append(rest, *baseline)
+		baseline = nil
+	}
+
 	sort.SliceStable(rest, func(i, j int) bool {
-		a, b := rest[i], rest[j]
-		if roleRank(a.Role) != roleRank(b.Role) {
-			return roleRank(a.Role) < roleRank(b.Role)
-		}
-		if a.DelayMS != b.DelayMS {
-			return a.DelayMS < b.DelayMS
-		}
-		if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
-			return *a.RemainingBytes > *b.RemainingBytes
-		}
-		if a.ProviderID != b.ProviderID {
-			return a.ProviderID < b.ProviderID
-		}
-		return a.NodeUID < b.NodeUID
+		return compareCandidates(rest[i], rest[j], anchorRegion)
 	})
 
-	// Diversity-first interleaving within each role tier: cycle regions then providers
-	// so truncated probe queues cover all regions and providers before repeating one.
 	diversified := make([]Candidate, 0, len(rest))
 	for tierStart := 0; tierStart < len(rest); {
-		tierRole := roleRank(rest[tierStart].Role)
+		bucket := candidateBucket(rest[tierStart], anchorRegion)
 		tierEnd := tierStart + 1
-		for tierEnd < len(rest) && roleRank(rest[tierEnd].Role) == tierRole {
+		for tierEnd < len(rest) && candidateBucket(rest[tierEnd], anchorRegion) == bucket {
 			tierEnd++
 		}
-		tier := rest[tierStart:tierEnd]
-		type provQueue struct {
-			provider string
-			items    []Candidate
-		}
-		type regionQueue struct {
-			region    string
-			bestDelay int
-			providers []*provQueue
-			nextProv  int
-		}
-		regionMap := map[string]*regionQueue{}
-		regionOrder := []*regionQueue{}
-		for _, c := range tier {
-			rq, ok := regionMap[c.RegionID]
-			if !ok {
-				rq = &regionQueue{region: c.RegionID, bestDelay: c.DelayMS}
-				regionMap[c.RegionID] = rq
-				regionOrder = append(regionOrder, rq)
-			}
-			var pq *provQueue
-			for _, existing := range rq.providers {
-				if existing.provider == c.ProviderID {
-					pq = existing
-					break
-				}
-			}
-			if pq == nil {
-				pq = &provQueue{provider: c.ProviderID}
-				rq.providers = append(rq.providers, pq)
-			}
-			pq.items = append(pq.items, c)
-		}
-		for {
-			progressed := false
-			for _, rq := range regionOrder {
-				checked := 0
-				for checked < len(rq.providers) {
-					idx := (rq.nextProv + checked) % len(rq.providers)
-					pq := rq.providers[idx]
-					checked++
-					if len(pq.items) > 0 {
-						diversified = append(diversified, pq.items[0])
-						pq.items = pq.items[1:]
-						rq.nextProv = (idx + 1) % len(rq.providers)
-						progressed = true
-						break
-					}
-				}
-			}
-			if !progressed {
-				break
-			}
-		}
+		diversified = append(diversified, diversifyCandidateTier(rest[tierStart:tierEnd])...)
 		tierStart = tierEnd
 	}
-	if inUse == nil {
-		if baseline != nil {
-			return append([]Candidate{*baseline}, diversified...)
+
+	// When anchorRegion is active and probeLimit > 0, cap initial same-region healthy
+	// slots to half the probe budget when cross-region healthy candidates also exist,
+	// guaranteeing single-round escape if an entire region gets GeoIP-denied.
+	interleaveRegionEscape := func(ordered []Candidate) []Candidate {
+		if anchorRegion == "" || probeLimit <= 2 || len(ordered) <= probeLimit {
+			return ordered
 		}
-		return diversified
-	}
-	if baseline != nil && same(inUse, *baseline) {
-		return append([]Candidate{*inUse}, diversified...)
+		sameCap := probeLimit / 2
+		if sameCap < 2 {
+			sameCap = 2
+		}
+		var sameHead, sameOverflow, crossHealthy, degradedTail []Candidate
+		for _, c := range ordered {
+			b := candidateBucket(c, anchorRegion)
+			switch {
+			case b <= 1:
+				if len(sameHead) < sameCap {
+					sameHead = append(sameHead, c)
+				} else {
+					sameOverflow = append(sameOverflow, c)
+				}
+			case b <= 3:
+				crossHealthy = append(crossHealthy, c)
+			default:
+				degradedTail = append(degradedTail, c)
+			}
+		}
+		if len(crossHealthy) == 0 || len(sameOverflow) == 0 {
+			return ordered
+		}
+		out := make([]Candidate, 0, len(ordered))
+		out = append(out, sameHead...)
+		out = append(out, crossHealthy...)
+		out = append(out, sameOverflow...)
+		out = append(out, degradedTail...)
+		return out
 	}
 
-	beatsWithMargin := func(cand, cur Candidate) bool {
-		if roleRank(cand.Role) != roleRank(cur.Role) {
-			return roleRank(cand.Role) < roleRank(cur.Role)
+	if inUse == nil {
+		return interleaveRegionEscape(diversified)
+	}
+
+	inUseBucket := candidateBucket(*inUse, anchorRegion)
+	beatsInUse := func(cand Candidate) bool {
+		cBucket := candidateBucket(cand, anchorRegion)
+		if cBucket != inUseBucket {
+			return cBucket < inUseBucket
 		}
-		if manualRegion != "" || cur.RegionID == "" || cand.RegionID == cur.RegionID {
-			return cur.DelayMS-cand.DelayMS >= effectiveSwitchMargin(cur.DelayMS, leafMargin)
+		if roleRank(cand.Role) != roleRank(inUse.Role) {
+			return roleRank(cand.Role) < roleRank(inUse.Role)
 		}
-		return cur.DelayMS-cand.DelayMS >= effectiveSwitchMargin(cur.DelayMS, regionMargin)
+		curEff := inUse.effectiveDelay()
+		candEff := cand.effectiveDelay()
+		if inUse.Degraded {
+			return curEff-candEff >= 35
+		}
+		if manualRegion != "" || inUse.RegionID == "" || cand.RegionID == inUse.RegionID {
+			return curEff-candEff >= effectiveSwitchMargin(curEff, leafMargin)
+		}
+		return curEff-candEff >= effectiveSwitchMargin(curEff, regionMargin)
 	}
 
 	better := make([]Candidate, 0, len(diversified))
 	others := make([]Candidate, 0, len(diversified))
 	for _, c := range diversified {
-		if beatsWithMargin(c, *inUse) {
+		if beatsInUse(c) {
 			better = append(better, c)
 		} else {
 			others = append(others, c)
 		}
 	}
 
-	preferBaseline := baseline != nil && (roleRank(baseline.Role) < roleRank(inUse.Role) ||
-		(roleRank(baseline.Role) == roleRank(inUse.Role) && baseline.DelayMS <= inUse.DelayMS) ||
-		beatsWithMargin(*baseline, *inUse))
-
 	out := make([]Candidate, 0, len(candidates))
-	if preferBaseline {
-		out = append(out, *baseline)
-	}
 	out = append(out, better...)
 	out = append(out, *inUse)
-	if baseline != nil && !preferBaseline {
-		out = append(out, *baseline)
-	}
-	out = append(out, others...)
+	out = append(out, interleaveRegionEscape(others)...)
 	return out
 }
 
@@ -1819,15 +2013,24 @@ func (r *Reconciler) applyRouteResult(ctx context.Context, next RouteState) erro
 	return r.Submit(ctx, func(context.Context) error {
 		r.stateMu.Lock()
 		defer r.stateMu.Unlock()
+		now := time.Now()
 		for i := range r.state.Routes {
 			if r.state.Routes[i].ID == next.ID {
+				prev := r.state.Routes[i]
+				if next.SwitchedAt.IsZero() {
+					if prev.SelectedLeaf == next.SelectedLeaf {
+						next.SwitchedAt = prev.SwitchedAt
+					} else if prev.SelectedLeaf != "" && next.SelectedLeaf != "" {
+						next.SwitchedAt = now
+					}
+				}
 				r.state.Routes[i] = next
-				r.state.UpdatedAt = time.Now()
+				r.state.UpdatedAt = now
 				return nil
 			}
 		}
 		r.state.Routes = append(r.state.Routes, next)
-		r.state.UpdatedAt = time.Now()
+		r.state.UpdatedAt = now
 		return nil
 	})
 }

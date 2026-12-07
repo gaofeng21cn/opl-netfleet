@@ -86,13 +86,14 @@ type Daemon struct {
 	runtimeReady            func(context.Context) (bool, error)
 	runtimeNow              func() time.Time
 
-	healthStreaks    map[string]int
-	healthFailoverAt map[string]time.Time
-	healthProbe      func(context.Context, []prober.Node) (map[string]bool, error)
-	healthReselect   func(context.Context, uint64, string) error
-	healthNow        func() time.Time
-	healthCooldown   time.Duration
-	lastHealthCheck             time.Time
+	healthStreaks                 map[string]int
+	healthFailoverAt              map[string]time.Time
+	healthProbe                   func(context.Context, []prober.Node) (map[string]bool, error)
+	healthReselect                func(context.Context, uint64, string) error
+	healthNow                     func() time.Time
+	healthCooldown                time.Duration
+	lastHealthCheck               time.Time
+	logWatcher                    *reconciler.LogWatcher
 	postUpgradeRecompileAttempted bool
 }
 
@@ -203,7 +204,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		healthStreaks:           map[string]int{},
 		healthFailoverAt:        map[string]time.Time{},
 		healthNow:               time.Now,
-		healthCooldown:          5 * time.Minute,
+		healthCooldown:          60 * time.Second,
 		activeCycles:            map[uint64]context.CancelFunc{},
 	}
 	dcAddr := opts.DirectCDNAddr
@@ -246,9 +247,14 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	d.plat.DirectCDN = dcMgr
 	d.plat.Probes = d.probes
 
+	eventsPath := ""
+	if opts.StateDir == "/etc/opl-netfleet" {
+		eventsPath = "/var/lib/opl-netfleet/events.json"
+	}
 	apiSrv, err := api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
 		PolicyPath:    filepath.Join(opts.StateDir, "policy.json"),
+		EventsPath:    eventsPath,
 		BearerToken:   opts.Token,
 		Reconciler:    rec,
 		Subscriptions: subs,
@@ -274,6 +280,46 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		return nil, err
 	}
 	d.apiSrv = apiSrv
+	d.logWatcher = reconciler.NewLogWatcher(reconciler.LogWatcherOptions{
+		Client: func() *reconciler.MihomoClient {
+			if !d.rec.Snapshot().Active {
+				return nil
+			}
+			c, _ := d.plat.ControllerClient(context.Background())
+			return c
+		},
+		Health: d.health,
+		Manifest: func() *compiler.Manifest {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.manifest
+		},
+		Routes: func() []reconciler.RouteState {
+			return d.rec.Snapshot().Routes
+		},
+		ActiveLeafRoutes: d.activeLeafRoutes,
+		OnDegradedEgress: func(ctx context.Context, egressID, leaf, nodeUID string, _ float64) {
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			_ = d.runBackground(rctx, func(cycle context.Context, generation uint64) error {
+				p, _, perr := d.store.Read()
+				if perr != nil || !p.Main.Enabled || !d.rec.Snapshot().Active {
+					return nil
+				}
+				if !d.egressUsesLeaf(egressID, leaf) {
+					return nil
+				}
+				if nodeUID != "" {
+					d.health.ObserveFailover(nodeUID, d.now())
+				}
+				d.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
+					"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
+				})
+				return d.runSelectionTargetUnderBG(cycle, generation, egressID)
+			})
+		},
+		Now: d.now,
+	})
 	siteSync.SetAdapter(&daemonCloudAdapter{d: d})
 	d.syncSubscriptionsFromUCI(context.Background())
 	policyPath := filepath.Join(opts.StateDir, "policy.json")
@@ -433,6 +479,9 @@ func (d *Daemon) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go d.automationLoop(bgCtx)
+	if d.logWatcher != nil {
+		go d.logWatcher.Run(bgCtx)
+	}
 	if d.directCDN != nil {
 		go d.directCDN.Loop(bgCtx)
 	}
@@ -778,13 +827,15 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 	for _, n := range man.Nodes {
 		nodesByFull[compiler.NodeName(n.ProviderID, n.Name)] = n
 	}
-	leafEgress := map[string]string{}
+	leafEgresses := map[string][]string{}
 	activeNodes := map[string]prober.Node{}
 	for _, route := range routes {
 		if route.DataPath != "preferred" || route.SelectedLeaf == "" {
 			continue
 		}
-		leafEgress[route.SelectedLeaf] = route.EgressID
+		if route.EgressID != "" && !slices.Contains(leafEgresses[route.SelectedLeaf], route.EgressID) {
+			leafEgresses[route.SelectedLeaf] = append(leafEgresses[route.SelectedLeaf], route.EgressID)
+		}
 		if _, exists := activeNodes[route.SelectedLeaf]; exists {
 			continue
 		}
@@ -807,10 +858,21 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 	}
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].UID < nodes[j].UID })
 
+	now := d.now()
 	var results map[string]bool
 	var err error
 	if probeFn != nil {
 		results, err = probeFn(ctx, nodes)
+		if err == nil {
+			for _, n := range nodes {
+				full := compiler.NodeName(n.ProviderID, n.Name)
+				if results[full] {
+					d.health.ObserveSuccess(n.UID, 0, false, now)
+				} else {
+					d.health.ObserveFailure(n.UID, now)
+				}
+			}
+		}
 	} else {
 		results, err = d.probeActiveNodes(ctx, nodes)
 	}
@@ -820,27 +882,33 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 	type reselectTarget struct {
 		egressID string
 		leaf     string
+		uid      string
 	}
 	var toReselect []reselectTarget
-	now := d.now()
 	d.mu.Lock()
 	for _, n := range nodes {
 		full := compiler.NodeName(n.ProviderID, n.Name)
-		egressID := leafEgress[full]
+		egresses := leafEgresses[full]
 		if results[full] {
 			d.healthStreaks[full] = 0
 			continue
 		}
 		d.healthStreaks[full]++
-		if d.healthStreaks[full] < 2 || egressID == "" {
+		if d.healthStreaks[full] < 2 || len(egresses) == 0 {
 			continue
 		}
-		if last := d.healthFailoverAt[egressID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
-			continue
+		triggeredAny := false
+		for _, egressID := range egresses {
+			if last := d.healthFailoverAt[egressID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
+				continue
+			}
+			d.healthFailoverAt[egressID] = now
+			triggeredAny = true
+			toReselect = append(toReselect, reselectTarget{egressID: egressID, leaf: full, uid: n.UID})
 		}
-		d.healthFailoverAt[egressID] = now
-		d.healthStreaks[full] = 0
-		toReselect = append(toReselect, reselectTarget{egressID: egressID, leaf: full})
+		if triggeredAny {
+			d.healthStreaks[full] = 0
+		}
 	}
 	d.mu.Unlock()
 
@@ -848,6 +916,7 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		if cerr := d.commitGeneration(generation); cerr != nil {
 			return cerr
 		}
+		d.health.ObserveFailover(item.uid, now)
 		d.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发定向重选", map[string]any{
 			"egress_id": item.egressID, "leaf": item.leaf, "failures": 2,
 		})
@@ -858,6 +927,32 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		}
 	}
 	return err
+}
+
+func (d *Daemon) egressUsesLeaf(egressID, leaf string) bool {
+	if egressID == "" || leaf == "" {
+		return false
+	}
+	for _, r := range d.rec.Snapshot().Routes {
+		if r.EgressID == egressID && r.DataPath == "preferred" && r.SelectedLeaf == leaf {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *Daemon) activeLeafRoutes() map[string][]string {
+	routes := d.rec.Snapshot().Routes
+	out := map[string][]string{}
+	for _, r := range routes {
+		if r.DataPath != "preferred" || r.SelectedLeaf == "" || r.EgressID == "" {
+			continue
+		}
+		if !slices.Contains(out[r.SelectedLeaf], r.EgressID) {
+			out[r.SelectedLeaf] = append(out[r.SelectedLeaf], r.EgressID)
+		}
+	}
+	return out
 }
 
 func (d *Daemon) probeActiveNodes(ctx context.Context, nodes []prober.Node) (map[string]bool, error) {
@@ -871,12 +966,16 @@ func (d *Daemon) probeActiveNodes(ctx context.Context, nodes []prober.Node) (map
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	results := map[string]bool{}
-	table := prober.NewHealthTable()
+	var resultsMu sync.Mutex
+	results := make(map[string]bool, len(nodes))
 	_ = prober.RunLayer1(probeCtx, client.Client, client.BaseURL, nodes, prober.Layer1Config{
-		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Timeout: timeout,
-	}, table, func(sample prober.Sample) {
-		results[compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)] = sample.State == prober.Available
+		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Secret: client.Secret, Timeout: timeout, Now: d.now,
+	}, d.health, func(sample prober.Sample) {
+		full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
+		avail := sample.State == prober.Available
+		resultsMu.Lock()
+		results[full] = avail
+		resultsMu.Unlock()
 	})
 	return results, nil
 }
@@ -1930,9 +2029,12 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 			latURL = u
 		}
 	}
+	dp := prober.DefaultDebouncePolicy()
+	dp.Now = d.now
 	return d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: manifest, Probes: probes, Health: d.health, SlotPool: slotPool,
-		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: prober.DefaultDebouncePolicy(),
+		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: dp,
+		Now:   d.now,
 		Abort: func() bool { return d.currentGeneration() != generation },
 	})
 }

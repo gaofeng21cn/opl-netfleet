@@ -109,19 +109,22 @@ type DesktopApp struct {
 	base       *policy.BaseBundle
 	probes     *prober.ProbePackage
 	ruleBundle *rulebundle.Manager
-	directCDN  *directcdn.Manager
-	slotPool   *prober.SlotPool
-	webToken   string
-	origin     string
-	originHost string
-	lastError  string
-	configErr  string
-	closing    bool
-	webSrv     *http.Server
-	rpcSrv     *http.Server
-	ownerLock  *os.File
-	doneCh     chan struct{}
-	closeOnce  sync.Once
+	directCDN        *directcdn.Manager
+	slotPool         *prober.SlotPool
+	logWatcher       *reconciler.LogWatcher
+	healthStreaks    map[string]int
+	healthFailoverAt map[string]time.Time
+	webToken         string
+	origin           string
+	originHost       string
+	lastError        string
+	configErr        string
+	closing          bool
+	webSrv           *http.Server
+	rpcSrv           *http.Server
+	ownerLock        *os.File
+	doneCh           chan struct{}
+	closeOnce        sync.Once
 }
 
 func RunDesktop(ctx context.Context, opts DesktopOptions) error {
@@ -311,6 +314,44 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		lf.Close()
 		return nil, err
 	}
+	app.healthStreaks = map[string]int{}
+	app.healthFailoverAt = map[string]time.Time{}
+	app.logWatcher = reconciler.NewLogWatcher(reconciler.LogWatcherOptions{
+		Client: app.activeControllerClient,
+		Health: app.health,
+		Manifest: func() *compiler.Manifest {
+			app.stateMu.RLock()
+			defer app.stateMu.RUnlock()
+			return app.manifest
+		},
+		Routes: func() []reconciler.RouteState {
+			if app.rec == nil {
+				return nil
+			}
+			return app.rec.Snapshot().Routes
+		},
+		ActiveLeafRoutes: app.activeLeafRoutes,
+		OnDegradedEgress: func(ctx context.Context, egressID, leaf, nodeUID string, _ float64) {
+			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			app.actionMu.Lock()
+			defer app.actionMu.Unlock()
+			st := app.snapshotState()
+			if st.Mode != "netfleet" || app.closing || !boolVal(app.core.Status(rctx)["running"]) {
+				return
+			}
+			if !app.egressUsesLeaf(egressID, leaf) {
+				return
+			}
+			if nodeUID != "" {
+				app.health.ObserveFailover(nodeUID, time.Now())
+			}
+			app.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
+				"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
+			})
+			_ = app.runSelectionTargetLocked(rctx, egressID)
+		},
+	})
 	return app, nil
 }
 
@@ -364,6 +405,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go a.schedulerLoop(bgCtx)
+	if a.logWatcher != nil {
+		go a.logWatcher.Run(bgCtx)
+	}
 	if a.directCDN != nil {
 		go a.directCDN.Loop(bgCtx)
 	}
@@ -444,6 +488,8 @@ func (a *DesktopApp) shutdownLocked(ctx context.Context) error {
 func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
+	lastSelect := time.Now()
+	lastHealth := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
@@ -458,12 +504,164 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 			if !isNetfleet {
 				continue
 			}
+			now := time.Now()
 			a.actionMu.Lock()
 			a.expireTemporaryCardsLocked(ctx)
-			if running && a.manifest != nil && a.core.Status(ctx)["running"] == true && a.slotPool != nil {
-				_ = a.runSelectionLocked(ctx)
+			if running && a.manifest != nil && a.core.Status(ctx)["running"] == true {
+				selEvery := 1800 * time.Second
+				if p, _, perr := policy.NewStore(a.policyPath).Read(); perr == nil {
+					sec := p.DefaultAutomation().SelectionIntervalSeconds
+					if sec < 300 {
+						sec = 300
+					}
+					selEvery = time.Duration(sec) * time.Second
+				}
+				if a.slotPool != nil && now.Sub(lastSelect) >= selEvery {
+					_ = a.runSelectionLocked(ctx)
+					lastSelect = time.Now()
+				} else if lastHealth.IsZero() || now.Sub(lastHealth) >= 45*time.Second {
+					lastHealth = now
+					a.checkActiveNodeHealthLocked(ctx, now)
+				}
 			}
 			a.actionMu.Unlock()
+		}
+	}
+}
+
+func (a *DesktopApp) activeControllerClient() *reconciler.MihomoClient {
+	st := a.snapshotState()
+	if st.Mode != "netfleet" || a.closing || st.Ports.Controller <= 0 {
+		return nil
+	}
+	ctrlHost := net.JoinHostPort(net.IPv4(127, 0, 0, 1).String(), fmt.Sprint(st.Ports.Controller))
+	return &reconciler.MihomoClient{
+		BaseURL: "http://" + ctrlHost,
+		Secret:  st.ControllerSecret,
+		Client:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 4 * time.Second},
+	}
+}
+
+func (a *DesktopApp) egressUsesLeaf(egressID, leaf string) bool {
+	if a.rec == nil || egressID == "" || leaf == "" {
+		return false
+	}
+	for _, r := range a.rec.Snapshot().Routes {
+		if r.EgressID == egressID && r.DataPath == "preferred" && r.SelectedLeaf == leaf {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *DesktopApp) activeLeafRoutes() map[string][]string {
+	if a.rec == nil {
+		return nil
+	}
+	routes := a.rec.Snapshot().Routes
+	out := map[string][]string{}
+	for _, r := range routes {
+		if r.DataPath != "preferred" || r.SelectedLeaf == "" || r.EgressID == "" {
+			continue
+		}
+		found := false
+		for _, existing := range out[r.SelectedLeaf] {
+			if existing == r.EgressID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out[r.SelectedLeaf] = append(out[r.SelectedLeaf], r.EgressID)
+		}
+	}
+	return out
+}
+
+func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.Time) {
+	if a.rec == nil || a.manifest == nil {
+		return
+	}
+	mclient := a.activeControllerClient()
+	if mclient == nil {
+		return
+	}
+	nodesByFull := map[string]compiler.ManifestNode{}
+	for _, n := range a.manifest.Nodes {
+		nodesByFull[compiler.NodeName(n.ProviderID, n.Name)] = n
+	}
+	leafEgresses := a.activeLeafRoutes()
+	activeNodes := map[string]prober.Node{}
+	for _, route := range a.rec.Snapshot().Routes {
+		if route.DataPath != "preferred" || route.SelectedLeaf == "" {
+			continue
+		}
+		if _, exists := activeNodes[route.SelectedLeaf]; exists {
+			continue
+		}
+		if mn, ok := nodesByFull[route.SelectedLeaf]; ok {
+			activeNodes[route.SelectedLeaf] = prober.Node{
+				ProviderID: mn.ProviderID, Name: mn.Name, UID: mn.UID,
+				Server: mn.Server, RegionID: mn.RegionID, Role: mn.Role, InUse: true,
+			}
+		}
+	}
+	if len(activeNodes) == 0 {
+		return
+	}
+	nodes := make([]prober.Node, 0, len(activeNodes))
+	for _, n := range activeNodes {
+		nodes = append(nodes, n)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var resultsMu sync.Mutex
+	results := make(map[string]bool, len(nodes))
+	_ = prober.RunLayer1(pctx, mclient.Client, mclient.BaseURL, nodes, prober.Layer1Config{
+		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Secret: mclient.Secret, Timeout: 3 * time.Second,
+	}, a.health, func(sample prober.Sample) {
+		full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
+		avail := sample.State == prober.Available
+		resultsMu.Lock()
+		results[full] = avail
+		resultsMu.Unlock()
+	})
+	if a.healthStreaks == nil {
+		a.healthStreaks = map[string]int{}
+	}
+	if a.healthFailoverAt == nil {
+		a.healthFailoverAt = map[string]time.Time{}
+	}
+	seenEg := map[string]bool{}
+	for _, n := range nodes {
+		full := compiler.NodeName(n.ProviderID, n.Name)
+		if results[full] {
+			a.healthStreaks[full] = 0
+			continue
+		}
+		a.healthStreaks[full]++
+		if a.healthStreaks[full] < 2 {
+			continue
+		}
+		triggered := false
+		for _, egID := range leafEgresses[full] {
+			if egID == "" || seenEg[egID] {
+				continue
+			}
+			if last := a.healthFailoverAt[egID]; !last.IsZero() && now.Sub(last) < 60*time.Second {
+				continue
+			}
+			a.healthFailoverAt[egID] = now
+			seenEg[egID] = true
+			triggered = true
+			a.health.ObserveFailover(n.UID, now)
+			a.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发同区优先重选", map[string]any{
+				"egress_id": egID, "leaf": full, "failures": 2,
+			})
+			_ = a.runSelectionTargetLocked(ctx, egID)
+		}
+		if triggered {
+			a.healthStreaks[full] = 0
 		}
 	}
 }
@@ -645,10 +843,7 @@ func (a *DesktopApp) dispatchAction(ctx context.Context, input map[string]any) (
 		}
 		return map[string]any{"stopped": true}, nil
 	case "logs":
-		b, _ := os.ReadFile(filepath.Join(a.opts.StateDir, "core.log"))
-		if len(b) > 24000 {
-			b = b[len(b)-24000:]
-		}
+		b := readBoundedLogTail(filepath.Join(a.opts.StateDir, "core.log"), 24000)
 		return map[string]any{"text": a.redact(string(b))}, nil
 	case "connections":
 		rt := a.core.Status(ctx)

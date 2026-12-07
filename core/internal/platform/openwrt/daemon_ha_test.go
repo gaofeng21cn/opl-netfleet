@@ -269,6 +269,9 @@ func TestDaemonActiveNodeHealthWatchdogConsecutiveFailures(t *testing.T) {
 	if len(gotReselected) != 1 || gotReselected[0] != "overseas" {
 		t.Fatalf("expected targeted failover for overseas after 2 consecutive failures, got %v", gotReselected)
 	}
+	if !d.health.IsDegraded("p1:tw-01", now) || d.health.EffectiveFail("p1:tw-01", now) < 0.50 {
+		t.Fatalf("expected evicted active leaf to be explicitly demoted (fail_eff >= 0.50), got %.3f", d.health.EffectiveFail("p1:tw-01", now))
+	}
 
 	events := d.apiSrv.EventsPayload(nil)
 	foundFailoverEvent := false
