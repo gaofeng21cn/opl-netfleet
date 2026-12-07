@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	SchemaVersion    = "opl-netfleet-evidence.v2"
-	MaxDays          = 30
-	flushMinInterval = 30 * time.Minute
+	SchemaVersion            = "opl-netfleet-evidence.v2"
+	MaxDays                  = 30
+	flushMinInterval         = 30 * time.Minute
+	nodeFailoverDedupeWindow = 30 * time.Second
 )
 
 // DailyStats aggregates one local calendar day's bounded runtime reputation facts.
@@ -136,12 +137,13 @@ type MonthlyReview struct {
 
 // Ledger manages bounded 30-day rolling daily statistics and throttled atomic persistence.
 type Ledger struct {
-	mu          sync.RWMutex
-	path        string
-	data        LedgerFile
-	dirty       bool
-	lastFlushed time.Time
-	nowFn       func() time.Time
+	mu               sync.RWMutex
+	path             string
+	data             LedgerFile
+	dirty            bool
+	lastFlushed      time.Time
+	lastNodeFailover map[string]time.Time
+	nowFn            func() time.Time
 }
 
 // NewLedger loads a persisted evidence.v2 ledger from path if valid, falling back silently
@@ -154,7 +156,8 @@ func NewLedger(path string) *Ledger {
 			Providers: map[string][]DailyStats{},
 			Regions:   map[string][]DailyStats{},
 		},
-		nowFn: time.Now,
+		lastNodeFailover: map[string]time.Time{},
+		nowFn:            time.Now,
 	}
 	if strings.TrimSpace(path) == "" {
 		return l
@@ -309,15 +312,40 @@ func (l *Ledger) ObserveActiveTick(providerIDs, regionIDs []string, elapsedSecon
 
 // ObserveFailover increments the daily failover counter for providerID and regionID.
 func (l *Ledger) ObserveFailover(providerID, regionID string, now time.Time) {
+	l.ObserveFailoverForNode(providerID, regionID, "", now)
+}
+
+// ObserveFailoverForNode increments the daily failover counter for providerID and regionID,
+// coalescing duplicate multi-egress triggers caused by the same failed leaf/node within
+// nodeFailoverDedupeWindow so one shared leaf glitch counts once rather than N times.
+// It returns true if this event incremented the ledger, or false if suppressed as a duplicate.
+func (l *Ledger) ObserveFailoverForNode(providerID, regionID, nodeKey string, now time.Time) bool {
 	if l == nil || (providerID == "" && regionID == "") {
-		return
+		return false
 	}
 	t := l.nowOr(now)
 	date := dateKey(t)
 	cutoff := cutoffDateKey(t)
+	nodeKey = strings.TrimSpace(nodeKey)
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if nodeKey != "" {
+		if l.lastNodeFailover == nil {
+			l.lastNodeFailover = map[string]time.Time{}
+		}
+		if last, ok := l.lastNodeFailover[nodeKey]; ok && !t.Before(last) && t.Sub(last) < nodeFailoverDedupeWindow {
+			return false
+		}
+		if len(l.lastNodeFailover) > 128 {
+			for k, ts := range l.lastNodeFailover {
+				if t.Sub(ts) > 5*time.Minute {
+					delete(l.lastNodeFailover, k)
+				}
+			}
+		}
+		l.lastNodeFailover[nodeKey] = t
+	}
 	if providerID != "" {
 		l.data.Providers[providerID] = upsertDaily(l.data.Providers[providerID], date, cutoff, func(d *DailyStats) {
 			d.FailoverCount++
@@ -330,6 +358,7 @@ func (l *Ledger) ObserveFailover(providerID, regionID string, now time.Time) {
 	}
 	l.data.UpdatedAt = t.Unix()
 	l.dirty = true
+	return true
 }
 
 // Flush persists the ledger atomically to disk, throttled by flushMinInterval unless force=true.
@@ -429,7 +458,7 @@ func dayBarState(d DailyStats) string {
 	} else if d.FailoverCount > 0 {
 		failRate = float64(d.FailoverCount)
 	}
-	if uptime < 70 || (d.Rounds > 0 && d.AvailableRounds == 0) || failRate > 1.5 {
+	if uptime < 70 || (d.Rounds > 0 && d.AvailableRounds == 0) || failRate > 2.0 {
 		return "down"
 	}
 	if uptime < 95 || failRate > 0.35 || (d.ProbeTotal > 0 && float64(d.ProbePassed)/float64(d.ProbeTotal) < 0.75) {
@@ -575,9 +604,9 @@ func summarizeStats(entries []DailyStats, isProvider bool, role string, quotaExh
 func gradeSummary(s ReputationSummary, isProvider bool, role string, quotaExhausted bool) (string, string, string) {
 	if s.ObservedDays == 0 || (s.UptimePct == nil && s.ActiveHours < 0.2) {
 		if isProvider && quotaExhausted {
-			return "insufficient", "流量已耗尽", "当前套餐流量已用尽，口碑采样已冻结；额度重置或补充流量后自动恢复评估"
+			return "insufficient", "流量已耗尽", "套餐流量已耗尽，口碑采样已冻结"
 		}
-		return "insufficient", "数据积累中", "继续运行以累积 30 天实测样本后再评估"
+		return "insufficient", "数据积累中", "继续运行以积累实测样本"
 	}
 	uptime := 100.0
 	if s.UptimePct != nil {
@@ -595,45 +624,62 @@ func gradeSummary(s ReputationSummary, isProvider bool, role string, quotaExhaus
 	if !isProvider {
 		switch {
 		case uptime >= 97 && failRate <= 0.15:
-			return "excellent", "极稳推荐", "可用率高且断流极少，适合作为长期锚定地区"
+			return "excellent", "极稳推荐", "在线率高且极少切流，适合长期优先使用"
 		case uptime >= 90 && failRate <= 0.45:
-			return "good", "整体稳健", "日常可用性良好，偶发波动可由同区主备消化"
+			return "good", "整体稳健", "日常可用性良好，偶有波动可自动消化"
 		case uptime >= 75:
-			return "watch", "波动偏多", "节点常有局部不可用或掉线，建议备足备用机场"
+			return "watch", "偶有波动", "部分节点偶有掉线，建议保留多机场互备"
 		default:
-			return "poor", "长期欠佳", "近期频繁不可用或无健康路径，不建议长期手动锁定"
+			return "poor", "不稳定", "近期频繁不可用，不建议长期锁定"
 		}
 	}
 
+	earlySample := s.ObservedDays < 2 && s.ActiveHours < 6.0
 	var grade, label, advice string
 	switch {
 	case uptime >= 97 && failRate <= 0.15 && probeRate >= 80:
 		grade, label = "excellent", "主力推荐"
 		if role == "reserve" {
-			advice = "备用机场实测极其稳健，可考虑升为主用并长期续费"
+			advice = "备用表现极稳，可升为主用"
 		} else {
-			advice = "高速且断流极少、服务解锁稳定，建议长期续费作主力"
+			advice = "低延迟且极少切流，推荐作主力"
 		}
 	case uptime >= 90 && failRate <= 0.40 && probeRate >= 60:
 		grade, label = "good", "表现稳健"
-		advice = "整体可靠性良好，可继续保留在主力/主备阵列"
-	case uptime >= 78 && failRate <= 1.0:
+		advice = "整体稳定可靠，可保留在主备队列"
+	case earlySample && uptime >= 90 && probeRate >= 75 && failRate < 3.0:
+		grade, label = "watch", "偶有切流"
+		advice = "首日样本较少；节点池在线正常，个别节点有过切流，继续观察"
+	case uptime >= 95 && probeRate >= 75 && failRate <= 1.5:
+		grade, label = "watch", "偶有切流"
+		if role == "primary" {
+			advice = "节点池在线正常，但单节点偶有切流，建议继续观察"
+		} else {
+			advice = "节点池在线正常，个别节点存在波动，适合作为备用"
+		}
+	case uptime >= 78 && failRate <= 1.0 && probeRate >= 60:
 		grade, label = "watch", "建议观察"
 		if role == "primary" {
-			advice = "近期波动或断流偏高，建议调降为备用（reserve）观察一周期"
+			advice = "近期切流偏多，建议暂降为备用观察"
 		} else {
-			advice = "近期存在明显波动，建议仅作局部地区备用并观察后续表现"
+			advice = "近期存在波动，建议仅作备用观察"
 		}
 	default:
 		grade, label = "poor", "不稳定"
-		advice = "可用率偏低或实战断流频繁，建议调为备用或下个计费周期考虑淘汰"
+		if uptime >= 95 && probeRate >= 75 {
+			advice = "节点池在线，但实战单节点切流频繁，建议调为备用"
+		} else if probeRate < 60 && uptime >= 90 {
+			advice = "业务探针通过率偏低或切流频繁，建议调为备用"
+		} else {
+			advice = "在线率偏低或频繁断流，建议降为备用或评估淘汰"
+		}
 	}
 
 	if quotaExhausted {
 		if grade == "excellent" || grade == "good" {
-			advice = "耗尽前线路表现稳健；当前流量已耗尽（口碑采样已冻结），建议升档套餐或补充流量包"
+			advice = "耗尽前表现稳健；当前流量已用尽（采样已冻结），建议升档套餐容量或补充流量包"
 		} else {
-			advice = "当前套餐流量已耗尽，口碑采样已冻结；待额度恢复后继续观察线路质量"
+			advice = "套餐流量已耗尽，口碑采样已冻结"
 		}
 	}
 	return grade, label, advice
@@ -786,15 +832,16 @@ func (l *Ledger) BuildMonthlyReview(providers []ReviewEntity, regions []ReviewEn
 	}
 
 	var recs []string
+	var frozenNames []string
 	var bestReserve *MonthlyProviderItem
 	var weakPrimary *MonthlyProviderItem
 	for i := range provItems {
 		item := &provItems[i]
 		if item.QuotaExhausted {
 			if item.Grade == "excellent" || item.Grade == "good" {
-				recs = append(recs, fmt.Sprintf("「%s」耗尽前线路表现%s，当前流量已用尽，建议升档套餐容量或补充流量包。", item.DisplayName, item.GradeLabel))
+				recs = append(recs, fmt.Sprintf("「%s」耗尽前%s，建议升档套餐容量或补充流量包。", item.DisplayName, item.GradeLabel))
 			} else if item.Grade == "insufficient" {
-				recs = append(recs, fmt.Sprintf("「%s」当前套餐流量已耗尽，口碑采样已自动冻结（不计为线路不稳定）。", item.DisplayName))
+				frozenNames = append(frozenNames, item.DisplayName)
 			}
 			continue
 		}
@@ -804,33 +851,38 @@ func (l *Ledger) BuildMonthlyReview(providers []ReviewEntity, regions []ReviewEn
 		if item.Role == "primary" && (item.Grade == "watch" || item.Grade == "poor") && weakPrimary == nil {
 			weakPrimary = item
 		}
-		if item.Grade == "poor" {
-			recs = append(recs, fmt.Sprintf("「%s」近 30 天稳定性评为不稳定（%s），建议下调为主备之外或评估到期不再续费。", item.DisplayName, item.Advice))
+		if item.Grade == "watch" && item.GradeLabel == "偶有切流" {
+			recs = append(recs, fmt.Sprintf("「%s」节点池在线正常，偶有单节点切流（%d 次），继续观察即可。", item.DisplayName, item.FailoverCount))
+		} else if item.Grade == "poor" {
+			recs = append(recs, fmt.Sprintf("「%s」%s。", item.DisplayName, item.Advice))
 		}
 	}
+	if len(frozenNames) > 0 {
+		recs = append(recs, fmt.Sprintf("「%s」流量已耗尽，口碑采样已冻结。", strings.Join(frozenNames, "」「")))
+	}
 	if bestReserve != nil && weakPrimary != nil {
-		recs = append(recs, fmt.Sprintf("备用机场「%s」（%s）综合表现优于当前主用「%s」（%s），可考虑对调主备角色。", bestReserve.DisplayName, bestReserve.GradeLabel, weakPrimary.DisplayName, weakPrimary.GradeLabel))
+		recs = append(recs, fmt.Sprintf("备用「%s」（%s）综合表现优于主用「%s」，可考虑对调主备。", bestReserve.DisplayName, bestReserve.GradeLabel, weakPrimary.DisplayName))
 	} else if bestReserve != nil {
-		recs = append(recs, fmt.Sprintf("备用机场「%s」近 30 天表现优异，若主力套餐到期可直接升级顶替。", bestReserve.DisplayName))
+		recs = append(recs, fmt.Sprintf("备用「%s」表现稳健，主力到期时可直接顶替。", bestReserve.DisplayName))
 	}
 	if len(regItems) > 0 && (regItems[0].Grade == "excellent" || regItems[0].Grade == "good") {
 		delayNote := ""
 		if regItems[0].AvgEffectiveDelayMS != nil {
-			delayNote = fmt.Sprintf("（长期等效 %dms）", *regItems[0].AvgEffectiveDelayMS)
+			delayNote = fmt.Sprintf("（等效 %dms）", *regItems[0].AvgEffectiveDelayMS)
 		}
-		recs = append(recs, fmt.Sprintf("当前长期表现最佳地区为「%s」%s，自动选优会在冷启动或换区时优先锚定。", regItems[0].DisplayName, delayNote))
+		recs = append(recs, fmt.Sprintf("当前最稳地区为「%s」%s，自动选优优先使用。", regItems[0].DisplayName, delayNote))
 	}
 	if len(recs) == 0 {
 		if maxObserved == 0 {
-			recs = append(recs, "正在积攒首轮 30 天日常口碑样本，保持开启即可自动沉淀每日稳定率与实战断流数据。")
+			recs = append(recs, "正在积累首轮实测样本，保持运行即可自动生成口碑参考。")
 		} else {
-			recs = append(recs, "当前已启用的机场与地区整体表现平稳，暂无需调整主备分级。")
+			recs = append(recs, "各机场与地区整体表现平稳，无需调整主备。")
 		}
 	}
 
 	headline := fmt.Sprintf("近 %d 天口碑账本（已累积 %d 天实测）", MaxDays, maxObserved)
 	if maxObserved == 0 {
-		headline = "30 天口碑账本已启用（正在积累首日样本）"
+		headline = "30 天口碑账本（正在积累首日样本）"
 	}
 	return MonthlyReview{
 		WindowDays:      MaxDays,

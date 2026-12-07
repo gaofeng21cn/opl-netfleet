@@ -355,11 +355,16 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 					break
 				}
 			}
-			if nodeUID != "" || provID != "" {
-				app.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+			nodeKey := leaf
+			if nodeUID != "" {
+				nodeKey = nodeUID
 			}
-			app.health.RecordTimelineFailover(provID, regID, nowAt)
-			app.ledger.ObserveFailover(provID, regID, nowAt)
+			if app.ledger.ObserveFailoverForNode(provID, regID, nodeKey, nowAt) {
+				if nodeUID != "" || provID != "" {
+					app.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+				}
+				app.health.RecordTimelineFailover(provID, regID, nowAt)
+			}
 			app.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
 				"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
 			})
@@ -683,9 +688,14 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 			a.healthFailoverAt[egID] = now
 			seenEg[egID] = true
 			triggered = true
-			a.health.ObserveFailoverWithProvider(n.UID, n.ProviderID, now)
-			a.health.RecordTimelineFailover(n.ProviderID, n.RegionID, now)
-			a.ledger.ObserveFailover(n.ProviderID, n.RegionID, now)
+			nodeKey := full
+			if n.UID != "" {
+				nodeKey = n.UID
+			}
+			if a.ledger.ObserveFailoverForNode(n.ProviderID, n.RegionID, nodeKey, now) {
+				a.health.ObserveFailoverWithProvider(n.UID, n.ProviderID, now)
+				a.health.RecordTimelineFailover(n.ProviderID, n.RegionID, now)
+			}
 			a.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发同区优先重选", map[string]any{
 				"egress_id": egID, "leaf": full, "failures": 2,
 			})

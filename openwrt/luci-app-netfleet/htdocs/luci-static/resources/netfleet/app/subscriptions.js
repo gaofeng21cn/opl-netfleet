@@ -92,7 +92,7 @@ function showSubscriptions(controller, refresh) {
 				E('td', { 'class': source.using_previous_cache ? 'is-warning' : '' }, source.pending_update ? (source.using_previous_cache ? '待更新，继续使用上次可用缓存' : '待更新订阅后生效') : source.using_previous_cache ? '更新失败，沿用上次缓存' : source.cache_current ? '已生效' : '尚未更新'),
 				E('td', {}, [ button('编辑', function() { editSource(controller, state, source); }), ' ',
 					button('更新', function() {
-						ui.showModal('更新订阅', [ E('p', {}, '只更新“' + label + '”。内容未变化时不重载；使用中的内容变化后会重启核心并重新选优，已有连接可能中断。尚未使用的订阅只更新缓存。'),
+						ui.showModal('更新订阅', [ E('p', {}, '仅拉取「' + label + '」；内容有变更时自动热重载并重选线路。'),
 							E('div', { 'class': 'right' }, [ button('取消', function() { showSubscriptions(controller); }), ' ', button('确认更新', function() {
 								return runSubscription(controller, function() { return api.subscriptionsRefresh(source.id); });
 							}) ]) ]);
@@ -115,8 +115,8 @@ function showSubscriptions(controller, refresh) {
 		const cloudManaged = controller.siteSyncStatus && controller.siteSyncStatus.connected === true &&
 			controller.siteSyncStatus.managed_subscriptions_mode === 'cloud';
 		ui.showModal('管理订阅', [
-			cloudManaged ? E('div', { 'class': 'netfleet-cloud-notice', 'role': 'note' }, [ E('strong', {}, '云端统一托管'), E('span', {}, '当前站点已启用 OPL NetFleet Cloud 统一托管，建议在云端控制台增删订阅与分配主备，本机临时更改会在云端下次下发版本变更时被覆盖。') ]) : null,
-			E('p', {}, '地址与 User-Agent 修改后待更新订阅生效；名称、账户备注与重置日保存即生效。账户备注仅用于本机区分。'),
+			cloudManaged ? E('div', { 'class': 'netfleet-cloud-notice', 'role': 'note' }, [ E('strong', {}, '云端统一托管'), E('span', {}, '订阅与主备策略由 NetFleet Cloud 统一同步，本机临时修改会在下次云端下发时被覆盖。') ]) : null,
+			E('p', {}, '订阅地址与 User-Agent 修改后需更新订阅生效；名称、备注与重置日保存即生效。'),
 			E('table', { 'class': 'table' }, [ E('thead', {}, E('tr', {}, [ '名称', '节点', '流量重置日', '订阅地址', '状态', '操作' ].map(function(label) { return E('th', {}, label); }))), E('tbody', {}, rows) ]),
 			E('div', { 'class': 'right' }, [ button('刷新列表', function() { return showSubscriptions(controller, true); }), ' ', button('新增订阅', function() { editSource(controller, state, null); }), ' ', button('关闭', function() {
 				ui.hideModal();

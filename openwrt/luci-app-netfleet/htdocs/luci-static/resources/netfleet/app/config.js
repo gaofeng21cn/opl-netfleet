@@ -917,7 +917,7 @@ function routing(controller) {
 	});
 	return E('section', {}, [
 		E('div', { 'class': 'netfleet-section-heading' }, [
-			sectionHeading('业务卡片库', '统一设置每项业务的默认归属底座（固定直连 / 海外加速）与是否启用独立选路；未激活卡片零策略组开销，也可新建自定义业务卡片。'),
+			sectionHeading('业务卡片库', '统一设置各业务的默认底座（固定直连 / 海外加速）与独立选路；未启用项零开销。'),
 			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-action', 'click': function() { openCreateCustomCardModal(controller); } }, '+ 新建业务卡片')
 		]),
 		E('div', { 'class': 'netfleet-card-workbench-toolbar' }, [
@@ -931,7 +931,7 @@ function routing(controller) {
 		E('div', { 'class': 'netfleet-card-workbench-list' }, cardItems.length ? cardItems : [
 			E('p', { 'class': 'netfleet-empty-note' }, '没有匹配的业务卡片。')
 		]),
-		sectionHeading('自定义单条分流规则', '针对零散域名后缀或 IP 网段直接指定出口或直连。按表格顺序首次匹配；成组业务建议上方「新建业务卡片」。'),
+		sectionHeading('自定义单条分流规则', '为零散域名或 IP 网段指定出口，按顺序首次匹配；成组业务建议新建业务卡片。'),
 		E('div', { 'class': 'netfleet-config-table netfleet-routing-table' }, [
 			E('table', {}, [ E('thead', {}, E('tr', {}, [ E('th', {}, '匹配类型'), E('th', {}, '匹配内容'), E('th', {}, '使用出口'), E('th', {}, '操作') ])), E('tbody', {}, rows) ])
 		]),
@@ -1121,19 +1121,19 @@ function safety(controller) {
 			E('p', {}, '最终退路：原生配置恢复失败时，停止 ' + controller.configDraft.backend.display_name + ' 并恢复网络直通。')
 		]),
 		E('div', { 'class': 'netfleet-config-rows' }, [
-			fieldRow('Tailscale 直连例外', '默认开启。放行 Tailscale 控制与中继域名、STUN（UDP/3478）、Peer Relay（UDP/40000 源/目的）及 WireGuard UDP 41641 源/目的端口，并在 OpenWrt 内核绕过 TPROXY。', checkbox(value.tailscale_bypass !== false, value.tailscale_bypass !== false ? '已开启' : '已关闭', function(event) {
+			fieldRow('Tailscale 直连例外', '默认开启。放行 Tailscale 控制与中继流量，并在内核层绕过透明代理。', checkbox(value.tailscale_bypass !== false, value.tailscale_bypass !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.tailscale_bypass = event.target.checked; });
 			}, false, 'Tailscale 直连例外')),
-			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 QUIC 流量并回落到 HTTP/2 TCP，可显著提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
+			fieldRow('拦截代理 QUIC（UDP/443）', '默认开启。阻断经代理的 UDP 443 流量并回落至 HTTP/2，提升弱网与流媒体稳定性。', checkbox(value.block_proxy_quic !== false, value.block_proxy_quic !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.block_proxy_quic = event.target.checked; });
 			}, false, '拦截代理 QUIC（UDP/443）')),
-			fieldRow('直连下载 CDN 优选引擎', '默认开启。为直连游戏与系统生态提供 WAN 原生 CDN 多 IP 测速优选、IPv6 AAAA 抑制与 Xbox 静态包 302 国内镜像降级（遇全军覆没或 404 自动熔断回退）；关闭后立即释放优选记录并恢复默认 DNS。', checkbox(value.direct_cdn_opt !== false, value.direct_cdn_opt !== false ? '已开启' : '已关闭', function(event) {
+			fieldRow('直连下载 CDN 优选引擎', '默认开启。为直连游戏与系统更新提供多 IP 测速优选与镜像加速，异常时自动回退默认 DNS。', checkbox(value.direct_cdn_opt !== false, value.direct_cdn_opt !== false ? '已开启' : '已关闭', function(event) {
 				update(controller, function(next) { next.safety.direct_cdn_opt = event.target.checked; });
 			}, false, '直连下载 CDN 优选引擎'))
 		]),
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('h3', {}, '默认直连生态与逃生开关'),
-			E('p', {}, '单个生态下载异常时，可单独降级为普通直连（仅默认 DNS）或临时改走海外加速，不影响其他生态。')
+			E('p', {}, '单个生态下载异常时，可单独降级为普通直连或临时改走海外加速。')
 		]),
 		E('div', { 'class': 'netfleet-config-table netfleet-direct-eco-table' }, [
 			E('table', {}, [
@@ -1144,7 +1144,7 @@ function safety(controller) {
 		builtins.length ? E('div', { 'class': 'netfleet-probe-layer' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
 				E('h3', {}, '内置业务探针'),
-				E('p', {}, '随 probes.v1 内置并按服务绑定的启用出口自动聚合门禁校验；仅需在此微调门禁策略或启停状态。')
+				E('p', {}, '按启用出口自动校验业务资格，可在此微调门禁策略或启停。')
 			]),
 			E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table netfleet-probe-builtin' }, [
 				E('table', {}, [
@@ -1155,7 +1155,7 @@ function safety(controller) {
 		]) : null,
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('h3', {}, builtins.length ? '自定义业务探针' : '业务资格探针'),
-			E('p', {}, '探针绑定具体业务服务。资格通过的线路优先使用，业务不符合时按配置回退到海外加速，再退到直连。')
+			E('p', {}, '按具体业务校验线路资格；未通过时自动回退至海外加速或直连。')
 		]),
 		E('div', { 'class': 'netfleet-config-table netfleet-service-probe-table' }, [
 			E('table', {}, [
@@ -1340,15 +1340,15 @@ function render(controller) {
 	const canApply = changed || controller.config.pending_apply === true || !active;
 	const independent = ['network', 'files'].includes(controller.configSection);
 	const effect = ({
-		foundation: '选择生成规则的基础及退出时恢复的配置。应用后会重新生成并切换运行配置。',
-		providers: '在同一页维护订阅源和参与机场；新订阅默认加入主用机场，额度耗尽只暂时失去选路资格。',
-		regions: '设置节点名称如何归入地区以及哪些地区参与选优。应用后重新生成地区候选。',
-		egresses: '设置各出口可选的地区与回退出口。',
-		routing: '设置域名应走的出口。应用后生成运行规则，已有连接可能保留原路径。',
-		automation: '设置设备自行更新订阅与选优的周期。应用后由设备调度，不依赖浏览器在线。',
-		safety: '设置切换门槛及连通性检查。地区内节点切换与跨地区切换分别控制。',
-		network: '独立管理代理接入、DNS 与监听。每项操作单独确认；不同时提交运行策略草稿。',
-		files: '独立管理配置文件、备份及恢复。备份恢复可能改变设备配置，执行前会说明影响。'
+		foundation: '设置规则生成基础与停用恢复目标。',
+		providers: '维护订阅源与参与机场；流量耗尽仅暂停选路，不改变参与状态。',
+		regions: '管理识别到的地区及是否参与自动选优。',
+		egresses: '设置各出口的可选地区范围与回退链路。',
+		routing: '管理业务卡片归属底座、独立选路与单条分流规则。',
+		automation: '设置后台自动选优、订阅刷新与分流数据更新周期。',
+		safety: '管理直连例外、CDN 优选、业务资格探针与切换门槛。',
+		network: '独立管理透明代理、DNS 与监听端口（单独确认并即时生效）。',
+		files: '管理配置文件、备份与恢复（独立于运行策略草稿）。'
 	})[controller.configSection];
 	function chooseSection(id) {
 		controller.configSection = id;

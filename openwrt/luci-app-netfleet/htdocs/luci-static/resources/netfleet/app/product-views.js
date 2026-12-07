@@ -206,17 +206,17 @@ function reasonText(status, egress, summary) {
 			? egress.selected_egress_id
 			: egress.fallback_egress;
 		const fallback = fallbackId ? byId(status && status.egresses, fallbackId) : null;
-		return '当前出口可用候选不足，流量已自动回退至' + (fallback ? egressName(fallback) : '海外加速') + '。';
+		return '当前出口候选不足，已自动回退至' + (fallback ? egressName(fallback) : '海外加速') + '。';
 	}
-	if (egress.state === 'direct_degraded') return '出口及回退链路均确认不可用，已自动进入直连降级并周期复测。';
-	if (egress.state === 'pending' || egress.state === 'unknown_grace') return '设备正在确认节点延迟与服务资格，请稍后刷新查看。';
-	if (!status.active) return 'NetFleet 尚未启用，当前由原生配置接管转发。';
+	if (egress.state === 'direct_degraded') return '出口与回退链路均不可用，已进入直连降级并定期复测。';
+	if (egress.state === 'pending' || egress.state === 'unknown_grace') return '正在确认节点延迟与服务资格，请稍后刷新。';
+	if (!status.active) return 'NetFleet 未启用，当前由原生配置转发。';
 	if (egress.user_mode === 'manual_region') {
 		const locked = regionName(status, egress.manual_region_id || egress.region_id);
-		return '已锁定地区为 ' + locked + '，该出口下全部服务均在此地区内自动选优。';
+		return '已锁定 ' + locked + '，组内服务仅在此地区自动选优。';
 	}
 	if (info.degradedCount > 0)
-		return '当前出口存在 ' + info.degradedCount + ' 项服务触发回退保护。';
+		return '含 ' + info.degradedCount + ' 项服务触发回退保护。';
 	return '';
 }
 
@@ -642,7 +642,7 @@ function directTrunkBar(status, expandable, controller) {
 		E('div', { 'class': 'netfleet-special-subset netfleet-direct-subset' }, [
 			E('div', { 'class': 'netfleet-special-subset-head' }, [
 				E('strong', {}, '↳ 独立接管子集'),
-				E('span', { 'class': 'netfleet-muted' }, '从固定直连剥离 · 已激活 ' + String(activeDirectCards.length) + ' 项（到期或点击「恢复直连」即刻归位）')
+				E('span', { 'class': 'netfleet-muted' }, '已启用 ' + String(activeDirectCards.length) + ' 项 · 到期或点击「恢复直连」即归位')
 			]),
 			simpleTable([ '业务卡片', '当前地区', '当前机场', '当前延迟', '状态与资格', '操作' ], directOverrideRows, '未开启直连卡片独立接管', 'netfleet-overview-exit-table netfleet-special-table')
 		])
@@ -694,7 +694,7 @@ function overviewExitSummary(status, navigate, controller) {
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('div', {}, [
 				E('h3', {}, '出口态势'),
-				E('div', { 'class': 'cbi-section-descr' }, '固定直连与海外加速两大主干；点击任意业务胶囊可临时切区或调整默认归属底座')
+				E('div', { 'class': 'cbi-section-descr' }, '固定直连与海外加速双主干；点击业务胶囊可临时切区或独立分流')
 			]),
 			E('div', { 'class': 'netfleet-inline-actions' }, headingActions)
 		]),
@@ -724,7 +724,7 @@ function overviewExitSummary(status, navigate, controller) {
 
 	const overseasCapsulesRow = followingOverseas.length
 		? E('div', { 'class': 'netfleet-overseas-capsules' }, [
-			E('span', { 'class': 'netfleet-muted' }, '归属本底座（点击独立分流）：'),
+			E('span', { 'class': 'netfleet-muted' }, '跟随本主干（点击独立分流）：'),
 			E('div', { 'class': 'netfleet-trunk-tags' }, followingOverseas.map(function(c) { return renderServiceCapsule(c, controller); }))
 		])
 		: null;
@@ -791,13 +791,13 @@ function overviewExitSummary(status, navigate, controller) {
 	const subsetChildren = [
 		E('div', { 'class': 'netfleet-special-subset-head' }, [
 			E('strong', {}, '↳ 特殊规则子集'),
-			E('span', { 'class': 'netfleet-muted' }, '从海外加速按需剥离 · 已启用 ' + String(activeCount) + ' / ' + String(totalCount))
+			E('span', { 'class': 'netfleet-muted' }, '已启用 ' + String(activeCount) + ' / ' + String(totalCount))
 		])
 	];
 	if (specialRows.length) {
 		subsetChildren.push(simpleTable([ '特殊规则', '当前地区', '当前机场', '当前延迟', '状态与资格', '模式' ], specialRows, '未启用独立特殊规则', 'netfleet-overview-exit-table netfleet-special-table'));
 	} else {
-		subsetChildren.push(E('p', { 'class': 'netfleet-muted netfleet-special-empty' }, '当前未开启独立特殊规则，全部海外流量均由上方「海外加速」统一承接。'));
+		subsetChildren.push(E('p', { 'class': 'netfleet-muted netfleet-special-empty' }, '未启用独立特殊规则，海外流量统一走「海外加速」。'));
 	}
 	if (disabled.length) {
 		subsetChildren.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、')));
@@ -1113,7 +1113,7 @@ function exitsPage(status, controller) {
 		primary.classList.add('is-trunk-primary');
 		if (followingOverseas.length) {
 			const capsuleStrip = E('div', { 'class': 'netfleet-overseas-capsules' }, [
-				E('span', { 'class': 'netfleet-muted' }, '归属本底座（点击胶囊可临时切区或开启独立分流）：'),
+				E('span', { 'class': 'netfleet-muted' }, '跟随本主干（点击胶囊可临时切区或独立分流）：'),
 				E('div', { 'class': 'netfleet-trunk-tags' }, followingOverseas.map(function(c) { return renderServiceCapsule(c, controller); }))
 			]);
 			if (typeof primary.appendChild === 'function') primary.appendChild(capsuleStrip);
@@ -1124,13 +1124,13 @@ function exitsPage(status, controller) {
 	if (specialEnabled.length || disabled.length) {
 		const subsetNodes = [
 			E('div', { 'class': 'netfleet-exits-subset-head' }, [
-				E('strong', {}, '↳ 特殊规则子集（从海外加速按需剥离 · 已启用 ' + String(specialEnabled.length) + ' / ' + String(specialTotal) + '）'),
-				E('span', { 'class': 'netfleet-muted' }, '未启用独立分流或候选耗尽时，流量自动归入/回退至上方「海外加速」')
+				E('strong', {}, '↳ 特殊规则子集（已启用 ' + String(specialEnabled.length) + ' / ' + String(specialTotal) + '）'),
+				E('span', { 'class': 'netfleet-muted' }, '未启用或无可用节点时，自动回退至「海外加速」')
 			])
 		];
 		specialEnabled.forEach(function(egress) { subsetNodes.push(egressPanel(status, egress, controller)); });
 		if (disabled.length) {
-			subsetNodes.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、') + '（流量直接归入海外加速，组内探针自动休眠）'));
+			subsetNodes.push(E('p', { 'class': 'netfleet-folded-egresses' }, '已关闭并入海外加速：' + disabled.map(egressName).join('、')));
 		}
 		content.push(E('div', { 'class': 'netfleet-exits-subset' }, subsetNodes));
 	}
@@ -1263,7 +1263,7 @@ function measurementCell(value, status) {
 	const unmeasured = entries.filter(function(entry) { return !entry.ok && entry.quota_state !== 'exhausted'; }).length;
 	const explanation = function(reason) { return measurementReasons[reason || 'measurement_unavailable'] || '未取得有效测速，原因暂无法解释'; };
 	const details = [ E('summary', {}, '查看测速详情' + (entries.length ? '（' + entries.length + ' 项）' : '')),
-		E('p', {}, '每项对应一个机场在一个地区的候选线路，显示本轮测速结果；测速失败仅表示未取得有效延迟，核心不提供更细的错误原因。') ];
+		E('p', {}, '各地区代表线路的本轮测速结果；测速失败仅表示未取得有效延迟。') ];
 	if (entries.length) details.push(E('ul', {}, entries.map(function(entry) {
 		const provider = (status.providers || []).find(function(item) { return item.id === entry.provider_id; });
 		const currentQuota = provider && provider.quota;
@@ -1469,8 +1469,9 @@ function monthlyReviewCard(review) {
 			E('span', { 'class': 'nf-grade-pill is-' + (item.grade || 'insufficient') }, text(item.grade_label, '待评估')),
 			item.quota_exhausted && item.grade !== 'insufficient' ? E('span', { 'class': 'nf-grade-pill is-insufficient' }, '流量耗尽') : null
 		].filter(Boolean);
-		if (finite(item.uptime_pct)) children.push(E('small', {}, Number(item.uptime_pct).toFixed(1) + '%'));
+		if (finite(item.uptime_pct)) children.push(E('small', {}, '在线 ' + Number(item.uptime_pct).toFixed(1) + '%'));
 		if (finite(item.avg_effective_delay_ms)) children.push(E('small', {}, String(item.avg_effective_delay_ms) + 'ms'));
+		if (Number(item.failover_count) > 0) children.push(E('small', { 'class': 'nf-chip-failover' }, '切流 ' + String(item.failover_count) + ' 次'));
 		return E('span', { 'class': 'nf-monthly-chip' }, children);
 	});
 	const recs = (review.recommendations || []).map(function(rec) { return E('li', {}, rec); });
@@ -1478,7 +1479,7 @@ function monthlyReviewCard(review) {
 		E('div', { 'class': 'nf-monthly-head' }, [
 			E('div', {}, [
 				E('h3', {}, text(review.headline, '30 天口碑账本')),
-				E('p', {}, '综合实战断流率、长期等效延迟、可用率与服务探针通过率，用于月度续费与主备调优决策。')
+				E('p', {}, '按近 30 天在线率、切流次数与等效延迟综合评估，辅助续费与主备决策。')
 			]),
 			copyBtn
 		]),
@@ -1605,7 +1606,7 @@ function providersPage(status, controller) {
 			controller.siteSyncStatus.managed_subscriptions_mode === 'cloud'
 			? E('div', { 'class': 'netfleet-cloud-notice', 'role': 'note' }, [
 				E('strong', {}, '云端统一托管'),
-				E('span', {}, '当前站点订阅已由 OPL NetFleet Cloud 统一托管，建议在云端控制台修改授权、主备角色与规则配置。')
+				E('span', {}, '订阅与主备策略由 NetFleet Cloud 统一同步，建议在云端控制台修改。')
 			])
 			: null,
 		E('div', { 'class': 'cbi-section netfleet-subscription-summary' }, [
@@ -1628,7 +1629,7 @@ function providersPage(status, controller) {
 			], 'is-five')
 		]),
 		E('section', {}, [ monthlyReviewCard(status.monthly_review), tableTools('机场', state, update), E('p', { 'class': 'netfleet-table-caption' }, availabilityMeasured ?
-			'资源数：当前可用 / 已加载。选路与口碑结合节点可用率、实战断流率与等效延迟，而非单次瞬时延迟。' : status.active ? '控制接口暂不可读；以下延迟为历史有效测量。' : 'NetFleet 未接管；以下延迟为历史有效测量。'), workspace ].filter(Boolean))
+			'资源数：当前可用 / 已加载；自动选路综合可用率、切流频率与等效延迟。' : status.active ? '控制接口暂不可读；以下延迟为历史测量。' : 'NetFleet 未接管；以下延迟为历史测量。'), workspace ].filter(Boolean))
 	].filter(Boolean);
 }
 
@@ -1767,7 +1768,7 @@ function regionsPage(status, controller) {
 	});
 	const inlineHelp = E('details', { 'class': 'nf-inline-help' }, [
 		E('summary', {}, '口径说明'),
-		E('p', {}, '可用资源为核心标记的健康数 / 已加载总数；候选测速为每个机场在该地区核验的一条代表线路。点击地区名称可在右侧查看节点罚时拆解、历史均值与 30 天口碑；流量耗尽机场不计入故障分母。')
+		E('p', {}, '可用资源为健康数 / 已加载数；流量耗尽机场不计入故障。点击地区名称查看节点罚时与 30 天记录。')
 	]);
 	const metaBar = E('div', { 'class': 'nf-table-meta-bar' }, [ caption, emptyToggle, inlineHelp ]);
 	const headers = hasAnyStability
@@ -1795,7 +1796,7 @@ function regionsPage(status, controller) {
 			stabilityDot(downReg > 0 && healthyReg === 0 ? 'down' : warnReg > 0 ? 'warning' : 'healthy'),
 			E('strong', {}, '地区稳定性概览：' + healthyReg + ' 个健康稳定' + (warnReg > 0 ? (' · ' + warnReg + ' 个波动或降级') : '') + (downReg > 0 ? (' · ' + downReg + ' 个不可用') : ''))
 		]),
-		E('span', { 'class': 'nf-stability-banner-note' }, '默认按健康度与等效耗时排序；点击地区名称可查看节点罚时与历史明细。')
+		E('span', { 'class': 'nf-stability-banner-note' }, '按健康度与等效延迟排序；点击地区查看节点明细。')
 	]) : null;
 	return [ selectionToolbar(status, controller), E('section', {}, [ banner, tableTools('地区', state, update, '稳定性与等效延迟（从优到劣）'), metaBar, workspace ].filter(Boolean)) ].filter(Boolean);
 }
@@ -1959,7 +1960,7 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 		eventContent.push(pagination);
 	const connectionContent = E('details', { 'class': 'netfleet-connection-details' }, [
 		E('summary', {}, connectionsLoading ? '正在读取当前活动连接…' : '展开当前活动连接快照'),
-		E('p', { 'class': 'netfleet-connection-note' }, connectionDescription + ' 详细规则命中链、连接流量和实时代理组观察请使用 Zashboard；NetFleet 不把瞬时连接快照累计为持久化统计。'),
+		E('p', { 'class': 'netfleet-connection-note' }, connectionDescription + ' 完整连接与实时流量请打开右上角 Zashboard 查看。'),
 		simpleTable([ '目标', '端口', '网络', '命中规则 / 规则集', '实际链路' ], connectionRows, connectionsLoading ? '正在读取当前活动连接…' : '当前没有活动连接', 'netfleet-connection-table')
 	]);
 	return [
@@ -1968,10 +1969,10 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 			metricGrid(diagnostics),
 			E('div', { 'class': 'netfleet-diagnostic-note' }, [
 				E('strong', {}, '原始日志：' + logRetention),
-				E('span', {}, events.core_lines_persistent === false ? '仅展示核心当前保留的最近日志，不作为持久事件记录。' : '由设备日志策略负责保留。')
+				E('span', {}, events.core_lines_persistent === false ? '仅展示核心最近内存日志。' : '由设备日志策略保留。')
 			])
 		]),
-		section('当前活动连接', '辅助诊断快照，不代表完整的 Mihomo 观察面。', [ connectionContent ]),
+		section('当前活动连接', '活动连接命中快照（最多 50 条）。', [ connectionContent ]),
 		section('Mihomo 原始日志', null, [ E('pre', {}, (events.core_lines || []).join('\n') || '暂无相关原始日志。') ])
 	];
 }

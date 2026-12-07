@@ -147,3 +147,74 @@ func TestDaemonLogWatcherDemotesBeforeReselectionAndSkipsAlreadySwitchedLeaf(t *
 		t.Fatalf("expected daemon LogWatcher + ObserveFailover to switch overseas to [p1] TW 01 despite 30ms 204 success, routes=%+v", d.rec.Snapshot().Routes)
 	}
 }
+
+func TestCheckActiveNodeHealthDeduplicatesSharedLeafFailoverAcrossMultipleEgresses(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	d.healthNow = func() time.Time { return now }
+
+	d.manifest = &compiler.Manifest{
+		Schema:    "opl-netfleet-manifest.v1",
+		Version:   1,
+		PolicySHA: "sha-multi-egress-dedup",
+		Providers: []compiler.ManifestProvider{{ID: "p1", Section: "p1", Role: "primary", Digest: "d1"}},
+		Nodes: []compiler.ManifestNode{
+			{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary"},
+			{ProviderID: "p1", Name: "HK 02", UID: "u-hk02", RegionID: "hong_kong", Role: "primary"},
+		},
+	}
+	if err := d.rec.SetRuntimeState(context.Background(), true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rec.SetRoutes(context.Background(), []reconciler.RouteState{
+		{
+			ID: "ru-overseas", EgressID: "overseas", Name: "海外加速",
+			SelectedGroup: "海外加速", SelectedLeaf: "[p1] HK 01",
+			ProviderID: "p1", RegionID: "hong_kong", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 18,
+		},
+		{
+			ID: "ru-openai", EgressID: "openai", Name: "OpenAI",
+			SelectedGroup: "OpenAI", SelectedLeaf: "[p1] HK 01",
+			ProviderID: "p1", RegionID: "hong_kong", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 18,
+		},
+		{
+			ID: "ru-claude", EgressID: "claude", Name: "Claude",
+			SelectedGroup: "Claude", SelectedLeaf: "[p1] HK 01",
+			ProviderID: "p1", RegionID: "hong_kong", Role: "primary",
+			DataPath: "preferred", State: "normal", DelayMS: 18,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d.healthProbe = func(_ context.Context, nodes []prober.Node) (map[string]bool, error) {
+		out := make(map[string]bool, len(nodes))
+		for _, n := range nodes {
+			out[compiler.NodeName(n.ProviderID, n.Name)] = false
+		}
+		return out, nil
+	}
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselected = append(reselected, egressID)
+		return nil
+	}
+
+	if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(45 * time.Second)
+	if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(reselected) != 3 {
+		t.Fatalf("expected all 3 egresses sharing [p1] HK 01 to reselect, got %v", reselected)
+	}
+	sum := d.ledger.ProviderSummary("p1", "primary", now)
+	if sum.FailoverCount != 1 {
+		t.Fatalf("expected shared single-leaf failover across 3 egresses to record 1 failover, got %d", sum.FailoverCount)
+	}
+}

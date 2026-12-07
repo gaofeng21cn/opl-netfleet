@@ -229,7 +229,7 @@ export function MonthlyReviewCard({ review }: { review?: MonthlyReviewSummary | 
       <div className="nf-monthly-head">
         <div>
           <h3>{review.headline}</h3>
-          <p>综合实战断流率、长期等效延迟、可用率与服务探针通过率，用于月度续费与主备调优决策。</p>
+          <p>按近 30 天在线率、切流次数与等效延迟综合评估，辅助续费与主备决策。</p>
         </div>
         <button type="button" className="nf-button-secondary" onClick={copyReport}>
           {copied ? '已复制月度报告' : '复制月度报告'}
@@ -242,8 +242,9 @@ export function MonthlyReviewCard({ review }: { review?: MonthlyReviewSummary | 
               <strong>{item.display_name}</strong>
               <span className={`nf-grade-pill is-${item.grade}`}>{item.grade_label}</span>
               {item.quota_exhausted && item.grade !== 'insufficient' && <small>流量已尽</small>}
-              {item.uptime_pct != null && <small>{item.uptime_pct.toFixed(1)}%</small>}
+              {item.uptime_pct != null && <small>在线 {item.uptime_pct.toFixed(1)}%</small>}
               {item.avg_effective_delay_ms != null && <small>{item.avg_effective_delay_ms}ms</small>}
+              {item.failover_count > 0 && <small className="nf-chip-failover">切流 {item.failover_count} 次</small>}
             </span>
           ))}
         </div>

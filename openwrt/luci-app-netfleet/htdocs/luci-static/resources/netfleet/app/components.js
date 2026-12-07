@@ -180,7 +180,7 @@ function softwareSection(controller, snapshot) {
 	const header = E('div', { 'class': 'netfleet-section-heading' }, [
 		E('div', {}, [
 			E('h3', {}, '核心软件与版本更新'),
-			E('p', { 'class': 'cbi-section-descr' }, '管理 NetFleet 控制面、LuCI 前端与 Mihomo 核心的签名升级；升级在独立事务中执行并支持健康超时自动回退。')
+			E('p', { 'class': 'cbi-section-descr' }, '管理控制面、LuCI 前端与 Mihomo 核心的签名升级，异常时自动回滚。')
 		]),
 		E('div', { 'class': 'netfleet-inline-actions' }, [refreshBtn, checkBtn, rollbackBtn, packageManagerLink(controller)].filter(Boolean))
 	]);
@@ -410,7 +410,7 @@ function updaterPolicySection(controller, snapshot) {
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('div', {}, [
 				E('h3', {}, '自动更新策略'),
-				E('p', { 'class': 'cbi-section-descr' }, '设置后台定时检查发布源的方式；同主版本（如 0.9.x）支持在空闲时段静默升级，跨主版本升级始终需人工确认。')
+				E('p', { 'class': 'cbi-section-descr' }, '后台定时检查新版本；同主版本补丁支持在空闲窗口自动升级。')
 			]),
 			E('div', { 'class': 'netfleet-inline-actions' }, [saveBtn])
 		]),
@@ -612,7 +612,7 @@ function cloudSyncSection(controller, snapshot) {
 		E('div', { 'class': 'netfleet-section-heading' }, [
 			E('div', {}, [
 				E('div', { 'class': 'netfleet-inline-actions' }, [E('h3', {}, '云端多站点同步'), badge]),
-				E('p', { 'class': 'cbi-section-descr' }, '可绑定到自建 OPL NetFleet Cloud 控制台，统一分发机场订阅与主备策略，并实时查看各站点出口与流量状态。')
+				E('p', { 'class': 'cbi-section-descr' }, '接入 NetFleet Cloud 控制台，集中同步机场订阅、主备策略与站点状态。')
 			]),
 			E('div', { 'class': 'netfleet-inline-actions' }, [enrollBtn])
 		]),

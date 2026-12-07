@@ -119,6 +119,52 @@ func TestLedgerFlushThrottlingAndNormalizedFailoverRate(t *testing.T) {
 	}
 }
 
+func TestObserveFailoverForNodeCoalescesMultiEgressAndGuardsDay1HighUptime(t *testing.T) {
+	l := NewLedger("")
+	cur := time.Date(2026, 12, 7, 16, 0, 0, 0, time.Local)
+
+	// Simulate Kuromis on Day 1: 16/16 available rounds (100.0% uptime), 17ms avg delay, 42/42 probes, 3.81h active.
+	for i := 0; i < 16; i++ {
+		l.ObserveRound(map[string]RoundEntitySnap{
+			"kuromis": {AvailableNodes: 34, TotalNodes: 37, BestEffectiveDelay: 17, BestRawDelay: 16, ProbeTotal: 3, ProbePassed: 3},
+		}, map[string]RoundEntitySnap{
+			"hong_kong": {AvailableNodes: 8, TotalNodes: 8, BestEffectiveDelay: 17, BestRawDelay: 16},
+		}, cur)
+	}
+	l.ObserveActiveTick([]string{"kuromis"}, []string{"hong_kong"}, 13725, cur)
+
+	// One shared HK leaf node failing across 3 egresses within 5 seconds must count as ONE failover, not 3.
+	if !l.ObserveFailoverForNode("kuromis", "hong_kong", "kuromis:hk-01", cur) {
+		t.Fatalf("expected first failover for node kuromis:hk-01 to record")
+	}
+	if l.ObserveFailoverForNode("kuromis", "hong_kong", "kuromis:hk-01", cur.Add(2*time.Second)) {
+		t.Fatalf("expected duplicate multi-egress failover for kuromis:hk-01 within 30s to be coalesced")
+	}
+	if l.ObserveFailoverForNode("kuromis", "hong_kong", "kuromis:hk-01", cur.Add(10*time.Second)) {
+		t.Fatalf("expected third multi-egress failover for kuromis:hk-01 within 30s to be coalesced")
+	}
+	// A distinct SG node failing later records normally.
+	if !l.ObserveFailoverForNode("kuromis", "singapore", "kuromis:sg-01", cur.Add(20*time.Minute)) {
+		t.Fatalf("expected distinct node kuromis:sg-01 failover to record")
+	}
+
+	sum := l.ProviderSummary("kuromis", "primary", cur.Add(25*time.Minute))
+	if sum.FailoverCount != 2 {
+		t.Fatalf("expected deduplicated FailoverCount=2, got %d", sum.FailoverCount)
+	}
+	if sum.Grade != "watch" || sum.GradeLabel != "偶有切流" {
+		t.Fatalf("expected 100%% uptime / 17ms Day-1 provider with 2 leaf switches graded watch/偶有切流 (not poor/不稳定), got %s/%s (%s)", sum.Grade, sum.GradeLabel, sum.Advice)
+	}
+
+	// Even with legacy 4 failovers on Day 1 (1.05/h) at 100% pool uptime & 100% probe pass, it must NOT be condemned as 不稳定.
+	l.ObserveFailover("kuromis", "hong_kong", cur.Add(40*time.Minute))
+	l.ObserveFailover("kuromis", "hong_kong", cur.Add(45*time.Minute))
+	legacySum := l.ProviderSummary("kuromis", "primary", cur.Add(50*time.Minute))
+	if legacySum.Grade == "poor" || legacySum.GradeLabel == "不稳定" {
+		t.Fatalf("100%% uptime / 100%% probe Day-1 sample must not show contradictory 不稳定 badge, got %+v", legacySum)
+	}
+}
+
 func TestRecordSelectionRoundPopulatesTimelineAndLedger(t *testing.T) {
 	health := prober.NewHealthTable()
 	ledger := NewLedger("")
@@ -221,6 +267,7 @@ func TestQuotaExhaustedIsolationAndDirtyLedgerSelfHealing(t *testing.T) {
 	review := ledger.BuildMonthlyReview([]ReviewEntity{
 		{ID: "doggo_a", DisplayName: "狗狗加速 · 主号", Role: "primary", Enabled: true, QuotaExhausted: true},
 		{ID: "doggo_b", DisplayName: "狗狗加速 · 副号", Role: "reserve", Enabled: true, QuotaExhausted: true},
+		{ID: "doggo_c", DisplayName: "狗狗加速 · 三号", Role: "reserve", Enabled: true, QuotaExhausted: true},
 	}, nil, now)
 	joined := strings.Join(review.Recommendations, "\n")
 	if strings.Contains(joined, "评为不稳定") {
@@ -228,5 +275,8 @@ func TestQuotaExhaustedIsolationAndDirtyLedgerSelfHealing(t *testing.T) {
 	}
 	if !strings.Contains(joined, "建议升档套餐容量或补充流量包") {
 		t.Fatalf("expected quota upgrade recommendation for high-grade exhausted provider, got: %s", joined)
+	}
+	if !strings.Contains(joined, "「狗狗加速 · 副号」「狗狗加速 · 三号」流量已耗尽") {
+		t.Fatalf("expected multiple frozen exhausted providers merged into one concise line, got: %s", joined)
 	}
 }

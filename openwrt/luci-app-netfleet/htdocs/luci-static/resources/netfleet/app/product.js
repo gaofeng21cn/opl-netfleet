@@ -55,10 +55,10 @@ function diagnosis(controller, displayName) {
 			event.preventDefault(); controller.diagnosisQuery = targetHost(input.value) || input.value; controller.redraw();
 		} }, [ E('label', { for: 'netfleet-diagnosis-target' }, '目标网站或 IP'), input, E('button', { 'class': 'btn cbi-button', type: 'submit', disabled: loading || null }, '查看链路') ]),
 		E('dl', { 'class': 'netfleet-diagnosis-checks' }, result.checks.map(function(check) { return E('div', {}, [ E('dt', {}, check.label), E('dd', {}, check.value) ]); })),
-		E('p', { 'class': 'netfleet-connection-note' }, (controller.status.active ? '当前由 NetFleet 接管。' : 'NetFleet 当前未接管，连接由现有运行配置负责。') + ' DNS 接入就绪不等于此网站解析成功。'),
-		E('div', { role: 'status' }, [ E('p', {}, loading ? '正在读取当前设备证据…' : result.message), E('p', {}, result.next) ]),
-		E('details', {}, [E('summary', {}, '如何判断网站体验'), E('p', {}, '出口延迟只对应配置的测速地址；保护检查通过，只说明当时所检查的路径成功，不代表所有网站或所有候选出口已通过验证。'),
-			E('p', {}, '网站慢：先在发生问题的设备上复现并读取实际链路，再对比同一设备、同一网站和相近时段的表现。不要仅凭延迟值反复刷新订阅或换区。')]),
+		E('p', { 'class': 'netfleet-connection-note' }, (controller.status.active ? '当前由 NetFleet 接管。' : 'NetFleet 未接管，连接由现有配置转发。') + ' DNS 接入就绪不等于具体域名解析成功。'),
+		E('div', { role: 'status' }, [ E('p', {}, loading ? '正在读取当前设备连接…' : result.message), E('p', {}, result.next) ]),
+		E('details', {}, [E('summary', {}, '如何判断网站体验'), E('p', {}, '出口延迟仅代表测速地址耗时；探针通过仅代表该服务资格正常。'),
+			E('p', {}, '遇到网站慢或打不开时，先输入域名查看实际命中链路，无需盲目刷新订阅或频繁换区。')]),
 		result.host && result.matches.length ? E('div', { 'class': 'netfleet-table-wrap' }, E('table', { 'class': 'table' }, [
 			E('thead', {}, E('tr', {}, ['目标', '协议 / 端口', '实际命中规则', '实际链路'].map(function(label) { return E('th', {}, label); }))),
 			E('tbody', {}, result.matches.map(function(item) { return E('tr', {}, [

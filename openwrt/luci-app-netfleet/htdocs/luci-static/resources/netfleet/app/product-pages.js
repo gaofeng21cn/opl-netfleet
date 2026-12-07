@@ -56,11 +56,13 @@ function writeDisplayCache(status, events, fetchedAt, readDurationMs) {
 let themeObserverBound = false;
 
 function syncHostTheme() {
-	// Follow explicit LuCI / Footstrap / Argon dark-mode flags first, then fall back
+	// Follow explicit LuCI / Footstrap / Argon / Bootstrap dark-mode flags first, then fall back
 	// to rendered background luminance when the host theme exposes no semantic flag.
 	const docEl = document.documentElement;
-	const explicitDark = docEl?.dataset?.darkmode === 'true' || document.body?.dataset?.darkmode === 'true';
-	const explicitLight = docEl?.dataset?.darkmode === 'false' || document.body?.dataset?.darkmode === 'false';
+	const explicitDark = docEl?.dataset?.darkmode === 'true' || document.body?.dataset?.darkmode === 'true' ||
+		docEl?.dataset?.theme === 'dark' || docEl?.dataset?.bsTheme === 'dark';
+	const explicitLight = docEl?.dataset?.darkmode === 'false' || document.body?.dataset?.darkmode === 'false' ||
+		docEl?.dataset?.theme === 'light' || docEl?.dataset?.bsTheme === 'light';
 	if (explicitDark) {
 		docEl.dataset.netfleetTheme = 'dark';
 		return;
@@ -81,7 +83,7 @@ function ensureStyles() {
 	if (!themeObserverBound && typeof MutationObserver === 'function' && document.documentElement?.addEventListener) {
 		themeObserverBound = true;
 		const obs = new MutationObserver(syncHostTheme);
-		obs.observe(document.documentElement, { attributes: true, attributeFilter: [ 'data-darkmode', 'class', 'style' ] });
+		obs.observe(document.documentElement, { attributes: true, attributeFilter: [ 'data-darkmode', 'data-theme', 'data-bs-theme', 'class', 'style' ] });
 	}
 	const href = resourceUrl('native.css');
 	let link = document.getElementById('netfleet-native-style');
@@ -635,7 +637,7 @@ const productController = {
 				E('ul', { 'class': 'netfleet-change-list' }, preview.result.changes.map(function(change) { return E('li', {}, netfleetConfig.changeText(change, self)); })) :
 				E('p', {}, '没有新的草稿变更；将应用已保存配置并重新读取运行状态。');
 			ui.showModal('应用 NetFleet 配置', [
-				E('p', {}, '应用会重新生成运行配置并切换网络出口，已有连接可能中断。设备会保留旧配置；失败时尝试恢复，并报告恢复结果。配置未变化且已生效时不重载。'),
+				E('p', {}, '将重新生成配置并热切换出口，失败时自动回滚至上一可用版本。'),
 				migration,
 				changeSummary,
 				E('div', { 'class': 'right' }, [
@@ -721,8 +723,8 @@ const productController = {
 					return E('option', { 'value': id, 'selected': id === region ? true : null }, regionName(self.status, id));
 				})) ]),
 				E('label', {}, [ E('input', { type: 'checkbox', checked: reconnect ? true : null,
-					change: function(event) { reconnect = event.target.checked; } }), ' 让此出口已有连接也使用新地区' ]),
-				E('p', {}, '所选地区会用于此出口下的业务服务，线路和服务资格由设备重新确认。')
+					change: function(event) { reconnect = event.target.checked; } }), ' 同时切换已有连接至新地区' ]),
+				E('p', { 'class': 'netfleet-muted' }, '锁定后，此出口仅在该地区内自动选优。')
 			);
 			submit.disabled = !region || !!regionChoiceBlocked(self, egress, region);
 		}
@@ -831,7 +833,7 @@ const productController = {
 
 			const children = [
 				E('p', { 'class': 'netfleet-selection-note' },
-					'出厂预设底座：' + presetLabel + (card.is_custom ? '（自建业务卡片）' : '') + ' · 切换后自动清理旧连接，立即走新路径。'),
+					'预设底座：' + presetLabel + (card.is_custom ? '（自建）' : '') + ' · 切换后新路径即刻生效。'),
 				E('div', { 'class': 'netfleet-choice-field' }, [
 					E('span', {}, '默认底座'),
 					E('div', { 'class': 'netfleet-seg-group' }, [
@@ -885,13 +887,13 @@ const productController = {
 				}
 			} else {
 				children.push(E('p', { 'class': 'netfleet-muted' },
-					'当前将关闭独立策略组并静默归入「' + (baseTrunk === 'direct' ? '固定直连' : '海外加速') + '」，组内探针自动休眠。'));
+					'关闭独立分流并归入「' + (baseTrunk === 'direct' ? '固定直连' : '海外加速') + '」。'));
 			}
 
 			children.push(
 				E('label', { 'class': 'netfleet-check' }, [
 					E('input', { 'type': 'checkbox', 'checked': reconnect ? true : null, 'change': function(ev) { reconnect = ev.target.checked; } }),
-					E('span', {}, '立即断开此业务已有旧连接，使新策略即刻生效')
+					E('span', {}, '同时断开已有旧连接，立即走新路径')
 				]),
 				E('div', { 'class': 'netfleet-card-modal-foot' }, [ jumpBtn ])
 			);
@@ -920,8 +922,8 @@ const productController = {
 	confirmAction: function(action) {
 		const self = this;
 		const copy = {
-			select: this.status.selection?.automation_paused ? [ '恢复自动选优', '将解除各自动出口的手动保持，重新测速，并按地区切换门槛恢复整轮自动选优。', '恢复自动选优' ] : [ '重新选优', '将统一测速，再按各出口资格和地区切换门槛选择。当前地区健康时，小幅延迟差异不会导致换区；如需立即改用某地区，请使用“指定地区”。', '开始选优' ],
-			refresh: [ '立即更新机场订阅', '将更新当前配置相关的机场；内容未变化时不重载。使用中的内容变化后会重启核心并重新选优，已有连接可能中断；失败的机场保留旧缓存。', '开始更新' ]
+			select: this.status.selection?.automation_paused ? [ '恢复自动选优', '解除各自动出口的手动地区锁定，重新测速并恢复自动选优。', '恢复自动选优' ] : [ '重新选优', '立即重测延迟与服务资格；当前地区健康且收益未超门槛时保持不换区。', '开始选优' ],
+			refresh: [ '立即更新机场订阅', '拉取最新机场订阅；有变更时自动热重载并重选线路，失败项保留旧缓存。', '开始更新' ]
 			}[action];
 		ui.showModal(copy[0], [
 			E('p', {}, copy[1]),

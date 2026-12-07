@@ -321,11 +321,13 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 						break
 					}
 				}
-				if nodeUID != "" || provID != "" {
-					d.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+				nodeKey := nonEmptyStr(nodeUID, leaf)
+				if d.ledger.ObserveFailoverForNode(provID, regID, nodeKey, nowAt) {
+					if nodeUID != "" || provID != "" {
+						d.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+					}
+					d.health.RecordTimelineFailover(provID, regID, nowAt)
 				}
-				d.health.RecordTimelineFailover(provID, regID, nowAt)
-				d.ledger.ObserveFailover(provID, regID, nowAt)
 				d.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
 					"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
 				})
@@ -949,9 +951,11 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		if cerr := d.commitGeneration(generation); cerr != nil {
 			return cerr
 		}
-		d.health.ObserveFailoverWithProvider(item.uid, item.providerID, now)
-		d.health.RecordTimelineFailover(item.providerID, item.regionID, now)
-		d.ledger.ObserveFailover(item.providerID, item.regionID, now)
+		nodeKey := nonEmptyStr(item.uid, item.leaf)
+		if d.ledger.ObserveFailoverForNode(item.providerID, item.regionID, nodeKey, now) {
+			d.health.ObserveFailoverWithProvider(item.uid, item.providerID, now)
+			d.health.RecordTimelineFailover(item.providerID, item.regionID, now)
+		}
 		d.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发定向重选", map[string]any{
 			"egress_id": item.egressID, "leaf": item.leaf, "failures": 2,
 		})

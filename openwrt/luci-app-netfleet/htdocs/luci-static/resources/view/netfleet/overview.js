@@ -13,17 +13,28 @@ const PAGES = [
 ];
 
 const NAV_STYLES = `
-.netfleet-static-shell { min-width: 0; font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
-.netfleet-static-shell > .netfleet-primary-nav { display: flex; flex-wrap: wrap; gap: 2px; padding: 0; margin: 0 0 16px; list-style: none; border-bottom: 1px solid var(--border-color-medium, #e2e8f0); background: transparent; }
-.netfleet-primary-nav > li { display: block; flex: 0 0 auto; float: none; margin: 0; padding: 0; list-style: none; }
-.netfleet-primary-nav > li > a { display: inline-flex; align-items: center; padding: 8px 14px; min-height: 38px; box-sizing: border-box; border-bottom: 2px solid transparent; color: var(--text-color-medium, #475569); font-size: 13.5px; font-weight: 500; line-height: 1.4; text-decoration: none; transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease; }
-.netfleet-primary-nav > li > a:hover { color: var(--text-color-high, #0f172a); background: var(--primary-color-low, rgba(0,111,255,.06)); }
-.netfleet-primary-nav > .is-current > a { border-bottom-color: var(--primary, var(--primary-color-high, #006fff)); color: var(--primary, var(--primary-color-high, #006fff)); font-weight: 600; }
-.netfleet-primary-nav a:focus-visible { outline: 2px solid var(--primary, var(--primary-color-high, #006fff)); outline-offset: -2px; }
-:is([data-netfleet-theme=dark], [data-darkmode=true]) .netfleet-static-shell > .netfleet-primary-nav { border-bottom-color: var(--border-color-medium, #334155); }
-:is([data-netfleet-theme=dark], [data-darkmode=true]) .netfleet-primary-nav > li > a { color: var(--text-color-medium, #94a3b8); }
-:is([data-netfleet-theme=dark], [data-darkmode=true]) .netfleet-primary-nav > li > a:hover { color: var(--text-color-high, #f1f5f9); background: var(--primary-color-low, rgba(59,130,246,.12)); }
-:is([data-netfleet-theme=dark], [data-darkmode=true]) .netfleet-primary-nav > .is-current > a { color: var(--primary-color-high, #60a5fa); border-bottom-color: currentColor; }
+.netfleet-static-shell {
+  --nf-shell-accent: #006fff;
+  --nf-shell-accent-soft: rgba(0, 111, 255, 0.07);
+  --nf-shell-text: #0f172a;
+  --nf-shell-muted: #475569;
+  --nf-shell-border: #e2e8f0;
+  min-width: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+:is([data-netfleet-theme=dark], [data-darkmode=true], [data-theme=dark], [data-bs-theme=dark]) .netfleet-static-shell {
+  --nf-shell-accent: #3b93ff;
+  --nf-shell-accent-soft: rgba(59, 147, 255, 0.14);
+  --nf-shell-text: #f0f6fc;
+  --nf-shell-muted: #94a3b8;
+  --nf-shell-border: #30363d;
+}
+.netfleet-static-shell > .netfleet-primary-nav { display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 0 0 18px; list-style: none; border-bottom: 1px solid var(--nf-shell-border); background: transparent; }
+.netfleet-primary-nav > li { display: block; flex: 0 0 auto; float: none; margin: 0; padding: 0; list-style: none; color: inherit; }
+.netfleet-primary-nav > li > a { display: inline-flex; align-items: center; padding: 8px 14px; min-height: 40px; box-sizing: border-box; border-bottom: 2px solid transparent; border-radius: 7px 7px 0 0; color: var(--nf-shell-muted); font-size: 13.5px; font-weight: 550; line-height: 1.4; text-decoration: none; transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease; }
+.netfleet-primary-nav > li > a:hover { color: var(--nf-shell-text); background: var(--nf-shell-accent-soft); }
+.netfleet-primary-nav > .is-current > a { border-bottom-color: var(--nf-shell-accent); color: var(--nf-shell-accent); font-weight: 650; }
+.netfleet-primary-nav a:focus-visible { outline: 2px solid var(--nf-shell-accent); outline-offset: -2px; }
 @media (max-width: 700px) {
   .netfleet-static-shell > .netfleet-primary-nav { flex-wrap: nowrap; gap: 0; width: 100%; margin-bottom: 14px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
   .netfleet-primary-nav > li > a { min-height: 44px; padding: 10px 12px; white-space: nowrap; font-size: 14px; }
@@ -65,7 +76,8 @@ function createScope() {
 
 return view.extend({
   load: function() {
-    return import(L.resource('netfleet/app/entry.js'));
+    const base = L.resource('netfleet/app/entry.js');
+    return import(base + (base.indexOf('?') >= 0 ? '&' : '?') + 'nf=20261207b');
   },
   render: function(entryMod) {
     const self = this;

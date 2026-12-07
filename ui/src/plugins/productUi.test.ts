@@ -203,6 +203,8 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     const provMonthlyRendered = textOf(views.providersPage(regStatus, provCtrl));
     assert.equal(provMonthlyRendered.includes('近 30 天口碑账本（已累积 5 天实测）'), true);
     assert.equal(provMonthlyRendered.includes('连带罚时 +180ms'), true);
+    assert.equal(provMonthlyRendered.includes('在线 95.0%'), true);
+    assert.equal(provMonthlyRendered.includes('切流 1 次'), true);
   `], { stdio: 'pipe' });
 });
 

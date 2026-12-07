@@ -3,9 +3,13 @@
 const reads = new Set(['status', 'events', 'connections', 'configGet', 'configValidate', 'networkGet', 'networkValidate', 'maintenanceGet', 'profileGet', 'backupExport', 'diagnosticsGet', 'dashboardGet', 'componentsGet', 'operationGet', 'nativeSetupGet', 'subscriptionsGet', 'migrationGet', 'onboardingGet']);
 const parameters = ['baseclass', 'ui', 'poll', 'rpc', 'fs', 'request', 'resourceUrl', 'netfleet', 'api', 'product', 'managed', 'management', 'netfleetConfig', 'advanced', 'productViews', 'loadModule'];
 const factories = new Map();
+const assetSearch = (() => {
+  try { return new URL(import.meta.url).search || ''; }
+  catch { return ''; }
+})();
 function loadFactory(name) {
   if (!factories.has(name)) factories.set(name, (async () => {
-    const response = await fetch(new URL(name + '.js', import.meta.url));
+    const response = await fetch(new URL(name + '.js' + assetSearch, import.meta.url));
     if (!response.ok) throw new Error('product_ui_resource_unavailable:' + name);
     return new Function(...parameters, await response.text());
   })().catch(error => { factories.delete(name); throw error; }));
@@ -19,7 +23,7 @@ const dependencies = {
 };
 
 export async function mountPage(context, pageId) {
-  const resourceUrl = name => new URL(name, import.meta.url).href;
+  const resourceUrl = name => new URL(name + assetSearch, import.meta.url).href;
   const [baseclass, ui, poll, rpc, fs, request] = await Promise.all(['baseclass', 'ui', 'poll', 'rpc', 'fs', 'request'].map(name => L.require(name)));
   if (context.signal.aborted) return;
   const guard = transport => new Proxy(transport, { get(target, name) {
