@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 usage() { printf '%s\n' 'Usage: scripts/netfleet-package-build.sh --sdk <openwrt-sdk> [--ref <git-ref>] [--output <dir>] [--apk-private-key <pem>] [--netfleetd-bin <file>] [--mihomo-asset <tar.gz>] [--preflight] [--jobs <1..16>] [--core-only --core-arch <architecture>] [--extra-arches <comma-list|none>] [--skip-ipk]'; }
 die() { printf 'netfleet-package-build: %s\n' "$1" >&2; exit 1; }
 sdk=''; ref='HEAD'; output=''; apk_private_key=''; netfleetd_bin=''; bundle_sign_key=''; mihomo_asset=''; preflight=0; jobs=4; core_only=0; core_package_arch=''; extra_arches=''; extra_arches_set=0; skip_ipk=0

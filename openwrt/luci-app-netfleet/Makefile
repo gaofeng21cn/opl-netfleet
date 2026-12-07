@@ -33,6 +33,8 @@ define Package/luci-app-netfleet/install
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/netfleet/api.js $(1)/www/luci-static/resources/netfleet/api.js
 	$(CP) ./htdocs/luci-static/resources/netfleet/app/. $(1)/www/luci-static/resources/netfleet/app/
+	find $(1)/www/luci-static/resources/netfleet/app -type d -exec chmod 0755 {} +
+	find $(1)/www/luci-static/resources/netfleet/app -type f -exec chmod 0644 {} +
 	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/netfleet/overview.js $(1)/www/luci-static/resources/view/netfleet/overview.js
 	sh ./stage-assets.sh $(1)/www/luci-static/resources $(NETFLEET_VIEW_VERSION)
 	$(INSTALL_DATA) ./root/usr/share/luci/menu.d/luci-app-netfleet.json $(1)/usr/share/luci/menu.d/luci-app-netfleet.json

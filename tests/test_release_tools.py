@@ -5,6 +5,7 @@ import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -189,6 +190,26 @@ class ReleaseToolsTests(unittest.TestCase):
                 self.assertFalse((resources / 'netfleet/app').exists())
                 self.assertFalse((resources / 'view/netfleet/overview.js').exists())
             self.assertFalse(namespaces[0] & namespaces[1])
+
+    def test_luci_stage_assets_normalizes_world_readable_permissions_under_strict_umask(self):
+        package = ROOT / 'openwrt/luci-app-netfleet'
+        with tempfile.TemporaryDirectory() as directory:
+            resources = Path(directory) / 'resources'
+            shutil.copytree(package / 'htdocs/luci-static/resources', resources)
+            for root_dir, dirs, files in os.walk(resources / 'netfleet/app'):
+                os.chmod(root_dir, 0o700)
+                for file_name in files:
+                    os.chmod(Path(root_dir) / file_name, 0o600)
+            subprocess.run(
+                ['sh', '-c', f'umask 077 && sh "{package / "stage-assets.sh"}" "{resources}" v0_9_76'],
+                check=True,
+            )
+            self.assertEqual(0o755, stat.S_IMODE((resources / 'netfleet/v0_9_76/app').stat().st_mode))
+            self.assertEqual(0o755, stat.S_IMODE((resources / 'netfleet/v0_9_76/app/pages').stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE((resources / 'netfleet/v0_9_76/api.js').stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE((resources / 'netfleet/v0_9_76/app/entry.js').stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE((resources / 'netfleet/v0_9_76/app/pages/overview.js').stat().st_mode))
+            self.assertEqual(0o644, stat.S_IMODE((resources / 'view/netfleet/overview-v0_9_76.js').stat().st_mode))
 
     def test_sdk_preparer_generates_build_configuration_without_feeds(self):
         with tempfile.TemporaryDirectory() as directory:
