@@ -12,6 +12,7 @@
 - [0007：微内核服务组合与显式绑定](0007-microkernel-service-composition.md)（已由 0008 取代）
 - [0008：统一 Go 控制面（netfleetd）、极薄平台层与纯数据叶子扩展](0008-core-consolidation-and-leaf-plugins.md)（已实施）
 - [0009：无状态多租户云管控制面与 Fail-Open 站点同步](0009-cloud-control-plane-and-site-sync.md)（已实施）
+- [0010：地区粘性优先的 6 桶选路、毫秒级等效延迟与零额外发包被动观测](0010-region-sticky-effective-delay-selection.md)（已实施）
 
 新 ADR 应记录上下文、决定、后果、被拒绝的替代方案和重审条件。当前合同变化必须落到对应
 architecture 文档；被完全取代的 ADR 只有在所有仍有价值的理由都转移后才可删除。

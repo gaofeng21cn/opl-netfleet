@@ -34,30 +34,33 @@ func TestSelectBestPrimaryMarginsAndQuotaTieBreak(t *testing.T) {
 	if !dec.Changed || dec.Candidate.NodeUID != "n2" {
 		t.Fatalf("expected n2 via quota tie-break, got %+v", dec)
 	}
-	// Adaptive low/mid hysteresis: 120ms vs 90ms (diff 30 < max(35, 36)=36) retains current;
-	// 158ms vs 75ms (diff 83 >= max(35, 47)=47) switches even when cap=150;
-	// high-latency 600ms caps at configured 150ms (diff 120 retains, diff 180 switches).
-	cands2 := []Candidate{
-		{ProviderID: "p1", RegionID: "au", NodeUID: "au1", Role: "primary", DelayMS: 158, Available: true},
-		{ProviderID: "p1", RegionID: "hk", NodeUID: "hk1", Role: "primary", DelayMS: 75, Available: true},
-		{ProviderID: "p1", RegionID: "jp", NodeUID: "jp1", Role: "primary", DelayMS: 90, Available: true},
-	}
+	// Intra-region adaptive low/mid/high hysteresis: 120ms vs 90ms (diff 30 < max(35, 36)=36) retains;
+	// 158ms vs 75ms (diff 83 >= max(35, 47)=47) switches leaf within same region;
+	// high-latency 600ms caps at configured 150ms (diff 120 retains, diff 180 switches);
+	// cross-region healthy candidate never triggers unnecessary region jump while current region stays healthy.
 	curLow := Candidate{ProviderID: "p2", RegionID: "tw", NodeUID: "tw1", Role: "primary", DelayMS: 120, Available: true}
-	if decRetain := SelectBest([]Candidate{curLow, cands2[2]}, &curLow, "", 150, 150); decRetain.Changed || decRetain.Candidate.NodeUID != "tw1" {
+	sameNear := Candidate{ProviderID: "p1", RegionID: "tw", NodeUID: "tw2", Role: "primary", DelayMS: 90, Available: true}
+	if decRetain := SelectBest([]Candidate{curLow, sameNear}, &curLow, "", 150, 150); decRetain.Changed || decRetain.Candidate.NodeUID != "tw1" {
 		t.Fatalf("expected adaptive margin retention (120 vs 90), got %+v", decRetain)
 	}
-	decMidSwitch := SelectBest(cands2[:2], &cands2[0], "", 150, 150)
-	if !decMidSwitch.Changed || decMidSwitch.Candidate.NodeUID != "hk1" {
-		t.Fatalf("expected adaptive switch from 158ms au to 75ms hk, got %+v", decMidSwitch)
+	curMid := Candidate{ProviderID: "p1", RegionID: "au", NodeUID: "au1", Role: "primary", DelayMS: 158, Available: true}
+	sameFast := Candidate{ProviderID: "p1", RegionID: "au", NodeUID: "au2", Role: "primary", DelayMS: 75, Available: true}
+	decMidSwitch := SelectBest([]Candidate{curMid, sameFast}, &curMid, "", 150, 150)
+	if !decMidSwitch.Changed || decMidSwitch.Candidate.NodeUID != "au2" {
+		t.Fatalf("expected adaptive intra-region switch from 158ms au1 to 75ms au2, got %+v", decMidSwitch)
 	}
 	curHigh := Candidate{ProviderID: "p1", RegionID: "us", NodeUID: "us1", Role: "primary", DelayMS: 600, Available: true}
-	nearHigh := Candidate{ProviderID: "p1", RegionID: "eu", NodeUID: "eu1", Role: "primary", DelayMS: 480, Available: true}
+	nearHigh := Candidate{ProviderID: "p1", RegionID: "us", NodeUID: "us2", Role: "primary", DelayMS: 480, Available: true}
 	if decCapRetain := SelectBest([]Candidate{curHigh, nearHigh}, &curHigh, "", 150, 150); decCapRetain.Changed {
 		t.Fatalf("expected configured 150ms cap retention (600 vs 480), got %+v", decCapRetain)
 	}
-	farHigh := Candidate{ProviderID: "p1", RegionID: "sg", NodeUID: "sg1", Role: "primary", DelayMS: 420, Available: true}
-	if decCapSwitch := SelectBest([]Candidate{curHigh, farHigh}, &curHigh, "", 150, 150); !decCapSwitch.Changed || decCapSwitch.Candidate.NodeUID != "sg1" {
-		t.Fatalf("expected configured 150ms cap switch (600 vs 420), got %+v", decCapSwitch)
+	farHigh := Candidate{ProviderID: "p1", RegionID: "us", NodeUID: "us3", Role: "primary", DelayMS: 420, Available: true}
+	if decCapSwitch := SelectBest([]Candidate{curHigh, farHigh}, &curHigh, "", 150, 150); !decCapSwitch.Changed || decCapSwitch.Candidate.NodeUID != "us3" {
+		t.Fatalf("expected configured 150ms cap intra-region switch (600 vs 420), got %+v", decCapSwitch)
+	}
+	crossFast := Candidate{ProviderID: "p1", RegionID: "sg", NodeUID: "sg1", Role: "primary", DelayMS: 35, Available: true}
+	if decSticky := SelectBest([]Candidate{curHigh, crossFast}, &curHigh, "", 150, 150); decSticky.Changed || decSticky.Candidate.NodeUID != "us1" {
+		t.Fatalf("expected healthy region stickiness to prevent jumping us -> sg, got %+v", decSticky)
 	}
 }
 
@@ -499,8 +502,8 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 	}
 	mu.Unlock()
 
-	// Round 3: Advance past 300s denied cooldown & allow Taiwan Gemini -> Gemini reconverges to Taiwan 01
-	// even though 85ms - 29ms = 56ms < 150ms margin!
+	// Round 3: Advance past 300s denied cooldown & allow Taiwan Gemini -> while Japan 01 stays healthy
+	// and qualified, region stickiness MUST prevent an unnecessary cross-region jump back to Taiwan.
 	denyTaiwanGemini.Store(false)
 	clockNow = clockNow.Add(301 * time.Second)
 	if err := rec.RunSelectionRound(ctx, opts); err != nil {
@@ -510,8 +513,24 @@ func TestRunSelectionRoundReconcilesEarlyCommitAndAnchorsProbedUnits(t *testing.
 	for _, rs := range rec.Snapshot().Routes {
 		routes[rs.ID] = rs
 	}
+	if routes["ru-gemini"].SelectedLeaf != "[p1] Japan 01" {
+		t.Fatalf("expected Gemini to retain healthy Japan 01 without unnecessary region jump, got %+v", routes["ru-gemini"])
+	}
+
+	// Round 4: Once Japan 01 becomes unavailable, Gemini escapes cleanly to newly qualified Taiwan 01.
+	mu.Lock()
+	delays["[p1] Japan 01"] = 0
+	mu.Unlock()
+	clockNow = clockNow.Add(1801 * time.Second)
+	if err := rec.RunSelectionRound(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	routes = map[string]RouteState{}
+	for _, rs := range rec.Snapshot().Routes {
+		routes[rs.ID] = rs
+	}
 	if routes["ru-gemini"].SelectedLeaf != "[p1] Taiwan 01" {
-		t.Fatalf("expected Gemini to reconverge to Taiwan 01 once qualified, got %+v", routes["ru-gemini"])
+		t.Fatalf("expected Gemini to escape to Taiwan 01 after Japan 01 failed, got %+v", routes["ru-gemini"])
 	}
 }
 

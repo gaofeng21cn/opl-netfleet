@@ -54,6 +54,7 @@ type Layer1Config struct {
 	URL                    string
 	Secret                 string
 	Timeout                time.Duration
+	Now                    func() time.Time
 }
 
 type Sample struct {
@@ -124,6 +125,7 @@ type delayAccumulator struct {
 type HealthTable struct {
 	mu            sync.RWMutex
 	entries       map[string]Sample
+	stability     map[string]NodeStability
 	qualification map[QualificationKey]QualificationResult
 	probeResults  map[ProbeResultKey]QualificationResult
 	provMeasure   map[string]MeasurementSummary
@@ -135,6 +137,7 @@ type HealthTable struct {
 func NewHealthTable() *HealthTable {
 	return &HealthTable{
 		entries:       map[string]Sample{},
+		stability:     map[string]NodeStability{},
 		qualification: map[QualificationKey]QualificationResult{},
 		probeResults:  map[ProbeResultKey]QualificationResult{},
 		provMeasure:   map[string]MeasurementSummary{},
@@ -151,6 +154,14 @@ func (t *HealthTable) Put(sample Sample) {
 		sample.At = time.Now()
 	}
 	t.entries[sample.Node.UID] = sample
+	if sample.Node.UID != "" {
+		switch {
+		case sample.State == Available && sample.DelayMS > 0:
+			t.observeSuccessLocked(sample.Node.UID, sample.DelayMS, true, sample.At)
+		case sample.State == Failed:
+			t.observeFailureLocked(sample.Node.UID, 0, sample.At)
+		}
+	}
 }
 
 func (t *HealthTable) Get(uid string) (Sample, bool) {
@@ -541,7 +552,7 @@ func RunLayer1(ctx context.Context, client *http.Client, controllerURL string, n
 				return
 			}
 			defer func() { <-ps }()
-			sample := delay(ctx, client, controllerURL, cfg.Secret, n, cfg.URL, cfg.Timeout)
+			sample := delay(ctx, client, controllerURL, cfg.Secret, n, cfg.URL, cfg.Timeout, cfg.Now)
 			table.Put(sample)
 			if onSample != nil {
 				onSample(sample)
@@ -565,8 +576,11 @@ func priority(n Node) int {
 	return 3
 }
 
-func delay(ctx context.Context, client *http.Client, base, secret string, n Node, target string, timeout time.Duration) Sample {
+func delay(ctx context.Context, client *http.Client, base, secret string, n Node, target string, timeout time.Duration, nowFn func() time.Time) Sample {
 	start := time.Now()
+	if nowFn != nil {
+		start = nowFn()
+	}
 	s := Sample{Node: n, State: Failed, At: start}
 	if n.Name == "" {
 		s.Error = "node name is empty"

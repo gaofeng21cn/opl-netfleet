@@ -50,7 +50,7 @@ RecoveryProfileRef
 | 当前主题 | 唯一 owner | 主要内容 |
 | --- | --- | --- |
 | 产品对象和 owner | [domain-model.md](domain-model.md) | Policy Source（`base-v2`）、Recovery Profile、provider、三大业务分组、1:1 出口与路由单元、6 个 Go 核心包与依赖方向 |
-| 测量和选择 | [selection.md](selection.md) | 限流单节点 `/delay` 采样、`Early Commit`、共享节点池、`K` 槽位隔离批探针与防抖、切换门槛和统一选路 |
+| 测量和选择 | [selection.md](selection.md) | 限流单节点 `/delay` 采样、`EffectiveDelayMS` 内存稳定表、同区穷尽 6 桶选路、`K` 槽位批探针与零发包日志降权 |
 | 编译、激活和恢复 | [runtime-and-recovery.md](runtime-and-recovery.md) | 1:1 扁平组编译、无锁 `PUT /configs?force=true` 热重载、四级故障隔离与恢复顺序 |
 | 状态呈现 | [ui-state.md](ui-state.md) | 固定直连/特殊规则/海外加速归属、1:1 真实路径与探针徽章、库存计数、回退至海外加速/直连降级态和展示顺序 |
 | 显示证据 | [evidence.md](evidence.md) | 持久聚合、可比性和失效边界 |
@@ -90,7 +90,7 @@ successor 已接管真实 caller；caller-zero 后在同一批次删除实现、
 - 完整 NetFleet 流量分类目录，或按机场、地区、节点和基础组名称猜测行为；
 - 为同一运行来源建立第二下载器、节点副本、排名库或第二事实投影；
 - 多个后台循环、worker 身份链或与 activation owner 竞争的 mutation owner；
-- 综合评分、固定 Top-N、入口 ICMP 代替出口 RTT，或把历史平均值用于当前选择；
+- 归一化黑盒综合评分、固定 Top-N 二次连测、入口 ICMP 代替出口 RTT，或把持久 `evidence.json` 历史平均值用于当前选择；
 - 自动激活、后台 compile、健康期无触发的全地区扫描；
 - 绕过正式 gateway 或所选后端 owner 的 DNS、nft、路由清理；
 - 没有真实 caller 的 facade、公开 schema、兼容版本或 UI。
