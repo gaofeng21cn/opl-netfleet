@@ -90,3 +90,87 @@ it('collapses empty directory rows while keeping loaded, usable and selected reg
   expect(unreadable).toContain('空目录地区');
   expect(unreadable).not.toContain('展开暂无资源的地区');
 });
+
+it('renders region stability bars, node penalty breakdown, and 30-day provider reputation ledger', () => {
+  const snapshot = structuredClone(fixtureScenarios.healthy.status);
+  const region = snapshot.regions.find(item => item.id === 'singapore')!;
+  const provider = snapshot.providers[0];
+  region.stability = {
+    state: 'warning',
+    best_effective_delay_ms: 114,
+    best_raw_delay_ms: 106,
+    healthy_node_count: 1,
+    degraded_node_count: 1,
+    healthy_provider_count: 1,
+    timeline_2h: [
+      { bucket_unix: 1700000000, state: 'ok', best_effective_delay_ms: 48, best_raw_delay_ms: 42, healthy_nodes: 2, total_nodes: 2, failover_count: 0 },
+      { bucket_unix: 1700000300, state: 'degraded', best_effective_delay_ms: 114, best_raw_delay_ms: 106, healthy_nodes: 1, total_nodes: 2, failover_count: 1 },
+    ],
+    nodes: [
+      {
+        uid: 'u1', name: 'SG-Steady', provider_id: provider.id, role: 'reserve', active_egresses: ['Gemini'],
+        available: true, degraded: false, state: 'healthy', raw_delay_ms: 106, jitter_ms: 8, node_penalty_ms: 0, provider_penalty_ms: 0,
+        effective_delay_ms: 114, fail_eff: 0, bucket_label: '健康 · 备用',
+      },
+      {
+        uid: 'u2', name: 'SG-Flap', provider_id: provider.id, role: 'primary', active_egresses: [],
+        available: true, degraded: true, state: 'degraded', raw_delay_ms: 29, jitter_ms: 12, node_penalty_ms: 1000, provider_penalty_ms: 180,
+        effective_delay_ms: 1221, fail_eff: 0.5, bucket_label: '降级 · 主用',
+      },
+    ],
+  };
+  provider.stability = {
+    state: 'warning',
+    best_effective_delay_ms: 114,
+    best_raw_delay_ms: 106,
+    healthy_node_count: 1,
+    degraded_node_count: 1,
+    provider_penalty_ms: 180,
+    failover_ewma: 0.57,
+    timeline_2h: region.stability.timeline_2h,
+    ledger_30d: {
+      window_days: 30,
+      observed_days: 12,
+      uptime_pct: 96.4,
+      avg_effective_delay_ms: 88,
+      avg_raw_delay_ms: 72,
+      active_hours: 48.5,
+      failover_count: 3,
+      failovers_per_active_hour: 0.06,
+      mtbf_hours: 16.2,
+      probe_total: 20,
+      probe_passed: 19,
+      probe_pass_rate_pct: 95,
+      grade: 'good',
+      grade_label: '表现稳健',
+      advice: '整体可靠性良好，可继续保留在主力/主备阵列',
+      days: [{ date: '2026-12-07', state: 'ok', uptime_pct: 98, avg_effective_delay_ms: 88, active_hours: 12, failover_count: 0 }],
+    },
+  };
+  snapshot.monthly_review = {
+    window_days: 30,
+    observed_days: 12,
+    updated_at: 1700000500,
+    headline: '近 30 天口碑账本（已累积 12 天实测）',
+    recommendations: ['测试建议：主备配合良好'],
+    providers: [{
+      id: provider.id, display_name: provider.display_name || provider.id, role: 'primary', grade: 'good', grade_label: '表现稳健',
+      uptime_pct: 96.4, avg_effective_delay_ms: 88, active_hours: 48.5, failover_count: 3, failovers_per_active_hour: 0.06, probe_pass_rate_pct: 95,
+      advice: '整体可靠性良好',
+    }],
+    regions: [],
+  };
+
+  const regionHtml = renderToStaticMarkup(<RegionTable snapshot={snapshot} full />);
+  expect(regionHtml).toContain('地区稳定性概览');
+  expect(regionHtml).toContain('查看节点稳定性明细（2 个）');
+  expect(regionHtml).toContain('等效 <strong>114 ms</strong>');
+  expect(regionHtml).toContain('SG-Flap');
+  expect(regionHtml).toContain('机场连带 180ms');
+
+  const providerHtml = renderToStaticMarkup(<ProviderTable snapshot={snapshot} full />);
+  expect(providerHtml).toContain('近 30 天口碑账本（已累积 12 天实测）');
+  expect(providerHtml).toContain('连带罚时 +180ms');
+  expect(providerHtml).toContain('表现稳健');
+  expect(providerHtml).toContain('复制月度报告');
+});

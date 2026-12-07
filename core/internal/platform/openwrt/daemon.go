@@ -28,6 +28,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/evidence"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -71,6 +72,7 @@ type Daemon struct {
 	ruleBundle   *rulebundle.Manager
 	directCDN    *directcdn.Manager
 	health       *prober.HealthTable
+	ledger       *evidence.Ledger
 	manifest     *compiler.Manifest
 	slotPool     *prober.SlotPool
 	store        *policy.Store
@@ -196,6 +198,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		probes:                  probesPtr,
 		ruleBundle:              rbMgr,
 		health:                  prober.NewHealthTable(),
+		ledger:                  evidence.NewLedger(filepath.Join(opts.StateDir, "evidence.json")),
 		store:                   policy.NewStore(filepath.Join(opts.StateDir, "policy.json")),
 		siteSync:                siteSync,
 		runtimeHealth:           &reconciler.RuntimeHealthMonitor{},
@@ -263,6 +266,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		RuleBundle:    rbMgr,
 		DirectCDN:     dcMgr,
 		Health:        d.health,
+		Ledger:        d.ledger,
 		Mihomo:        mclient,
 		Version:       opts.Version,
 		Mode:          "netfleet",
@@ -309,9 +313,19 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 				if !d.egressUsesLeaf(egressID, leaf) {
 					return nil
 				}
-				if nodeUID != "" {
-					d.health.ObserveFailover(nodeUID, d.now())
+				nowAt := d.now()
+				var provID, regID string
+				for _, r := range d.rec.Snapshot().Routes {
+					if r.EgressID == egressID && r.DataPath == "preferred" {
+						provID, regID = r.ProviderID, r.RegionID
+						break
+					}
 				}
+				if nodeUID != "" || provID != "" {
+					d.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+				}
+				d.health.RecordTimelineFailover(provID, regID, nowAt)
+				d.ledger.ObserveFailover(provID, regID, nowAt)
 				d.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
 					"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
 				})
@@ -391,6 +405,9 @@ func (d *Daemon) wanOutboundDevice() string {
 }
 
 func (d *Daemon) Close() error {
+	if d.ledger != nil {
+		_ = d.ledger.Flush(true)
+	}
 	if d.directCDN != nil {
 		d.directCDN.StopAndCleanup()
 	}
@@ -880,10 +897,24 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		return err
 	}
 	type reselectTarget struct {
-		egressID string
-		leaf     string
-		uid      string
+		egressID   string
+		leaf       string
+		uid        string
+		providerID string
+		regionID   string
 	}
+	activeProviders := make([]string, 0, len(nodes))
+	activeRegions := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n.ProviderID != "" {
+			activeProviders = append(activeProviders, n.ProviderID)
+		}
+		if n.RegionID != "" {
+			activeRegions = append(activeRegions, n.RegionID)
+		}
+	}
+	d.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
+	_ = d.ledger.Flush(false)
 	var toReselect []reselectTarget
 	d.mu.Lock()
 	for _, n := range nodes {
@@ -904,7 +935,9 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			}
 			d.healthFailoverAt[egressID] = now
 			triggeredAny = true
-			toReselect = append(toReselect, reselectTarget{egressID: egressID, leaf: full, uid: n.UID})
+			toReselect = append(toReselect, reselectTarget{
+				egressID: egressID, leaf: full, uid: n.UID, providerID: n.ProviderID, regionID: n.RegionID,
+			})
 		}
 		if triggeredAny {
 			d.healthStreaks[full] = 0
@@ -916,7 +949,9 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		if cerr := d.commitGeneration(generation); cerr != nil {
 			return cerr
 		}
-		d.health.ObserveFailover(item.uid, now)
+		d.health.ObserveFailoverWithProvider(item.uid, item.providerID, now)
+		d.health.RecordTimelineFailover(item.providerID, item.regionID, now)
+		d.ledger.ObserveFailover(item.providerID, item.regionID, now)
 		d.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发定向重选", map[string]any{
 			"egress_id": item.egressID, "leaf": item.leaf, "failures": 2,
 		})
@@ -2031,12 +2066,17 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 	}
 	dp := prober.DefaultDebouncePolicy()
 	dp.Now = d.now
-	return d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
+	selErr := d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: manifest, Probes: probes, Health: d.health, SlotPool: slotPool,
 		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: dp,
 		Now:   d.now,
 		Abort: func() bool { return d.currentGeneration() != generation },
 	})
+	if selErr == nil && targetEgressID == "" {
+		api.RecordRoundEvidence(d.health, d.ledger, &manifest, d.rec.Snapshot().Routes, d.now())
+		_ = d.ledger.Flush(false)
+	}
+	return selErr
 }
 
 func (d *Daemon) refreshSubscriptionsLocked(ctx context.Context, targetID string) (map[string]any, error) {

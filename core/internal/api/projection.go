@@ -269,7 +269,7 @@ func selectDefaultRouteUnitID(eid string, unitIDs []string, unitByID map[string]
 
 func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	s.mu.RLock()
-	p, rev, mode, manifest, base, health, subMgr, rec, mihomo, probePkg, rbMgr, dcMgr := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.subs, s.rec, s.mihomo, s.probes, s.ruleBundle, s.directCDN
+	p, rev, mode, manifest, base, health, ledger, subMgr, rec, mihomo, probePkg, rbMgr, dcMgr := s.current, s.revision, s.mode, s.manifest, s.base, s.health, s.ledger, s.subs, s.rec, s.mihomo, s.probes, s.ruleBundle, s.directCDN
 	s.mu.RUnlock()
 
 	if opts.OperatingMode != "" {
@@ -489,6 +489,12 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	}
 
 	selCfg := p.EffectiveSelection()
+	egressDisplayNames := map[string]string{}
+	for eid, eg := range p.Egresses {
+		egressDisplayNames[eid] = nonEmptyString(eg.DisplayName, eid)
+	}
+	stabCtx := newStabilityContext(active, manifest, health, ledger, routeByID, egressDisplayNames, time.Now())
+
 	egressOrder := sortedEgressIDs(p)
 	egressesOut := make([]map[string]any, 0, len(egressOrder))
 	for _, eid := range egressOrder {
@@ -550,7 +556,8 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				"sampled_at": nil,
 			}
 		}
-		egressesOut = append(egressesOut, map[string]any{
+		egStab := stabCtx.egressStabilityFieldsForUID(nodeUIDByFull[repFullLeaf], repProvID, repDelayMS)
+		egRow := map[string]any{
 			"id":                      eid,
 			"display_name":            eg.DisplayName,
 			"display_order":           eg.DisplayOrder,
@@ -578,7 +585,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"temporary":               eg.Temporary,
 			"expires_at":              eg.ExpiresAt,
 			"qualification":           egQual,
-		})
+		}
+		maps.Copy(egRow, egStab)
+		egressesOut = append(egressesOut, egRow)
 	}
 
 	// Build provider and region availability counters from manifest nodes + health table.
@@ -675,10 +684,12 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	}
 
 	providersOut := make([]map[string]any, 0, len(p.Providers))
+	providerDisplays := map[string]string{}
 	for _, pid := range policy.SortedIDs(p.Providers) {
 		pr := p.Providers[pid]
 		src := subByID[pid]
 		display := FormatSubscriptionDisplayName(src.Name, src.Alias, nonEmptyString(src.Section, pid))
+		providerDisplays[pid] = display
 		pa := provStats[pid]
 		var regCount, availReg, nodeCount, availNode int
 		var bestDelay any
@@ -740,6 +751,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				}
 			}
 		}
+		row["stability"] = stabCtx.providerStability(pid, pr.Role)
 		providersOut = append(providersOut, row)
 	}
 
@@ -808,6 +820,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 				}
 			}
 		}
+		row["stability"] = stabCtx.regionStability(rid)
 		regionsOut = append(regionsOut, row)
 	}
 
@@ -1074,6 +1087,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"business_groups":               businessGroupsOut,
 		"providers":                     providersOut,
 		"regions":                       regionsOut,
+		"monthly_review":                stabCtx.buildMonthlyReview(p, providerDisplays),
 	}
 	if rbMgr != nil {
 		rb := rbMgr.StatusSnapshot()

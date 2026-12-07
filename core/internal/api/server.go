@@ -19,6 +19,7 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/evidence"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -104,6 +105,7 @@ type Server struct {
 	base        *policy.BaseBundle
 	probes      *prober.ProbePackage
 	health      *prober.HealthTable
+	ledger      *evidence.Ledger
 	mihomo      *reconciler.MihomoClient
 	slotPool    *prober.SlotPool
 	manifest    *compiler.Manifest
@@ -135,6 +137,7 @@ type Options struct {
 	BaseBundle    *policy.BaseBundle
 	Probes        *prober.ProbePackage
 	Health        *prober.HealthTable
+	Ledger        *evidence.Ledger
 	Mihomo        *reconciler.MihomoClient
 	SlotPool      *prober.SlotPool
 	Manifest      *compiler.Manifest
@@ -164,6 +167,10 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.Health == nil {
 		opts.Health = prober.NewHealthTable()
 	}
+	ledger := opts.Ledger
+	if ledger == nil {
+		ledger = evidence.NewLedger("")
+	}
 	if opts.Probes == nil {
 		if pkg, err := prober.LoadDefaultPackage(); err == nil {
 			opts.Probes = &pkg
@@ -183,6 +190,7 @@ func NewServer(opts Options) (*Server, error) {
 		base:       opts.BaseBundle,
 		probes:     opts.Probes,
 		health:     opts.Health,
+		ledger:     ledger,
 		mihomo:     opts.Mihomo,
 		slotPool:   opts.SlotPool,
 		manifest:   opts.Manifest,
@@ -213,6 +221,15 @@ func (s *Server) SetManifest(m *compiler.Manifest) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.manifest = m
+}
+
+func (s *Server) SetLedger(l *evidence.Ledger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l == nil {
+		l = evidence.NewLedger("")
+	}
+	s.ledger = l
 }
 
 func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serveHTTP) }

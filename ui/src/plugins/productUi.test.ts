@@ -175,6 +175,23 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     assert.equal(provRendered.includes('更新失败，继续使用旧缓存'), true);
     assert.equal(provRendered.includes('1 / 2 正常'), true);
     assert.equal(provRendered.includes('云端统一托管'), true);
+
+    const regStatus = {
+      active: true,
+      runtime: { netfleet_present: true, controller_available: true },
+      egresses: [ { id: 'overseas', display_name: '海外加速', enabled: true, region_id: 'sg', selectable_regions: [ 'sg' ] } ],
+      providers: [ { id: 'p1', display_name: 'Alpha', role: 'primary', billing: 'subscription', selected: true, stability: { state: 'warning', provider_penalty_ms: 180, best_effective_delay_ms: 92, timeline_2h: [], ledger_30d: { window_days: 30, observed_days: 5, grade: 'good', grade_label: '表现稳健', uptime_pct: 95, active_hours: 12, failover_count: 1, advice: '稳健', days: [] } } } ],
+      subscriptions: [],
+      regions: [ { id: 'sg', display_name: '🇸🇬 新加坡', mode: 'automatic', selected: true, available_provider_count: 1, provider_count: 1, available_node_count: 2, node_count: 2, available_count: 2, measurement: { sampled_at: 1700000000, best_delay_ms: 42, measured_count: 1, exclusions: {} }, stability: { state: 'healthy', best_effective_delay_ms: 48, best_raw_delay_ms: 42, healthy_node_count: 2, degraded_node_count: 0, healthy_provider_count: 1, timeline_2h: [ { bucket_unix: 1700000000, state: 'ok', best_effective_delay_ms: 48, healthy_nodes: 2, total_nodes: 2, failover_count: 0 } ], nodes: [ { uid: 'n1', name: 'SG-01', provider_id: 'p1', role: 'primary', active_egresses: ['海外加速'], available: true, degraded: false, state: 'healthy', raw_delay_ms: 42, jitter_ms: 6, node_penalty_ms: 0, provider_penalty_ms: 0, effective_delay_ms: 48, fail_eff: 0, bucket_label: '健康 · 主用' } ] } } ],
+      monthly_review: { window_days: 30, observed_days: 5, headline: '近 30 天口碑账本（已累积 5 天实测）', recommendations: ['推荐保持主力'], providers: [ { id: 'p1', display_name: 'Alpha', role: 'primary', grade: 'good', grade_label: '表现稳健', uptime_pct: 95, avg_effective_delay_ms: 65, active_hours: 12, failover_count: 1, advice: '稳健' } ] },
+    };
+    const regRendered = textOf(views.regionsPage(regStatus, { regionTableState: {} }));
+    assert.equal(regRendered.includes('地区稳定性概览'), true);
+    assert.equal(regRendered.includes('查看节点稳定性明细（1 个）'), true);
+    assert.equal(regRendered.includes('SG-01'), true);
+    const provMonthlyRendered = textOf(views.providersPage(regStatus, provCtrl));
+    assert.equal(provMonthlyRendered.includes('近 30 天口碑账本（已累积 5 天实测）'), true);
+    assert.equal(provMonthlyRendered.includes('连带罚时 +180ms'), true);
   `], { stdio: 'pipe' });
 });
 

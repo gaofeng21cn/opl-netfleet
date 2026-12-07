@@ -1,0 +1,474 @@
+package api
+
+import (
+	"math"
+	"sort"
+	"time"
+
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/evidence"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+)
+
+const maxRegionProjectedNodes = 20
+
+type stabilityNodeView struct {
+	UID             string   `json:"uid"`
+	Name            string   `json:"name"`
+	ProviderID      string   `json:"provider_id"`
+	Role            string   `json:"role"`
+	ActiveEgresses  []string `json:"active_egresses"`
+	Available       bool     `json:"available"`
+	Degraded        bool     `json:"degraded"`
+	State           string   `json:"state"` // healthy | degraded | down | unknown
+	RawDelayMS      *int     `json:"raw_delay_ms,omitempty"`
+	JitterMS        int      `json:"jitter_ms"`
+	NodePenaltyMS   int      `json:"node_penalty_ms"`
+	ProvPenaltyMS   int      `json:"provider_penalty_ms"`
+	EffectiveDelay  *int     `json:"effective_delay_ms,omitempty"`
+	FailEff         float64  `json:"fail_eff"`
+	BucketLabel     string   `json:"bucket_label"`
+}
+
+type stabilityEntityAcc struct {
+	totalNodes       int
+	availNodes       int
+	healthyNodes     int
+	degradedNodes    int
+	healthyProviders map[string]bool
+	bestHealthyEff   int
+	bestHealthyRaw   int
+	bestAnyEff       int
+	bestAnyRaw       int
+	nodes            []stabilityNodeView
+}
+
+type stabilityContext struct {
+	now          time.Time
+	active       bool
+	health       *prober.HealthTable
+	ledger       *evidence.Ledger
+	byProvider   map[string]*stabilityEntityAcc
+	byRegion     map[string]*stabilityEntityAcc
+	activeLeaves map[string][]string
+}
+
+func newStabilityContext(active bool, manifest *compiler.Manifest, health *prober.HealthTable, ledger *evidence.Ledger, routeByID map[string]reconciler.RouteState, egressDisplayNames map[string]string, now time.Time) *stabilityContext {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	sc := &stabilityContext{
+		now:          now,
+		active:       active,
+		health:       health,
+		ledger:       ledger,
+		byProvider:   map[string]*stabilityEntityAcc{},
+		byRegion:     map[string]*stabilityEntityAcc{},
+		activeLeaves: map[string][]string{},
+	}
+	for _, rs := range routeByID {
+		if rs.DataPath != "preferred" || rs.SelectedLeaf == "" || rs.EgressID == "" {
+			continue
+		}
+		label := egressDisplayNames[rs.EgressID]
+		if label == "" {
+			label = rs.EgressID
+		}
+		exists := false
+		for _, cur := range sc.activeLeaves[rs.SelectedLeaf] {
+			if cur == label {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			sc.activeLeaves[rs.SelectedLeaf] = append(sc.activeLeaves[rs.SelectedLeaf], label)
+		}
+	}
+	for leaf := range sc.activeLeaves {
+		sort.Strings(sc.activeLeaves[leaf])
+	}
+	if manifest == nil {
+		return sc
+	}
+
+	ensureAcc := func(m map[string]*stabilityEntityAcc, id string) *stabilityEntityAcc {
+		if id == "" {
+			return nil
+		}
+		a := m[id]
+		if a == nil {
+			a = &stabilityEntityAcc{healthyProviders: map[string]bool{}}
+			m[id] = a
+		}
+		return a
+	}
+
+	for _, mn := range manifest.Nodes {
+		pa := ensureAcc(sc.byProvider, mn.ProviderID)
+		ra := ensureAcc(sc.byRegion, mn.RegionID)
+		if pa != nil {
+			pa.totalNodes++
+		}
+		if ra != nil {
+			ra.totalNodes++
+		}
+		full := compiler.NodeName(mn.ProviderID, mn.Name)
+		activeOn := sc.activeLeaves[full]
+		if activeOn == nil {
+			activeOn = []string{}
+		}
+
+		var (
+			hasSample bool
+			avail     bool
+			rawDelay  int
+			effDelay  int
+			degraded  bool
+			jitterMS  int
+			nodePenMS int
+			provPenMS int
+			failEff   float64
+		)
+		if health != nil {
+			if smp, ok := health.Get(mn.UID); ok {
+				hasSample = true
+				avail = smp.State == prober.Available
+				rawDelay = smp.DelayMS
+			} else if mn.DelayMS > 0 {
+				rawDelay = mn.DelayMS
+			}
+			failEff = health.EffectiveFail(mn.UID, now)
+			effDelay, degraded, _, jitterMS, nodePenMS, provPenMS = health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, rawDelay, now)
+		} else if mn.DelayMS > 0 {
+			rawDelay = mn.DelayMS
+			effDelay = mn.DelayMS
+		}
+
+		nodeState := "unknown"
+		bucketLabel := "待采样"
+		roleText := "主用"
+		if mn.Role == "reserve" {
+			roleText = "备用"
+		}
+		if avail {
+			if degraded {
+				nodeState = "degraded"
+				bucketLabel = "降级 · " + roleText
+			} else {
+				nodeState = "healthy"
+				bucketLabel = "健康 · " + roleText
+			}
+		} else if hasSample {
+			nodeState = "down"
+			bucketLabel = "不可用 · " + roleText
+		}
+
+		var rawPtr, effPtr *int
+		if rawDelay > 0 {
+			v := rawDelay
+			rawPtr = &v
+		}
+		if avail && effDelay > 0 {
+			v := effDelay
+			effPtr = &v
+		}
+
+		view := stabilityNodeView{
+			UID:            mn.UID,
+			Name:           mn.Name,
+			ProviderID:     mn.ProviderID,
+			Role:           nonEmptyString(mn.Role, "primary"),
+			ActiveEgresses: activeOn,
+			Available:      avail,
+			Degraded:       degraded,
+			State:          nodeState,
+			RawDelayMS:     rawPtr,
+			JitterMS:       jitterMS,
+			NodePenaltyMS:  nodePenMS,
+			ProvPenaltyMS:  provPenMS,
+			EffectiveDelay: effPtr,
+			FailEff:        math.Round(failEff*1000) / 1000,
+			BucketLabel:    bucketLabel,
+		}
+
+		recordEntity := func(a *stabilityEntityAcc, countProvider bool) {
+			if a == nil {
+				return
+			}
+			if avail {
+				a.availNodes++
+				if degraded {
+					a.degradedNodes++
+				} else {
+					a.healthyNodes++
+					if countProvider && mn.ProviderID != "" {
+						a.healthyProviders[mn.ProviderID] = true
+					}
+					if effDelay > 0 && (a.bestHealthyEff == 0 || effDelay < a.bestHealthyEff) {
+						a.bestHealthyEff = effDelay
+						a.bestHealthyRaw = rawDelay
+					}
+				}
+				if effDelay > 0 && (a.bestAnyEff == 0 || effDelay < a.bestAnyEff) {
+					a.bestAnyEff = effDelay
+					a.bestAnyRaw = rawDelay
+				}
+			}
+		}
+		recordEntity(pa, false)
+		recordEntity(ra, true)
+		if ra != nil {
+			ra.nodes = append(ra.nodes, view)
+		}
+	}
+
+	for _, ra := range sc.byRegion {
+		sort.SliceStable(ra.nodes, func(i, j int) bool {
+			ni, nj := ra.nodes[i], ra.nodes[j]
+			ai, aj := len(ni.ActiveEgresses) > 0, len(nj.ActiveEgresses) > 0
+			if ai != aj {
+				return ai
+			}
+			tier := func(n stabilityNodeView) int {
+				if n.Available && !n.Degraded {
+					if n.Role == "primary" {
+						return 0
+					}
+					return 1
+				}
+				if n.Available {
+					return 2
+				}
+				if n.State == "down" {
+					return 3
+				}
+				return 4
+			}
+			ti, tj := tier(ni), tier(nj)
+			if ti != tj {
+				return ti < tj
+			}
+			di, dj := math.MaxInt, math.MaxInt
+			if ni.EffectiveDelay != nil {
+				di = *ni.EffectiveDelay
+			}
+			if nj.EffectiveDelay != nil {
+				dj = *nj.EffectiveDelay
+			}
+			if di != dj {
+				return di < dj
+			}
+			if ni.ProviderID != nj.ProviderID {
+				return ni.ProviderID < nj.ProviderID
+			}
+			return ni.Name < nj.Name
+		})
+		if len(ra.nodes) > maxRegionProjectedNodes {
+			ra.nodes = ra.nodes[:maxRegionProjectedNodes]
+		}
+	}
+	return sc
+}
+
+func entityStabilityState(active bool, a *stabilityEntityAcc, provPenMS int) string {
+	if !active || a == nil || a.totalNodes == 0 {
+		return "unknown"
+	}
+	if a.availNodes == 0 {
+		return "down"
+	}
+	if a.healthyNodes == 0 {
+		return "degraded"
+	}
+	if provPenMS > 0 || a.degradedNodes > 0 || (a.availNodes*2 <= a.totalNodes && a.totalNodes >= 2) {
+		return "warning"
+	}
+	return "healthy"
+}
+
+// RecordRoundEvidence aggregates post-selection health & probe verdicts into the
+// 2-hour memory timeline rings and 30-day persistent reputation ledger.
+func RecordRoundEvidence(health *prober.HealthTable, ledger *evidence.Ledger, man *compiler.Manifest, routes []reconciler.RouteState, now time.Time) {
+	if health == nil || man == nil {
+		return
+	}
+	outcomes := make([]evidence.ProbeOutcome, 0, len(routes))
+	for _, r := range routes {
+		if r.DataPath != "preferred" || (r.ProviderID == "" && r.RegionID == "") {
+			continue
+		}
+		if r.Qualification == "" || r.Qualification == prober.Unknown {
+			continue
+		}
+		passed := 0
+		if r.Qualification == prober.Passed {
+			passed = 1
+		}
+		outcomes = append(outcomes, evidence.ProbeOutcome{
+			ProviderID: r.ProviderID,
+			RegionID:   r.RegionID,
+			Total:      1,
+			Passed:     passed,
+		})
+	}
+	evidence.RecordSelectionRound(health, ledger, man, outcomes, now)
+}
+
+func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID string, rawDelayMS int) map[string]any {
+	var (
+		effPtr    any
+		degraded  bool
+		state     = "unknown"
+		jitterMS  int
+		nodePenMS int
+		provPenMS int
+	)
+	if sc.health != nil {
+		if providerID != "" {
+			provPenMS = sc.health.ProviderPenaltyMS(providerID, sc.now)
+		}
+		if nodeUID != "" {
+			eff, deg, _, j, np, pp := sc.health.EffectiveDelayWithProvider(nodeUID, providerID, rawDelayMS, sc.now)
+			if eff > 0 {
+				effPtr = eff
+			}
+			degraded = deg
+			jitterMS = j
+			nodePenMS = np
+			provPenMS = pp
+			if deg {
+				state = "degraded"
+			} else if pp > 0 {
+				state = "warning"
+			} else if eff > 0 {
+				state = "healthy"
+			}
+		}
+	} else if rawDelayMS > 0 {
+		effPtr = rawDelayMS
+		state = "healthy"
+	}
+	return map[string]any{
+		"effective_delay_ms":  effPtr,
+		"degraded":            degraded,
+		"stability_state":     state,
+		"jitter_ms":           jitterMS,
+		"penalty_ms":          nodePenMS + provPenMS,
+		"provider_penalty_ms": provPenMS,
+	}
+}
+
+func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
+	pa := sc.byProvider[pid]
+	var provPenMS int
+	var failEWMA float64
+	timeline := []prober.TimelineSlot{}
+	if sc.health != nil {
+		provPenMS = sc.health.ProviderPenaltyMS(pid, sc.now)
+		failEWMA = math.Round(sc.health.ProviderFailEWMA(pid, sc.now)*1000) / 1000
+		timeline = sc.health.Timeline2h("provider", pid, sc.now)
+	}
+	var bestEffPtr, bestRawPtr any
+	var healthyNodes, degradedNodes int
+	if pa != nil {
+		healthyNodes = pa.healthyNodes
+		degradedNodes = pa.degradedNodes
+		eff, raw := pa.bestHealthyEff, pa.bestHealthyRaw
+		if eff == 0 {
+			eff, raw = pa.bestAnyEff, pa.bestAnyRaw
+		}
+		if eff > 0 {
+			bestEffPtr = eff
+		}
+		if raw > 0 {
+			bestRawPtr = raw
+		}
+	}
+	out := map[string]any{
+		"state":                   entityStabilityState(sc.active, pa, provPenMS),
+		"best_effective_delay_ms": bestEffPtr,
+		"best_raw_delay_ms":       bestRawPtr,
+		"healthy_node_count":      healthyNodes,
+		"degraded_node_count":     degradedNodes,
+		"provider_penalty_ms":     provPenMS,
+		"failover_ewma":           failEWMA,
+		"timeline_2h":             timeline,
+	}
+	if sc.ledger != nil {
+		out["ledger_30d"] = sc.ledger.ProviderSummary(pid, role, sc.now)
+	}
+	return out
+}
+
+func (sc *stabilityContext) regionStability(rid string) map[string]any {
+	ra := sc.byRegion[rid]
+	timeline := []prober.TimelineSlot{}
+	if sc.health != nil {
+		timeline = sc.health.Timeline2h("region", rid, sc.now)
+	}
+	var bestEffPtr, bestRawPtr any
+	var healthyNodes, degradedNodes, healthyProviders int
+	nodes := []stabilityNodeView{}
+	if ra != nil {
+		healthyNodes = ra.healthyNodes
+		degradedNodes = ra.degradedNodes
+		healthyProviders = len(ra.healthyProviders)
+		eff, raw := ra.bestHealthyEff, ra.bestHealthyRaw
+		if eff == 0 {
+			eff, raw = ra.bestAnyEff, ra.bestAnyRaw
+		}
+		if eff > 0 {
+			bestEffPtr = eff
+		}
+		if raw > 0 {
+			bestRawPtr = raw
+		}
+		if ra.nodes != nil {
+			nodes = ra.nodes
+		}
+	}
+	out := map[string]any{
+		"state":                   entityStabilityState(sc.active, ra, 0),
+		"best_effective_delay_ms": bestEffPtr,
+		"best_raw_delay_ms":       bestRawPtr,
+		"healthy_node_count":      healthyNodes,
+		"degraded_node_count":     degradedNodes,
+		"healthy_provider_count":  healthyProviders,
+		"timeline_2h":             timeline,
+		"nodes":                   nodes,
+	}
+	if sc.ledger != nil {
+		out["ledger_30d"] = sc.ledger.RegionSummary(rid, sc.now)
+	}
+	return out
+}
+
+func (sc *stabilityContext) buildMonthlyReview(p policy.PolicyDocumentV3, providerDisplays map[string]string) evidence.MonthlyReview {
+	provEntities := make([]evidence.ReviewEntity, 0, len(p.Providers))
+	for _, pid := range policy.SortedIDs(p.Providers) {
+		pr := p.Providers[pid]
+		disp := providerDisplays[pid]
+		if disp == "" {
+			disp = pid
+		}
+		provEntities = append(provEntities, evidence.ReviewEntity{
+			ID:          pid,
+			DisplayName: disp,
+			Role:        pr.Role,
+			Enabled:     pr.Enabled,
+		})
+	}
+	regEntities := make([]evidence.ReviewEntity, 0, len(p.Regions))
+	for _, rid := range sortedRegionIDs(p) {
+		reg := p.Regions[rid]
+		regEntities = append(regEntities, evidence.ReviewEntity{
+			ID:          rid,
+			DisplayName: nonEmptyString(reg.DisplayName, rid),
+			Enabled:     true,
+		})
+	}
+	return sc.ledger.BuildMonthlyReview(provEntities, regEntities, sc.now)
+}

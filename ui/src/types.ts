@@ -145,6 +145,12 @@ export interface EgressStatus {
   temporary?: boolean;
   expires_at?: number | null;
   delay_ms?: number | null;
+  effective_delay_ms?: number | null;
+  degraded?: boolean;
+  stability_state?: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  jitter_ms?: number;
+  penalty_ms?: number;
+  provider_penalty_ms?: number;
   qualification?: Qualification;
 }
 
@@ -213,6 +219,12 @@ export interface ServiceCardStatus {
   region_id?: string | null;
   role?: 'primary' | 'reserve' | null;
   delay_ms?: number | null;
+  effective_delay_ms?: number | null;
+  degraded?: boolean;
+  stability_state?: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  jitter_ms?: number;
+  penalty_ms?: number;
+  provider_penalty_ms?: number;
   qualification?: Qualification;
 }
 
@@ -241,6 +253,124 @@ export interface Measurement {
   exclusions: Record<string, number>;
 }
 
+export interface TimelineSlot {
+  bucket_unix: number;
+  state: 'ok' | 'degraded' | 'down' | 'unknown' | string;
+  best_effective_delay_ms?: number;
+  best_raw_delay_ms?: number;
+  healthy_nodes: number;
+  total_nodes: number;
+  failover_count: number;
+}
+
+export interface DailyBarView {
+  date: string;
+  state: 'ok' | 'degraded' | 'down' | 'no_data' | string;
+  uptime_pct?: number | null;
+  avg_effective_delay_ms?: number | null;
+  active_hours: number;
+  failover_count: number;
+  probe_pass_rate_pct?: number | null;
+}
+
+export interface ReputationSummary {
+  window_days: number;
+  observed_days: number;
+  uptime_pct?: number | null;
+  avg_node_availability_pct?: number | null;
+  avg_effective_delay_ms?: number | null;
+  avg_raw_delay_ms?: number | null;
+  active_hours: number;
+  failover_count: number;
+  failovers_per_active_hour?: number | null;
+  mtbf_hours?: number | null;
+  probe_total: number;
+  probe_passed: number;
+  probe_pass_rate_pct?: number | null;
+  grade: 'insufficient' | 'excellent' | 'good' | 'watch' | 'poor' | string;
+  grade_label: string;
+  advice: string;
+  days: DailyBarView[];
+}
+
+export interface NodeStabilityView {
+  uid: string;
+  name: string;
+  provider_id: string;
+  role: string;
+  active_egresses: string[];
+  available: boolean;
+  degraded: boolean;
+  state: 'healthy' | 'degraded' | 'down' | 'unknown' | string;
+  raw_delay_ms?: number | null;
+  jitter_ms: number;
+  node_penalty_ms: number;
+  provider_penalty_ms: number;
+  effective_delay_ms?: number | null;
+  fail_eff: number;
+  bucket_label: string;
+}
+
+export interface ProviderStability {
+  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  best_effective_delay_ms?: number | null;
+  best_raw_delay_ms?: number | null;
+  healthy_node_count: number;
+  degraded_node_count: number;
+  provider_penalty_ms: number;
+  failover_ewma: number;
+  timeline_2h: TimelineSlot[];
+  ledger_30d?: ReputationSummary;
+}
+
+export interface RegionStability {
+  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  best_effective_delay_ms?: number | null;
+  best_raw_delay_ms?: number | null;
+  healthy_node_count: number;
+  degraded_node_count: number;
+  healthy_provider_count: number;
+  timeline_2h: TimelineSlot[];
+  ledger_30d?: ReputationSummary;
+  nodes: NodeStabilityView[];
+}
+
+export interface MonthlyReviewProviderItem {
+  id: string;
+  display_name: string;
+  role: string;
+  grade: string;
+  grade_label: string;
+  uptime_pct?: number | null;
+  avg_effective_delay_ms?: number | null;
+  active_hours: number;
+  failover_count: number;
+  failovers_per_active_hour?: number | null;
+  probe_pass_rate_pct?: number | null;
+  advice: string;
+}
+
+export interface MonthlyReviewRegionItem {
+  id: string;
+  display_name: string;
+  grade: string;
+  grade_label: string;
+  uptime_pct?: number | null;
+  avg_effective_delay_ms?: number | null;
+  active_hours: number;
+  failover_count: number;
+}
+
+export interface MonthlyReviewSummary {
+  window_days: number;
+  observed_days: number;
+  updated_at: number;
+  headline: string;
+  recommendations: string[];
+  providers: MonthlyReviewProviderItem[];
+  regions: MonthlyReviewRegionItem[];
+}
+
 export interface Provider {
   measurement?: Measurement | null;
   id: string;
@@ -262,6 +392,7 @@ export interface Provider {
   average_best_delay_ms?: number | null;
   delay_sample_count?: number | null;
   delay_sampled_at?: number | null;
+  stability?: ProviderStability | null;
 }
 
 export interface SubscriptionStatus {
@@ -300,6 +431,7 @@ export interface Region {
   delay_sample_count?: number | null;
   delay_sampled_at?: number | null;
   node_count_known?: boolean;
+  stability?: RegionStability | null;
 }
 
 export interface DataSourceInfo {
@@ -327,6 +459,7 @@ export interface ClientReadResult {
 export interface DeviceConfigSnapshot {
   revision: string;
   active: boolean;
+  monthly_review?: MonthlyReviewSummary | null;
   pending_apply: boolean;
   backend: {
     id: string;
@@ -390,6 +523,7 @@ export interface StatusSnapshot {
   operating_mode?: 'openwrt' | 'mihomo' | 'netfleet';
   build?: { version?: string | null; release?: string | null; channel?: string | null; source_commit?: string | null; source_tree?: string | null };
   active: boolean;
+  monthly_review?: MonthlyReviewSummary | null;
   rule_bundle?: RuleBundleStatus | null;
   direct_cdn?: DirectCDNStatus | null;
   recovery?: { reason: string; requested_at: number; retry_at: number } | null;

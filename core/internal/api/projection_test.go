@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/evidence"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -461,5 +462,77 @@ func TestProjectionDeterministicDefaultRouteUnitAndFallbackInheritance(t *testin
 	results := qual["results"].([]map[string]any)
 	if len(results) == 0 || results[0]["kind"] != "http" {
 		t.Fatalf("expected ServiceProbeResult to include kind='http', got %+v", results)
+	}
+}
+
+func TestStabilityAndMonthlyReviewProjection(t *testing.T) {
+	dir := t.TempDir()
+	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := subscriptions.NewManager(filepath.Join(dir, "subs"))
+	_ = subs.Upsert(subscriptions.Source{ID: "p1", Section: "p1", Name: "Airport A", URL: "https://secret.example/token", Enabled: true, NodeCount: 2})
+
+	now := time.Now()
+	health := prober.NewHealthTable()
+	health.Put(prober.Sample{Node: prober.Node{UID: "u1", ProviderID: "p1", RegionID: "jp", Role: "primary"}, State: prober.Available, DelayMS: 45, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "u2", ProviderID: "p1", RegionID: "jp", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
+	health.ObservePassiveLogFailure("u2", now.Add(-15*time.Second))
+	health.ObservePassiveLogFailure("u2", now)
+
+	ledger := evidence.NewLedger("")
+	man := &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{UID: "u1", ProviderID: "p1", Name: "jp-01", RegionID: "jp", Role: "primary"},
+			{UID: "u2", ProviderID: "p1", Name: "jp-02", RegionID: "jp", Role: "primary"},
+		},
+		RouteUnits: []compiler.RouteUnit{{ID: "overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select"}},
+	}
+	RecordRoundEvidence(health, ledger, man, []reconciler.RouteState{{
+		ID: "overseas", EgressID: "overseas", SelectedLeaf: "[p1] jp-01",
+		ProviderID: "p1", RegionID: "jp", Role: "primary", DataPath: "preferred", State: "normal", DelayMS: 45,
+	}}, now)
+	ledger.ObserveActiveTick([]string{"p1"}, []string{"jp"}, 3600, now)
+
+	rec := reconciler.New(reconciler.NoopPlatform{}, nil, filepath.Join(dir, "recovery.json"))
+	defer rec.Close()
+	_ = rec.SetRoutes(context.Background(), []reconciler.RouteState{{
+		ID: "overseas", EgressID: "overseas", SelectedGroup: "海外加速", SelectedLeaf: "[p1] jp-01",
+		ProviderID: "p1", RegionID: "jp", Role: "primary", DataPath: "preferred", State: "normal", DelayMS: 45,
+	}})
+
+	srv, err := NewServer(Options{
+		StateDir: dir, Reconciler: rec, Subscriptions: subs, BaseBundle: &base, Health: health, Ledger: ledger, Manifest: man,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := samplePolicy()
+	rev, _ := p.Revision()
+	srv.SetPolicyState(p, rev)
+
+	status := srv.BuildStatusSnapshot(ProjectionOptions{})
+	rawJSON, _ := json.Marshal(status)
+	if strings.Contains(string(rawJSON), "secret.example") {
+		t.Fatal("status projection must never leak subscription URLs or tokens")
+	}
+	regs := status["regions"].([]map[string]any)
+	regStab := regs[0]["stability"].(map[string]any)
+	if regStab["best_effective_delay_ms"] != 45 || regStab["healthy_node_count"] != 1 || regStab["degraded_node_count"] != 1 {
+		t.Fatalf("unexpected region stability projection (must pick healthy 45ms over degraded 30ms): %+v", regStab)
+	}
+	nodes := regStab["nodes"].([]stabilityNodeView)
+	if len(nodes) != 2 || nodes[0].UID != "u1" || !nodes[1].Degraded {
+		t.Fatalf("expected active healthy node first and degraded u2 second, got %+v", nodes)
+	}
+	provs := status["providers"].([]map[string]any)
+	provStab := provs[0]["stability"].(map[string]any)
+	if provStab["ledger_30d"] == nil || len(provStab["timeline_2h"].([]prober.TimelineSlot)) != 24 {
+		t.Fatalf("expected provider ledger_30d and 24-slot timeline_2h, got %+v", provStab)
+	}
+	review, ok := status["monthly_review"].(evidence.MonthlyReview)
+	if !ok || review.ObservedDays != 1 || len(review.Providers) == 0 {
+		t.Fatalf("expected monthly_review projection populated, got %+v", status["monthly_review"])
 	}
 }
