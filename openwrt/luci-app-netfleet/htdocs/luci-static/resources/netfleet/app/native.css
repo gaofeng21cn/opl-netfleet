@@ -1,28 +1,31 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 .netfleet-native {
-	--nf-accent: var(--primary, var(--primary-color-high, #5e72e4));
-	--nf-accent-soft: var(--primary-color-low, rgba(94, 114, 228, 0.10));
-	--nf-page: var(--background-color-low, #f5f6f8);
-	--nf-surface: var(--background-color-high, #fff);
-	--nf-surface-muted: var(--background-color-medium, rgba(127, 127, 127, 0.05));
-	--nf-text: var(--text-color-high, #202124);
-	--nf-muted: var(--text-color-medium, #5f6368);
-	--nf-border: var(--border-color-medium, rgba(127, 127, 127, 0.22));
-	--nf-border-subtle: var(--border-color-low, rgba(127, 127, 127, 0.16));
+	--nf-accent: var(--primary, var(--primary-color-high, #006fff));
+	--nf-accent-soft: var(--primary-color-low, rgba(0, 111, 255, 0.08));
+	--nf-page: var(--background-color-low, #f8fafc);
+	--nf-surface: var(--background-color-high, #ffffff);
+	--nf-surface-muted: var(--background-color-medium, #f1f5f9);
+	--nf-text: var(--text-color-high, #0f172a);
+	--nf-muted: var(--text-color-medium, #475569);
+	--nf-border: var(--border-color-medium, #e2e8f0);
+	--nf-border-subtle: var(--border-color-low, #eef2f6);
 	/* 形状规范：圆角、控件高度与复选框尺寸只在这里定义一次，页面规则只引用 token。 */
 	--nf-radius-control: 6px;
 	--nf-radius-surface: 6px;
 	--nf-radius-bar: 2px;
-	--nf-control-height: 40px;
-	--nf-check-size: 17px;
-	--nf-success: #18794e;
-	--nf-warning: #a15c00;
-	--nf-danger: #b42318;
+	--nf-radius-pill: 999px;
+	--nf-control-height: 34px;
+	--nf-check-size: 16px;
+	--nf-success: #15803d;
+	--nf-warning: #b45309;
+	--nf-danger: #be123c;
 	width: 100%;
-	max-width: 1440px;
+	max-width: 1360px;
 	margin: 0 auto;
-	font-size: 15px;
-	line-height: 1.55;
+	font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+	font-size: 13.5px;
+	line-height: 1.5;
+	letter-spacing: -0.005em;
 	color: var(--nf-text);
 	scrollbar-color: var(--nf-muted) var(--nf-page);
 }
@@ -35,20 +38,53 @@
 }
 
 /* Match a host-selected dark theme even when it does not publish LuCI tokens. */
-[data-netfleet-theme="dark"] .netfleet-native {
-	--nf-accent: var(--primary-color-high, #a5b2ff);
-	--nf-accent-soft: rgba(165, 178, 255, .12);
-	--nf-page: var(--background-color-low, #1e1e1e);
-	--nf-surface: var(--background-color-high, #252526);
-	--nf-surface-muted: var(--background-color-medium, #2b2b2d);
-	--nf-text: var(--text-color-high, #e4e4e7);
-	--nf-muted: var(--text-color-medium, #b4b4bd);
-	--nf-border: var(--border-color-medium, #4a4a50);
-	--nf-border-subtle: var(--border-color-low, #3b3b40);
-	--nf-success: #6bdaa3;
-	--nf-warning: #f3bf70;
-	--nf-danger: #ff9b96;
+[data-netfleet-theme="dark"] .netfleet-native,
+[data-darkmode="true"] .netfleet-native {
+	--nf-accent: var(--primary-color-high, #60a5fa);
+	--nf-accent-soft: rgba(96, 165, 250, 0.14);
+	--nf-page: var(--background-color-low, #0b0f17);
+	--nf-surface: var(--background-color-high, #111827);
+	--nf-surface-muted: var(--background-color-medium, #1e293b);
+	--nf-text: var(--text-color-high, #f1f5f9);
+	--nf-muted: var(--text-color-medium, #94a3b8);
+	--nf-border: var(--border-color-medium, #334155);
+	--nf-border-subtle: var(--border-color-low, #1e293b);
+	--nf-success: #34d399;
+	--nf-warning: #fbbf24;
+	--nf-danger: #fb7185;
 	color-scheme: dark;
+}
+
+.netfleet-native :is(.btn, .cbi-button) {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: var(--nf-control-height);
+	padding: 0 12px;
+	border: 1px solid var(--nf-border);
+	border-radius: var(--nf-radius-control);
+	background-color: var(--nf-surface);
+	background-image: none !important;
+	box-shadow: none !important;
+	text-shadow: none !important;
+	color: var(--nf-text);
+	font: inherit;
+	font-size: 12.5px;
+	font-weight: 550;
+	line-height: 1.2;
+	cursor: pointer;
+}
+
+.netfleet-native :is(.btn, .cbi-button):hover:not(:disabled) {
+	border-color: var(--nf-accent);
+	background-color: var(--nf-accent-soft);
+	color: var(--nf-accent);
+}
+
+.netfleet-native :is(.btn.cbi-button-action, .cbi-button-action, .cbi-button-positive):not(:disabled) {
+	border-color: var(--nf-accent) !important;
+	background-color: var(--nf-accent) !important;
+	color: #fff !important;
 }
 
 .netfleet-native ::selection { color: var(--nf-text); background: var(--nf-accent-soft); }
@@ -61,23 +97,25 @@
 }
 
 .netfleet-native > h2 {
-	margin: 0 0 18px !important;
+	margin: 0 0 14px !important;
 	padding: 0 !important;
 	border: 0 !important;
 	border-radius: 0 !important;
 	background: transparent !important;
 	box-shadow: none !important;
-	font-size: 28px;
+	font-size: 22px;
+	font-weight: 650;
+	letter-spacing: -0.02em;
 	line-height: 1.25;
 	color: var(--nf-text) !important;
 }
 
 .netfleet-native .netfleet-page-heading {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	justify-content: space-between;
 	gap: 12px;
-	margin: 0 0 18px;
+	margin: 0 0 14px;
 }
 
 .netfleet-native .netfleet-page-heading h2 {
@@ -85,14 +123,16 @@
 	padding: 0 !important;
 	border: 0 !important;
 	background: transparent !important;
-	font-size: 24px;
+	font-size: 20px;
+	font-weight: 650;
+	letter-spacing: -0.02em;
 	line-height: 1.25;
 	color: var(--nf-text) !important;
 }
 
 .netfleet-native .netfleet-build {
 	color: var(--nf-muted);
-	font-size: 13px;
+	font-size: 12px;
 	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
 }
@@ -101,14 +141,14 @@
 	display: flex;
 	flex-wrap: wrap;
 	gap: 2px;
-	margin: 0 0 22px;
+	margin: 0 0 18px;
 	padding: 0;
 	border-bottom: 1px solid var(--nf-border);
 }
 
 .netfleet-native .cbi-tabmenu > li,
 .netfleet-native .cbi-tabmenu > li > a {
-	min-height: 42px;
+	min-height: 38px;
 }
 
 .netfleet-native .cbi-tabmenu > li {
@@ -124,13 +164,13 @@
 	display: flex;
 	align-items: center;
 	margin: 0 !important;
-	padding: 0 17px !important;
+	padding: 0 14px !important;
 	border-radius: 0 !important;
 	background: transparent !important;
 	box-shadow: none !important;
-	border-bottom: 3px solid transparent;
+	border-bottom: 2px solid transparent;
 	color: var(--nf-muted);
-	font-size: 15px;
+	font-size: 13.5px;
 	font-weight: 600;
 }
 
@@ -183,8 +223,8 @@
 .netfleet-native .table.cbi-section-table:focus-visible { outline-offset: -2px; }
 
 .netfleet-native .cbi-section {
-	margin: 0 0 22px;
-	padding: 16px 0 20px;
+	margin: 0 0 18px;
+	padding: 12px 0 16px;
 	border: 0;
 	border-bottom: 1px solid var(--nf-border-subtle);
 	border-radius: 0;
@@ -193,18 +233,21 @@
 }
 
 .netfleet-native .cbi-section > h3 {
-	margin: 0 0 6px;
+	margin: 0 0 4px;
 	padding: 0 !important;
-	font-size: 20px;
-	line-height: 1.3;
+	font-size: 15.5px;
+	font-weight: 650;
+	letter-spacing: -0.01em;
+	line-height: 1.35;
 }
 
 .netfleet-native .cbi-section-descr {
 	max-width: 1000px;
-	margin: 0 0 14px;
+	margin: 0 0 12px;
 	padding: 0 !important;
-	font-size: 14px;
-	line-height: 1.6;
+	color: var(--nf-muted);
+	font-size: 12.5px;
+	line-height: 1.55;
 }
 
 .netfleet-native .netfleet-metrics,
@@ -736,24 +779,26 @@
 	/* Themes may turn .table into a block at responsive breakpoints. */
 	display: table;
 	width: 100%;
-	font-size: 14.5px;
+	font-size: 13px;
 	border-collapse: separate;
 	border-spacing: 0;
 }
 
 .netfleet-native table.table th,
 .netfleet-native table.table td {
-	min-height: 46px;
-	padding: 12px 14px;
+	min-height: 38px;
+	padding: 9px 12px;
 	vertical-align: middle;
-	line-height: 1.5;
+	line-height: 1.45;
 }
 
 .netfleet-native table.table thead th {
+	border-bottom: 1px solid var(--nf-border);
 	background: var(--nf-surface-muted);
 	color: var(--nf-muted);
-	font-size: 13px;
-	font-weight: 650;
+	font-size: 11.5px;
+	font-weight: 600;
+	letter-spacing: 0.02em;
 	white-space: nowrap;
 }
 
@@ -1968,7 +2013,7 @@
 .netfleet-native .netfleet-source-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 20px; padding: 10px 0; border-top: 1px solid var(--nf-border-subtle); font-size: 12.5px; color: var(--nf-muted); }
 .netfleet-native .netfleet-source-bar.is-stale { border-top-color: var(--nf-warning); color: var(--nf-warning); }
 .netfleet-native .netfleet-source-bar .netfleet-source-item:not(:first-child)::before { content: '·'; margin-right: 14px; color: var(--nf-muted); }
-.netfleet-native .netfleet-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--nf-radius-control); font-size: 12px; font-weight: 600; line-height: 1.5; background: var(--nf-surface-muted); color: var(--nf-muted); white-space: nowrap; }
+.netfleet-native .netfleet-pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: var(--nf-radius-pill); font-size: 11.5px; font-weight: 600; line-height: 1.5; background: var(--nf-surface-muted); color: var(--nf-muted); white-space: nowrap; }
 .netfleet-native .netfleet-pill.is-ok { color: var(--nf-success); }
 .netfleet-native .netfleet-pill.is-warning { color: var(--nf-warning); }
 .netfleet-native .netfleet-pill.is-accent { color: var(--nf-accent); background: var(--nf-accent-soft); }
@@ -2308,22 +2353,44 @@
 	gap: 8px;
 }
 
-/* Stability timelines, node penalty breakdown & 30-day reputation ledger (inspired by status.medopl.com) */
-.netfleet-native .nf-stability-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); font-size: 13px; }
+/* Stability timelines, node penalty breakdown, Swiss compact meta bar & 30-day reputation ledger */
+.netfleet-native .nf-manual-region-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 12px; padding: 8px 14px; border: 1px solid var(--nf-border); border-left: 2px solid var(--nf-accent); border-radius: var(--nf-radius-surface); background: var(--nf-accent-soft); font-size: 12.5px; }
+.netfleet-native .nf-manual-banner-label { color: var(--nf-muted); font-weight: 550; }
+.netfleet-native .nf-manual-banner-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.netfleet-native .nf-manual-banner-chip { display: inline-flex; align-items: center; gap: 8px; }
+.netfleet-native .nf-table-meta-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0 0 10px; font-size: 12.5px; color: var(--nf-muted); }
+.netfleet-native .nf-table-meta-bar .netfleet-table-caption { margin: 0; font-size: 12.5px; }
+.netfleet-native .nf-inline-help { font-size: 12px; color: var(--nf-muted); }
+.netfleet-native .nf-inline-help > summary { cursor: pointer; color: var(--nf-accent); font-weight: 550; white-space: nowrap; }
+.netfleet-native .nf-inline-help > p { margin: 6px 0 0; padding: 8px 12px; border: 1px solid var(--nf-border-subtle); border-radius: var(--nf-radius-control); background: var(--nf-surface-muted); line-height: 1.55; max-width: 720px; }
+.netfleet-native .netfleet-exits-reference { margin-top: 14px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); }
+.netfleet-native .netfleet-exits-reference > summary { padding: 10px 16px; cursor: pointer; color: var(--nf-muted); font-size: 12.5px; font-weight: 600; }
+.netfleet-native .netfleet-exits-reference[open] > summary { border-bottom: 1px solid var(--nf-border-subtle); color: var(--nf-text); }
+.netfleet-native .netfleet-exits-reference-body { display: grid; gap: 12px; padding: 14px 16px; }
+.netfleet-native .netfleet-region-table table.table { min-width: 680px; table-layout: auto; }
+.netfleet-native .netfleet-data-table.netfleet-region-table table.table th,
+.netfleet-native .netfleet-data-table.netfleet-region-table table.table th:not(:first-child),
+.netfleet-native .netfleet-data-table.netfleet-region-table table.table td,
+.netfleet-native .netfleet-data-table.netfleet-region-table table.table td:not(:first-child) { text-align: left; vertical-align: top; }
+.netfleet-native .netfleet-region-table table.table td { white-space: normal; }
+.netfleet-native .netfleet-region-table table.table td.nf-col-nowrap { white-space: nowrap; }
+.netfleet-native .nf-stability-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; padding: 9px 14px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); font-size: 12.5px; }
 .netfleet-native .nf-stability-banner-title { display: inline-flex; align-items: center; gap: 8px; }
 .netfleet-native .nf-stability-banner-note { color: var(--nf-muted); font-size: 12px; }
 .netfleet-native .nf-name-with-dot { display: inline-flex; align-items: center; gap: 6px; }
-.netfleet-native .nf-status-dot { display: inline-block; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--nf-muted); }
+.netfleet-native .nf-status-dot { display: inline-block; width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--nf-muted); }
 .netfleet-native .nf-status-dot.is-healthy { background: var(--nf-success); }
 .netfleet-native .nf-status-dot.is-warning,
 .netfleet-native .nf-status-dot.is-degraded { background: var(--nf-warning); }
 .netfleet-native .nf-status-dot.is-down { background: var(--nf-danger); }
+.netfleet-native .nf-status-dot.is-exhausted { background: var(--nf-muted); opacity: 0.65; }
 .netfleet-native .nf-status-dot.is-unknown { background: var(--nf-border); }
-.netfleet-native .nf-stability-pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-control); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.netfleet-native .nf-stability-pill { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-pill); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .netfleet-native .nf-stability-pill.is-healthy { color: var(--nf-success); }
 .netfleet-native .nf-stability-pill.is-warning,
 .netfleet-native .nf-stability-pill.is-degraded { color: var(--nf-warning); }
 .netfleet-native .nf-stability-pill.is-down { color: var(--nf-danger); }
+.netfleet-native .nf-stability-pill.is-exhausted { color: var(--nf-muted); background: var(--nf-surface-muted); }
 .netfleet-native .nf-col-stability { min-width: 240px; max-width: 340px; white-space: normal !important; vertical-align: top !important; }
 .netfleet-native .nf-region-stab-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
 .netfleet-native .nf-eff-delay { font-size: 12.5px; font-variant-numeric: tabular-nums; }

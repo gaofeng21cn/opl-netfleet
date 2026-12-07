@@ -203,7 +203,7 @@ describe('概览信息层级', () => {
     expect(html).not.toContain('aaaaaaaaaaaa');
   });
 
-  it('零路径目录项不进入当前地区规划或首页警告', () => {
+  it('零路径目录项不进入当前地区规划或首页警告，并在地区页默认折叠', () => {
     const status = structuredClone(fixtureScenarios.healthy.status);
     status.regions.push({
       id: 'switzerland', display_name: '🇨🇭 瑞士', mode: 'automatic',
@@ -220,7 +220,8 @@ describe('概览信息层级', () => {
     expect(overview).not.toContain('CH 瑞士');
     expect(overview).not.toContain('不可用地区');
     expect(regions).toContain('已配置 6 个地区');
-    expect(regions).toContain('CH 瑞士');
+    expect(regions).not.toContain('CH 瑞士');
+    expect(regions).toContain('展开无可用节点的地区（1）');
   });
 
   it('当前使用地区失去路径时仍作为运行异常提示', () => {

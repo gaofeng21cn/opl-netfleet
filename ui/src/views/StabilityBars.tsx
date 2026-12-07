@@ -13,6 +13,7 @@ export const STABILITY_LABELS: Record<string, string> = {
   healthy: '健康稳定',
   warning: '部分波动',
   degraded: '已降级',
+  exhausted: '流量耗尽',
   down: '不可用',
   unknown: '待采样',
 };
@@ -147,7 +148,7 @@ export function NodePenaltyDetails({ nodes, snapshot }: { nodes?: NodeStabilityV
                   ))}
                 </div>
                 <span className={`nf-node-eff ${totalPen > 100 ? 'is-penalized' : ''}`}>
-                  {eff != null ? `等效 ${eff} ms` : node.state === 'down' ? '不可用' : '待采样'}
+                  {eff != null ? `等效 ${eff} ms` : node.state === 'exhausted' ? '流量耗尽' : node.state === 'down' ? '不可用' : '待采样'}
                 </span>
               </div>
               <div className="nf-penalty-row">
@@ -157,7 +158,7 @@ export function NodePenaltyDetails({ nodes, snapshot }: { nodes?: NodeStabilityV
                   {wPen > 0 && <span className="is-penalty" style={{ width: `${wPen}%` }} />}
                 </div>
                 <small className="nf-penalty-breakdown">
-                  {raw > 0 ? `原始 ${raw}ms` : '未取得原始延迟'}
+                  {raw > 0 ? `原始 ${raw}ms` : node.state === 'exhausted' ? '套餐流量已耗尽' : '未取得原始延迟'}
                   {node.jitter_ms > 0 ? ` + 抖动 ${node.jitter_ms}ms` : ''}
                   {node.node_penalty_ms > 0 ? ` + 节点罚时 ${node.node_penalty_ms}ms` : ''}
                   {node.provider_penalty_ms > 0 ? ` + 机场连带 ${node.provider_penalty_ms}ms` : ''}
@@ -181,7 +182,7 @@ export function LedgerInspectorSection({ ledger, label }: { ledger?: ReputationS
       <h3>30 天口碑账本</h3>
       <div className="nf-ledger-grade-row">
         <span className={`nf-grade-pill is-${ledger.grade}`}>{ledger.grade_label}</span>
-        <small>已观测 {ledger.observed_days} / {ledger.window_days} 天</small>
+        <small>已观测 {ledger.observed_days} / {ledger.window_days} 天{ledger.quota_exhausted ? ' · 配额已冻' : ''}</small>
       </div>
       <Ledger30dStrip days={ledger.days} label={label} />
       <dl className="nf-inspector-facts">
@@ -240,6 +241,7 @@ export function MonthlyReviewCard({ review }: { review?: MonthlyReviewSummary | 
             <span key={item.id} className="nf-monthly-chip">
               <strong>{item.display_name}</strong>
               <span className={`nf-grade-pill is-${item.grade}`}>{item.grade_label}</span>
+              {item.quota_exhausted && item.grade !== 'insufficient' && <small>流量已尽</small>}
               {item.uptime_pct != null && <small>{item.uptime_pct.toFixed(1)}%</small>}
               {item.avg_effective_delay_ms != null && <small>{item.avg_effective_delay_ms}ms</small>}
             </span>

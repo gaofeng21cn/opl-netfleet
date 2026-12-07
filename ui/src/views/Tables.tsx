@@ -189,9 +189,10 @@ export function ProviderTable({ snapshot, full = false, onManageSubscriptions, s
                   </div>
                   {provider.selected && <small>当前使用</small>}
                   {stab && stab.provider_penalty_ms > 0 && <span className="nf-inline-penalty">连带罚时 +{stab.provider_penalty_ms}ms</span>}
-                  {ledger && ledger.observed_days > 0 && (
+                  {ledger && (ledger.observed_days > 0 || ledger.quota_exhausted) && (
                     <div className="nf-row-ledger-mini">
                       <span className={`nf-grade-pill is-${ledger.grade}`}>{ledger.grade_label}</span>
+                      {ledger.quota_exhausted && ledger.grade !== 'insufficient' && <span className="nf-grade-pill is-insufficient">流量耗尽</span>}
                       {ledger.uptime_pct != null && <small>{ledger.uptime_pct.toFixed(0)}%</small>}
                     </div>
                   )}
@@ -252,9 +253,13 @@ export function RegionTable({ snapshot, full = false, onChooseRegion, blockedRea
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [showEmpty, setShowEmpty] = useState(false);
   const availabilityMeasured = snapshot.active && snapshot.runtime.controller_available;
-  const isEmptyRegion = (region: Region) => availabilityMeasured && !region.selected &&
-    region.available_provider_count === 0 && region.provider_count === 0 &&
-    !(Number(region.available_count) > 0) && region.node_count == null;
+  const isEmptyRegion = (region: Region) => Boolean(
+    availabilityMeasured &&
+    !region.selected &&
+    !(Number(region.available_count) > 0) &&
+    !(Number(region.available_provider_count) > 0) &&
+    !(Number(region.available_node_count) > 0),
+  );
   const matchingRegions = sortRegionsForDisplay(snapshot, true).filter(r => (!selectedOnly || r.selected) && regionName(snapshot, r.id).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const emptyCount = matchingRegions.filter(isEmptyRegion).length;
   const regions = matchingRegions.filter(region => showEmpty || !isEmptyRegion(region));
@@ -278,7 +283,7 @@ export function RegionTable({ snapshot, full = false, onChooseRegion, blockedRea
       )}
       <TableTools label="地区" query={query} onQuery={setQuery} sort={sort} onSort={setSort} selectedOnly={selectedOnly} onSelectedOnly={setSelectedOnly} />
       <p className="nf-table-caption">已配置 {snapshot.regions.length} 个地区 · {snapshot.active && snapshot.runtime.controller_available ? `${sortRegionsForDisplay(snapshot).length} 个有健康记录` : '实时状态未测量'} · 显示 {regions.length} 个</p>
-      {emptyCount > 0 && <p><button type="button" className="nf-button-secondary" aria-expanded={showEmpty} onClick={() => setShowEmpty(value => !value)}>{showEmpty ? '收起' : '展开'}暂无资源的地区（{emptyCount}）</button></p>}
+      {emptyCount > 0 && <p><button type="button" className="nf-button-secondary" aria-expanded={showEmpty} onClick={() => setShowEmpty(value => !value)}>{showEmpty ? '收起' : '展开'}无可用节点的地区（{emptyCount}）</button></p>}
       <div className="nf-table-wrap" tabIndex={0} role="region" aria-label="地区比较表">
         <table>
           <thead><tr><th>地区</th>{hasAnyStability && <th className="nf-col-stability">稳定性（近 2 小时）</th>}<th>可用机场</th><th>可用节点</th><th className="nf-col-measurement">最近一次测速</th><th className="nf-col-history">历史测量</th><th>参与方式</th>{onChooseRegion && <th className="nf-region-action">操作</th>}</tr></thead>
@@ -323,7 +328,7 @@ export function RegionTable({ snapshot, full = false, onChooseRegion, blockedRea
             );
           })}</tbody>
         </table>
-        {regions.length === 0 && <p className="nf-empty">{emptyCount > 0 ? '当前没有可展示的地区，可展开查看暂无资源的地区。' : query || selectedOnly ? '没有匹配的地区，请调整筛选。' : '尚未配置地区，请先添加机场订阅。'}</p>}
+        {regions.length === 0 && <p className="nf-empty">{emptyCount > 0 ? '当前没有可展示的地区，可展开查看无可用节点的地区。' : query || selectedOnly ? '没有匹配的地区，请调整筛选。' : '尚未配置地区，请先添加机场订阅。'}</p>}
       </div>
     </section>
   );

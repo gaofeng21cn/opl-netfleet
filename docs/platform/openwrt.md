@@ -325,8 +325,8 @@ LuCI 入口直接按构建版本号加载 `/www/luci-static/resources/netfleet/v
 视觉语言、主题与组件规则由[UI 设计合同](../design/ui.md)负责。
 
 设备页的控件形状由 `product-ui` 的 `native.css` 根块定义一次，不散落在页面规则里：
-`--nf-radius-control` 与 `--nf-radius-surface` 均为 `6px`（LuCI 语言比桌面更紧），
-`--nf-radius-bar: 2px`，`--nf-control-height: 40px`，`--nf-check-size: 17px`；容器与分隔线
+`--nf-radius-control` 与 `--nf-radius-surface` 均为 `6px`，`--nf-radius-bar: 2px`，
+`--nf-radius-pill: 999px`，`--nf-control-height: 34px`，`--nf-check-size: 16px`；容器与分隔线
 分别取 `--nf-border` 和 `--nf-border-subtle`，页面规则不再内联 `rgba()` 边框色。控件本体的
 边框、焦点与原生外观归 LuCI 基础样式，产品样式只声明尺寸与布局，不给表单控件重画边框或
 圆角；需要时才由产品层绘制自有控件的外观。`max-width: 700px` 的触控断点只覆盖
@@ -522,18 +522,24 @@ React 本机参考面消费真实脱敏状态并允许本地草稿，秘密输�
 LuCI 壳与 CSS 使用同一界面包版本目录，插件业务资源按完整 payload revision 组织，
 不能使用设备 runtime 版本代替界面版本，也不要求手工清浏览器缓存。
 
-### 颜色与主题
+### 颜色与宿主主题推荐
 
-设备端颜色从 LuCI 主题变量投影到 NetFleet token。优先级如下：
+设备端颜色从 LuCI 语义主题变量投影到 NetFleet 瑞士极简 token，并在宿主未提供变量时回退至与 NetFleet Cloud 一致的瑞士工程蓝与冷灰墨色体系：
 
 | 用途 | NetFleet token | LuCI 来源或默认值 |
 | --- | --- | --- |
-| 选择、焦点、主操作 | `--nf-accent` | `--primary` -> `--primary-color-high` -> `#5e72e4` |
-| 浅强调背景 | `--nf-accent-soft` | `--primary-color-low` -> `rgba(94, 114, 228, 0.10)` |
-| 正文 | `--nf-text` | `--text-color-high` -> `#202124` |
-| 辅助文字 | `--nf-muted` | `--text-color-medium` -> `#5f6368` |
-| 页面与容器背景 | `--nf-page` / `--nf-surface` | LuCI background token -> 中性灰 / 白 |
-| 边界 | `--nf-border` | `--border-color-medium` -> 中性灰 |
+| 选择、焦点、主操作 | `--nf-accent` | `--primary` -> `--primary-color-high` -> `#006fff` |
+| 浅强调背景 | `--nf-accent-soft` | `--primary-color-low` -> `rgba(0, 111, 255, 0.08)` |
+| 正文 | `--nf-text` | `--text-color-high` -> `#0f172a` |
+| 辅助文字 | `--nf-muted` | `--text-color-medium` -> `#475569` |
+| 页面与容器背景 | `--nf-page` / `--nf-surface` | LuCI background token -> `#f8fafc` / `#ffffff` |
+| 边界 | `--nf-border` | `--border-color-medium` -> `#e2e8f0` |
+
+OpenWrt 25.12+ 推荐搭配官方 `luci` 软件源内置的 **`luci-theme-footstrap`** 作为宿主主题：
+- **架构与升级友好**：仅依赖 `luci-base`，位于 OpenWrt 官方签名源内，原生兼容 Attended Sysupgrade / `owut`，无需像第三方树外主题那样配置升级排除与离线恢复；
+- **零侵入与纯平瑞士美学**：内置仅极少量全局覆盖，遵循“不干预应用自有样式”原则，无毛玻璃、背景壁纸或发光投影，天然契合 NetFleet 的 `1px` 细线网格与中性白/深灰工作台；
+- **性能与色彩同构**：内置轻量 `#view` 客户端路由局部刷新，在路由器上切页延迟显著低于传统整页重载，且原生输出标准 LuCI HSL 语义变量（`--background-color-*`、`--text-color-*`、`--border-color-*`、`--primary-color-*` 及 `[data-darkmode="true"]`），支持配置 `#006fff` 瑞士蓝主色与亮暗模式即时联动。
+在沿用 `luci-theme-bootstrap` 或 `luci-theme-argon` 的设备上，NetFleet 同样通过语义变量探测、响应式 `MutationObserver` 暗色同步及按钮纯平去阴影规则保持无割裂的宿主融合体验（若使用 Argon，建议关闭壁纸模糊并将主色对齐 `#006fff`）。
 
 
 ### 面板入口条件

@@ -67,6 +67,7 @@ type DailyBarView struct {
 type ReputationSummary struct {
 	WindowDays             int            `json:"window_days"`
 	ObservedDays           int            `json:"observed_days"`
+	QuotaExhausted         bool           `json:"quota_exhausted,omitempty"`
 	UptimePct              *float64       `json:"uptime_pct,omitempty"`
 	AvgNodeAvailabilityPct *float64       `json:"avg_node_availability_pct,omitempty"`
 	AvgEffectiveDelayMS    *int           `json:"avg_effective_delay_ms,omitempty"`
@@ -86,10 +87,11 @@ type ReputationSummary struct {
 
 // ReviewEntity describes a provider or region candidate passed into BuildMonthlyReview.
 type ReviewEntity struct {
-	ID          string
-	DisplayName string
-	Role        string // primary | reserve | ""
-	Enabled     bool
+	ID             string
+	DisplayName    string
+	Role           string // primary | reserve | ""
+	Enabled        bool
+	QuotaExhausted bool
 }
 
 // MonthlyProviderItem is a ranked provider digest for monthly renewal and role tuning.
@@ -97,6 +99,7 @@ type MonthlyProviderItem struct {
 	ID                     string   `json:"id"`
 	DisplayName            string   `json:"display_name"`
 	Role                   string   `json:"role"`
+	QuotaExhausted         bool     `json:"quota_exhausted,omitempty"`
 	Grade                  string   `json:"grade"`
 	GradeLabel             string   `json:"grade_label"`
 	UptimePct              *float64 `json:"uptime_pct,omitempty"`
@@ -402,6 +405,15 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
+func isUnprobedZeroDay(d DailyStats) bool {
+	return d.AvailableRounds == 0 &&
+		d.EffDelayCount == 0 &&
+		d.RawDelayCount == 0 &&
+		d.ActiveSeconds == 0 &&
+		d.FailoverCount == 0 &&
+		d.ProbeTotal == 0
+}
+
 func dayBarState(d DailyStats) string {
 	if d.Rounds == 0 && d.ActiveSeconds == 0 && d.FailoverCount == 0 {
 		return "no_data"
@@ -426,10 +438,34 @@ func dayBarState(d DailyStats) string {
 	return "ok"
 }
 
-func summarizeStats(entries []DailyStats, isProvider bool, role string, now time.Time) ReputationSummary {
+func summarizeStats(entries []DailyStats, isProvider bool, role string, quotaExhausted bool, now time.Time) ReputationSummary {
 	byDate := make(map[string]DailyStats, len(entries))
+	lastMeasuredDate := ""
+	hasTrailingZeroPollution := false
 	for _, e := range entries {
+		if quotaExhausted && isUnprobedZeroDay(e) {
+			if e.Rounds > 0 {
+				hasTrailingZeroPollution = true
+			}
+			continue
+		}
 		byDate[e.Date] = e
+		if e.Date > lastMeasuredDate {
+			lastMeasuredDate = e.Date
+		}
+	}
+	// Self-heal the transition day on which a provider ran out of quota mid-day under legacy builds
+	// (subsequent skipped rounds inflated d.Rounds without any failovers).
+	if quotaExhausted && lastMeasuredDate != "" {
+		td := byDate[lastMeasuredDate]
+		todayStr := dateKey(now)
+		if (hasTrailingZeroPollution || lastMeasuredDate == todayStr) && td.AvailableRounds > 0 && td.FailoverCount == 0 && td.Rounds > td.AvailableRounds {
+			td.Rounds = td.AvailableRounds
+			if td.AvailRatioSum > float64(td.Rounds) {
+				td.AvailRatioSum = float64(td.Rounds)
+			}
+			byDate[lastMeasuredDate] = td
+		}
 	}
 
 	var (
@@ -492,13 +528,14 @@ func summarizeStats(entries []DailyStats, isProvider bool, role string, now time
 
 	activeHours := round1(float64(activeSec) / 3600.0)
 	summary := ReputationSummary{
-		WindowDays:    MaxDays,
-		ObservedDays:  observedDays,
-		ActiveHours:   activeHours,
-		FailoverCount: failovers,
-		ProbeTotal:    probeTotal,
-		ProbePassed:   probePassed,
-		Days:          days,
+		WindowDays:     MaxDays,
+		ObservedDays:   observedDays,
+		QuotaExhausted: isProvider && quotaExhausted,
+		ActiveHours:    activeHours,
+		FailoverCount:  failovers,
+		ProbeTotal:     probeTotal,
+		ProbePassed:    probePassed,
+		Days:           days,
 	}
 	if totalRounds > 0 {
 		u := round1(float64(availRounds) * 100 / float64(totalRounds))
@@ -528,15 +565,18 @@ func summarizeStats(entries []DailyStats, isProvider bool, role string, now time
 		}
 	}
 
-	grade, label, advice := gradeSummary(summary, isProvider, role)
+	grade, label, advice := gradeSummary(summary, isProvider, role, quotaExhausted)
 	summary.Grade = grade
 	summary.GradeLabel = label
 	summary.Advice = advice
 	return summary
 }
 
-func gradeSummary(s ReputationSummary, isProvider bool, role string) (string, string, string) {
+func gradeSummary(s ReputationSummary, isProvider bool, role string, quotaExhausted bool) (string, string, string) {
 	if s.ObservedDays == 0 || (s.UptimePct == nil && s.ActiveHours < 0.2) {
+		if isProvider && quotaExhausted {
+			return "insufficient", "流量已耗尽", "当前套餐流量已用尽，口碑采样已冻结；额度重置或补充流量后自动恢复评估"
+		}
 		return "insufficient", "数据积累中", "继续运行以累积 30 天实测样本后再评估"
 	}
 	uptime := 100.0
@@ -565,46 +605,68 @@ func gradeSummary(s ReputationSummary, isProvider bool, role string) (string, st
 		}
 	}
 
+	var grade, label, advice string
 	switch {
 	case uptime >= 97 && failRate <= 0.15 && probeRate >= 80:
+		grade, label = "excellent", "主力推荐"
 		if role == "reserve" {
-			return "excellent", "主力推荐", "备用机场实测极其稳健，可考虑升为主用并长期续费"
+			advice = "备用机场实测极其稳健，可考虑升为主用并长期续费"
+		} else {
+			advice = "高速且断流极少、服务解锁稳定，建议长期续费作主力"
 		}
-		return "excellent", "主力推荐", "高速且断流极少、服务解锁稳定，建议长期续费作主力"
 	case uptime >= 90 && failRate <= 0.40 && probeRate >= 60:
-		return "good", "表现稳健", "整体可靠性良好，可继续保留在主力/主备阵列"
+		grade, label = "good", "表现稳健"
+		advice = "整体可靠性良好，可继续保留在主力/主备阵列"
 	case uptime >= 78 && failRate <= 1.0:
+		grade, label = "watch", "建议观察"
 		if role == "primary" {
-			return "watch", "建议观察", "近期波动或断流偏高，建议调降为备用（reserve）观察一周期"
+			advice = "近期波动或断流偏高，建议调降为备用（reserve）观察一周期"
+		} else {
+			advice = "近期存在明显波动，建议仅作局部地区备用并观察后续表现"
 		}
-		return "watch", "建议观察", "近期存在明显波动，建议仅作局部地区备用并观察后续表现"
 	default:
-		return "poor", "不稳定", "可用率偏低或实战断流频繁，建议调为备用或下个计费周期考虑淘汰"
+		grade, label = "poor", "不稳定"
+		advice = "可用率偏低或实战断流频繁，建议调为备用或下个计费周期考虑淘汰"
 	}
+
+	if quotaExhausted {
+		if grade == "excellent" || grade == "good" {
+			advice = "耗尽前线路表现稳健；当前流量已耗尽（口碑采样已冻结），建议升档套餐或补充流量包"
+		} else {
+			advice = "当前套餐流量已耗尽，口碑采样已冻结；待额度恢复后继续观察线路质量"
+		}
+	}
+	return grade, label, advice
 }
 
 // ProviderSummary returns the 30-day rolling reputation summary for providerID.
 func (l *Ledger) ProviderSummary(providerID, role string, now time.Time) ReputationSummary {
+	return l.ProviderSummaryWithQuota(providerID, role, false, now)
+}
+
+// ProviderSummaryWithQuota returns the 30-day rolling reputation summary for providerID,
+// isolating quota exhaustion from transport downtime and self-healing unprobed zero days.
+func (l *Ledger) ProviderSummaryWithQuota(providerID, role string, quotaExhausted bool, now time.Time) ReputationSummary {
 	t := l.nowOr(now)
 	if l == nil {
-		return summarizeStats(nil, true, role, t)
+		return summarizeStats(nil, true, role, quotaExhausted, t)
 	}
 	l.mu.RLock()
 	entries := append([]DailyStats(nil), l.data.Providers[providerID]...)
 	l.mu.RUnlock()
-	return summarizeStats(entries, true, role, t)
+	return summarizeStats(entries, true, role, quotaExhausted, t)
 }
 
 // RegionSummary returns the 30-day rolling reputation summary for regionID.
 func (l *Ledger) RegionSummary(regionID string, now time.Time) ReputationSummary {
 	t := l.nowOr(now)
 	if l == nil {
-		return summarizeStats(nil, false, "", t)
+		return summarizeStats(nil, false, "", false, t)
 	}
 	l.mu.RLock()
 	entries := append([]DailyStats(nil), l.data.Regions[regionID]...)
 	l.mu.RUnlock()
-	return summarizeStats(entries, false, "", t)
+	return summarizeStats(entries, false, "", false, t)
 }
 
 func gradeRank(grade string) int {
@@ -638,7 +700,7 @@ func (l *Ledger) BuildMonthlyReview(providers []ReviewEntity, regions []ReviewEn
 		if !p.Enabled {
 			continue
 		}
-		sum := l.ProviderSummary(p.ID, p.Role, t)
+		sum := l.ProviderSummaryWithQuota(p.ID, p.Role, p.QuotaExhausted, t)
 		if sum.ObservedDays > maxObserved {
 			maxObserved = sum.ObservedDays
 		}
@@ -650,6 +712,7 @@ func (l *Ledger) BuildMonthlyReview(providers []ReviewEntity, regions []ReviewEn
 			ID:                     p.ID,
 			DisplayName:            name,
 			Role:                   p.Role,
+			QuotaExhausted:         p.QuotaExhausted,
 			Grade:                  sum.Grade,
 			GradeLabel:             sum.GradeLabel,
 			UptimePct:              sum.UptimePct,
@@ -727,6 +790,14 @@ func (l *Ledger) BuildMonthlyReview(providers []ReviewEntity, regions []ReviewEn
 	var weakPrimary *MonthlyProviderItem
 	for i := range provItems {
 		item := &provItems[i]
+		if item.QuotaExhausted {
+			if item.Grade == "excellent" || item.Grade == "good" {
+				recs = append(recs, fmt.Sprintf("「%s」耗尽前线路表现%s，当前流量已用尽，建议升档套餐容量或补充流量包。", item.DisplayName, item.GradeLabel))
+			} else if item.Grade == "insufficient" {
+				recs = append(recs, fmt.Sprintf("「%s」当前套餐流量已耗尽，口碑采样已自动冻结（不计为线路不稳定）。", item.DisplayName))
+			}
+			continue
+		}
 		if item.Role == "reserve" && (item.Grade == "excellent" || item.Grade == "good") && bestReserve == nil {
 			bestReserve = item
 		}

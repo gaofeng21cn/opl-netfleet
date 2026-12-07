@@ -271,7 +271,7 @@ class MvpLayoutTests(unittest.TestCase):
         self.assertRegex(pagination_rule.group(1), r"padding-right:\s*16px")
         self.assertRegex(pagination_rule.group(1), r"padding-left:\s*16px")
         self.assertIn(
-            "--nf-accent: var(--primary, var(--primary-color-high, #5e72e4))",
+            "--nf-accent: var(--primary, var(--primary-color-high, #006fff))",
             native_style,
         )
         self.assertIn("background: var(--nf-accent-soft)", native_style)
@@ -306,8 +306,9 @@ class MvpLayoutTests(unittest.TestCase):
         declarations = re.findall(r"--(nf-radius-[\w-]+|nf-control-height|nf-check-size):\s*([^;]+);", native)
         self.assertEqual(
             sorted(declarations),
-            [("nf-check-size", "17px"), ("nf-control-height", "40px"), ("nf-control-height", "44px"),
-             ("nf-radius-bar", "2px"), ("nf-radius-control", "6px"), ("nf-radius-surface", "6px")],
+            [("nf-check-size", "16px"), ("nf-control-height", "34px"), ("nf-control-height", "44px"),
+             ("nf-radius-bar", "2px"), ("nf-radius-control", "6px"), ("nf-radius-pill", "999px"),
+             ("nf-radius-surface", "6px")],
         )
         # 只有窄屏触控断点抬高控件高度，圆角不随宽度改变。
         self.assertRegex(

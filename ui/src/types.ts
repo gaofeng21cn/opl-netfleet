@@ -276,6 +276,7 @@ export interface DailyBarView {
 export interface ReputationSummary {
   window_days: number;
   observed_days: number;
+  quota_exhausted?: boolean;
   uptime_pct?: number | null;
   avg_node_availability_pct?: number | null;
   avg_effective_delay_ms?: number | null;
@@ -301,7 +302,7 @@ export interface NodeStabilityView {
   active_egresses: string[];
   available: boolean;
   degraded: boolean;
-  state: 'healthy' | 'degraded' | 'down' | 'unknown' | string;
+  state: 'healthy' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   raw_delay_ms?: number | null;
   jitter_ms: number;
   node_penalty_ms: number;
@@ -312,7 +313,7 @@ export interface NodeStabilityView {
 }
 
 export interface ProviderStability {
-  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   best_effective_delay_ms?: number | null;
   best_raw_delay_ms?: number | null;
   healthy_node_count: number;
@@ -324,7 +325,7 @@ export interface ProviderStability {
 }
 
 export interface RegionStability {
-  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'unknown' | string;
+  state: 'healthy' | 'warning' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   best_effective_delay_ms?: number | null;
   best_raw_delay_ms?: number | null;
   healthy_node_count: number;
@@ -339,6 +340,7 @@ export interface MonthlyReviewProviderItem {
   id: string;
   display_name: string;
   role: string;
+  quota_exhausted?: boolean;
   grade: string;
   grade_label: string;
   uptime_pct?: number | null;

@@ -217,7 +217,7 @@ function reasonText(status, egress, summary) {
 	}
 	if (info.degradedCount > 0)
 		return '当前出口存在 ' + info.degradedCount + ' 项服务触发回退保护。';
-	return '当前分组 1:1 对应唯一策略组与选定节点，组内全部服务共享该线路与探针门槛。';
+	return '';
 }
 
 function quota(provider) {
@@ -954,11 +954,25 @@ function selectionExplanation(status, egress) {
 }
 
 function selectionToolbar(status, controller) {
-	return E('section', { 'class': 'netfleet-selection-summary' }, [
-		E('div', {}, [ E('h3', {}, '地区选择'), E('p', {}, '地区选择适用于出口，出口下业务服务共享地区范围并分别验证服务资格。') ]),
-		E('div', { 'class': 'netfleet-selection-exits' }, (status.egresses || []).filter(function(item) { return item.enabled; }).map(function(item) {
-			return E('div', {}, [ E('strong', {}, egressName(item) + ' · ' + currentRegion(status, item)), selectionExplanation(status, item),
-				E('p', { 'class': 'netfleet-decision-reason' }, reasonText(status, item)), regionChoiceButton(controller, item) ]);
+	const locked = (status.egresses || []).filter(function(item) {
+		return item && item.enabled && item.user_mode === 'manual_region';
+	});
+	if (!locked.length)
+		return null;
+	const actionBlocked = !controller || controller.context?.readOnly || !controller.liveDataReady || controller.refreshing || controller.busy;
+	return E('div', { 'class': 'nf-manual-region-banner', 'role': 'status' }, [
+		E('span', { 'class': 'nf-manual-banner-label' }, '当前已手动保持地区：'),
+		E('div', { 'class': 'nf-manual-banner-items' }, locked.map(function(item) {
+			const regLabel = regionName(status, item.manual_region_id || item.region_id);
+			return E('span', { 'class': 'nf-manual-banner-chip' }, [
+				E('strong', {}, egressName(item) + ' → ' + regLabel),
+				controller && typeof controller.selectAuto === 'function' ? E('button', {
+					'type': 'button',
+					'class': 'netfleet-inline-link',
+					'disabled': actionBlocked ? true : null,
+					'click': function() { controller.selectAuto(item.id); }
+				}, '恢复自动') : null
+			].filter(Boolean));
 		}))
 	]);
 }
@@ -1039,9 +1053,10 @@ function egressPanel(status, egress, controller) {
 		}, '卡片策略'));
 	}
 	actionNodes.push(regionChoiceButton(controller, egress));
+	const reason = reasonText(status, egress, summaryInfo);
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
 		E('div', { 'class': 'netfleet-exit-heading' }, [
-			E('div', {}, [ E('h3', {}, titleNodes), E('p', {}, reasonText(status, egress, summaryInfo)) ]),
+			E('div', {}, [ E('h3', {}, titleNodes), reason ? E('p', {}, reason) : null ].filter(Boolean)),
 			E('div', { 'class': 'netfleet-inline-actions' }, actionNodes)
 		]),
 		E('div', { 'class': 'netfleet-exit-current' }, [
@@ -1120,17 +1135,20 @@ function exitsPage(status, controller) {
 		content.push(E('div', { 'class': 'netfleet-exits-subset' }, subsetNodes));
 	}
 	const automation = status.selection && status.selection.automation || {};
-	content.push(section('运行口径', '全部读取自当前设备策略，不参与前端决策。', [ metricGrid([
-		[ '自动选优周期', seconds(automation.selection_interval_seconds) ], [ '启动收敛等待', seconds(automation.startup_grace_seconds) ],
-		[ '地区切换门槛', delay(status.selection && status.selection.region_switch_margin_ms, '未提供') ],
-		[ '节点切换门槛', delay(status.selection && status.selection.leaf_switch_margin_ms, '未提供') ],
-		[ '运行失联保护', seconds(automation.runtime_grace_seconds) ]
-	], 'is-five') ]));
 	const preferred = text(status.recovery_profile_display_name, null);
-	content.push(section('退出与故障恢复', '优先恢复与失败条件下的最终退路，不是连续执行步骤。', [
-		E('div', { 'class': 'netfleet-recovery' }, [
-			E('dl', {}, [ E('dt', {}, '优先恢复'), E('dd', {}, preferred ? preferred + ' 原生配置' : '当前原生配置') ]),
-			E('dl', {}, [ E('dt', {}, '最终退路'), E('dd', {}, '原生配置恢复失败时，停止 ' + backendName(status) + ' 并恢复网络直通') ])
+	content.push(E('details', { 'class': 'netfleet-exits-reference' }, [
+		E('summary', {}, '运行口径与故障恢复策略'),
+		E('div', { 'class': 'netfleet-exits-reference-body' }, [
+			metricGrid([
+				[ '自动选优周期', seconds(automation.selection_interval_seconds) ], [ '启动收敛等待', seconds(automation.startup_grace_seconds) ],
+				[ '地区切换门槛', delay(status.selection && status.selection.region_switch_margin_ms, '未提供') ],
+				[ '节点切换门槛', delay(status.selection && status.selection.leaf_switch_margin_ms, '未提供') ],
+				[ '运行失联保护', seconds(automation.runtime_grace_seconds) ]
+			], 'is-five'),
+			E('div', { 'class': 'netfleet-recovery' }, [
+				E('dl', {}, [ E('dt', {}, '优先恢复'), E('dd', {}, preferred ? preferred + ' 原生配置' : '当前原生配置') ]),
+				E('dl', {}, [ E('dt', {}, '最终退路'), E('dd', {}, '原生配置恢复失败时，停止 ' + backendName(status) + ' 并恢复网络直通') ])
+			])
 		])
 	]));
 	return content;
@@ -1274,6 +1292,7 @@ function stabilityText(state) {
 		warning: '部分波动',
 		degraded: '已降级',
 		down: '不可用',
+		exhausted: '流量耗尽',
 		unknown: '待采样'
 	})[state || 'unknown'] || '待采样';
 }
@@ -1359,7 +1378,7 @@ function nodePenaltyDetails(nodes, status) {
 		if (wRaw > 0) segs.push(E('span', { 'class': 'is-raw', 'style': 'width:' + wRaw + '%' }));
 		if (wJit > 0) segs.push(E('span', { 'class': 'is-jitter', 'style': 'width:' + wJit + '%' }));
 		if (wPen > 0) segs.push(E('span', { 'class': 'is-penalty', 'style': 'width:' + wPen + '%' }));
-		const parts = [ raw > 0 ? ('原始 ' + raw + 'ms') : '未取得原始延迟' ];
+		const parts = [ raw > 0 ? ('原始 ' + raw + 'ms') : (node.state === 'exhausted' ? '套餐流量已耗尽' : '未取得原始延迟') ];
 		if (jit > 0) parts.push('抖动 ' + jit + 'ms');
 		if (nPen > 0) parts.push('节点罚时 ' + nPen + 'ms');
 		if (pPen > 0) parts.push('机场连带 ' + pPen + 'ms');
@@ -1374,7 +1393,7 @@ function nodePenaltyDetails(nodes, status) {
 					return E('span', { 'class': 'nf-node-tag is-active' }, '在用：' + eg);
 				}))),
 				E('span', { 'class': 'nf-node-eff' + ((jit + nPen + pPen) > 100 ? ' is-penalized' : '') },
-					eff !== null ? ('等效 ' + eff + ' ms') : (node.state === 'down' ? '不可用' : '待采样'))
+					eff !== null ? ('等效 ' + eff + ' ms') : (node.state === 'exhausted' ? '流量耗尽' : (node.state === 'down' ? '不可用' : '待采样')))
 			]),
 			E('div', { 'class': 'nf-penalty-row' }, [
 				E('div', { 'class': 'nf-penalty-bar', 'aria-hidden': 'true' }, segs),
@@ -1405,7 +1424,10 @@ function ledgerInspectorSection(ledger, label) {
 	return [
 		E('h4', {}, '30 天口碑账本'),
 		E('div', { 'class': 'nf-ledger-grade-row' }, [
-			E('span', { 'class': 'nf-grade-pill is-' + (ledger.grade || 'insufficient') }, text(ledger.grade_label, '数据积累中')),
+			E('div', { 'class': 'nf-row-ledger-mini' }, [
+				E('span', { 'class': 'nf-grade-pill is-' + (ledger.grade || 'insufficient') }, text(ledger.grade_label, '数据积累中')),
+				ledger.quota_exhausted && ledger.grade !== 'insufficient' ? E('span', { 'class': 'nf-grade-pill is-insufficient' }, '当前流量耗尽') : null
+			].filter(Boolean)),
 			E('small', {}, '已观测 ' + (ledger.observed_days || 0) + ' / ' + (ledger.window_days || 30) + ' 天')
 		]),
 		ledger30dStrip(ledger.days, label),
@@ -1444,8 +1466,9 @@ function monthlyReviewCard(review) {
 	const chips = (review.providers || []).map(function(item) {
 		const children = [
 			E('strong', {}, item.display_name),
-			E('span', { 'class': 'nf-grade-pill is-' + (item.grade || 'insufficient') }, text(item.grade_label, '待评估'))
-		];
+			E('span', { 'class': 'nf-grade-pill is-' + (item.grade || 'insufficient') }, text(item.grade_label, '待评估')),
+			item.quota_exhausted && item.grade !== 'insufficient' ? E('span', { 'class': 'nf-grade-pill is-insufficient' }, '流量耗尽') : null
+		].filter(Boolean);
 		if (finite(item.uptime_pct)) children.push(E('small', {}, Number(item.uptime_pct).toFixed(1) + '%'));
 		if (finite(item.avg_effective_delay_ms)) children.push(E('small', {}, String(item.avg_effective_delay_ms) + 'ms'));
 		return E('span', { 'class': 'nf-monthly-chip' }, children);
@@ -1544,9 +1567,10 @@ function providersPage(status, controller) {
 		const nameCell = [ E('div', { 'class': 'nf-name-with-dot' }, [ stab ? stabilityDot(stab.state) : null, toggle ].filter(Boolean)) ];
 		if (provider.selected) nameCell.push(E('small', {}, '当前使用'));
 		if (stab && stab.provider_penalty_ms > 0) nameCell.push(E('span', { 'class': 'nf-inline-penalty' }, '连带罚时 +' + stab.provider_penalty_ms + 'ms'));
-		if (ledger && ledger.observed_days > 0) {
+		if (ledger && (ledger.observed_days > 0 || ledger.quota_exhausted)) {
 			nameCell.push(E('div', { 'class': 'nf-row-ledger-mini' }, [
 				E('span', { 'class': 'nf-grade-pill is-' + (ledger.grade || 'insufficient') }, text(ledger.grade_label, '待评估')),
+				ledger.quota_exhausted && ledger.grade !== 'insufficient' ? E('span', { 'class': 'nf-grade-pill is-insufficient' }, '流量耗尽') : null,
 				finite(ledger.uptime_pct) ? E('small', {}, Number(ledger.uptime_pct).toFixed(0) + '%') : null
 			].filter(Boolean)));
 		}
@@ -1609,15 +1633,17 @@ function providersPage(status, controller) {
 }
 
 function regionStabilityRank(state) {
-	return ({ healthy: 0, warning: 1, degraded: 2, down: 3 })[state] ?? 4;
+	return ({ healthy: 0, warning: 1, degraded: 2, down: 3, exhausted: 4 })[state] ?? 5;
 }
 
 function regionsPage(status, controller) {
 	const state = controller.regionTableState || (controller.regionTableState = {});
-	const availabilityMeasured = status.active && status.runtime.controller_available;
+	const availabilityMeasured = Boolean(status.active && status.runtime.controller_available);
 	const isEmptyRegion = function(region) {
-		return availabilityMeasured && !region.selected && region.available_provider_count === 0 &&
-			region.provider_count === 0 && !(Number(region.available_count) > 0) && region.node_count == null;
+		return Boolean(availabilityMeasured && !region.selected &&
+			!(Number(region.available_count) > 0) &&
+			!(Number(region.available_provider_count) > 0) &&
+			!(Number(region.available_node_count) > 0));
 	};
 	const regions = (status.regions || []).slice().sort(function(a, b) {
 		const aHas = a.stability && a.stability.state && a.stability.state !== 'unknown';
@@ -1636,13 +1662,80 @@ function regionsPage(status, controller) {
 			regionName(status, a.id).localeCompare(regionName(status, b.id), 'zh-CN');
 	});
 	const hasAnyStability = regions.some(function(r) { return Boolean(r.stability); });
-	const rows = regions.map(function(region) {
+	const rows = [];
+	const inspector = E('aside', { 'class': 'netfleet-inspector', 'id': 'netfleet-region-inspector', 'aria-label': '地区详情', 'hidden': true });
+	const workspace = E('div', { 'class': 'netfleet-master-detail' });
+	const list = E('div', { 'class': 'netfleet-list-pane' });
+	let opener;
+	function close() {
+		state.detail = null;
+		inspector.hidden = true;
+		workspace.classList.remove('has-detail');
+		rows.forEach(function(row) { row.classList.remove('is-inspected'); });
+		if (opener) { opener.setAttribute('aria-expanded', 'false'); opener.focus({ preventScroll: true }); }
+	}
+	function open(region, toggle, row, focus) {
 		const stab = region.stability;
+		const modeLabel = ({ automatic: '自动选优', manual: '手动选择', manual_only: '仅手动' })[region.mode] || text(region.mode, '未知');
+		const activeEgs = (status.egresses || []).filter(function(egress) { return egress.enabled && egress.region_id === region.id; }).map(egressName);
+		state.detail = region.id;
+		if (opener) opener.setAttribute('aria-expanded', 'false');
+		opener = toggle;
+		toggle.setAttribute('aria-expanded', 'true');
+		rows.forEach(function(item) { item.classList.remove('is-inspected'); });
+		row.classList.add('is-inspected');
+		const dismiss = E('button', { 'type': 'button', 'class': 'netfleet-icon-button', 'title': '关闭地区详情', 'aria-label': '关闭地区详情', 'click': close }, '×');
+		const facts = function(items) {
+			return E('dl', { 'class': 'netfleet-inspector-facts' }, items.map(function(item) {
+				return E('div', {}, [ E('dt', {}, item[0]), E('dd', {}, item[1]) ]);
+			}));
+		};
+		const nodeDrawer = stab ? nodePenaltyDetails(stab.nodes, status) : null;
+		if (nodeDrawer && nodeDrawer.attrs) nodeDrawer.attrs.open = true;
+		else if (nodeDrawer && typeof nodeDrawer.setAttribute === 'function') nodeDrawer.setAttribute('open', 'open');
+		inspector.replaceChildren.apply(inspector, [
+			E('div', { 'class': 'netfleet-inspector-heading' }, [ E('h3', {}, regionName(status, region.id)), dismiss ]),
+			E('p', {}, modeLabel + (activeEgs.length ? (' · 当前承接：' + activeEgs.join('、')) : '')),
+			E('div', { 'class': 'netfleet-inline-actions' }, [ regionChoiceButton(controller, null, region.id) ]),
+			E('h4', {}, '资源与历史测量'),
+			facts([
+				[ '可用机场', availabilityMeasured ? countPair(region.available_provider_count, region.provider_count) : '未测量' ],
+				[ '可用节点', !availabilityMeasured ? '未测量' : region.node_count == null ? '节点清单暂不可读' : countPair(region.available_node_count, region.node_count) ],
+				[ '最近测量最快', delay(region.last_best_delay_ms ?? (region.measurement && region.measurement.best_delay_ms)) ],
+				[ '历史平均最低', averageDelay(region.average_best_delay_ms, region.delay_sample_count) ],
+				[ '有效测量', finite(region.delay_sample_count) ? region.delay_sample_count + ' 次' : '统计暂不可读' ],
+				[ '最后采样', sampledAt(region.delay_sampled_at || (region.measurement && region.measurement.sampled_at)) ]
+			]),
+			stab ? timeline2hStrip(stab.timeline_2h, regionName(status, region.id)) : null,
+			nodeDrawer
+		].concat(ledgerInspectorSection(stab && stab.ledger_30d, regionName(status, region.id))).filter(Boolean));
+		inspector.hidden = false;
+		workspace.classList.add('has-detail');
+		if (focus) dismiss.focus({ preventScroll: true });
+	}
+	inspector.addEventListener('keydown', function(event) { if (event.key === 'Escape') close(); });
+	regions.forEach(function(region) {
+		const stab = region.stability;
+		const activeEgs = (status.egresses || []).filter(function(egress) { return egress.enabled && egress.region_id === region.id; }).map(egressName);
+		const modeLabel = ({ automatic: '自动选优', manual: '手动选择', manual_only: '仅手动' })[region.mode] || text(region.mode, '未知');
+		let row;
+		const toggle = E('button', {
+			'class': 'netfleet-name-link',
+			'type': 'button',
+			'aria-expanded': 'false',
+			'aria-controls': 'netfleet-region-inspector',
+			'click': function() { open(region, toggle, row, true); }
+		}, regionName(status, region.id));
 		const nameCell = [
-			E('div', { 'class': 'nf-name-with-dot' }, [ stab ? stabilityDot(stab.state) : null, E('span', {}, regionName(status, region.id)) ].filter(Boolean)),
-			E('small', {}, (status.egresses || []).filter(function(egress) { return egress.enabled && egress.region_id === region.id; }).map(egressName).join('、'))
-		];
-		const cells = [ E('td', {}, nameCell) ];
+			E('div', { 'class': 'nf-name-with-dot' }, [ stab ? stabilityDot(stab.state) : null, toggle ].filter(Boolean)),
+			activeEgs.length ? E('small', {}, activeEgs.join('、')) : null,
+			hasAnyStability && region.mode !== 'automatic' ? E('small', {}, modeLabel) : null
+		].filter(Boolean);
+		const resourceCell = availabilityMeasured ? [
+			E('span', {}, countPair(region.available_provider_count, region.provider_count) + ' 机场'),
+			E('small', {}, region.node_count == null ? '节点清单暂不可读' : countPair(region.available_node_count, region.node_count) + ' 节点')
+		] : '未测量';
+		const cells = [ E('td', { 'class': 'nf-col-name' }, nameCell) ];
 		if (hasAnyStability) {
 			cells.push(E('td', { 'class': 'nf-col-stability' }, stab ? [
 				E('div', { 'class': 'nf-region-stab-top' }, [
@@ -1653,49 +1746,47 @@ function regionsPage(status, controller) {
 							E('small', {}, '（原始 ' + stab.best_raw_delay_ms + ' ms）') : null
 					].filter(Boolean)) : null
 				].filter(Boolean)),
-				timeline2hStrip(stab.timeline_2h, regionName(status, region.id)),
-				nodePenaltyDetails(stab.nodes, status)
+				timeline2hStrip(stab.timeline_2h, regionName(status, region.id))
 			].filter(Boolean) : '未测量'));
 		}
 		cells.push(
-			E('td', {}, status.active && status.runtime.controller_available ? countPair(region.available_provider_count, region.provider_count) : '未测量'),
-			E('td', {}, !status.active || !status.runtime.controller_available ? '未测量' : region.node_count == null ? '节点清单暂不可读' : countPair(region.available_node_count, region.node_count)),
-			measurementCell(region.measurement, status),
-			E('td', {}, [
-				E('details', { 'class': 'netfleet-measurement-history' }, [ E('summary', {}, '历史测量'),
-					E('div', {}, '最近 ' + delay(region.last_best_delay_ms)),
-					E('div', {}, '平均 ' + averageDelay(region.average_best_delay_ms, region.delay_sample_count)),
-					E('small', {}, (finite(region.delay_sample_count) ? region.delay_sample_count + ' 次 · ' : '') + sampledAt(region.delay_sampled_at))
-				]),
-				stab && stab.ledger_30d && stab.ledger_30d.observed_days > 0 ? ledger30dStrip(stab.ledger_30d.days, regionName(status, region.id)) : null
-			].filter(Boolean)),
-			E('td', {}, ({ automatic: '自动选优', manual: '手动选择', manual_only: '仅手动' })[region.mode] || text(region.mode, '未知')),
-			E('td', {}, regionChoiceButton(controller, null, region.id))
+			E('td', { 'class': 'nf-col-resources' }, resourceCell),
+			measurementCell(region.measurement, status)
 		);
-		return E('tr', { 'class': region.selected ? 'cbi-rowstyle-1' : '' }, cells);
+		if (!hasAnyStability)
+			cells.push(E('td', { 'class': 'nf-col-nowrap' }, modeLabel));
+		cells.push(E('td', { 'class': 'nf-col-nowrap' }, regionChoiceButton(controller, null, region.id)));
+		row = E('tr', { 'class': region.selected ? 'cbi-rowstyle-1' : '' }, cells);
+		rows.push(row);
+		if (state.detail === region.id) open(region, toggle, row, false);
 	});
-	const list = E('div');
-	const caption = E('p', { 'class': 'netfleet-table-caption' });
-	const emptyToggle = E('p');
-	const toggleButton = E('button', { 'type': 'button', 'class': 'cbi-button',
+	const caption = E('span', { 'class': 'netfleet-table-caption' });
+	const emptyToggle = E('span', { 'class': 'nf-empty-toggle-wrap' });
+	const toggleButton = E('button', { 'type': 'button', 'class': 'btn cbi-button netfleet-compact-button',
 		'click': function() { state.showEmpty = !state.showEmpty; update(); }
 	});
+	const inlineHelp = E('details', { 'class': 'nf-inline-help' }, [
+		E('summary', {}, '口径说明'),
+		E('p', {}, '可用资源为核心标记的健康数 / 已加载总数；候选测速为每个机场在该地区核验的一条代表线路。点击地区名称可在右侧查看节点罚时拆解、历史均值与 30 天口碑；流量耗尽机场不计入故障分母。')
+	]);
+	const metaBar = E('div', { 'class': 'nf-table-meta-bar' }, [ caption, emptyToggle, inlineHelp ]);
 	const headers = hasAnyStability
-		? [ '地区', '稳定性（近 2 小时）', '机场健康记录', '节点健康记录', '最近一次候选测速', '历史测量', '参与方式', '操作' ]
-		: [ '地区', '机场健康记录', '节点健康记录', '最近一次候选测速', '历史测量', '参与方式', '操作' ];
+		? [ '地区', '稳定性与等效延迟', '可用资源', '最近测速', '操作' ]
+		: [ '地区', '可用资源', '最近测速', '参与方式', '操作' ];
 	const update = function() {
 		const matching = tableItems(regions, state, function(region) { return regionName(status, region.id); });
 		const emptyCount = matching.filter(isEmptyRegion).length;
 		const visible = matching.filter(function(region) { return state.showEmpty || !isEmptyRegion(region); });
-		caption.replaceChildren('已配置 ' + regions.length + ' 个地区 · ' + (status.active && status.runtime.controller_available ? currentRegionPlan(status).length + ' 个有健康记录' : '实时状态未测量') + ' · 显示 ' + visible.length + ' 个');
-		toggleButton.textContent = (state.showEmpty ? '收起' : '展开') + '暂无资源的地区（' + emptyCount + '）';
+		caption.replaceChildren('已配置 ' + regions.length + ' 个地区 · ' + (availabilityMeasured ? currentRegionPlan(status).length + ' 个可用' : '实时状态未测量') + ' · 显示 ' + visible.length + ' 个');
+		toggleButton.textContent = (state.showEmpty ? '收起' : '展开') + '无可用节点的地区（' + emptyCount + '）';
 		toggleButton.setAttribute('aria-expanded', state.showEmpty ? 'true' : 'false');
 		if (!emptyCount) emptyToggle.replaceChildren();
 		else if (!emptyToggle.children.length) emptyToggle.replaceChildren(toggleButton);
 		list.replaceChildren(simpleTable(headers,
-			visible.map(function(region) { return rows[regions.indexOf(region)]; }), emptyCount ? '当前没有可展示的地区，可展开查看暂无资源的地区。' : '没有匹配的地区', 'netfleet-data-table'));
+			visible.map(function(region) { return rows[regions.indexOf(region)]; }), emptyCount ? '当前没有可展示的地区，可展开查看无可用节点的地区。' : '没有匹配的地区', 'netfleet-data-table netfleet-region-table'));
 	};
 	update();
+	workspace.replaceChildren(list, inspector);
 	const healthyReg = regions.filter(function(r) { return r.stability && r.stability.state === 'healthy'; }).length;
 	const warnReg = regions.filter(function(r) { return r.stability && (r.stability.state === 'warning' || r.stability.state === 'degraded'); }).length;
 	const downReg = regions.filter(function(r) { return r.stability && r.stability.state === 'down'; }).length;
@@ -1704,10 +1795,9 @@ function regionsPage(status, controller) {
 			stabilityDot(downReg > 0 && healthyReg === 0 ? 'down' : warnReg > 0 ? 'warning' : 'healthy'),
 			E('strong', {}, '地区稳定性概览：' + healthyReg + ' 个健康稳定' + (warnReg > 0 ? (' · ' + warnReg + ' 个波动或降级') : '') + (downReg > 0 ? (' · ' + downReg + ' 个不可用') : ''))
 		]),
-		E('span', { 'class': 'nf-stability-banner-note' }, '默认按「健康度优先 + 等效耗时（基础延迟 + 2×抖动 + 故障罚时）」排序，可展开查看节点加降权明细。')
+		E('span', { 'class': 'nf-stability-banner-note' }, '默认按健康度与等效耗时排序；点击地区名称可查看节点罚时与历史明细。')
 	]) : null;
-	return [ selectionToolbar(status, controller), E('section', {}, [ banner, tableTools('地区', state, update, '稳定性与等效延迟（从优到劣）'), caption, emptyToggle,
-		E('p', { 'class': 'netfleet-measurement-note' }, '健康记录为核心标记的健康数 / 已加载总数；候选测速每个机场在该地区核验一条线路。两者的测速目标与采样时间可能不同，健康数量不代表本轮测速成功数量；流量耗尽的机场仍不参与选优。'), list ].filter(Boolean)) ];
+	return [ selectionToolbar(status, controller), E('section', {}, [ banner, tableTools('地区', state, update, '稳定性与等效延迟（从优到劣）'), metaBar, workspace ].filter(Boolean)) ].filter(Boolean);
 }
 
 function displayEventName(events, kind, id) {

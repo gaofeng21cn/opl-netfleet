@@ -7,6 +7,7 @@
   "trigger": "tag",
   "tag_prefix": "v",
   "delivery_paths": [
+    "core",
     "openwrt",
     "plugins",
     "ui",

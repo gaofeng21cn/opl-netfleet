@@ -55,8 +55,10 @@ const regionStateRank = (state?: string | null) => {
       return 2;
     case 'down':
       return 3;
-    default:
+    case 'exhausted':
       return 4;
+    default:
+      return 5;
   }
 };
 
