@@ -2,11 +2,9 @@ name: Build or Publish macOS Sparkle DMG
 run-name: >-
   ${{ inputs.mode == 'publish'
     && format('macOS stable {0} · candidate {1}', inputs.release_tag, inputs.candidate_run_id)
-    || format('macOS candidate {0} · {1}', inputs.release_tag || github.ref_name, inputs.source_sha || github.sha) }}
+    || format('macOS candidate {0} · {1}', inputs.release_tag, inputs.source_sha || inputs.release_tag) }}
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       mode:
@@ -22,7 +20,7 @@ on:
         required: true
         type: string
       source_sha:
-        description: Full source commit SHA on main (required when mode=build)
+        description: Full source commit SHA on main (optional when release_tag already exists)
         required: false
         default: ''
         type: string
@@ -41,14 +39,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: netfleet-macos-sparkle-${{ inputs.release_tag || github.ref_name }}
+  group: netfleet-macos-sparkle-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == '' || inputs.mode == 'build'))
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.mode == '' || inputs.mode == 'build')
     runs-on: macos-15
     timeout-minutes: 60
     environment: release
@@ -63,7 +59,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.source_sha || github.sha }}
+          ref: ${{ inputs.source_sha || inputs.release_tag }}
           path: source
           fetch-depth: 0
           persist-credentials: false
@@ -83,11 +79,14 @@ jobs:
       - name: Verify candidate source and preflight public channels
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-          RELEASE_SOURCE: ${{ inputs.source_sha || github.sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SOURCE: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          if [[ -z "$RELEASE_SOURCE" ]]; then
+            RELEASE_SOURCE=$(git rev-parse HEAD)
+          fi
           test -n "$RELEASE_SOURCE"
           test "$(git rev-parse HEAD)" = "$RELEASE_SOURCE"
           git merge-base --is-ancestor "$RELEASE_SOURCE" refs/remotes/origin/main
@@ -100,9 +99,6 @@ jobs:
           python3 ../release-tools/scripts/macos/publish-sparkle-release.py \
             --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --preflight desktop/app/Info.plist
           tag_ref="refs/tags/$RELEASE_TAG"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$(git cat-file -t "$tag_ref")" = tag
-          fi
           if git show-ref --verify --quiet "$tag_ref"; then
             test "$(git rev-parse "$tag_ref^{commit}")" = "$RELEASE_SOURCE"
           fi
@@ -321,3 +317,10 @@ jobs:
           path: ${{ runner.temp }}/release-receipt.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Notify Homebrew Tap Cask Sync
+        uses: gaofeng21cn/opl-release/.github/actions/notify-homebrew-tap@v1
+        with:
+          target: opl-netfleet
+          release_tag: ${{ inputs.release_tag }}
+          dispatch_token: ${{ secrets.OPL_HOMEBREW_TAP_TOKEN || secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}

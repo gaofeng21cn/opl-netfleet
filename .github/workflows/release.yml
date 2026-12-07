@@ -369,7 +369,15 @@ jobs:
             --current-ref "$SOURCE_SHA" \
             --product-name "OPL NetFleet" \
             --distribution-profile openwrt-feed \
-            --output "$RUNNER_TEMP/netfleet-release-notes.md"
+            --output "$RUNNER_TEMP/netfleet-release-notes.md" \
+            --receipt-output "$RUNNER_TEMP/release-notes-receipt.json"
+          python3 - "$RUNNER_TEMP/release-notes-receipt.json" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          r = json.loads(open(sys.argv[1]).read())
+          w = r.get("writer", {})
+          cw = r.get("commit_window", {})
+          print(f"Release notes: mode=`{w.get('mode')}` model=`{w.get('model') or 'none'}` prev=`{r.get('previous_tag') or 'none'}` commits={cw.get('meaningful_commits', 0)}/{cw.get('total_commits', 0)}")
+          PY
           rm -rf .opl-release-toolchain
           git checkout --detach "$SOURCE_SHA"
           CAND_DIR="$RUNNER_TEMP/candidate"
