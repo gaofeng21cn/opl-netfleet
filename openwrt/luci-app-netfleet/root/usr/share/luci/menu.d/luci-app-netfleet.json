@@ -4,7 +4,7 @@
     "order": 15,
     "action": {
       "type": "view",
-      "path": "netfleet/overview-v0_9_74"
+      "path": "netfleet/overview-v0_9_75"
 	},
 	"depends": {
 	  "acl": [ "luci-app-netfleet" ]
@@ -14,7 +14,7 @@
 	"order": 10,
 	"action": {
       "type": "view",
-			"path": "netfleet/overview-v0_9_74"
+			"path": "netfleet/overview-v0_9_75"
     },
     "depends": {
       "acl": [ "luci-app-netfleet" ]
