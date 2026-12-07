@@ -2511,7 +2511,10 @@ test("Software Update Telemetry & Remote Commands: heartbeat validation, enqueue
 
   const store = new SqliteStore(":memory:");
   const httpApp = new CloudApp(store, {
-    authenticate: async (tok) => (tok === "owner-44" ? { ...identity, owner: "owner-44" } : null),
+    authenticate: async (tok) =>
+      tok === "owner-44" || tok === "owner-45"
+        ? { ...identity, subject: tok }
+        : null,
   });
   const server = createCloudServer(httpApp);
   try {
@@ -2569,6 +2572,109 @@ test("Software Update Telemetry & Remote Commands: heartbeat validation, enqueue
       });
       assert.equal(recResp.status, 200);
     }
+
+    // Fleet batch software update dispatch across online/outdated/running/offline/cross-tenant sites.
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-44", body: { id: "router2", name: "Router 2" } })).status, 201);
+    const devToken2 = ((await (await req("/api/v1/sites/router2/token", { method: "POST", token: "owner-44" })).json()) as { device_token: string }).device_token;
+    assert.equal(
+      (await req("/api/v1/agent/heartbeat", {
+        method: "POST",
+        token: devToken2,
+        body: { ...heartbeat, site_id: "router2", software_version: "0.9.75", available_software_version: "0.9.75", upgrade_state: "idle" },
+      })).status,
+      200,
+    );
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-44", body: { id: "router3", name: "Router 3 (Offline)" } })).status, 201);
+
+    // Other tenant site must remain isolated (404 when targeted, omitted when querying all).
+    assert.equal((await req("/api/v1/sites", { method: "POST", token: "owner-45", body: { id: "other-router", name: "Other" } })).status, 201);
+
+    const fleetBad = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "run_selection" },
+    });
+    assert.equal(fleetBad.status, 400);
+
+    const fleetCrossTenant = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "check_software_update", site_ids: ["router1", "other-router"] },
+    });
+    assert.equal(fleetCrossTenant.status, 404);
+
+    // Fleet check_software_update defaults include_offline=true: queues router1, router2, router3; skips duplicate check.
+    const fleetCheck = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "check_software_update" },
+    });
+    assert.equal(fleetCheck.status, 200);
+    const fleetCheckJson = (await fleetCheck.json()) as {
+      ok: boolean;
+      dispatched_count: number;
+      skipped_count: number;
+      dispatched: Array<{ site_id: string }>;
+    };
+    assert.equal(fleetCheckJson.ok, true);
+    assert.equal(fleetCheckJson.dispatched_count, 3);
+    assert.deepEqual(
+      fleetCheckJson.dispatched.map((d) => d.site_id).sort(),
+      ["router1", "router2", "router3"],
+    );
+
+    const fleetCheckDup = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "check_software_update", site_ids: ["router1"] },
+    });
+    assert.equal(fleetCheckDup.status, 200);
+    const fleetCheckDupJson = (await fleetCheckDup.json()) as {
+      dispatched_count: number;
+      skipped: Array<{ site_id: string; reason: string }>;
+    };
+    assert.equal(fleetCheckDupJson.dispatched_count, 0);
+    assert.deepEqual(fleetCheckDupJson.skipped, [{ site_id: "router1", name: "Router 1", reason: "already_pending" }]);
+
+    // Fleet apply_software_update with only_outdated=true & include_offline=false:
+    // dispatches router1 (0.9.73 -> 0.9.74), skips router2 (up_to_date), skips router3 (offline).
+    const fleetUpgrade = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: {
+        kind: "apply_software_update",
+        payload: { component: "netfleet" },
+        only_outdated: true,
+      },
+    });
+    assert.equal(fleetUpgrade.status, 200);
+    const fleetUpgradeJson = (await fleetUpgrade.json()) as {
+      dispatched_count: number;
+      skipped_count: number;
+      dispatched: Array<{ site_id: string }>;
+      skipped: Array<{ site_id: string; reason: string }>;
+    };
+    assert.equal(fleetUpgradeJson.dispatched_count, 1);
+    assert.equal(fleetUpgradeJson.dispatched[0].site_id, "router1");
+    assert.equal(fleetUpgradeJson.skipped_count, 2);
+    assert.deepEqual(
+      fleetUpgradeJson.skipped.map((s) => `${s.site_id}:${s.reason}`).sort(),
+      ["router2:up_to_date", "router3:offline"],
+    );
+
+    // Repeating upgrade while pending/running skips router1 with already_running.
+    const fleetUpgradeDup = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "apply_software_update", site_ids: ["router1"] },
+    });
+    assert.equal(fleetUpgradeDup.status, 200);
+    const fleetUpgradeDupJson = (await fleetUpgradeDup.json()) as {
+      dispatched_count: number;
+      skipped: Array<{ site_id: string; reason: string }>;
+    };
+    assert.equal(fleetUpgradeDupJson.dispatched_count, 0);
+    assert.equal(fleetUpgradeDupJson.skipped[0].reason, "already_running");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store.close();

@@ -378,7 +378,7 @@ LuCI 的启用、单次选优、立即更新订阅、关闭和配置应用都必
 
 ### 组件、自治升级与云端同步
 
-RPC 是调用设备 `netfleetd` owner 的薄适配器，不维护第二份网络状态。`components_get` 只读当前核心包（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta`）安装与运行版本、本地回退可用性、自动更新策略 `/etc/opl-netfleet/updater.json`、Release Feed 状态、`dashboard` 只读信息及内嵌 `site_sync` 状态。`components_check` 显式拉取签名源 `manifest.json`；`components_update` 启动带 SHA-256/签名/`apk --simulate` 校验与 `netfleetd-worker _commit` 60 秒健康回退保护的后台升级事务；`components_rollback` 回退本地缓存的上一版签名 APK；`components_policy_set` 持久化自动更新模式（`notify_only`/`auto_patch`/`manual`）、检查间隔与维护窗口。云端多站点控制面由 `netfleetd` 内置 `site-sync` 承担，通过 `cloud_get`、`cloud_enroll`、`cloud_sync` 与 `cloud_disconnect` 完成配对、心跳及修订同步。更新与安全边界见[软件包合同](../architecture/packaging.md)。
+RPC 是调用设备 `netfleetd` owner 的薄适配器，不维护第二份网络状态。`components_get` 只读当前核心包（`opl-netfleet`、`luci-app-netfleet`、`mihomo-meta`）安装与运行版本、本地回退可用性、自动更新策略 `/etc/opl-netfleet/updater.json`、Release Feed 状态、`dashboard` 只读信息及内嵌 `site_sync` 状态。`components_check` 显式拉取签名源 `manifest.json`（同时兼容 OpenWrt 25.12+ `apk` 与 OpenWrt 24.10 / iStoreOS `opkg` 伴生 `.ipk`）；`components_update` 启动带 SHA-256 与包校验（`apk verify` / `.ipk` 归档与 `apk --simulate` / `opkg install --noaction`）及 `netfleetd-worker _commit` 60 秒健康回退保护的后台升级事务；`components_rollback` 回退本地缓存的上一版 APK/IPK；`components_policy_set` 持久化自动更新模式（`notify_only`/`auto_patch`/`manual`）、检查间隔与维护窗口。云端多站点控制面由 `netfleetd` 内置 `site-sync` 承担，通过 `cloud_get`、`cloud_enroll`、`cloud_sync` 与 `cloud_disconnect` 完成配对、心跳及修订同步。更新与安全边界见[软件包合同](../architecture/packaging.md)。
 `dashboard` 不作为独立维护包，跟随核心运行环境投影：Zashboard 资源状态随核心内置目录就绪投影，在页面工具区及“系统与更新”提供外链入口，不修改核心连接凭据，也不在打开概览时额外联网。
 `operation_get` 返回运行模式切换（`mode`）、配置应用（`configuration`）、订阅、选优和组件操作的最新进度：标识、状态、阶段、开始/更新时间、已处理数、
 总数、当前对象显示名、脱敏错误码及恢复结果 `recovery`；选优子操作的 `parent_id`

@@ -5,6 +5,7 @@ import type {
   RemoteCommand,
   RemoteCommandKind,
   Site,
+  Snapshot,
   Store,
   Subscription,
 } from "./contracts.js";
@@ -212,6 +213,92 @@ const unauthorized = { status: 401, body: { error: "unauthorized" } };
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
   record(value) ? value : null;
+
+function parseSemverTuple(raw: unknown): [number, number, number] | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^v/, "").split(/[-+]/, 1)[0];
+  const parts = cleaned.split(".");
+  if (parts.length !== 3) return null;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0)) return null;
+  return [nums[0], nums[1], nums[2]];
+}
+
+function isNewerSoftwareVersion(current: unknown, candidate: unknown): boolean {
+  const cand = parseSemverTuple(candidate);
+  if (!cand) return false;
+  const cur = parseSemverTuple(current);
+  if (!cur) return true;
+  for (let i = 0; i < 3; i += 1) {
+    if (cand[i] > cur[i]) return true;
+    if (cand[i] < cur[i]) return false;
+  }
+  return false;
+}
+
+function validateSiteActionPayload(
+  kind: RemoteCommandKind,
+  rawPayload: unknown,
+): { payload?: Record<string, unknown>; error?: { status: number; code: string } } {
+  const payload = rawPayload === undefined ? undefined : asObject(rawPayload);
+  if (rawPayload !== undefined && !payload) {
+    return { error: { status: 400, code: "invalid_action" } };
+  }
+  if (kind === "select_exit") {
+    if (
+      !payload ||
+      !only(payload, ["egress_id", "mode", "region_id"]) ||
+      !identifier(payload.egress_id) ||
+      (payload.mode !== "automatic" && payload.mode !== "region") ||
+      (payload.mode === "region" && !identifier(payload.region_id)) ||
+      (payload.mode !== "region" && payload.region_id !== undefined)
+    ) {
+      return { error: { status: 400, code: "invalid_exit_selection" } };
+    }
+  } else if (kind === "service_card_set") {
+    if (!payload || !validServiceCardActionPayload(payload)) {
+      return { error: { status: 400, code: "invalid_action" } };
+    }
+  } else if (kind === "set_mode") {
+    if (
+      !payload ||
+      !only(payload, ["mode", "allow_offline_disconnect"]) ||
+      (payload.mode !== "netfleet" &&
+        payload.mode !== "mihomo" &&
+        payload.mode !== "openwrt") ||
+      (payload.allow_offline_disconnect !== undefined &&
+        typeof payload.allow_offline_disconnect !== "boolean")
+    ) {
+      return { error: { status: 400, code: "invalid_operating_mode" } };
+    }
+  } else if (kind === "apply_software_update") {
+    if (payload) {
+      if (!only(payload, ["component", "version"])) {
+        return { error: { status: 400, code: "invalid_action" } };
+      }
+      if (
+        payload.component !== undefined &&
+        payload.component !== "netfleet" &&
+        payload.component !== "all" &&
+        payload.component !== "mihomo" &&
+        payload.component !== "opl-netfleet" &&
+        payload.component !== "luci-app-netfleet"
+      ) {
+        return { error: { status: 400, code: "invalid_action" } };
+      }
+      if (
+        payload.version !== undefined &&
+        (typeof payload.version !== "string" ||
+          !/^[A-Za-z0-9.+_-]{1,32}$/.test(payload.version))
+      ) {
+        return { error: { status: 400, code: "invalid_action" } };
+      }
+    }
+  } else if (payload && Object.keys(payload).length > 0) {
+    return { error: { status: 400, code: "invalid_action" } };
+  }
+  return { payload: payload ?? undefined };
+}
 
 export class CloudApp {
   constructor(
@@ -1755,63 +1842,9 @@ export class CloudApp {
     ) {
       return { status: 400, body: { error: "invalid_action" } };
     }
-    const payload =
-      input.payload === undefined ? undefined : asObject(input.payload);
-    if (input.payload !== undefined && !payload) {
-      return { status: 400, body: { error: "invalid_action" } };
-    }
-    if (kind === "select_exit") {
-      if (
-        !payload ||
-        !only(payload, ["egress_id", "mode", "region_id"]) ||
-        !identifier(payload.egress_id) ||
-        (payload.mode !== "automatic" && payload.mode !== "region") ||
-        (payload.mode === "region" && !identifier(payload.region_id)) ||
-        (payload.mode !== "region" && payload.region_id !== undefined)
-      ) {
-        return { status: 400, body: { error: "invalid_exit_selection" } };
-      }
-    } else if (kind === "service_card_set") {
-      if (!payload || !validServiceCardActionPayload(payload)) {
-        return { status: 400, body: { error: "invalid_action" } };
-      }
-    } else if (kind === "set_mode") {
-      if (
-        !payload ||
-        !only(payload, ["mode", "allow_offline_disconnect"]) ||
-        (payload.mode !== "netfleet" &&
-          payload.mode !== "mihomo" &&
-          payload.mode !== "openwrt") ||
-        (payload.allow_offline_disconnect !== undefined &&
-          typeof payload.allow_offline_disconnect !== "boolean")
-      ) {
-        return { status: 400, body: { error: "invalid_operating_mode" } };
-      }
-    } else if (kind === "apply_software_update") {
-      if (payload) {
-        if (!only(payload, ["component", "version"])) {
-          return { status: 400, body: { error: "invalid_action" } };
-        }
-        if (
-          payload.component !== undefined &&
-          payload.component !== "netfleet" &&
-          payload.component !== "all" &&
-          payload.component !== "mihomo" &&
-          payload.component !== "opl-netfleet" &&
-          payload.component !== "luci-app-netfleet"
-        ) {
-          return { status: 400, body: { error: "invalid_action" } };
-        }
-        if (
-          payload.version !== undefined &&
-          (typeof payload.version !== "string" ||
-            !/^[A-Za-z0-9.+_-]{1,32}$/.test(payload.version))
-        ) {
-          return { status: 400, body: { error: "invalid_action" } };
-        }
-      }
-    } else if (payload && Object.keys(payload).length > 0) {
-      return { status: 400, body: { error: "invalid_action" } };
+    const validated = validateSiteActionPayload(kind, input.payload);
+    if (validated.error) {
+      return { status: validated.error.status, body: { error: validated.error.code } };
     }
 
     try {
@@ -1824,7 +1857,7 @@ export class CloudApp {
         const command = this.enqueueCommand(
           site,
           kind,
-          payload ?? undefined,
+          validated.payload,
           site.config_revision,
         );
         site.burst_until = Date.now() + 90000;
@@ -1836,6 +1869,166 @@ export class CloudApp {
             pending_commands: site.pending_commands ?? [],
           },
           write: true,
+        };
+      });
+      return { status: 200, body: outcome };
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "site_not_found")
+        throw error;
+      return { status: 404, body: { error: "site_not_found" } };
+    }
+  }
+
+  async dispatchFleetAction(headers: Headers, body: unknown) {
+    const auth = await this.human(headers);
+    if (!auth) return unauthorized;
+    const input = asObject(body);
+    if (
+      !input ||
+      !only(input, ["kind", "payload", "site_ids", "only_outdated", "include_offline"])
+    ) {
+      return { status: 400, body: { error: "invalid_action" } };
+    }
+    const kind = input.kind;
+    if (kind !== "check_software_update" && kind !== "apply_software_update") {
+      return { status: 400, body: { error: "invalid_action" } };
+    }
+    const validated = validateSiteActionPayload(kind, input.payload);
+    if (validated.error) {
+      return { status: validated.error.status, body: { error: validated.error.code } };
+    }
+
+    let requestedIds: string[] | null = null;
+    if (input.site_ids !== undefined) {
+      if (
+        !Array.isArray(input.site_ids) ||
+        input.site_ids.length === 0 ||
+        input.site_ids.length > 64 ||
+        !input.site_ids.every(siteId)
+      ) {
+        return { status: 400, body: { error: "invalid_action" } };
+      }
+      requestedIds = Array.from(new Set(input.site_ids));
+    }
+    if (input.only_outdated !== undefined && typeof input.only_outdated !== "boolean") {
+      return { status: 400, body: { error: "invalid_action" } };
+    }
+    if (input.include_offline !== undefined && typeof input.include_offline !== "boolean") {
+      return { status: 400, body: { error: "invalid_action" } };
+    }
+    const onlyOutdated = input.only_outdated ?? false;
+    const includeOffline =
+      input.include_offline ?? (kind === "check_software_update");
+
+    const preCatalog = await this.store.catalog(auth.owner);
+    const candidateIds =
+      requestedIds ??
+      Object.values(preCatalog.sites)
+        .filter((site) => site.owner === auth.owner)
+        .map((site) => site.id)
+        .sort();
+    for (const id of candidateIds) {
+      const site = preCatalog.sites[id];
+      if (!site || site.owner !== auth.owner) {
+        return { status: 404, body: { error: "site_not_found" } };
+      }
+    }
+    const snapshots = await this.store.snapshots(auth.owner, candidateIds);
+    const snapshotById: Record<string, Snapshot | null> = {};
+    candidateIds.forEach((id, idx) => {
+      snapshotById[id] = snapshots[idx] ?? null;
+    });
+
+    try {
+      const outcome = await this.store.change(auth.owner, (catalog) => {
+        const now = Date.now();
+        const targetIds =
+          requestedIds ??
+          Object.values(catalog.sites)
+            .filter((site) => site.owner === auth.owner)
+            .map((site) => site.id)
+            .sort();
+        const dispatched: Array<{
+          site_id: string;
+          name: string;
+          command_id: string;
+          config_revision: number;
+        }> = [];
+        const skipped: Array<{
+          site_id: string;
+          name: string;
+          reason: "offline" | "already_running" | "already_pending" | "up_to_date";
+        }> = [];
+
+        for (const id of targetIds) {
+          const site = catalog.sites[id];
+          if (!site || site.owner !== auth.owner) {
+            if (requestedIds) throw new Error("site_not_found");
+            continue;
+          }
+          const snap = snapshotById[id] ?? null;
+          const latest = snap?.latest;
+          const online = !!snap && now - Date.parse(snap.last_seen_at) < timeout;
+
+          if (!includeOffline && !online) {
+            skipped.push({ site_id: id, name: site.name, reason: "offline" });
+            continue;
+          }
+          if (kind === "apply_software_update") {
+            const running =
+              latest?.upgrade_state === "running" ||
+              (site.pending_commands ?? []).some(
+                (cmd) => cmd.kind === "apply_software_update",
+              );
+            if (running) {
+              skipped.push({ site_id: id, name: site.name, reason: "already_running" });
+              continue;
+            }
+            if (onlyOutdated) {
+              const targetVersion =
+                typeof validated.payload?.version === "string"
+                  ? validated.payload.version
+                  : latest?.available_software_version;
+              if (!isNewerSoftwareVersion(latest?.software_version, targetVersion)) {
+                skipped.push({ site_id: id, name: site.name, reason: "up_to_date" });
+                continue;
+              }
+            }
+          } else if (
+            (site.pending_commands ?? []).some(
+              (cmd) => cmd.kind === "check_software_update",
+            )
+          ) {
+            skipped.push({ site_id: id, name: site.name, reason: "already_pending" });
+            continue;
+          }
+
+          site.config_revision = (site.config_revision ?? 0) + 1;
+          const command = this.enqueueCommand(
+            site,
+            kind,
+            validated.payload,
+            site.config_revision,
+          );
+          site.burst_until = now + 90000;
+          dispatched.push({
+            site_id: id,
+            name: site.name,
+            command_id: command.id,
+            config_revision: site.config_revision,
+          });
+        }
+
+        return {
+          result: {
+            ok: true as const,
+            kind,
+            dispatched_count: dispatched.length,
+            skipped_count: skipped.length,
+            dispatched,
+            skipped,
+          },
+          ...(dispatched.length > 0 ? { write: true as const } : {}),
         };
       });
       return { status: 200, body: outcome };

@@ -191,6 +191,8 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
       result = await app.overview(headers);
     else if (method === "POST" && path === "/api/v1/sites")
       result = await app.createSite(headers, await body(request));
+    else if (method === "POST" && path === "/api/v1/sites/actions")
+      result = await app.dispatchFleetAction(headers, await body(request));
     else if (site?.[2] === "token" && method === "POST")
       result = await app.rotateToken(headers, site[1]);
     else if (site?.[2] === "token" && method === "DELETE")

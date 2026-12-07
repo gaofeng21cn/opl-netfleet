@@ -343,6 +343,8 @@ export function OverviewView({
   onConnectDevice,
   onOpenSubscriptions,
   onDispatchAction,
+  onDispatchFleetCheck,
+  onRequestFleetUpgrade,
   onInspect,
 }: {
   sites: Site[];
@@ -356,6 +358,8 @@ export function OverviewView({
     kind: RemoteCommandKind,
     payload?: Record<string, unknown>,
   ) => Promise<boolean>;
+  onDispatchFleetCheck: () => Promise<boolean>;
+  onRequestFleetUpgrade: (sites: Site[]) => void;
   onInspect: (target: InspectorTarget) => void;
 }) {
   const [filter, setFilter] = useState<SiteFilter>("all");
@@ -391,6 +395,9 @@ export function OverviewView({
     const rttList: number[] = [];
     const attentionSites: { site: Site; health: "attention" | "offline"; reasons: string[] }[] = [];
     const unadoptedSites: Site[] = [];
+    const upgradableSites: Site[] = [];
+    let checkingAnyUpdate = false;
+    let upgradingAnySite = false;
 
     for (const site of sites) {
       const classified = classifySite(site);
@@ -408,6 +415,23 @@ export function OverviewView({
         unadoptedSites.push(site);
       }
       const latest = site.snapshot?.latest;
+      const pendingKinds = site.pending_commands ?? [];
+      if (pendingKinds.some((cmd) => cmd.kind === "check_software_update")) {
+        checkingAnyUpdate = true;
+      }
+      const siteUpgrading =
+        latest?.upgrade_state === "running" ||
+        pendingKinds.some((cmd) => cmd.kind === "apply_software_update");
+      if (siteUpgrading) {
+        upgradingAnySite = true;
+      }
+      if (
+        site.online &&
+        !siteUpgrading &&
+        hasSoftwareUpdate(latest?.software_version, latest?.available_software_version)
+      ) {
+        upgradableSites.push(site);
+      }
       if (site.online && latest) {
         totalDownBps += latest.traffic.download_bps ?? 0;
         totalUpBps += latest.traffic.upload_bps ?? 0;
@@ -440,6 +464,9 @@ export function OverviewView({
       syncedCount,
       attentionSites,
       unadoptedSites,
+      upgradableSites,
+      checkingAnyUpdate,
+      upgradingAnySite,
     };
   }, [sites]);
 
@@ -479,6 +506,30 @@ export function OverviewView({
           </p>
         </div>
         <div className="header-actions">
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={busy || sites.length === 0 || stats.checkingAnyUpdate}
+            onClick={() => void onDispatchFleetCheck()}
+          >
+            <IconRefresh spinning={stats.checkingAnyUpdate} />
+            <span>{stats.checkingAnyUpdate ? "检查更新中…" : "检查全网更新"}</span>
+          </button>
+          {(stats.upgradableSites.length > 0 || stats.upgradingAnySite) && (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || stats.upgradableSites.length === 0}
+              onClick={() => onRequestFleetUpgrade(stats.upgradableSites)}
+            >
+              <IconRefresh spinning={stats.upgradingAnySite && stats.upgradableSites.length === 0} />
+              <span>
+                {stats.upgradableSites.length > 0
+                  ? `一键升级全部（${stats.upgradableSites.length}）`
+                  : "全网升级中…"}
+              </span>
+            </button>
+          )}
           <button type="button" className="btn secondary" onClick={onOpenSubscriptions}>
             订阅库（{sources.length}）
           </button>
@@ -784,6 +835,32 @@ export function OverviewView({
                           {synced ? "已同步" : "待同步"}
                         </span>
                         <div className="cell-sub muted mono-xs">
+                          {latest?.software_version && (
+                            <code className="mono-pill">
+                              v{latest.software_version.replace(/^v/, "")}
+                            </code>
+                          )}{" "}
+                          {(latest?.upgrade_state === "running" ||
+                            (site.pending_commands ?? []).some(
+                              (cmd) => cmd.kind === "apply_software_update",
+                            )) && (
+                            <span className="poll-pill is-burst">升级中</span>
+                          )}
+                          {!(
+                            latest?.upgrade_state === "running" ||
+                            (site.pending_commands ?? []).some(
+                              (cmd) => cmd.kind === "apply_software_update",
+                            )
+                          ) &&
+                            hasSoftwareUpdate(
+                              latest?.software_version,
+                              latest?.available_software_version,
+                            ) &&
+                            latest?.available_software_version && (
+                              <span className="rev-pill is-pending">
+                                可升 v{latest.available_software_version.replace(/^v/, "")}
+                              </span>
+                            )}{" "}
                           {pendingCount > 0
                             ? `${pendingCount} 条指令执行中`
                             : `已授权 ${site.grants.length} 条订阅`}
@@ -828,6 +905,20 @@ export function OverviewView({
                       {shouldShowSiteId(site, sites) && (
                         <code className="mono-xs muted">{site.id}</code>
                       )}
+                      {latest?.software_version && (
+                        <code className="mono-pill">
+                          v{latest.software_version.replace(/^v/, "")}
+                        </code>
+                      )}
+                      {hasSoftwareUpdate(
+                        latest?.software_version,
+                        latest?.available_software_version,
+                      ) &&
+                        latest?.available_software_version && (
+                          <span className="rev-pill is-pending">
+                            可升 v{latest.available_software_version.replace(/^v/, "")}
+                          </span>
+                        )}
                     </div>
                     <span className={`status-pill is-${health}`}>
                       <span className={`status-dot is-${health}`} aria-hidden="true" />
