@@ -776,9 +776,18 @@ html, body, body.nf-preview-body, #root { height: 100%; background: transparent;
 .nf-desktop .nf-region-table th { white-space: normal; }
 .nf-desktop .nf-region-table .nf-measurement { min-width: 0; }
 .nf-desktop .nf-region-table details { white-space: normal; overflow-wrap: anywhere; }
+.nf-desktop .nf-region-table .nf-col-stability { width: 200px; min-width: 0; max-width: none; }
+.nf-desktop .nf-region-table .nf-timeline-block { min-width: 0; }
 .nf-desktop .nf-region-table .nf-col-measurement { width: 104px; }
 .nf-desktop .nf-region-table .nf-col-history { width: 96px; }
 .nf-desktop .nf-region-table .nf-region-action { width: 108px; }
+.nf-desktop .nf-stability-banner,
+.nf-desktop .nf-monthly-review { border-radius: var(--nf-mac-radius-card); }
+.nf-desktop .nf-node-item { background: var(--nf-mac-group-head); }
+.nf-desktop .nf-node-item.is-in-use { background: var(--nf-accent-soft); }
+.nf-desktop .nf-inline-penalty { background: var(--nf-mac-error-bg); color: var(--nf-mac-error-text); }
+.nf-desktop .nf-ledger-advice { background: var(--nf-mac-group-head); }
+.nf-desktop .nf-monthly-chip { background: var(--nf-mac-group-head); }
 
 /* Keep the row action reachable while comparing a wide region table. */
 .nf-desktop .nf-region-action { position: sticky; right: 0; background: var(--nf-surface); box-shadow: -1px 0 var(--nf-hairline); }

@@ -1373,7 +1373,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			}
 			sample, hasSample := opts.Health.Get(mn.UID)
 			avail := hasSample && sample.State == prober.Available
-			effDelay, degraded := opts.Health.EffectiveDelay(mn.UID, sample.DelayMS, nowAt)
+			effDelay, degraded, _, _, _, _ := opts.Health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, sample.DelayMS, nowAt)
 			candidate := Candidate{
 				ProviderID:       mn.ProviderID,
 				RegionID:         mn.RegionID,
@@ -1495,7 +1495,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && ((manualRegion != "" && mn.RegionID == manualRegion) || (manualRegion == "" && candidateAllowedInAuto(opts.Policy, eg, mn))) {
 				s, hasS := opts.Health.Get(mn.UID)
 				avail := hasS && s.State == prober.Available
-				effDelay, degraded := opts.Health.EffectiveDelay(mn.UID, s.DelayMS, nowAt)
+				effDelay, degraded, _, _, _, _ := opts.Health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, s.DelayMS, nowAt)
 				curCand = &Candidate{
 					ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role,
 					DelayMS: s.DelayMS, EffectiveDelayMS: effDelay, Degraded: degraded, Available: avail,

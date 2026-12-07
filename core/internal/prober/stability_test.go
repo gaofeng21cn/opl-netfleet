@@ -112,3 +112,43 @@ func TestNodeStabilityEWMAHalfLifeDeadzoneAndPassiveBucketDedupe(t *testing.T) {
 		t.Fatalf("qualification probe must not pollute RTTEWMA, got %v", stN3.RTTEWMA)
 	}
 }
+
+func TestProviderCoPenaltyAnd2hTimelineRing(t *testing.T) {
+	tbl := NewHealthTable()
+	now := time.Unix(1_700_003_600, 0)
+	tbl.Put(Sample{Node: Node{UID: "a1", ProviderID: "flaky", RegionID: "sg"}, State: Available, DelayMS: 35, At: now})
+	tbl.Put(Sample{Node: Node{UID: "a2", ProviderID: "flaky", RegionID: "sg"}, State: Available, DelayMS: 35, At: now})
+	tbl.Put(Sample{Node: Node{UID: "b1", ProviderID: "steady", RegionID: "sg"}, State: Available, DelayMS: 65, At: now})
+
+	// Single isolated node failover (0.35 < 0.45 trigger) adds zero co-penalty to untested siblings.
+	tbl.ObserveFailoverWithProvider("a1", "flaky", now)
+	if pen := tbl.ProviderPenaltyMS("flaky", now); pen != 0 {
+		t.Fatalf("expected single failover to spare sibling nodes (0ms penalty), got %dms", pen)
+	}
+
+	// Second failover in the same provider within 15m triggers systemic co-penalty (> 0.45) on a2.
+	tbl.ObserveFailoverWithProvider("a1", "flaky", now.Add(20*time.Second))
+	effA2, degA2, _, _, _, provPen := tbl.EffectiveDelayWithProvider("a2", "flaky", 35, now.Add(20*time.Second))
+	if degA2 {
+		t.Fatalf("provider co-penalty must keep healthy node degraded=false for Fail-Open region stickiness")
+	}
+	if provPen < 150 || effA2 <= 65 {
+		t.Fatalf("expected provider co-penalty to push untested sibling a2 past steady b1(65ms), got provPen=%d eff=%d", provPen, effA2)
+	}
+
+	// Healthy rounds gradually heal provider co-penalty back down.
+	for i := 0; i < 6; i++ {
+		tbl.ObserveProviderHealthyRound("flaky", now.Add(time.Duration(i+1)*time.Minute))
+	}
+	if healedPen := tbl.ProviderPenaltyMS("flaky", now.Add(30*time.Minute)); healedPen != 0 {
+		t.Fatalf("expected provider penalty to heal after healthy rounds and half-life decay, got %d", healedPen)
+	}
+
+	// 2h timeline ring preserves chronological 24 slots and coalesces failovers in the same 5m bucket.
+	tbl.RecordTimelineSample("region", "sg", TimelineSlot{BucketUnix: now.Unix(), State: "ok", BestEffectiveMS: 65, BestRawMS: 65, HealthyNodes: 2, TotalNodes: 3})
+	tbl.RecordTimelineFailover("flaky", "sg", now.Add(30*time.Second))
+	slots := tbl.Timeline2h("region", "sg", now.Add(30*time.Second))
+	if len(slots) != 24 || slots[23].State != "degraded" || slots[23].FailoverCount != 1 || slots[0].State != "unknown" {
+		t.Fatalf("unexpected 2h timeline slots: first=%+v last=%+v", slots[0], slots[23])
+	}
+}

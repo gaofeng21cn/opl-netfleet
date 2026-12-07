@@ -45,15 +45,38 @@ export const sortProvidersForDisplay = (snapshot: StatusSnapshot): Provider[] =>
   providerName(snapshot, a.id).localeCompare(providerName(snapshot, b.id), 'zh-CN')
 );
 
+const regionStateRank = (state?: string | null) => {
+  switch (state) {
+    case 'healthy':
+      return 0;
+    case 'warning':
+      return 1;
+    case 'degraded':
+      return 2;
+    case 'down':
+      return 3;
+    default:
+      return 4;
+  }
+};
+
 export const sortRegionsForDisplay = (snapshot: StatusSnapshot, includeDirectory = false): Region[] => snapshot.regions
   .filter((region) => includeDirectory || finite(region.available_count, 0) > 0 && finite(region.available_provider_count, 0) > 0)
   .slice()
-  .sort((a, b) =>
-    finite(a.measurement?.best_delay_ms, Infinity) - finite(b.measurement?.best_delay_ms, Infinity) ||
-    finite(b.available_node_count, -1) - finite(a.available_node_count, -1) ||
-    finite(b.available_provider_count, -1) - finite(a.available_provider_count, -1) ||
-    regionName(snapshot, a.id).localeCompare(regionName(snapshot, b.id), 'zh-CN')
-  );
+  .sort((a, b) => {
+    const aHasStab = a.stability != null && a.stability.state !== 'unknown';
+    const bHasStab = b.stability != null && b.stability.state !== 'unknown';
+    if (aHasStab || bHasStab) {
+      const stateCmp = regionStateRank(a.stability?.state) - regionStateRank(b.stability?.state);
+      if (stateCmp !== 0) return stateCmp;
+      const effCmp = finite(a.stability?.best_effective_delay_ms, Infinity) - finite(b.stability?.best_effective_delay_ms, Infinity);
+      if (effCmp !== 0) return effCmp;
+    }
+    return finite(a.measurement?.best_delay_ms, Infinity) - finite(b.measurement?.best_delay_ms, Infinity) ||
+      finite(b.available_node_count, -1) - finite(a.available_node_count, -1) ||
+      finite(b.available_provider_count, -1) - finite(a.available_provider_count, -1) ||
+      regionName(snapshot, a.id).localeCompare(regionName(snapshot, b.id), 'zh-CN');
+  });
 
 export function delay(value: NullableNumber, missing = '未测量'): string {
   return value !== null && value !== undefined && Number.isFinite(Number(value))

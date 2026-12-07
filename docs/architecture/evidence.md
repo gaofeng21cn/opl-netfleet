@@ -9,7 +9,7 @@
 
 ## 存储与采样
 
-`/etc/opl-netfleet/evidence.json` 是唯一 display evidence owner，并位于 OpenWrt 持久 overlay；不得放在指向 `/tmp` 的 `/var` 下。每次成功的 enable、显式或定期自动选优按自动出口覆盖保存本轮有界候选结果，并分别维护固定空间的机场和地区 delay 聚合；每个机场或地区在一轮内只记其最小有效 delay，全局机场表和地区表都只投影根自动出口（`overseas`）。每个快照另可保存最近一次选优/启用同步执行的脱敏 `service_probes` 实测摘要（`sampled_at`、`required_ok`、`degraded`、`count`、`passed_count`、`failed_required_ids` 及有界 `results`），仅供状态展示而不改变选路比较逻辑。
+`/etc/opl-netfleet/evidence.json`（macOS 为 `<StateDir>/evidence.json`）是唯一 display evidence owner，并位于 OpenWrt 持久 overlay；不得放在指向 `/tmp` 的 `/var` 下。`evidence.Ledger` 以 `opl-netfleet-evidence.v2` 格式为每个机场和地区保留最近 30 个本地自然日的紧凑日统计（轮次可用率、节点可用比例、长期等效/原始延迟累加、实战在用秒数、真实 `egress.failover` 切流次数、以及服务探针通过数），结合 45s 在用计时计算去偏的**实战断流频率（次/在用小时）**、**MTBF**、综合评级与月度调优建议；常规 `Flush(false)` 受 30 分钟最小间隔节流保护 OpenWrt 闪存，退出时 `Flush(true)` 原子落盘（`0600`）。另在内存中维护每实体近 2 小时（24 个 5 分钟槽位）环形时间条供实时排障，不写盘。每次成功的 enable、显式或定期自动选优同步推进轮次汇总与有界展示摘要，仅供状态展示与月度复盘而不改变选路比较逻辑。
 
 候选结果覆盖 manifest 中的全部候选组；一项对应根能力的一个机场/地区候选线路，不是一个节点。`measurement_reason` 独立记录测速或节点验证断点，`quota_state` 保存同轮配额事实，`reason` 在配额耗尽时优先报告资格限制，否则报告测量断点。成功测速仍可与配额耗尽同时存在，不得把耗尽当作连接失败的已证原因。节点验证区分候选组未加载、没有选中节点、订阅节点清单缺失、节点不属于订阅或身份重复、测速健康明确失败及健康记录缺失；没有底层错误证据时不猜测 DNS、TLS 或超时原因。
 

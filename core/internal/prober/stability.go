@@ -17,7 +17,21 @@ const (
 	stabilityMaxPenaltyMS     = 2000.0
 	stabilityJitterWeight     = 2.0
 	stabilityLogBucketSec     = 10
+	providerFailoverAlpha     = 0.35
+	providerPassiveAlpha      = 0.20
+	providerRecoverRetention  = 0.85
+	providerPenaltyTrigger    = 0.45
+	providerMaxPenaltyMS      = 350.0
+	providerFailoverCapMS     = 300.0
+	providerRatioCapMS        = 175.0
 )
+
+// ProviderStability tracks bounded runtime stability per provider ID so
+// systemic upstream hiccups demote untested siblings softly before wasting rounds.
+type ProviderStability struct {
+	FailoverEWMA float32
+	LastFailUnix int64
+}
 
 // NodeStability stores bounded, fixed-size (40-byte value type) in-memory
 // runtime stability telemetry per NodeUID. It is never persisted to disk.
@@ -150,13 +164,202 @@ func (t *HealthTable) ObserveFailure(uid string, now time.Time) float64 {
 
 // ObserveFailover explicitly demotes an evicted active node (floor >= 0.50) so
 // an immediate reselection round will not bounce straight back to it.
+// If the node is associated with a provider in HealthTable, it also advances
+// provider-level failover telemetry so repeated failures within 15m apply a soft
+// co-penalty to sibling nodes from the same unstable provider.
 func (t *HealthTable) ObserveFailover(uid string, now time.Time) float64 {
 	if uid == "" {
 		return 0
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.observeFailureLocked(uid, stabilityFailoverFloor, now)
+	next := t.observeFailureLocked(uid, stabilityFailoverFloor, now)
+	if smp, ok := t.entries[uid]; ok && smp.Node.ProviderID != "" {
+		t.observeProviderFailLocked(smp.Node.ProviderID, providerFailoverAlpha, now)
+	}
+	return next
+}
+
+// ObserveFailoverWithProvider records both node-level failover demotion and
+// provider-level soft co-penalty even before a node sample exists in entries.
+func (t *HealthTable) ObserveFailoverWithProvider(uid, providerID string, now time.Time) float64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var next float64
+	if uid != "" {
+		next = t.observeFailureLocked(uid, stabilityFailoverFloor, now)
+	}
+	if providerID == "" && uid != "" {
+		if smp, ok := t.entries[uid]; ok {
+			providerID = smp.Node.ProviderID
+		}
+	}
+	if providerID != "" {
+		t.observeProviderFailLocked(providerID, providerFailoverAlpha, now)
+	}
+	return next
+}
+
+func (t *HealthTable) ensureProviderStabilityLocked() {
+	if t.providerStability == nil {
+		t.providerStability = map[string]ProviderStability{}
+	}
+}
+
+func effectiveProviderFailAt(s ProviderStability, ts int64) float64 {
+	if s.FailoverEWMA <= 0.001 {
+		return 0
+	}
+	dt := ts - s.LastFailUnix
+	if dt < 0 {
+		dt = 0
+	}
+	decayed := float64(s.FailoverEWMA) * math.Pow(0.5, float64(dt)/stabilityHalfLifeSec)
+	if decayed < 0.001 {
+		return 0
+	}
+	if decayed > 1.0 {
+		return 1.0
+	}
+	return decayed
+}
+
+func (t *HealthTable) observeProviderFailLocked(providerID string, alpha float64, now time.Time) float64 {
+	if providerID == "" {
+		return 0
+	}
+	t.ensureProviderStabilityLocked()
+	ts := unixAt(now)
+	s := t.providerStability[providerID]
+	decayed := effectiveProviderFailAt(s, ts)
+	next := alpha + (1.0-alpha)*decayed
+	if next > 1.0 {
+		next = 1.0
+	}
+	s.FailoverEWMA = float32(next)
+	s.LastFailUnix = ts
+	t.providerStability[providerID] = s
+	return next
+}
+
+// ObserveProviderFailover records an active failover against providerID.
+func (t *HealthTable) ObserveProviderFailover(providerID string, now time.Time) float64 {
+	if providerID == "" {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.observeProviderFailLocked(providerID, providerFailoverAlpha, now)
+}
+
+// ObserveProviderPassiveDegraded records a lighter provider bump when passive warning logs
+// cross the degraded threshold on an active leaf.
+func (t *HealthTable) ObserveProviderPassiveDegraded(providerID string, now time.Time) float64 {
+	if providerID == "" {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.observeProviderFailLocked(providerID, providerPassiveAlpha, now)
+}
+
+// ObserveProviderHealthyRound gently decays a provider's failover EWMA after a healthy probe round.
+func (t *HealthTable) ObserveProviderHealthyRound(providerID string, now time.Time) {
+	if providerID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.observeProviderHealthyRoundLocked(providerID, now)
+}
+
+func (t *HealthTable) observeProviderHealthyRoundLocked(providerID string, now time.Time) {
+	if t.providerStability == nil || providerID == "" {
+		return
+	}
+	s, ok := t.providerStability[providerID]
+	if !ok || s.FailoverEWMA <= 0 {
+		return
+	}
+	ts := unixAt(now)
+	decayed := effectiveProviderFailAt(s, ts) * providerRecoverRetention
+	if decayed < 0.001 {
+		delete(t.providerStability, providerID)
+		return
+	}
+	s.FailoverEWMA = float32(decayed)
+	s.LastFailUnix = ts
+	t.providerStability[providerID] = s
+}
+
+// ProviderFailEWMA returns the time-decayed provider failover rate [0, 1] at now.
+func (t *HealthTable) ProviderFailEWMA(providerID string, now time.Time) float64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.providerStability == nil || providerID == "" {
+		return 0
+	}
+	s, ok := t.providerStability[providerID]
+	if !ok {
+		return 0
+	}
+	return effectiveProviderFailAt(s, unixAt(now))
+}
+
+func (t *HealthTable) providerPenaltyLocked(providerID string, ts int64) int {
+	if providerID == "" {
+		return 0
+	}
+	var failoverPen int
+	if t.providerStability != nil {
+		if ps, ok := t.providerStability[providerID]; ok {
+			pFail := effectiveProviderFailAt(ps, ts)
+			if pFail >= providerPenaltyTrigger {
+				failoverPen = int(math.Round(providerMaxPenaltyMS * pFail))
+				if failoverPen > int(providerFailoverCapMS) {
+					failoverPen = int(providerFailoverCapMS)
+				}
+			}
+		}
+	}
+	measured := 0
+	unhealthy := 0
+	for _, smp := range t.entries {
+		if smp.Node.ProviderID != providerID {
+			continue
+		}
+		measured++
+		if smp.State != Available {
+			unhealthy++
+			continue
+		}
+		if ns, ok := t.stability[smp.Node.UID]; ok && effectiveFailAt(ns, ts) >= stabilityDegradedThresh {
+			unhealthy++
+		}
+	}
+	var ratioPen int
+	if measured >= 3 {
+		ratio := float64(unhealthy) / float64(measured)
+		if ratio >= 0.50 {
+			ratioPen = int(math.Round(250.0 * (ratio - 0.30)))
+			if ratioPen > int(providerRatioCapMS) {
+				ratioPen = int(providerRatioCapMS)
+			}
+		}
+	}
+	total := failoverPen + ratioPen
+	if total > int(providerMaxPenaltyMS) {
+		total = int(providerMaxPenaltyMS)
+	}
+	return total
+}
+
+// ProviderPenaltyMS returns the soft co-penalty (0..350ms) applied to all nodes of providerID
+// when repeated failovers or high provider-wide failure ratios indicate systemic instability.
+func (t *HealthTable) ProviderPenaltyMS(providerID string, now time.Time) int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.providerPenaltyLocked(providerID, unixAt(now))
 }
 
 // ObservePassiveLogFailure deduplicates Mihomo warning log bursts into 10-second
@@ -201,6 +404,41 @@ func (t *HealthTable) EffectiveFail(uid string, now time.Time) float64 {
 // IsDegraded reports whether uid's decayed failure rate has crossed the 0.35 demotion line.
 func (t *HealthTable) IsDegraded(uid string, now time.Time) bool {
 	return t.EffectiveFail(uid, now) >= stabilityDegradedThresh
+}
+
+// EffectiveDelayWithProvider computes the full effective delay breakdown including
+// node RTT baseline, 2*JitterEWMA, node failure penalty, and soft provider co-penalty.
+// Note that provider co-penalty never marks a healthy node as degraded so region stickiness
+// and Fail-Open behavior are strictly preserved.
+func (t *HealthTable) EffectiveDelayWithProvider(uid, providerID string, fallbackDelayMS int, now time.Time) (effMS int, degraded bool, rawBaseMS int, jitterMS int, nodePenMS int, provPenMS int) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	ts := unixAt(now)
+	if providerID == "" && uid != "" {
+		if smp, ok := t.entries[uid]; ok {
+			providerID = smp.Node.ProviderID
+		}
+	}
+	provPenMS = t.providerPenaltyLocked(providerID, ts)
+	if t.stability == nil {
+		return fallbackDelayMS + provPenMS, false, fallbackDelayMS, 0, 0, provPenMS
+	}
+	s, ok := t.stability[uid]
+	if !ok {
+		return fallbackDelayMS + provPenMS, false, fallbackDelayMS, 0, 0, provPenMS
+	}
+	failEff := effectiveFailAt(s, ts)
+	base := float64(s.RTTEWMA)
+	if base <= 0 {
+		base = float64(fallbackDelayMS)
+	}
+	rawBaseMS = int(math.Round(base))
+	jitterMS = int(math.Round(stabilityJitterWeight * float64(s.JitterEWMA)))
+	if failEff >= stabilityFailFloor {
+		nodePenMS = int(math.Round(stabilityMaxPenaltyMS * failEff))
+	}
+	effMS = rawBaseMS + jitterMS + nodePenMS + provPenMS
+	return effMS, failEff >= stabilityDegradedThresh, rawBaseMS, jitterMS, nodePenMS, provPenMS
 }
 
 // EffectiveDelay computes the millisecond-domain effective delay:
@@ -255,6 +493,19 @@ func (t *HealthTable) PruneNodes(validUIDs map[string]bool) {
 	for k := range t.probeResults {
 		if !validUIDs[k.NodeUID] {
 			delete(t.probeResults, k)
+		}
+	}
+	if len(t.providerStability) > 0 {
+		activeProviders := map[string]bool{}
+		for _, smp := range t.entries {
+			if smp.Node.ProviderID != "" {
+				activeProviders[smp.Node.ProviderID] = true
+			}
+		}
+		for pid := range t.providerStability {
+			if !activeProviders[pid] {
+				delete(t.providerStability, pid)
+			}
 		}
 	}
 }

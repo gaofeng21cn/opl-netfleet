@@ -25,6 +25,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/directcdn"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/evidence"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
@@ -105,6 +106,7 @@ type DesktopApp struct {
 	rec        *reconciler.Reconciler
 	subs       *subscriptions.Manager
 	health     *prober.HealthTable
+	ledger     *evidence.Ledger
 	manifest   *compiler.Manifest
 	base       *policy.BaseBundle
 	probes     *prober.ProbePackage
@@ -175,6 +177,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		policyPath: filepath.Join(opts.StateDir, "policy.json"),
 		ownerLock:  lf,
 		health:     prober.NewHealthTable(),
+		ledger:     evidence.NewLedger(filepath.Join(opts.StateDir, "evidence.json")),
 		webToken:   randomHexString(32),
 		doneCh:     make(chan struct{}),
 	}
@@ -299,6 +302,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		RuleBundle:    app.ruleBundle,
 		DirectCDN:     app.directCDN,
 		Health:        app.health,
+		Ledger:        app.ledger,
 		Version:       opts.Version,
 		Mode:          "direct",
 		OnPolicyApply: func(ctx context.Context, p policy.PolicyDocumentV3) error {
@@ -343,9 +347,19 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 			if !app.egressUsesLeaf(egressID, leaf) {
 				return
 			}
-			if nodeUID != "" {
-				app.health.ObserveFailover(nodeUID, time.Now())
+			nowAt := time.Now()
+			var provID, regID string
+			for _, r := range app.rec.Snapshot().Routes {
+				if r.EgressID == egressID && r.DataPath == "preferred" {
+					provID, regID = r.ProviderID, r.RegionID
+					break
+				}
 			}
+			if nodeUID != "" || provID != "" {
+				app.health.ObserveFailoverWithProvider(nodeUID, provID, nowAt)
+			}
+			app.health.RecordTimelineFailover(provID, regID, nowAt)
+			app.ledger.ObserveFailover(provID, regID, nowAt)
 			app.apiSrv.EmitEvent("egress.failover", "活动节点出现连续代理会话异常，已触发同区优先重选", map[string]any{
 				"egress_id": egressID, "leaf": leaf, "trigger": "passive_log",
 			})
@@ -453,6 +467,9 @@ func (a *DesktopApp) Shutdown(ctx context.Context) error {
 }
 
 func (a *DesktopApp) shutdownLocked(ctx context.Context) error {
+	if a.ledger != nil {
+		_ = a.ledger.Flush(true)
+	}
 	if a.directCDN != nil {
 		a.directCDN.StopAndCleanup()
 	}
@@ -632,6 +649,18 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 	if a.healthFailoverAt == nil {
 		a.healthFailoverAt = map[string]time.Time{}
 	}
+	activeProviders := make([]string, 0, len(nodes))
+	activeRegions := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n.ProviderID != "" {
+			activeProviders = append(activeProviders, n.ProviderID)
+		}
+		if n.RegionID != "" {
+			activeRegions = append(activeRegions, n.RegionID)
+		}
+	}
+	a.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
+	_ = a.ledger.Flush(false)
 	seenEg := map[string]bool{}
 	for _, n := range nodes {
 		full := compiler.NodeName(n.ProviderID, n.Name)
@@ -654,7 +683,9 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 			a.healthFailoverAt[egID] = now
 			seenEg[egID] = true
 			triggered = true
-			a.health.ObserveFailover(n.UID, now)
+			a.health.ObserveFailoverWithProvider(n.UID, n.ProviderID, now)
+			a.health.RecordTimelineFailover(n.ProviderID, n.RegionID, now)
+			a.ledger.ObserveFailover(n.ProviderID, n.RegionID, now)
 			a.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发同区优先重选", map[string]any{
 				"egress_id": egID, "leaf": full, "failures": 2,
 			})
@@ -1226,7 +1257,7 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 			remainingBytes[s.ID] = *s.Quota.RemainingBytes
 		}
 	}
-	return a.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
+	selErr := a.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy:               p,
 		Manifest:             *a.manifest,
 		Probes:               probes,
@@ -1238,6 +1269,11 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		RemainingBytesByProv: remainingBytes,
 		Debounce:             prober.DefaultDebouncePolicy(),
 	})
+	if selErr == nil && targetEgressID == "" {
+		api.RecordRoundEvidence(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, time.Now())
+		_ = a.ledger.Flush(false)
+	}
+	return selErr
 }
 
 func (a *DesktopApp) selectAutoAction(ctx context.Context, egressID string) (map[string]any, error) {

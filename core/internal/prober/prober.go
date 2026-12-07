@@ -123,27 +123,33 @@ type delayAccumulator struct {
 }
 
 type HealthTable struct {
-	mu            sync.RWMutex
-	entries       map[string]Sample
-	stability     map[string]NodeStability
-	qualification map[QualificationKey]QualificationResult
-	probeResults  map[ProbeResultKey]QualificationResult
-	provMeasure   map[string]MeasurementSummary
-	regMeasure    map[string]MeasurementSummary
-	provDelay     map[string]*delayAccumulator
-	regDelay      map[string]*delayAccumulator
+	mu                sync.RWMutex
+	entries           map[string]Sample
+	stability         map[string]NodeStability
+	providerStability map[string]ProviderStability
+	regionTimeline    map[string][]TimelineSlot
+	providerTimeline  map[string][]TimelineSlot
+	qualification     map[QualificationKey]QualificationResult
+	probeResults      map[ProbeResultKey]QualificationResult
+	provMeasure       map[string]MeasurementSummary
+	regMeasure        map[string]MeasurementSummary
+	provDelay         map[string]*delayAccumulator
+	regDelay          map[string]*delayAccumulator
 }
 
 func NewHealthTable() *HealthTable {
 	return &HealthTable{
-		entries:       map[string]Sample{},
-		stability:     map[string]NodeStability{},
-		qualification: map[QualificationKey]QualificationResult{},
-		probeResults:  map[ProbeResultKey]QualificationResult{},
-		provMeasure:   map[string]MeasurementSummary{},
-		regMeasure:    map[string]MeasurementSummary{},
-		provDelay:     map[string]*delayAccumulator{},
-		regDelay:      map[string]*delayAccumulator{},
+		entries:           map[string]Sample{},
+		stability:         map[string]NodeStability{},
+		providerStability: map[string]ProviderStability{},
+		regionTimeline:    map[string][]TimelineSlot{},
+		providerTimeline:  map[string][]TimelineSlot{},
+		qualification:     map[QualificationKey]QualificationResult{},
+		probeResults:      map[ProbeResultKey]QualificationResult{},
+		provMeasure:       map[string]MeasurementSummary{},
+		regMeasure:        map[string]MeasurementSummary{},
+		provDelay:         map[string]*delayAccumulator{},
+		regDelay:          map[string]*delayAccumulator{},
 	}
 }
 
@@ -397,6 +403,9 @@ func (t *HealthTable) RecordLayer1Round(nodes []Node, quotaByProv map[string]str
 			acc.count++
 			acc.last = *sum.BestDelayMS
 			acc.at = ts
+		}
+		if sum.MeasuredCount > 0 && sum.MeasuredCount*2 >= len(entries) {
+			t.observeProviderHealthyRoundLocked(pid, at)
 		}
 	}
 	for rid, entries := range regEntries {

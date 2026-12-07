@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -510,5 +511,98 @@ func TestBaselineUnitPeriodicSwitchEvictsStaleConnections(t *testing.T) {
 	mu.Unlock()
 	if !slices.Equal(gotDeleted, []string{"conn-old-tw04"}) {
 		t.Fatalf("expected stale connection conn-old-tw04 evicted on periodic baseline switch, got %v", gotDeleted)
+	}
+}
+
+func TestRunSelectionRoundPrefersSteadyProviderOverFlakyPrimarySiblings(t *testing.T) {
+	now := time.Unix(1_700_010_000, 0)
+	// Flaky airport A has two fast 30ms nodes; steady airport B has one 70ms node in the same region.
+	httpCli := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay") {
+				body := `{"delay":30}`
+				if strings.Contains(r.URL.Path, "steady") {
+					body = `{"delay":70}`
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}
+			if strings.HasPrefix(r.URL.Path, "/providers/proxies/") {
+				return &http.Response{
+					StatusCode: 404,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"message":"not found"}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: 204,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		}),
+	}
+	rec := New(NoopPlatform{}, nil, filepath.Join(t.TempDir(), "recovery.json"))
+	defer rec.Close()
+	rec.SetClient(&MihomoClient{BaseURL: "http://127.0.0.1:9090", Client: httpCli})
+
+	health := prober.NewHealthTable()
+	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-1", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-2", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "steady-1", ProviderID: "steady", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 70, At: now})
+
+	// Flaky airport failed over twice in 2 minutes -> provider co-penalty applies cleanly.
+	health.ObserveFailoverWithProvider("flaky-1", "flaky", now)
+	health.ObserveFailoverWithProvider("flaky-2", "flaky", now.Add(45*time.Second))
+
+	pol := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "openwrt", Enabled: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers: map[string]policy.Provider{
+			"flaky":  {Section: "flaky", Enabled: true, Role: "primary", Billing: "subscription"},
+			"steady": {Section: "steady", Enabled: true, Role: "primary", Billing: "subscription"},
+		},
+		Regions: map[string]policy.Region{
+			"sg": {DisplayName: "新加坡", Mode: "automatic"},
+		},
+		Egresses: map[string]policy.Egress{
+			"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"},
+		},
+	}
+	man := compiler.Manifest{
+		PolicySHA: "sha-prov-penalty",
+		Providers: []compiler.ManifestProvider{
+			{ID: "flaky", Section: "flaky", Role: "primary", Digest: "d1"},
+			{ID: "steady", Section: "steady", Role: "primary", Digest: "d2"},
+		},
+		Nodes: []compiler.ManifestNode{
+			{UID: "flaky-1", ProviderID: "flaky", Name: "SG-01", RegionID: "sg", Role: "primary"},
+			{UID: "flaky-2", ProviderID: "flaky", Name: "SG-02", RegionID: "sg", Role: "primary"},
+			{UID: "flaky-3", ProviderID: "flaky", Name: "SG-03", RegionID: "sg", Role: "primary"},
+			{UID: "steady-1", ProviderID: "steady", Name: "SG-Steady", RegionID: "sg", Role: "primary"},
+		},
+		RouteUnits: []compiler.RouteUnit{
+			{
+				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select",
+				Members: []string{"[flaky] SG-01", "[flaky] SG-02", "[flaky] SG-03", "[steady] SG-Steady"},
+			},
+		},
+	}
+
+	// Pre-populate flaky-3 and steady-1 via passive/layer1 cache with TargetEgressID="overseas"
+	// so we isolate the provider co-penalty ranking decision deterministically.
+	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-3", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
+	if err := rec.RunSelectionRound(context.Background(), RoundOptions{
+		Policy: pol, Manifest: man, Health: health, Layer1Client: httpCli, TargetEgressID: "overseas", Now: func() time.Time { return now.Add(time.Minute) },
+	}); err != nil {
+		t.Fatalf("RunSelectionRound: %v", err)
+	}
+	routes := rec.Snapshot().Routes
+	if len(routes) == 0 || routes[0].ProviderID != "steady" || routes[0].SelectedLeaf != "[steady] SG-Steady" {
+		t.Fatalf("expected steady provider to beat untested flaky sibling despite 30ms vs 70ms raw delay, got routes=%+v", routes)
 	}
 }
