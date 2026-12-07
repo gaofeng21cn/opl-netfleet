@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
   CommandReceipt,
+  FleetPolicy,
   Identity,
   RemoteCommand,
   RemoteCommandKind,
@@ -380,18 +381,36 @@ export class CloudApp {
 
   async device(
     headers: Headers,
-  ): Promise<{ owner: string; site: Site } | null> {
+  ): Promise<{ owner: string; site: Site; fleet_policy?: FleetPolicy; policyLoaded: boolean } | null> {
     const token = bearerToken(headers.get("authorization"));
     if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
     const tokenHash = sha256(token);
     const binding = await this.store.resolveDeviceToken(tokenHash);
     if (!binding) return null;
+    if (this.store.deviceContext) {
+      const context = await this.store.deviceContext(binding.owner, binding.site_id);
+      const site = context.site;
+      if (!site || site.owner !== binding.owner || site.token_hash !== tokenHash) {
+        return null;
+      }
+      return {
+        owner: binding.owner,
+        site,
+        fleet_policy: context.fleet_policy,
+        policyLoaded: true,
+      };
+    }
     const catalog = await this.store.catalog(binding.owner);
     const site = catalog.sites[binding.site_id];
     if (!site || site.owner !== binding.owner || site.token_hash !== tokenHash) {
       return null;
     }
-    return { owner: binding.owner, site };
+    return {
+      owner: binding.owner,
+      site,
+      fleet_policy: catalog.fleet_policy,
+      policyLoaded: true,
+    };
   }
 
   private loginResponse(outcome: AuthOutcome): {
@@ -582,8 +601,9 @@ export class CloudApp {
   async agentPolicy(headers: Headers) {
     const auth = await this.device(headers);
     if (!auth) return unauthorized;
-    const catalog = await this.store.catalog(auth.owner);
-    const policy = catalog.fleet_policy ?? null;
+    const policy = auth.policyLoaded
+      ? (auth.fleet_policy ?? null)
+      : ((await this.store.catalog(auth.owner)).fleet_policy ?? null);
     return {
       status: 200,
       body: {
@@ -599,11 +619,13 @@ export class CloudApp {
     if (requestedVersion && !validBundleVersion(requestedVersion)) {
       return { status: 400, body: { error: "invalid_bundle_version" } };
     }
-    const catalog = await this.store.catalog(auth.owner);
+    const policy = auth.policyLoaded
+      ? auth.fleet_policy
+      : (await this.store.catalog(auth.owner)).fleet_policy;
     const targetVersion =
       requestedVersion ||
       this.ruleBundles.desiredVersion(
-        catalog.fleet_policy?.safety?.rule_bundle_pin ?? null,
+        policy?.safety?.rule_bundle_pin ?? null,
       );
     const bundle = this.ruleBundles.getBundle(targetVersion);
     if (!bundle) {

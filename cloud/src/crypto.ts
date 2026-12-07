@@ -4,12 +4,41 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+
+type CachedKeyEntry = {
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  size: bigint;
+  key: Buffer;
+};
+
+const keyCache = new Map<string, CachedKeyEntry>();
 
 export function readKey(path: string | undefined): Buffer {
   if (!path) throw new Error("secret_file_required");
+  const st = statSync(path, { bigint: true });
+  const cached = keyCache.get(path);
+  if (
+    cached &&
+    cached.mtimeNs === st.mtimeNs &&
+    cached.ctimeNs === st.ctimeNs &&
+    cached.ino === st.ino &&
+    cached.size === st.size
+  ) {
+    return cached.key;
+  }
   const key = readFileSync(path);
   if (key.length !== 32) throw new Error("secret_must_be_32_bytes");
+  if (keyCache.size >= 16) keyCache.clear();
+  keyCache.set(path, {
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    ino: st.ino,
+    size: st.size,
+    key,
+  });
   return key;
 }
 
