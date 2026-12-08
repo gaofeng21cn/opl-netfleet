@@ -116,7 +116,16 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		opts.SocketPath = "/var/run/opl-netfleet/netfleetd.sock"
 	}
 	if opts.Version == "" {
-		opts.Version = "0.9.51"
+		if meta := readBuildMetaFromDisk(""); meta != nil {
+			if pv, _ := meta["package_version"].(string); strings.TrimSpace(pv) != "" {
+				opts.Version = strings.TrimSpace(pv)
+			} else if v, _ := meta["version"].(string); strings.TrimSpace(v) != "" {
+				opts.Version = strings.TrimSpace(v)
+			}
+		}
+		if opts.Version == "" {
+			opts.Version = "1.0.3"
+		}
 	}
 	if err := ensurePrivateDir(opts.StateDir); err != nil {
 		return nil, err
@@ -2478,8 +2487,33 @@ func populateSubscriptionStats(s *subscriptions.Source, subPath string) {
 	}
 }
 
+func isLANAccessibleListen(listen string) bool {
+	s := strings.TrimSpace(listen)
+	if s == "" {
+		return false
+	}
+	host := s
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	} else if idx := strings.LastIndex(s, ":"); idx >= 0 {
+		host = s[:idx]
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if host == "" || host == "*" || strings.EqualFold(host, "0.0.0.0") || host == "::" {
+		return true
+	}
+	if strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !ip.IsLoopback()
+	}
+	return true
+}
+
 func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
-	gw := d.plat.Gateway.Status(ctx)
+	gwAccess := d.plat.Gateway
+	gw := gwAccess.Status(ctx)
 	gwReady := boolVal(gw["ready"])
 	coreRunning := boolVal(gw["core_running"])
 	prof := d.activeProfileRef(ctx)
@@ -2496,6 +2530,21 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 	} else if gwReady || coreRunning {
 		mode = "mihomo"
 	}
+	proxyEnabled := gwAccess.uciGet(ctx, "proxy", "enabled", "1") != "0"
+	routerProxyEnabled := proxyEnabled && gwAccess.uciGet(ctx, "proxy", "router_proxy", "1") != "0"
+	lanProxyEnabled := proxyEnabled && gwAccess.uciGet(ctx, "proxy", "lan_proxy", "1") != "0" &&
+		(gwAccess.uciGet(ctx, "proxy", "ipv4_proxy", "1") != "0" || gwAccess.uciGet(ctx, "proxy", "ipv6_proxy", "1") != "0")
+	dnsHijackEnabled := proxyEnabled &&
+		(gwAccess.uciGet(ctx, "proxy", "ipv4_dns_hijack", "1") != "0" || gwAccess.uciGet(ctx, "proxy", "ipv6_dns_hijack", "1") != "0")
+	apiListen := strings.TrimSpace(gwAccess.uciGet(ctx, "mixin", "api_listen", "0.0.0.0:9090"))
+	dash := d.dashboardInfo(ctx)
+	dashboardLANReady := (coreRunning || active) && boolVal(dash["available"]) && isLANAccessibleListen(apiListen)
+	pol, _, polErr := d.store.Read()
+	autoEnabled := polErr == nil && pol.Automation.Enabled
+	selInterval := 1800
+	if polErr == nil && pol.Automation.SelectionIntervalSeconds > 0 {
+		selInterval = pol.Automation.SelectionIntervalSeconds
+	}
 	out := d.apiSrv.BuildStatusSnapshot(api.ProjectionOptions{
 		BackendID:     d.plat.BackendKind(),
 		BackendName:   "Mihomo 核心",
@@ -2504,10 +2553,25 @@ func (d *Daemon) statusPayload(ctx context.Context) map[string]any {
 		PendingApply:  d.pending.Load(),
 		RuleRefresh:   true,
 		RuntimeExtras: map[string]any{
-			"mihomo_running":    coreRunning || active,
-			"netfleet_present":  true,
-			"active_profile":    prof,
-			"lan_runtime":       map[string]any{"transparent_proxy_ready": gwReady, "dns_ready": gwReady},
+			"mihomo_running":   coreRunning || active,
+			"netfleet_present": true,
+			"active_profile":   prof,
+			"lan_runtime": map[string]any{
+				"lan_proxy_enabled":       lanProxyEnabled,
+				"router_proxy_enabled":    routerProxyEnabled,
+				"dns_hijack_enabled":      dnsHijackEnabled,
+				"transparent_proxy_ready": gwReady && lanProxyEnabled,
+				"dns_ready":               gwReady && dnsHijackEnabled,
+				"api_listen":              apiListen,
+				"dashboard_lan_ready":     dashboardLANReady,
+				"controller_wildcard":     isLANAccessibleListen(apiListen),
+			},
+			"supervisor": map[string]any{
+				"installed":        true,
+				"enabled":          autoEnabled,
+				"running":          active && autoEnabled,
+				"interval_seconds": selInterval,
+			},
 			"gateway":           gw,
 			"backend_enabled":   active || gwReady,
 			"passthrough_ready": boolVal(gw["clean"]),

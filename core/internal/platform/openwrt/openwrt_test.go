@@ -1431,3 +1431,97 @@ func TestGatewayAttachInstallsAndCleansIPv4LANThrowRoutes(t *testing.T) {
 		t.Fatalf("expected full cleanup, remaining throws=%v local=%v rule=%v nft=%v", v4Throws, v4LocalActive, v4RuleActive, nftActive)
 	}
 }
+
+func TestParseUCISectionsUnquotesMultiItemListsAndStatusProjectsLANRuntime(t *testing.T) {
+	uciOut := strings.Join([]string{
+		"netfleet.@nameserver[0]=nameserver",
+		"netfleet.@nameserver[0].enabled='1'",
+		"netfleet.@nameserver[0].type='nameserver'",
+		"netfleet.@nameserver[0].nameserver='https://223.5.5.5/dns-query' 'https://223.6.6.6/dns-query'",
+		"netfleet.alpha=subscription",
+		"netfleet.alpha.name='Provider Alpha'",
+	}, "\n")
+	sections := parseUCISections(uciOut)
+	if len(sections) != 2 {
+		t.Fatalf("expected 2 sections, got %d", len(sections))
+	}
+	wantDNS := []string{"https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query"}
+	if !slices.Equal(sections[0].Lists["nameserver"], wantDNS) {
+		t.Fatalf("expected clean DNS list %v, got %v", wantDNS, sections[0].Lists["nameserver"])
+	}
+	if sections[1].Options["name"] != "Provider Alpha" {
+		t.Fatalf("expected single-quoted option with space preserved, got %q", sections[1].Options["name"])
+	}
+
+	root := t.TempDir()
+	uiDir := filepath.Join(root, "run", "ui")
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<html></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		cmd := name + " " + strings.Join(args, " ")
+		switch cmd {
+		case "uci -q get netfleet.config.profile":
+			return []byte("file:OPL-NetFleet.json\n"), nil
+		case "uci -q get netfleet.proxy.enabled",
+			"uci -q get netfleet.proxy.lan_proxy",
+			"uci -q get netfleet.proxy.router_proxy",
+			"uci -q get netfleet.proxy.ipv4_proxy",
+			"uci -q get netfleet.proxy.ipv4_dns_hijack":
+			return []byte("1\n"), nil
+		case "uci -q get netfleet.mixin.api_listen":
+			return []byte("0.0.0.0:9090\n"), nil
+		case `ubus call service list {"name":"opl-netfleet-core"}`:
+			return []byte(`{"opl-netfleet-core":{"instances":{"core":{"running":true,"pid":4242}}}}`), nil
+		}
+		return nil, nil
+	}}
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = root
+	gwCfg.NativeRoot = filepath.Join(root, "native")
+	gwCfg.RunDir = filepath.Join(root, "run")
+	gwCfg.StateDir = filepath.Join(root, "native", "state")
+	gwCfg.BackendFile = filepath.Join(root, "backend.json")
+	procDir := filepath.Join(root, "proc")
+	fakeBin := filepath.Join(root, "mihomo")
+	_ = os.MkdirAll(filepath.Join(procDir, "4242"), 0o755)
+	_ = os.WriteFile(fakeBin, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(procDir, "4242", "cmdline"),
+		[]byte(strings.Join([]string{fakeBin, "-d", gwCfg.RunDir, "-f", filepath.Join(gwCfg.RunDir, "config.yaml")}, "\x00")+"\x00"), 0o644)
+	gwCfg.MihomoBin = fakeBin
+	gwCfg.ProcRoot = procDir
+	gwCfg.Runner = runner
+	_ = os.WriteFile(gwCfg.BackendFile, []byte(`{"kind":"native-mihomo"}`), 0o600)
+
+	d, err := NewDaemon(DaemonOptions{Version: "1.0.3", StateDir: root, GatewayCfg: &gwCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	p := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "openwrt", Enabled: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers:       map[string]policy.Provider{"alpha": {Section: "alpha", Enabled: true, Role: "primary", Billing: "subscription"}},
+		Egresses:        map[string]policy.Egress{"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"}},
+		Automation:      policy.Automation{Enabled: true, SelectionIntervalSeconds: 1800},
+	}
+	rev, _ := d.store.Write(p, "")
+	d.apiSrv.SetPolicyState(p, rev)
+
+	st := d.statusPayload(context.Background())
+	rt := st["runtime"].(map[string]any)
+	lan := rt["lan_runtime"].(map[string]any)
+	if lan["lan_proxy_enabled"] != true || lan["dns_hijack_enabled"] != true || lan["dashboard_lan_ready"] != true || lan["api_listen"] != "0.0.0.0:9090" {
+		t.Fatalf("unexpected lan_runtime projection: %+v", lan)
+	}
+	sup := rt["supervisor"].(map[string]any)
+	if sup["enabled"] != true || sup["installed"] != true {
+		t.Fatalf("unexpected supervisor projection: %+v", sup)
+	}
+}

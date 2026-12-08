@@ -161,10 +161,15 @@ func (s *Server) EventsPayload(coreLines []string) EventsSnapshot {
 	nextID := s.nextEvent
 	cur := s.current
 	subMgr := s.subs
+	base := s.base
 	s.mu.RUnlock()
 
 	if events == nil {
 		events = []Event{}
+	} else {
+		for i := range events {
+			events[i] = normalizeDecisionEvent(events[i])
+		}
 	}
 	if coreLines == nil {
 		coreLines = []string{}
@@ -176,6 +181,15 @@ func (s *Server) EventsPayload(coreLines []string) EventsSnapshot {
 	regionNames := map[string]string{}
 	for rid, reg := range cur.Regions {
 		regionNames[rid] = nonEmptyString(reg.DisplayName, rid)
+	}
+	serviceNames := map[string]string{}
+	if base != nil {
+		for _, svc := range base.Services {
+			serviceNames[svc.ID] = nonEmptyString(svc.DisplayName, svc.ID)
+		}
+	}
+	for _, cs := range cur.CustomServices {
+		serviceNames[cs.ID] = nonEmptyString(cs.DisplayName, cs.ID)
 	}
 	subByID := map[string]subscriptions.Source{}
 	if subMgr != nil {
@@ -202,6 +216,7 @@ func (s *Server) EventsPayload(coreLines []string) EventsSnapshot {
 			"egresses":  egressNames,
 			"providers": providerNames,
 			"regions":   regionNames,
+			"services":  serviceNames,
 		},
 		CoreLines:           coreLines,
 		CoreLinesPersistent: false,
@@ -323,6 +338,18 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 	}
 	if opts.Active != nil {
 		active = *opts.Active
+	}
+	if _, hasSup := runtime["supervisor"]; !hasSup {
+		supInterval := p.Automation.SelectionIntervalSeconds
+		if supInterval <= 0 {
+			supInterval = 1800
+		}
+		runtime["supervisor"] = map[string]any{
+			"installed":        true,
+			"enabled":          p.Automation.Enabled,
+			"running":          active && p.Automation.Enabled,
+			"interval_seconds": supInterval,
+		}
 	}
 
 	egressUnits := map[string][]string{}
@@ -540,11 +567,22 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 
 	egressOrder := sortedEgressIDs(p)
 	egressesOut := make([]map[string]any, 0, len(egressOrder))
+	enabledEgCount := 0
+	automaticEgressIDs := []string{}
+	pausedEgressIDs := []string{}
 	for _, eid := range egressOrder {
 		eg := p.Egresses[eid]
 		userMode := "automatic"
 		if eg.ManualRegion != "" || eg.Mode == "manual" {
 			userMode = "manual_region"
+		}
+		if eg.Enabled {
+			enabledEgCount++
+			if userMode == "manual_region" {
+				pausedEgressIDs = append(pausedEgressIDs, eid)
+			} else {
+				automaticEgressIDs = append(automaticEgressIDs, eid)
+			}
 		}
 		selectable := []string{}
 		for _, rid := range sortedRegionIDs(p) {
@@ -609,6 +647,7 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 			"scope":                   eg.Scope,
 			"user_mode":               userMode,
 			"manual_region_id":        nullableString(eg.ManualRegion),
+			"automation_paused":       eg.Enabled && userMode == "manual_region",
 			"fallback_egress":         eg.FallbackEgress,
 			"route_unit_ids":          unitIDs,
 			"default_route_unit_id":   nullableString(defaultUID),
@@ -1017,6 +1056,9 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"poll_interval_seconds":                 p.Automation.PollIntervalSeconds,
 	}
 	selMap := map[string]any{
+		"automatic_egress_ids":           nonNilStringsCopy(automaticEgressIDs),
+		"paused_egress_ids":              nonNilStringsCopy(pausedEgressIDs),
+		"automation_paused":              len(pausedEgressIDs) > 0,
 		"region_switch_margin_ms":        selCfg.RegionSwitchMarginMS,
 		"leaf_switch_margin_ms":          selCfg.LeafSwitchMarginMS,
 		"max_probe_concurrency":          selCfg.MaxProbeConcurrency,
@@ -1082,10 +1124,14 @@ func (s *Server) BuildStatusSnapshot(opts ProjectionOptions) map[string]any {
 		"build":          buildMeta,
 		"active":         active,
 		"actions": map[string]any{
-			"enable":  !active,
-			"disable": active,
-			"refresh": true,
-			"select":  true,
+			"enable":          !active,
+			"disable":         active,
+			"refresh":         true,
+			"select":          true,
+			"can_enable":      !active,
+			"can_disable":     active,
+			"can_select_auto": active && enabledEgCount > 0,
+			"can_refresh":     len(subsOut) > 0,
 		},
 		"recovery":                      recovery,
 		"policy_enabled":                p.Main.Enabled,

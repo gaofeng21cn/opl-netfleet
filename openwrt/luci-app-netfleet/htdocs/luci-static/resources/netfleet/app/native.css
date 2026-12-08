@@ -34,6 +34,8 @@
 	--nf-warning-soft: #fffbeb;
 	--nf-danger: #dc2626;
 	--nf-danger-soft: #fff1f2;
+	--nf-terminal-bg: #0f172a;
+	--nf-terminal-text: #e2e8f0;
 	--nf-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
 	--nf-shadow-elevated: 0 4px 12px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
 	width: 100%;
@@ -86,6 +88,8 @@
 	--nf-warning-soft: rgba(245, 158, 11, 0.14);
 	--nf-danger: #ef4444;
 	--nf-danger-soft: rgba(239, 68, 68, 0.14);
+	--nf-terminal-bg: #0b0f17;
+	--nf-terminal-text: #e2e8f0;
 	--nf-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
 	--nf-shadow-elevated: 0 6px 18px rgba(0, 0, 0, 0.36);
 	color-scheme: dark;
@@ -2546,3 +2550,24 @@
 .netfleet-native .nf-sub-status-pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--nf-border); border-radius: var(--nf-radius-pill); background: var(--nf-surface-subtle); font-size: 12px; font-weight: 550; white-space: nowrap; }
 .netfleet-native .nf-sub-status-pill.is-ok { color: var(--nf-text-secondary); }
 .netfleet-native .nf-sub-status-pill.is-warning { color: var(--nf-warning); border-color: var(--nf-border-warning); background: var(--nf-warning-soft); }
+.netfleet-native .nf-status-inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.netfleet-native .nf-decision-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-top: 16px; }
+.netfleet-native .nf-decision-head time { margin-top: 0 !important; font-size: 12.5px; color: var(--nf-muted); }
+.netfleet-native .nf-settings-stack { display: grid; gap: 16px; }
+.netfleet-native .nf-settings-card { border: 1px solid var(--nf-border); border-radius: var(--nf-radius-surface); background: var(--nf-surface); box-shadow: var(--nf-shadow-card); overflow: hidden; }
+.netfleet-native .nf-settings-card-head { padding: 14px 18px 12px; border-bottom: 1px solid var(--nf-border-subtle); background: var(--nf-surface-subtle); }
+.netfleet-native .nf-settings-card-head h4 { margin: 0 !important; font-size: 15px; font-weight: 650; }
+.netfleet-native .nf-settings-card-head p { margin: 4px 0 0; color: var(--nf-muted); font-size: 12.5px; line-height: 1.5; }
+.netfleet-native .nf-settings-card-body { padding: 8px 18px 16px; }
+.netfleet-native .nf-settings-card-body > .netfleet-config-rows { border-top: 0; }
+.netfleet-native .nf-settings-card-body > .netfleet-config-rows > .netfleet-config-row:last-child { border-bottom: 0; }
+.netfleet-native .nf-egress-card-list { display: grid; gap: 14px; margin-top: 14px; }
+.netfleet-native .nf-egress-card-list .netfleet-egress-editor { padding: 14px 18px 6px !important; border: 1px solid var(--nf-border) !important; border-radius: var(--nf-radius-surface); background: var(--nf-surface); box-shadow: var(--nf-shadow-card); }
+.netfleet-native .nf-egress-title-group { display: grid; gap: 4px; min-width: 220px; }
+.netfleet-native .nf-cloud-meta-grid { grid-template-columns: 120px minmax(0, 1fr) 120px minmax(0, 1fr); gap: 10px 18px; padding: 14px 16px; border: 1px solid var(--nf-border-subtle); border-radius: var(--nf-radius-surface); background: var(--nf-surface-subtle); }
+@media (max-width: 900px) { .netfleet-native .nf-cloud-meta-grid { grid-template-columns: 120px minmax(0, 1fr); } }
+.netfleet-native .nf-diagnosis-feedback { margin: 14px 0; padding: 12px 16px; border: 1px solid var(--nf-border); border-left: 3px solid var(--nf-accent); border-radius: var(--nf-radius-surface); background: var(--nf-surface); box-shadow: var(--nf-shadow-card); }
+.netfleet-native .nf-diagnosis-feedback p { margin: 0; font-size: 13.5px; }
+.netfleet-native .nf-diagnosis-feedback small { display: block; margin-top: 4px; }
+.netfleet-native .nf-diagnosis-foot { margin: 10px 0 0; }
+.netfleet-native pre.nf-terminal-log { background: var(--nf-terminal-bg); color: var(--nf-terminal-text); border-color: var(--nf-border-strong); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12.5px; line-height: 1.65; }

@@ -616,3 +616,56 @@ func TestExhaustedProviderProjectsNeutralStateWithoutPollutingRegions(t *testing
 		t.Fatalf("expected exhausted-only region de to project 'exhausted' instead of 'down', got %v", deStab["state"])
 	}
 }
+
+func TestNormalizeDecisionEventAndActionCapabilities(t *testing.T) {
+	dir := t.TempDir()
+	subs := subscriptions.NewManager(filepath.Join(dir, "subs"))
+	_ = subs.Upsert(subscriptions.Source{ID: "kuromis", Section: "kuromis", Name: "Kuromis", Enabled: true})
+	srv, err := NewServer(Options{StateDir: dir, Subscriptions: subs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := samplePolicy()
+	p.Automation.Enabled = true
+	eg := p.Egresses["overseas"]
+	eg.ManualRegion = "jp"
+	eg.Mode = "manual"
+	p.Egresses["overseas"] = eg
+	rev, _ := p.Revision()
+	srv.SetPolicyState(p, rev)
+
+	srv.EmitEvent("egress.failover", "活动节点实测吞吐受限，已触发高速节点重选", map[string]any{
+		"egress_id": "overseas",
+		"leaf":      "[kuromis] 新加坡 01",
+		"trigger":   "bandwidth_choke",
+	})
+	srv.EmitEvent("egress.selected", "overseas", map[string]any{"region": "jp"})
+
+	evSnap := srv.EventsPayload(nil)
+	if len(evSnap.Events) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(evSnap.Events))
+	}
+	ev0 := evSnap.Events[0]
+	if ev0.EgressID != "overseas" || ev0.ProviderID != "kuromis" || ev0.Leaf != "新加坡 01" || ev0.Initiator != "supervisor" || ev0.OK == nil || !*ev0.OK {
+		t.Fatalf("unexpected normalized failover event: %+v", ev0)
+	}
+	ev1 := evSnap.Events[1]
+	if ev1.EgressID != "overseas" || ev1.RegionID != "jp" || ev1.Reason != "手动指定出口地区" || ev1.Initiator != "manual" {
+		t.Fatalf("unexpected normalized selected event: %+v", ev1)
+	}
+
+	active := true
+	st := srv.BuildStatusSnapshot(ProjectionOptions{Active: &active})
+	actions := st["actions"].(map[string]any)
+	if actions["can_select_auto"] != true || actions["can_refresh"] != true || actions["can_disable"] != true || actions["can_enable"] != false {
+		t.Fatalf("unexpected action capability flags: %+v", actions)
+	}
+	sel := st["selection"].(map[string]any)
+	if sel["automation_paused"] != true || !reflect.DeepEqual(sel["paused_egress_ids"], []string{"overseas"}) {
+		t.Fatalf("unexpected selection pause projection: %+v", sel)
+	}
+	sup := st["runtime"].(map[string]any)["supervisor"].(map[string]any)
+	if sup["running"] != true {
+		t.Fatalf("expected default runtime.supervisor.running == true, got %+v", sup)
+	}
+}

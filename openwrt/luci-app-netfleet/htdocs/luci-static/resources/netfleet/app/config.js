@@ -114,7 +114,13 @@ function foundation(controller) {
 	return E('section', {}, [
 		sectionHeading('基础接入', '确认当前运行环境，并选择策略基础和退出目标。'),
 		E('div', { 'class': 'netfleet-environment' }, checks.map(function(item) {
-			return E('div', {}, [ E('span', { 'class': item[1] ? 'is-ok' : 'is-warning' }, item[1] ? '正常' : '检查'), E('strong', {}, item[0]) ]);
+			return E('div', {}, [
+				E('span', { 'class': 'nf-status-inline ' + (item[1] ? 'is-ok' : 'is-warning') }, [
+					E('span', { 'class': 'nf-status-dot ' + (item[1] ? 'is-healthy' : 'is-warning'), 'aria-hidden': 'true' }),
+					E('span', {}, item[1] ? '已就绪' : '待检查')
+				]),
+				E('strong', {}, item[0])
+			]);
 		})),
 		E('div', { 'class': 'netfleet-config-rows' }, [
 			fieldRow('当前运行后端', null,
@@ -141,6 +147,7 @@ function foundation(controller) {
 
 function providers(controller) {
 	const draft = controller.configDraft;
+	const cloudManaged = Boolean(controller.siteSyncStatus && controller.siteSyncStatus.connected && controller.siteSyncStatus.managed_subscriptions_mode === 'cloud');
 	const subscriptions = controller.subscriptionState?.sources || [];
 	const subscriptionRows = subscriptions.map(function(source) {
 		const status = source.pending_update ? (source.using_previous_cache ? '待更新，继续使用上次缓存' : '待更新') :
@@ -149,31 +156,41 @@ function providers(controller) {
 			E('td', {}, [ E('strong', {}, source.display_name || source.name || source.id), E('small', {}, source.node_count == null ? '节点未提供' : String(source.node_count) + ' 个节点') ]),
 			E('td', {}, source.has_url ? '已保存' : '未配置'),
 			E('td', {}, status),
-			E('td', {}, compactButton('编辑', function() { controller.editSubscription?.(source); }))
+			E('td', {}, compactButton(cloudManaged ? '应急编辑' : '编辑', function() { controller.editSubscription?.(source); }))
 		]);
 	});
 	const subscriptionSection = E('section', {}, [
 		E('div', { 'class': 'netfleet-section-heading' }, [ sectionHeading('订阅源', '新增或编辑订阅后，会自动出现在下方的参与机场草稿中。额度耗尽只影响当前选路资格，不会关闭参与状态。'),
-			compactButton('新增订阅', function() { controller.editSubscription?.(null); }) ]),
+			compactButton(cloudManaged ? '本地应急订阅' : '新增订阅', function() { controller.editSubscription?.(null); }) ]),
+		cloudManaged ? E('div', { 'class': 'netfleet-cloud-notice' }, [
+			E('strong', {}, '订阅源已由 OPL Cloud 统一托管'),
+			E('span', {}, '日常订阅增删与同步建议在云端维护；本地仍可查看缓存状态或在离线时应急调整。')
+		]) : null,
 		controller.subscriptionState ? E('div', { 'class': 'netfleet-config-table netfleet-subscription-table' }, [
 			E('table', {}, [ E('thead', {}, E('tr', {}, [ '订阅源', '订阅地址', '缓存状态', '操作' ].map(function(label) { return E('th', {}, label); }))), E('tbody', {}, subscriptionRows) ])
 		]) : E('p', { 'class': 'netfleet-empty-note' }, '正在读取订阅源…')
-	]);
+	].filter(Boolean));
 	const rows = controller.configDraft.providers.map(function(provider) {
 		const status = statusById(controller.status.providers, provider.id);
 		const enabledAttrs = { 'type': 'checkbox', 'aria-label': provider.display_name + ' 参与 NetFleet', 'change': function(event) {
 			update(controller, function(next) { next.providers.find(function(item) { return item.id === provider.id; }).enabled = event.target.checked; });
 		} };
 		if (provider.enabled) enabledAttrs.checked = true;
+		const weightHint = !provider.enabled ? '已暂停参与选路' :
+			provider.role === 'reserve' ? '仅主用机场全部不可用时启用' :
+			provider.billing === 'buyout' ? '+60ms 软权重（优先消耗订阅流量）' : '无额外权重（优先调度）';
 		return E('tr', {}, [
 			E('td', {}, [ E('label', { 'class': 'netfleet-check' }, [ E('input', enabledAttrs), E('strong', { 'title': provider.id }, provider.display_name) ]),
 				E('small', {}, status.id ? String(status.available_region_count ?? 0) + ' 个地区 / ' + (status.node_count_known === true ? String(status.available_node_count ?? 0) + ' 个节点' : '节点未提供') : provider.region_ids.length + ' 个已识别地区 / 待应用') ]),
 			E('td', {}, select(provider.role, [ [ 'primary', '主用机场' ], [ 'reserve', '备用机场' ] ], function(event) {
 				update(controller, function(next) { next.providers.find(function(item) { return item.id === provider.id; }).role = event.target.value; });
 			}, !provider.enabled)),
-			E('td', {}, select(provider.billing, [ [ 'subscription', '订阅制' ], [ 'buyout', '买断制' ] ], function(event) {
-				update(controller, function(next) { next.providers.find(function(item) { return item.id === provider.id; }).billing = event.target.value; });
-			}, !provider.enabled)),
+			E('td', {}, [
+				select(provider.billing, [ [ 'subscription', '订阅制' ], [ 'buyout', '买断制' ] ], function(event) {
+					update(controller, function(next) { next.providers.find(function(item) { return item.id === provider.id; }).billing = event.target.value; });
+				}, !provider.enabled),
+				E('small', {}, weightHint)
+			]),
 			E('td', {}, compactButton('关闭参与', function() {
 				update(controller, function(next) {
 					const target = next.providers.find(function(item) { return item.id === provider.id; });
@@ -203,9 +220,9 @@ function providers(controller) {
 	]) : E('p', { 'class': 'netfleet-empty-note' }, '没有尚未接管的订阅。');
 	return E('section', {}, [
 		subscriptionSection,
-		E('div', { 'class': 'netfleet-section-heading' }, [ sectionHeading('参与机场', '选择参与 NetFleet 的订阅及其运行角色。新订阅默认加入主用机场。') ]),
+		E('div', { 'class': 'netfleet-section-heading' }, [ sectionHeading('参与机场', '主用机场同池竞争；订阅制优先消耗流量，买断制主用自动叠加 +60ms 软权重，备用机场仅在主用全部不可用时接管。') ]),
 		E('div', { 'class': 'netfleet-config-table netfleet-provider-table' }, [
-			E('table', {}, [ E('thead', {}, E('tr', {}, [ E('th', {}, '参与机场与资源'), E('th', {}, '故障层级'), E('th', {}, '计费方式'), E('th', {}, '操作') ])), E('tbody', {}, rows) ])
+			E('table', {}, [ E('thead', {}, E('tr', {}, [ E('th', {}, '参与机场与资源'), E('th', {}, '调度层级'), E('th', {}, '计费与权重'), E('th', {}, '操作') ])), E('tbody', {}, rows) ])
 		]),
 		addControls
 	]);
@@ -287,22 +304,37 @@ function regions(controller) {
 function egresses(controller) {
 	const draft = controller.configDraft;
 	return E('section', {}, [
-		sectionHeading('出口策略', '出口管理地区范围和回退关系；服务探针按业务服务验证资格，流量回退由设备自动执行。'),
-		E('div', { 'class': 'netfleet-egress-config' }, draft.egresses.map(function(egress) {
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			sectionHeading('出口策略', '出口管理地区范围与回退链路；单个业务的分流开关推荐在「业务规则」卡片库中统一管理。'),
+			compactButton('前往业务卡片库 →', function() { controller.configSection = 'routing'; controller.redraw(); })
+		]),
+		E('div', { 'class': 'netfleet-egress-config nf-egress-card-list' }, draft.egresses.map(function(egress) {
+			const isTrunk = egress.id === 'overseas';
+			const isBuiltinCard = Boolean(BUILTIN_CARD_DEFAULTS[egress.id]);
+			const rolePill = isTrunk ? E('span', { 'class': 'netfleet-pill is-accent' }, '默认总兜底主干') :
+				isBuiltinCard ? E('span', { 'class': 'netfleet-pill' }, '业务卡片联动') :
+				E('span', { 'class': 'netfleet-pill' }, '自定义出口组');
 			const rows = [
 				E('div', { 'class': 'netfleet-egress-head' }, [
-					E('div', {}, [ E('input', { 'class': 'cbi-input-text', 'value': egress.display_name, 'aria-label': egress.id + ' 出口名称', 'change': function(event) {
-						update(controller, function(next) { next.egresses.find(function(item) { return item.id === egress.id; }).display_name = event.target.value; });
-					} }), E('small', {}, egress.id) ]),
-					E('div', {}, [ checkbox(egress.enabled, egress.enabled ? '已启用' : '已关闭', function(event) {
-						update(controller, function(next) { next.egresses.find(function(item) { return item.id === egress.id; }).enabled = event.target.checked; });
-					}), compactButton('移除', function() {
-						update(controller, function(next) {
-							next.egresses = removeById(next.egresses, egress.id);
-							Object.keys(next.service_overrides || {}).forEach(function(service) { if (next.service_overrides[service].egress === egress.id) delete next.service_overrides[service]; });
-							next.routing_rules = (next.routing_rules || []).filter(function(rule) { return rule.egress !== egress.id; });
-						});
-					}, true) ])
+					E('div', { 'class': 'netfleet-inline-actions' }, [
+						E('input', { 'class': 'cbi-input-text', 'value': egress.display_name, 'aria-label': egress.id + ' 出口名称', 'change': function(event) {
+							update(controller, function(next) { next.egresses.find(function(item) { return item.id === egress.id; }).display_name = event.target.value; });
+						} }),
+						E('small', {}, egress.id),
+						rolePill
+					]),
+					E('div', { 'class': 'netfleet-inline-actions' }, [
+						checkbox(egress.enabled, egress.enabled ? '已启用' : '已关闭', function(event) {
+							update(controller, function(next) { next.egresses.find(function(item) { return item.id === egress.id; }).enabled = event.target.checked; });
+						}),
+						isTrunk ? null : compactButton('移除', function() {
+							update(controller, function(next) {
+								next.egresses = removeById(next.egresses, egress.id);
+								Object.keys(next.service_overrides || {}).forEach(function(service) { if (next.service_overrides[service].egress === egress.id) delete next.service_overrides[service]; });
+								next.routing_rules = (next.routing_rules || []).filter(function(rule) { return rule.egress !== egress.id; });
+							});
+						}, true)
+					].filter(Boolean))
 				]),
 				fieldRow('运行方式', null, select(egress.mode, [ [ 'automatic', '自动选优' ], [ 'manual', '手动选择' ] ], function(event) {
 					update(controller, function(next) { next.egresses.find(function(item) { return item.id === egress.id; }).mode = event.target.value; });
@@ -1390,7 +1422,7 @@ function render(controller) {
 
 function changeText(change, controller) {
 	const labels = {
-		enabled: '启用状态', role: '故障层级', billing: '计费方式', mode: '运行方式', display_name: '显示名称',
+		enabled: '启用状态', role: '调度层级', billing: '计费与权重', mode: '运行方式', display_name: '显示名称',
 		region_ids: '可用地区', policy_source: '策略基础', recovery_profile: '退出与故障恢复', item: '配置项',
 		scope: '资源范围', fallback_egress: '回退出口', service_overrides: '业务卡片与服务出口', custom_services: '自建业务卡片', legacy_bindings: '原生配置策略组', routing_rules: '域名规则', service_probes: '业务实测探针',
 		selection_interval_seconds: '选优周期', subscription_refresh_enabled: '定期更新订阅',

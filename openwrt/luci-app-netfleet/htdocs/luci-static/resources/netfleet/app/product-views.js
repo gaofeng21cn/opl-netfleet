@@ -381,30 +381,57 @@ function detailGrid(items) {
 	}));
 }
 
+function statusIndicator(state, label) {
+	return E('span', { 'class': 'nf-status-inline' }, [ stabilityDot(state), E('span', {}, label) ]);
+}
+
 function statusSummary(status) {
 	const supervisor = status.runtime.supervisor || {};
 	const lanRuntime = status.runtime.lan_runtime || {};
+	const automation = (status.selection && status.selection.automation) || status.automation || {};
 	const stopped = status.runtime.backend_enabled === false && status.runtime.mihomo_running === false;
-	const health = function(value) { return value === true ? '正常' : value === false ? '异常' : '状态未确认'; };
-	const interception = function(enabled, ready) {
-		if (stopped || enabled === false) return '未启用';
-		return enabled === true ? '已启用 · ' + health(ready) : '状态未确认';
+	const healthText = function(value) { return value === true ? '正常' : value === false ? '异常' : '状态未确认'; };
+	const healthTone = function(value) { return value === true ? 'healthy' : value === false ? 'down' : 'unknown'; };
+	const interceptionItem = function(enabled, ready) {
+		if (stopped || enabled === false) return statusIndicator('exhausted', '未启用');
+		if (enabled === true) return statusIndicator(ready === true ? 'healthy' : ready === false ? 'warning' : 'unknown', '已启用 · ' + healthText(ready));
+		return statusIndicator('unknown', '状态未确认');
 	};
+	const selCadence = finite(supervisor.interval_seconds || automation.selection_interval_seconds)
+		? (' · 每 ' + seconds(supervisor.interval_seconds || automation.selection_interval_seconds))
+		: '';
+	const pausedCount = (status.selection?.paused_egress_ids || []).length;
+	const allPaused = Boolean(status.selection && status.selection.automation_paused && !(status.selection?.automatic_egress_ids || []).length);
+	const supervisorNode = supervisor.running
+		? (allPaused
+			? statusIndicator('warning', '手动定区暂停')
+			: pausedCount > 0
+				? statusIndicator('healthy', '运行中 · ' + pausedCount + ' 项定区')
+				: statusIndicator('healthy', '运行中' + selCadence))
+		: statusIndicator(stopped || automation.enabled === false ? 'exhausted' : 'warning', automation.enabled === false ? '已关闭' : '未运行');
+	const dashNode = stopped
+		? statusIndicator('exhausted', '未运行')
+		: lanRuntime.dashboard_lan_ready === true
+			? statusIndicator('healthy', '正常 · 局域网访问')
+			: lanRuntime.api_listen && lanRuntime.api_listen !== '0.0.0.0:9090'
+				? statusIndicator('warning', '仅本机监听')
+				: statusIndicator(healthTone(lanRuntime.dashboard_lan_ready), healthText(lanRuntime.dashboard_lan_ready));
+	const modeTone = status.operating_mode === 'netfleet' ? 'healthy' : status.operating_mode === 'mihomo' ? 'warning' : status.operating_mode === 'openwrt' ? 'exhausted' : 'unknown';
 	const items = [
-		[ 'NetFleet', managed.displayVersion(status.build?.version) ],
-		[ '运行模式', operatingModeLabel(status.operating_mode) ],
-		[ 'Mihomo', status.runtime.mihomo_running ? '运行中' : '未运行' ],
-		[ 'LAN 透明代理', interception(lanRuntime.lan_proxy_enabled, lanRuntime.transparent_proxy_ready) ],
-		[ 'DNS 接管', interception(lanRuntime.dns_hijack_enabled, lanRuntime.dns_ready) ],
-		[ '控制接口', stopped ? '未运行' : health(status.runtime.controller_available) ],
-		[ 'Dashboard', stopped ? '未运行' : lanRuntime.dashboard_lan_ready === true ? '正常 · 局域网访问' : lanRuntime.api_listen && lanRuntime.api_listen !== '0.0.0.0:9090' ? '未开放局域网' : health(lanRuntime.dashboard_lan_ready) ],
-		[ '周期选优', supervisor.running ? (status.selection && status.selection.automation_paused ? '手动暂停' : ((status.selection?.paused_egress_ids || []).length > 0 ? '部分暂停' : '运行中')) : '未运行' ],
+		[ 'NetFleet', E('span', { 'class': 'netfleet-num' }, managed.displayVersion(status.build?.version)) ],
+		[ '运行模式', statusIndicator(modeTone, operatingModeLabel(status.operating_mode)) ],
+		[ 'Mihomo', statusIndicator(status.runtime.mihomo_running ? 'healthy' : (stopped ? 'exhausted' : 'down'), status.runtime.mihomo_running ? '运行中' : '未运行') ],
+		[ 'LAN 透明代理', interceptionItem(lanRuntime.lan_proxy_enabled, lanRuntime.transparent_proxy_ready) ],
+		[ 'DNS 接管', interceptionItem(lanRuntime.dns_hijack_enabled, lanRuntime.dns_ready) ],
+		[ '控制接口', stopped ? statusIndicator('exhausted', '未运行') : statusIndicator(healthTone(status.runtime.controller_available), healthText(status.runtime.controller_available)) ],
+		[ '实时面板', dashNode ],
+		[ '周期选优', supervisorNode ],
 		[ '当前配置', status.active ? 'NetFleet 运行配置' : text(status.recovery_profile_display_name, '当前原生配置') ]
 	];
 	return E('div', { 'class': 'netfleet-status-line', 'aria-label': '运行状态' }, [
 		['运行概况', [items[0], items[1], items[8]]],
 		['网络接管', [items[2], items[3], items[4]]],
-		['管理服务', [items[5], ['实时面板', items[6][1]], items[7]]]
+		['管理服务', [items[5], items[6], items[7]]]
 	].map(function(group) {
 		return E('section', { 'class': 'netfleet-status-group', 'aria-label': group[0] }, [
 			E('h3', {}, group[0]), E('dl', {}, group[1].flatMap(function(item) {
@@ -585,7 +612,11 @@ function directTrunkBar(status, expandable, controller) {
 	if (extraCount > 0)
 		tagNodes.push(E('span', { 'class': 'netfleet-trunk-tag is-muted' }, '+' + String(extraCount) + ' 项'));
 
-	const headRight = [ E('span', { 'class': 'netfleet-pill is-ok' }, '正常直通') ];
+	const directCdnActive = Boolean(status && status.direct_cdn && status.direct_cdn.enabled && Number(status.direct_cdn.active_redirects) > 0);
+	const headRight = [
+		directCdnActive ? E('span', { 'class': 'netfleet-pill is-accent', 'title': '直连下载 CDN 优选已接管 ' + String(status.direct_cdn.active_redirects) + ' 条高速重定向规则' }, 'CDN 优选生效') : null,
+		E('span', { 'class': 'netfleet-pill is-ok' }, '正常直通')
+	].filter(Boolean);
 	if (controller && typeof controller.openServiceCardModal === 'function' && followingDirect.length) {
 		headRight.unshift(E('span', { 'class': 'netfleet-muted netfleet-capsule-hint' }, '点击胶囊可临时切区'));
 	}
@@ -708,6 +739,7 @@ function overviewExitSummary(status, navigate, controller) {
 
 	const overseasQual = egressQualification(status, overseas);
 	const overseasQualText = overseasQual ? qualificationName(overseasQual.state) : '无需探针';
+	const overseasPeak = formatRateBps(overseas.peak_bps);
 	const overseasHead = E('div', { 'class': 'netfleet-overseas-trunk-head' }, [
 		E('div', { 'class': 'netfleet-trunk-title' }, [
 			E('button', { 'class': 'netfleet-name-link', 'type': 'button', 'click': function() { navigate('exits'); } }, egressName(overseas)),
@@ -717,9 +749,10 @@ function overviewExitSummary(status, navigate, controller) {
 			E('span', {}, currentRegion(status, overseas)),
 			E('span', {}, currentProvider(status, overseas)),
 			E('span', { 'class': 'netfleet-num' }, delay(overseas.delay_ms)),
+			overseasPeak ? E('span', { 'class': 'nf-peak-tag' }, '峰值 ' + overseasPeak) : null,
 			E('span', { 'class': overseas.state === 'normal' ? 'is-ok' : 'is-warning' }, pathHealthLabel(overseas, status) + ' · ' + overseasQualText),
 			E('span', { 'class': 'netfleet-muted' }, modeName(overseas))
-		])
+		].filter(Boolean))
 	]);
 
 	const overseasCapsulesRow = followingOverseas.length
@@ -817,13 +850,19 @@ function overviewFact(label, value) {
 
 function overviewDecision(status, events, navigate) {
 	const latest = latestDecision(events.events || []);
-	const latestAt = latest ? toMillis(latest.at) : 0;
+	const latestAt = latest ? toMillis(eventTimestamp(latest)) : 0;
+	const actionMeta = latest ? eventActionMeta(latest) : null;
+	const targetName = latest ? eventTargetLabel(events, latest, status) : '';
 	const decision = latest ? [
-		E('time', {}, latestAt > 0 ? new Date(latestAt).toLocaleString() : '未提供'),
-		E('strong', {}, displayEventName(events, 'egresses', latest.egress_id || latest.selected_egress_id)),
-		E('p', {}, eventResult(events, latest)),
+		E('div', { 'class': 'nf-decision-head' }, [
+			E('span', { 'class': 'netfleet-pill ' + actionMeta.cls }, actionMeta.label),
+			E('time', {}, latestAt > 0 ? new Date(latestAt).toLocaleString() : '未记录时间')
+		]),
+		E('strong', {}, targetName),
+		E('p', {}, eventResult(events, latest, status)),
 		E('dl', { 'class': 'netfleet-overview-decision-meta' }, [
-			overviewFact('延迟', eventDelay(latest)),
+			overviewFact('来源', eventInitiatorLabel(latest)),
+			overviewFact('测量', eventDelay(latest)),
 			overviewFact('原因', eventReason(status, latest))
 		])
 	] : [ E('p', { 'class': 'netfleet-overview-empty' }, '暂无决策记录') ];
@@ -848,7 +887,8 @@ function overviewDigest(status, events, navigate) {
 	const regions = status.regions || [];
 	const availableRegions = availabilityMeasured ? currentRegionPlan(status) : [];
 	const selectedRegions = availabilityMeasured ? regions.filter(function(region) { return region.selected; }) : [];
-	const fastestRegion = fastest(availableRegions, function(region) { return region.last_best_delay_ms; });
+	const regionBestMs = function(region) { return region.last_best_delay_ms ?? (region.measurement && region.measurement.best_delay_ms); };
+	const fastestRegion = fastest(availableRegions, regionBestMs);
 	const fastestAverageRegion = fastest(availableRegions.filter(function(region) {
 		return Number(region.delay_sample_count) >= 2;
 	}), function(region) { return region.average_best_delay_ms; });
@@ -860,7 +900,7 @@ function overviewDigest(status, events, navigate) {
 	];
 	const regionFacts = [
 		overviewFact('当前使用', joined(selectedRegions.map(function(region) { return regionName(status, region.id); }))),
-		overviewFact('最近测量最快', fastestRegion ? regionName(status, fastestRegion.id) + ' · ' + delay(fastestRegion.last_best_delay_ms) : '未测量'),
+		overviewFact('最近测量最快', fastestRegion ? regionName(status, fastestRegion.id) + ' · ' + delay(regionBestMs(fastestRegion)) : '未测量'),
 		overviewFact('历史平均最低', fastestAverageRegion ? regionName(status, fastestAverageRegion.id) + ' · ' + averageDelay(fastestAverageRegion.average_best_delay_ms, fastestAverageRegion.delay_sample_count) : '样本不足')
 	];
 
@@ -1054,6 +1094,10 @@ function egressPanel(status, egress, controller) {
 	}
 	actionNodes.push(regionChoiceButton(controller, egress));
 	const reason = reasonText(status, egress, summaryInfo);
+	const egPeak = formatRateBps(egress.peak_bps);
+	const effNote = finite(egress.effective_delay_ms) && finite(egress.delay_ms) && (Number(egress.effective_delay_ms) - Number(egress.delay_ms) > 5)
+		? ('等效 ' + String(egress.effective_delay_ms) + ' ms')
+		: null;
 	return E('section', { 'class': 'cbi-section netfleet-exit-section' }, [
 		E('div', { 'class': 'netfleet-exit-heading' }, [
 			E('div', {}, [ E('h3', {}, titleNodes), reason ? E('p', {}, reason) : null ].filter(Boolean)),
@@ -1061,7 +1105,12 @@ function egressPanel(status, egress, controller) {
 		]),
 		E('div', { 'class': 'netfleet-exit-current' }, [
 			E('dl', { 'class': 'netfleet-current-route' }, [ E('dt', {}, '当前路径'), E('dd', {}, [ E('span', {}, route(status, egress).join(' · ')), pathNote ? E('small', {}, pathNote) : '' ]) ]),
-			E('dl', {}, [ E('dt', {}, '当前延迟'), E('dd', {}, delay(egress.delay_ms)) ]),
+			E('dl', {}, [ E('dt', {}, egPeak ? '当前延迟与吞吐' : '当前延迟'), E('dd', {}, [
+				E('span', { 'class': 'netfleet-num' }, delay(egress.delay_ms)),
+				egPeak ? ' ' : '',
+				egPeak ? E('span', { 'class': 'nf-peak-tag' }, '峰值 ' + egPeak) : '',
+				effNote ? E('small', {}, effNote) : ''
+			].filter(Boolean)) ]),
 			E('dl', {}, [ E('dt', {}, '状态与资格'), E('dd', { 'class': healthClass }, [ E('span', {}, pathHealthLabel(egress, status)), groupQual ? E('small', {}, qualificationName(groupQual.state)) : '' ]) ]),
 			E('dl', {}, [ E('dt', {}, '选择方式'), E('dd', {}, [ E('span', {}, modeName(egress)), modeNote ? E('small', {}, modeNote) : '' ]) ])
 		]),
@@ -1866,10 +1915,15 @@ function regionsPage(status, controller) {
 			'aria-controls': 'netfleet-region-inspector',
 			'click': function() { open(region, toggle, row, true); }
 		}, regionName(status, region.id));
+		const regionTags = activeEgs.map(function(label) {
+			return E('span', { 'class': 'nf-active-pill' }, label);
+		});
+		if (hasAnyStability && region.mode !== 'automatic') {
+			regionTags.push(E('span', { 'class': 'nf-weight-tag' }, modeLabel));
+		}
 		const nameCell = [
 			E('div', { 'class': 'nf-name-with-dot' }, [ stab ? stabilityDot(stab.state) : null, toggle ].filter(Boolean)),
-			activeEgs.length ? E('small', {}, activeEgs.join('、')) : null,
-			hasAnyStability && region.mode !== 'automatic' ? E('small', {}, modeLabel) : null
+			regionTags.length ? E('div', { 'class': 'nf-provider-submeta' }, regionTags) : null
 		].filter(Boolean);
 		const resourceCell = availabilityMeasured ? [
 			E('span', {}, countPair(region.available_provider_count, region.provider_count) + ' 机场'),
@@ -1935,54 +1989,197 @@ function regionsPage(status, controller) {
 	const banner = hasAnyStability && availabilityMeasured ? E('div', { 'class': 'nf-stability-banner', 'role': 'status' }, [
 		E('div', { 'class': 'nf-stability-banner-title' }, [
 			stabilityDot(downReg > 0 && healthyReg === 0 ? 'down' : warnReg > 0 ? 'warning' : 'healthy'),
-			E('strong', {}, '地区稳定性概览：' + healthyReg + ' 个健康稳定' + (warnReg > 0 ? (' · ' + warnReg + ' 个波动或降级') : '') + (downReg > 0 ? (' · ' + downReg + ' 个不可用') : ''))
-		]),
-		E('span', { 'class': 'nf-stability-banner-note' }, '按健康度与等效延迟排序；点击地区查看节点明细。')
+			E('strong', {}, '地区稳定性概览'),
+			E('span', { 'class': 'netfleet-pill is-ok' }, healthyReg + ' 个健康稳定'),
+			warnReg > 0 ? E('span', { 'class': 'netfleet-pill is-warning' }, warnReg + ' 个波动或降级') : null,
+			downReg > 0 ? E('span', { 'class': 'netfleet-pill is-warning' }, downReg + ' 个不可用') : null
+		].filter(Boolean)),
+		E('span', { 'class': 'nf-stability-banner-note' }, '按健康度与等效延迟排序；点击地区查看节点罚时与 30 天记录。')
 	]) : null;
 	return [ selectionToolbar(status, controller), E('section', {}, [ banner, tableTools('地区', state, update, '稳定性与等效延迟（从优到劣）'), metaBar, workspace ].filter(Boolean)) ].filter(Boolean);
 }
 
-function displayEventName(events, kind, id) {
+function displayEventName(events, kind, id, status) {
 	if (!id)
 		return '全局';
-	const names = events.display_names && events.display_names[kind] || {};
-	const value = names[id] || id;
-	return kind === 'regions' ? regionalDisplayName(value) : value;
+	const names = events && events.display_names && events.display_names[kind] || {};
+	if (names[id])
+		return kind === 'regions' ? regionalDisplayName(names[id]) : names[id];
+	if (status) {
+		if (kind === 'regions') return regionName(status, id);
+		if (kind === 'providers') return providerName(status, id);
+		if (kind === 'egresses') {
+			const eg = byId(status.egresses, id);
+			if (eg) return egressName(eg);
+		}
+		if (kind === 'services') {
+			const svc = byId(status.services, id);
+			if (svc) return text(svc.display_name, id);
+		}
+	}
+	return kind === 'regions' ? regionalDisplayName(id) : id;
 }
 
-function latestDecision(events) {
-	return events.reduce(function(latest, event) {
-		return ['enable', 'select', 'disable'].indexOf(event.action) >= 0 && !isFailedEvent(event) &&
-			(!latest || Number(event.at) >= Number(latest.at)) ? event : latest;
-	}, null);
+const DECISION_EVENT_ACTIONS = [
+	'enable', 'select', 'disable',
+	'egress.failover', 'egress.selected', 'egress.auto',
+	'service_card.updated', 'service_card.expired',
+	'runtime.enabled', 'runtime.disabled', 'runtime.post_upgrade_recompiled', 'runtime.recovery_triggered'
+];
+
+function eventActionKey(event) {
+	return text(event && (event.action || event.kind || event.type), '');
+}
+
+function eventTimestamp(event) {
+	return event ? (event.at ?? event.ts ?? 0) : 0;
+}
+
+function eventDetailObj(event) {
+	return event && event.detail && typeof event.detail === 'object' && !Array.isArray(event.detail) ? event.detail : {};
 }
 
 function isFailedEvent(event) {
-	return event.action === 'enable' && event.ok === false;
+	const act = eventActionKey(event);
+	return (event && event.ok === false) || act.endsWith('_failed') || act.endsWith('.failed');
 }
 
-function eventResult(events, event) {
+function eventActionMeta(event) {
+	const act = eventActionKey(event);
+	if (isFailedEvent(event)) {
+		if (act === 'enable') return { label: '启用失败', cls: 'is-warning' };
+		if (act === 'runtime.reload_failed') return { label: '热重载回滚', cls: 'is-warning' };
+		if (act === 'runtime.recovery_failed') return { label: '恢复失败', cls: 'is-warning' };
+		if (act === 'runtime.post_upgrade_recompile_failed') return { label: '升级重编失败', cls: 'is-warning' };
+		return { label: '执行失败', cls: 'is-warning' };
+	}
+	if (act === 'select') {
+		const label = event.trigger === 'scheduled' ? '定期选优' : event.trigger === 'refresh' ? '订阅更新后选优' : '手动选优';
+		return { label: label, cls: 'is-accent' };
+	}
+	const table = {
+		enable: { label: '启用接管', cls: 'is-ok' },
+		'runtime.enabled': { label: '启用接管', cls: 'is-ok' },
+		disable: { label: '停用接管', cls: 'is-muted' },
+		'runtime.disabled': { label: '停用接管', cls: 'is-muted' },
+		refresh: { label: '更新订阅', cls: 'is-ok' },
+		'subscriptions.refreshed': { label: '更新订阅', cls: 'is-ok' },
+		'egress.failover': { label: '故障切流', cls: 'is-warning' },
+		'egress.selected': { label: '手动定区', cls: 'is-accent' },
+		'egress.auto': { label: '恢复自动', cls: 'is-ok' },
+		'service_card.updated': { label: '卡片分流', cls: 'is-accent' },
+		'service_card.expired': { label: '到期归位', cls: 'is-muted' },
+		'runtime.post_upgrade_recompiled': { label: '无感热重编', cls: 'is-ok' },
+		'runtime.recovery_triggered': { label: '故障自愈', cls: 'is-warning' },
+		'upgrade.started': { label: '软件升级', cls: 'is-accent' },
+		'network.updated': { label: '网络配置更新', cls: 'is-ok' },
+		'policy.updated': { label: '运行策略更新', cls: 'is-ok' },
+		'extensions.updated': { label: '探针热更新', cls: 'is-ok' },
+		'mode.changed': { label: '模式切换', cls: 'is-accent' }
+	};
+	return table[act] || { label: text(act, '系统事件'), cls: 'is-muted' };
+}
+
+function eventInitiatorLabel(event) {
+	const raw = text(event && event.initiator, '');
+	if (raw) {
+		const map = {
+			luci: 'LuCI 面板',
+			manual: '手动操作',
+			auto: '自动巡检',
+			cli: '命令行',
+			deployer: '部署流程',
+			supervisor: '自动巡检',
+			cloud: '云端同步'
+		};
+		if (map[raw]) return map[raw];
+		if (raw !== 'unknown') return raw;
+	}
+	const act = eventActionKey(event);
+	if (['egress.failover', 'runtime.post_upgrade_recompiled', 'runtime.recovery_triggered', 'service_card.expired'].includes(act))
+		return '自动巡检';
+	return '系统记录';
+}
+
+function eventTargetLabel(events, event, status) {
+	const d = eventDetailObj(event);
+	const egId = event.egress_id || event.selected_egress_id || d.egress_id || d.egress ||
+		(['egress.selected', 'egress.auto'].includes(eventActionKey(event)) ? event.message : '');
+	if (egId) return displayEventName(events, 'egresses', egId, status);
+	const svcId = event.service_id || d.service_id;
+	if (svcId) return displayEventName(events, 'services', svcId, status);
+	return '全局控制面';
+}
+
+function latestDecision(events) {
+	return (events || []).reduce(function(latest, event) {
+		const act = eventActionKey(event);
+		return DECISION_EVENT_ACTIONS.indexOf(act) >= 0 && !isFailedEvent(event) &&
+			(!latest || Number(eventTimestamp(event)) >= Number(eventTimestamp(latest))) ? event : latest;
+	}, null);
+}
+
+function eventResult(events, event, status) {
+	const act = eventActionKey(event);
+	const d = eventDetailObj(event);
 	if (isFailedEvent(event)) return '操作失败';
-	if (event.action === 'refresh') {
+	if (act === 'refresh' || act === 'subscriptions.refreshed') {
 		if (event.reason === 'rollback_restored') return '更新未生效，已恢复更新前状态';
 		return finite(event.changed_count) && finite(event.failed_count)
-			? '更新 ' + event.changed_count + ' 个机场，失败 ' + event.failed_count + ' 个' : '订阅更新';
+			? '更新 ' + event.changed_count + ' 个机场，失败 ' + event.failed_count + ' 个' : '订阅缓存已同步';
 	}
-	if (event.action === 'disable' && event.reason === 'native_restored') return '已恢复原生配置';
-	if (event.action === 'disable' && event.reason === 'native_restore_failed_passthrough') return '已恢复网络直通';
+	if ((act === 'disable' || act === 'runtime.disabled') && event.reason === 'native_restored') return '已恢复原生配置';
+	if ((act === 'disable' || act === 'runtime.disabled') && event.reason === 'native_restore_failed_passthrough') return '已恢复网络直通';
+	if (act === 'runtime.disabled') return '已恢复直连 / 原生状态';
+	if (act === 'runtime.enabled') return 'NetFleet 增强代理已接管';
+	if (act === 'runtime.post_upgrade_recompiled') {
+		const ver = d.version || '';
+		return ver ? ('已平滑重编至 v' + ver) : '已完成热重编';
+	}
+	if (act === 'upgrade.started') return text(event.message, '已启动后台原子升级');
+	if (act === 'network.updated' || act === 'policy.updated') return '新配置已校验并生效';
+	if (act === 'egress.auto') return '已恢复自动选优';
+	if (act === 'service_card.expired') return '已归位至默认主干';
+	if (act === 'service_card.updated') {
+		const mode = d.activation === 'temporary' ? '临时独立分流' : d.activation === 'permanent' ? '长期独立分流' : d.activation === 'follow_trunk' ? '恢复跟随主干' : '分流策略已更新';
+		return mode;
+	}
 	if (event.to_group === 'DIRECT') return '直连';
-	return [displayEventName(events, 'regions', event.region_id), displayEventName(events, 'providers', event.provider_id), sanitizeFlagText(event.leaf)]
-		.filter(function(item) { return item && item !== '全局'; }).join(' / ') || '未记录选路结果';
+	const regId = event.region_id || d.region_id || d.region || '';
+	let provId = event.provider_id || d.provider_id || '';
+	let leaf = event.leaf || d.leaf || '';
+	if (typeof leaf === 'string' && leaf.startsWith('[')) {
+		const closeIdx = leaf.indexOf('] ');
+		if (closeIdx > 1) {
+			if (!provId) provId = leaf.slice(1, closeIdx);
+			leaf = leaf.slice(closeIdx + 2);
+		}
+	}
+	const parts = [
+		regId ? displayEventName(events, 'regions', regId, status) : null,
+		provId ? displayEventName(events, 'providers', provId, status) : null,
+		leaf ? sanitizeFlagText(leaf) : null
+	].filter(function(item) { return item && item !== '全局'; });
+	if (parts.length) {
+		return act === 'egress.failover' ? ('切离异常节点 · ' + parts.join(' / ')) : parts.join(' / ');
+	}
+	if (act === 'select' || act === 'enable' || act.startsWith('egress.'))
+		return '未记录选路结果';
+	return '状态已应用';
 }
 
 function eventDelay(event) {
-	return event.action === 'refresh' || event.action === 'disable' ? '不适用' : delay(event.delay_ms, '未记录');
+	const act = eventActionKey(event);
+	if (['refresh', 'subscriptions.refreshed', 'disable', 'runtime.disabled', 'runtime.enabled', 'runtime.post_upgrade_recompiled', 'upgrade.started', 'network.updated', 'policy.updated', 'egress.auto', 'service_card.updated', 'service_card.expired'].includes(act))
+		return '不适用';
+	return delay(event && event.delay_ms);
 }
 
 function eventReason(status, event) {
+	const d = eventDetailObj(event);
 	if (isFailedEvent(event)) {
 		const failure = event.failure_detail || {};
-		const error = event.error || failure.stage || event.reason || 'operation_failed';
+		const error = event.error || d.error || failure.stage || event.reason || 'operation_failed';
 		const errorNames = {
 			preferred_path_unavailable: '首选路径不可用',
 			protected_probe_failed: '保护探针未通过',
@@ -1990,6 +2187,9 @@ function eventReason(status, event) {
 			rollback_failed: '回滚失败',
 			owner_readback_failed: '运行状态回读失败'
 		};
+		if (event.message && !failure.stage && !errorNames[error]) {
+			return event.message + (error && error !== 'operation_failed' ? '（' + error + '）' : '');
+		}
 		const parts = [ (errorNames[error] || '操作失败') + '（' + error + '）' ];
 		if (failure.stage && failure.stage !== error) parts.push('失败阶段 ' + failure.stage);
 		if (failure.selected_group) parts.push('候选组 ' + failure.selected_group);
@@ -2021,19 +2221,26 @@ function eventReason(status, event) {
 			parts.push('恢复未完成' + (failure.recovery.reason ? '（' + failure.recovery.reason + '）' : ''));
 		return parts.join('；');
 	}
-	return ({
+	const reasonLabels = {
 		fastest_eligible: '同轮最快合格候选',
 		kept_current_region: '收益不足，保持当前地区',
 		current_region_fastest: '当前地区仍为最快',
-			native_restored: '已恢复原生配置',
-			native_restore_failed_passthrough: '原生配置恢复失败，已停止代理后端 并恢复网络直通',
-			updated: '订阅更新完成并重载',
-			cache_updated: '订阅正常',
-			partially_updated: '部分机场更新成功',
-			unchanged: '订阅无变化',
-			update_failed: '更新失败，旧缓存保持生效',
-			rollback_restored: '已恢复更新前运行状态'
-	})[event.reason] || text(event.reason, '未提供');
+		native_restored: '已恢复原生配置',
+		native_restore_failed_passthrough: '原生配置恢复失败，已停止代理后端并恢复网络直通',
+		updated: '订阅更新完成并重载',
+		cache_updated: '订阅正常',
+		partially_updated: '部分机场更新成功',
+		unchanged: '订阅无变化',
+		update_failed: '更新失败，旧缓存保持生效',
+		rollback_restored: '已恢复更新前运行状态'
+	};
+	if (event.reason && reasonLabels[event.reason]) return reasonLabels[event.reason];
+	if (event.reason) return event.reason;
+	const act = eventActionKey(event);
+	if (act === 'egress.selected') return '手动锁定出口地区';
+	if (act === 'egress.auto') return '解除地区锁定并恢复自动选优';
+	if (event.message && event.message !== event.egress_id) return event.message;
+	return '常规运行记录';
 }
 
 function eventsPage(status, events, connections, connectionsLoading, connectionsError, requestedPage, onPageChange) {
@@ -2041,42 +2248,42 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 	const pageCount = Math.max(1, Math.ceil(orderedEvents.length / EVENTS_PAGE_SIZE));
 	const currentPage = Math.min(Math.max(0, requestedPage || 0), pageCount - 1);
 	const eventRows = orderedEvents.slice(currentPage * EVENTS_PAGE_SIZE, (currentPage + 1) * EVENTS_PAGE_SIZE).map(function(event) {
-		const action = isFailedEvent(event)
-			? '启用失败'
-			: event.action === 'select'
-			? (event.trigger === 'scheduled' ? '定期选优' : event.trigger === 'refresh' ? '订阅更新后选优' : '手动选优')
-				: ({ enable: '启用', refresh: '更新订阅', disable: '关闭' })[event.action] || text(event.action, '未提供');
-		const initiator = ({ luci: 'LuCI', cli: '命令行', deployer: '部署流程', supervisor: '后台调度', unknown: '未提供' })[event.initiator] || text(event.initiator, '未提供');
-		const result = eventResult(events, event);
-		const atMs = toMillis(event.at);
+		const meta = eventActionMeta(event);
+		const initiator = eventInitiatorLabel(event);
+		const result = eventResult(events, event, status);
+		const atMs = toMillis(eventTimestamp(event));
 		return E('tr', {}, [
-			E('td', { 'class': 'netfleet-num' }, atMs > 0 ? new Date(atMs).toLocaleString() : '未提供'),
-			E('td', {}, action), E('td', {}, initiator),
-			E('td', {}, displayEventName(events, 'egresses', event.egress_id || event.selected_egress_id)),
-			E('td', {}, result), E('td', {}, eventDelay(event)),
+			E('td', { 'class': 'netfleet-num' }, atMs > 0 ? new Date(atMs).toLocaleString() : '未记录'),
+			E('td', {}, E('span', { 'class': 'netfleet-pill ' + meta.cls }, meta.label)),
+			E('td', {}, initiator),
+			E('td', {}, E('strong', {}, eventTargetLabel(events, event, status))),
+			E('td', {}, result),
+			E('td', { 'class': 'netfleet-num' }, eventDelay(event)),
 			E('td', { 'class': 'nf-col-wide' }, eventReason(status, event))
 		]);
 	});
 	const diagnostics = [
-		[ '设备控制接口', status.runtime.controller_available ? '可读取' : '不可用' ],
-		[ '事件存储', events.store_valid === false ? '异常' : '有效' ],
-		[ '操作与选路事件', String((events.events || []).length) + ' 条' ],
-		[ '当前连接', connectionsLoading ? '正在读取' : connectionsError ? '读取失败' : connections.count == null ? '尚未读取' : String((connections.connections || []).length) + ' 条' ]
+		[ '设备控制接口', statusIndicator(status.runtime.controller_available ? 'healthy' : 'down', status.runtime.controller_available ? '正常可读' : '不可用') ],
+		[ '事件账本存储', statusIndicator(events.store_valid === false ? 'warning' : 'healthy', events.store_valid === false ? '异常' : '正常持久化') ],
+		[ '操作与选路事件', E('span', { 'class': 'netfleet-num' }, String((events.events || []).length) + ' 条') ],
+		[ '日志窗口策略', events.core_lines_persistent === false ? '内存环形缓冲' : '设备持久化保留' ]
 	];
-	const logRetention = events.core_lines_persistent === false ? '临时窗口' : '设备保留';
 	const connectionRows = (connections.connections || []).map(function(connection) {
-		const rule = [ connection.rule, connection.rule_payload ].filter(Boolean).join(' / ') || '未提供';
+		const dest = connection.destination || (connection.metadata && (connection.metadata.host || connection.metadata.destinationIP)) || '未提供';
+		const port = connection.destination_port ?? (connection.metadata && connection.metadata.destinationPort);
+		const netProto = connection.network || (connection.metadata && connection.metadata.network);
+		const rule = [ connection.rule, connection.rule_payload || connection.rulePayload ].filter(Boolean).join(' · ') || '默认规则';
 		return E('tr', {}, [
-			E('td', {}, connection.destination || '未提供'),
-			E('td', {}, finite(connection.destination_port) || typeof connection.destination_port === 'string' ? String(connection.destination_port) : '未提供'),
-			E('td', {}, text(connection.network, '未提供').toUpperCase()),
+			E('td', {}, E('strong', {}, dest)),
+			E('td', { 'class': 'netfleet-num' }, finite(port) || typeof port === 'string' ? String(port) : '—'),
+			E('td', {}, text(netProto, 'TCP').toUpperCase()),
 			E('td', {}, rule),
 			E('td', {}, (connection.chains || []).map(function(item) { return item === 'DIRECT' ? '直连' : regionalDisplayName(item); }).join(' → ') || '未记录链路')
 		]);
 	});
 	const connectionDescription = connectionsError
 		? '当前连接读取失败：' + connectionsError
-		: connections.truncated ? '仅显示最近读取到的前 50 条活动连接。' : '由 Mihomo 返回当前活动连接的实际命中结果；不会写入展示缓存。';
+		: connections.truncated ? '显示最近捕获的前 50 条活动连接快照。' : '实时读取 Mihomo 当前活动连接命中快照。';
 	const previousAttrs = {
 		'class': 'btn cbi-button',
 		'click': function() { onPageChange(currentPage - 1); }
@@ -2096,25 +2303,19 @@ function eventsPage(status, events, connections, connectionsLoading, connections
 		' ',
 		E('button', nextAttrs, '下一页')
 	]);
-	const eventContent = [ simpleTable([ '时间', '操作', '来源', '出口', '结果', '延迟', '原因' ], eventRows, '暂无操作或选路事件', 'netfleet-data-table netfleet-event-table') ];
+	const eventContent = [ simpleTable([ '时间', '类型', '来源', '目标对象', '实际结果', '延迟', '说明' ], eventRows, '暂无操作或选路事件', 'netfleet-data-table netfleet-event-table') ];
 	if (orderedEvents.length > EVENTS_PAGE_SIZE)
 		eventContent.push(pagination);
 	const connectionContent = E('details', { 'class': 'netfleet-connection-details' }, [
-		E('summary', {}, connectionsLoading ? '正在读取当前活动连接…' : '展开当前活动连接快照'),
-		E('p', { 'class': 'netfleet-connection-note' }, connectionDescription + ' 完整连接与实时流量请打开右上角 Zashboard 查看。'),
-		simpleTable([ '目标', '端口', '网络', '命中规则 / 规则集', '实际链路' ], connectionRows, connectionsLoading ? '正在读取当前活动连接…' : '当前没有活动连接', 'netfleet-connection-table')
+		E('summary', {}, connectionsLoading ? '正在读取当前活动连接…' : ('展开活动连接快照（' + String((connections.connections || []).length) + ' 条）')),
+		E('p', { 'class': 'netfleet-connection-note' }, connectionDescription + ' 完整流向与实时速率请打开右上角 Zashboard 查看。'),
+		simpleTable([ '目标主机 / IP', '端口', '协议', '命中规则', '转发链路' ], connectionRows, connectionsLoading ? '正在读取当前活动连接…' : '当前没有活动连接', 'netfleet-connection-table')
 	]);
 	return [
-		section('操作与选路事件', null, eventContent),
-		section('诊断状态', null, [
-			metricGrid(diagnostics),
-			E('div', { 'class': 'netfleet-diagnostic-note' }, [
-				E('strong', {}, '原始日志：' + logRetention),
-				E('span', {}, events.core_lines_persistent === false ? '仅展示核心最近内存日志。' : '由设备日志策略保留。')
-			])
-		]),
-		section('当前活动连接', '活动连接命中快照（最多 50 条）。', [ connectionContent ]),
-		section('Mihomo 原始日志', null, [ E('pre', {}, (events.core_lines || []).join('\n') || '暂无相关原始日志。') ])
+		section('操作与选路记录', '按时间倒序记录自动故障切流、手动定区、分流卡片变更与系统维护操作。', eventContent),
+		section('控制面健康指标', null, [ metricGrid(diagnostics) ]),
+		section('当前活动连接快照', null, [ connectionContent ]),
+		section('Mihomo 原始日志', null, [ E('pre', { 'class': 'netfleet-core-log nf-terminal-log' }, (events.core_lines || []).join('\n') || '暂无相关原始日志。') ])
 	];
 }
 

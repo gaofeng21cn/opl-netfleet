@@ -588,6 +588,63 @@ func (d *Daemon) listNetworkInterfaces(ctx context.Context) []map[string]any {
 	return []map[string]any{{"name": "lan", "up": true}}
 }
 
+func splitUCITokens(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	var tokens []string
+	var cur strings.Builder
+	hasToken := false
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case inSingle:
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(ch)
+			}
+		case inDouble:
+			if ch == '"' {
+				inDouble = false
+			} else if ch == '\\' && i+1 < len(s) {
+				i++
+				cur.WriteByte(s[i])
+			} else {
+				cur.WriteByte(ch)
+			}
+		default:
+			if ch == '\'' {
+				inSingle = true
+				hasToken = true
+			} else if ch == '"' {
+				inDouble = true
+				hasToken = true
+			} else if ch == '\\' && i+1 < len(s) {
+				i++
+				cur.WriteByte(s[i])
+				hasToken = true
+			} else if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+				if hasToken {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+					hasToken = false
+				}
+			} else {
+				cur.WriteByte(ch)
+				hasToken = true
+			}
+		}
+	}
+	if hasToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
 func parseUCISections(output string) []*networkUCISection {
 	order := []*networkUCISection{}
 	byName := map[string]*networkUCISection{}
@@ -610,20 +667,31 @@ func parseUCISections(output string) []*networkUCISection {
 			continue
 		}
 		lhs := line[len("netfleet."):eq]
-		rhs := unquoteUCI(line[eq+1:])
+		rawRHS := strings.TrimSpace(line[eq+1:])
+		tokens := splitUCITokens(rawRHS)
 		parts := strings.Split(lhs, ".")
 		switch len(parts) {
 		case 1:
 			sec := ensure(parts[0])
-			sec.Kind = rhs
+			if len(tokens) > 0 {
+				sec.Kind = tokens[0]
+			} else {
+				sec.Kind = unquoteUCI(rawRHS)
+			}
 		case 2:
 			sec := ensure(parts[0])
 			if sec.Kind == "" {
 				sec.Kind = inferKind(parts[0])
 			}
-			sec.Options[parts[1]] = rhs
-			if len(rhs) > 0 {
-				sec.Lists[parts[1]] = strings.Fields(rhs)
+			switch len(tokens) {
+			case 0:
+				sec.Options[parts[1]] = unquoteUCI(rawRHS)
+			case 1:
+				sec.Options[parts[1]] = tokens[0]
+				sec.Lists[parts[1]] = tokens
+			default:
+				sec.Options[parts[1]] = strings.Join(tokens, " ")
+				sec.Lists[parts[1]] = tokens
 			}
 		}
 	}

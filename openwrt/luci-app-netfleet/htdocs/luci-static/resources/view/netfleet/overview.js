@@ -77,7 +77,7 @@ function createScope() {
 return view.extend({
   load: function() {
     const base = L.resource('netfleet/app/entry.js');
-    return import(base + (base.indexOf('?') >= 0 ? '&' : '?') + 'nf=20261207b');
+    return import(base + (base.indexOf('?') >= 0 ? '&' : '?') + 'nf=20261208a');
   },
   render: function(entryMod) {
     const self = this;

@@ -143,29 +143,84 @@ function componentMismatch(component) {
 		coreVersion(component.installed_version) !== coreVersion(component.running_version);
 }
 
+function deliveryFormatLabel(snapshot) {
+	if (!snapshot || !snapshot.supported) return (snapshot && snapshot.package_manager) || '只读环境';
+	return snapshot.package_manager === 'opkg' ? 'IPK 校验包直装' : 'APK 签名包直装';
+}
+
+function receiptKindLabel(kind) {
+	return ({
+		apply_policy: '下发运行策略',
+		sync_subscriptions: '同步机场订阅',
+		refresh_subscriptions: '刷新订阅缓存',
+		select_auto: '触发自动选优',
+		upgrade: '远程组件升级'
+	})[kind] || (kind || '云端指令');
+}
+
+function systemOverviewStrip(controller, snapshot) {
+	const comps = snapshot.components || [];
+	const nf = comps.find(function(item) { return item.id === 'netfleet'; }) || {};
+	const updatableCount = comps.filter(function(item) { return item.update_available; }).length;
+	const pol = snapshot.updater || {};
+	const cloud = controller.cloudState || snapshot.site_sync || {};
+	const nfVer = displayVersion(nf.running_version || nf.installed_version) || '未检测';
+	const modeLabel = ({ notify_only: '仅检查提示', auto_patch: '窗口期自动补丁', manual: '仅手动检查' })[pol.mode || 'notify_only'] || '仅检查提示';
+	const cloudLabel = cloud.connected
+		? ('已接入 · ' + (cloud.name || cloud.site_name || cloud.site_id || 'Cloud'))
+		: '本地独立运行';
+	const dot = function(tone) { return E('span', { 'class': 'nf-status-dot is-' + tone, 'aria-hidden': 'true' }); };
+	return E('div', { 'class': 'netfleet-metrics', 'aria-label': '系统运行概览' }, [
+		E('dl', {}, [
+			E('dt', {}, '控制面版本'),
+			E('dd', {}, E('span', { 'class': 'nf-status-inline' }, [
+				dot(updatableCount > 0 ? 'warning' : 'healthy'),
+				E('span', { 'class': 'netfleet-num' }, nfVer),
+				updatableCount > 0 ? E('span', { 'class': 'netfleet-pill is-accent' }, updatableCount + ' 项可更新') : null
+			].filter(Boolean)))
+		]),
+		E('dl', {}, [
+			E('dt', {}, '设备架构与交付'),
+			E('dd', {}, (snapshot.architecture ? snapshot.architecture + ' · ' : '') + deliveryFormatLabel(snapshot))
+		]),
+		E('dl', {}, [
+			E('dt', {}, '自动更新策略'),
+			E('dd', {}, modeLabel)
+		]),
+		E('dl', {}, [
+			E('dt', {}, '云端协同状态'),
+			E('dd', {}, E('span', { 'class': 'nf-status-inline' }, [
+				dot(cloud.connected ? 'healthy' : (cloud.needs_reenroll ? 'warning' : 'exhausted')),
+				E('span', {}, cloudLabel)
+			]))
+		])
+	]);
+}
+
 function softwareSection(controller, snapshot) {
 	const locked = componentsLocked(controller);
 	const feed = snapshot.feed || {};
 	const dashboard = snapshot.dashboard || null;
 	const packageOperation = controller.operations && controller.operations.packages;
 	const build = snapshot.build || {};
+	const pkgNoun = snapshot.package_manager === 'opkg' ? 'IPK 软件包' : 'APK 签名包';
 
-	const refreshBtn = button('↻', function() {
+	const refreshBtn = button('刷新状态', function() {
 		return Promise.all([loadComponents(controller), readOperations(controller), controller.refreshData(true)]);
 	}, controller.componentsLoading || controller.refreshing || locked);
-	refreshBtn.setAttribute('title', '刷新系统与更新状态');
-	refreshBtn.setAttribute('aria-label', '刷新系统与更新状态');
 
-	const checkBtn = button(controller.componentsChecking ? '检查中…' : '检查更新', function() {
-		return checkUpdates(controller);
-	}, locked || !snapshot.supported || !feed.configured);
-	if (!feed.configured) checkBtn.setAttribute('title', '尚未配置发布更新源');
-	else if (!snapshot.supported) checkBtn.setAttribute('title', '当前包管理模式不支持页面直接检查更新');
+	const checkBtn = E('button', {
+		'type': 'button',
+		'class': 'btn cbi-button cbi-button-action',
+		'disabled': (locked || !snapshot.supported || !feed.configured) || null,
+		'title': !feed.configured ? '尚未配置发布更新源' : (!snapshot.supported ? '当前包管理模式不支持页面直接检查更新' : '立即从更新源拉取最新版本清单'),
+		'click': function() { return checkUpdates(controller); }
+	}, controller.componentsChecking ? '检查中…' : '检查更新');
 
 	const rollbackBtn = snapshot.rollback_available && snapshot.previous_version
 		? button('回退到 ' + displayVersion(snapshot.previous_version), function() {
 			ui.showModal('确认版本回退', [
-				E('p', {}, '将使用本地备份的 APK 包回退 NetFleet 至 ' + displayVersion(snapshot.previous_version) + '。代理核心将在回退后校验并恢复运行。'),
+				E('p', {}, '将使用本地缓存的 ' + pkgNoun + ' 回退 NetFleet 至 ' + displayVersion(snapshot.previous_version) + '。代理核心将在回退后校验并恢复运行。'),
 				E('div', { 'class': 'right' }, [
 					button('取消', ui.hideModal), ' ',
 					E('button', { 'class': 'btn cbi-button cbi-button-action', 'click': function() {
@@ -180,7 +235,7 @@ function softwareSection(controller, snapshot) {
 	const header = E('div', { 'class': 'netfleet-section-heading' }, [
 		E('div', {}, [
 			E('h3', {}, '核心软件与版本更新'),
-			E('p', { 'class': 'cbi-section-descr' }, '管理控制面、LuCI 前端与 Mihomo 核心的签名升级，异常时自动回滚。')
+			E('p', { 'class': 'cbi-section-descr' }, '管理控制面、LuCI 前端与 Mihomo 核心的校验升级，异常时自动回滚至上一可用版本。')
 		]),
 		E('div', { 'class': 'netfleet-inline-actions' }, [refreshBtn, checkBtn, rollbackBtn, packageManagerLink(controller)].filter(Boolean))
 	]);
@@ -197,9 +252,9 @@ function softwareSection(controller, snapshot) {
 	}
 
 	const subtitles = {
-		netfleet: '策略编译、节点选优、订阅维护与网络直连守护进程',
-		luci: 'OpenWrt Web 管理页面、菜单路由与 RPC 权限声明',
-		mihomo: '数据平面转发核心与规则分流执行引擎'
+		netfleet: '策略编译、节点选优、订阅维护与直连 CDN 优选守护进程',
+		luci: 'OpenWrt Web 管理控制台、菜单路由与 RPC 权限声明',
+		mihomo: '数据平面透明转发核心与规则分流执行引擎'
 	};
 
 	const rows = (snapshot.components || []).map(function(component) {
@@ -222,22 +277,22 @@ function softwareSection(controller, snapshot) {
 					component.installed_version ? E('small', {}, '完整包版本：' + component.installed_version) : null,
 					component.running_version ? E('small', {}, '运行版本：' + component.running_version) : null,
 					component.available_version ? E('small', {}, '更新源候选：' + component.available_version) : null,
-					component.id === 'netfleet' && build.source_commit ? E('small', {}, '构建提交：' + build.source_commit) : null
+					component.id === 'netfleet' && build.source_commit ? E('small', {}, '构建提交：' + String(build.source_commit).slice(0, 12)) : null
 				].filter(Boolean))
 				: null
 		].filter(Boolean);
 
 		let actionNodes;
 		if (!snapshot.supported) {
-			actionNodes = [E('span', { 'class': 'netfleet-pill is-muted' }, snapshot.package_manager === 'opkg' ? 'opkg 环境仅支持终端更新' : '不支持页面更新')];
+			actionNodes = [E('span', { 'class': 'netfleet-pill is-muted' }, '当前包管理器不支持在线升级')];
 		} else if (!feed.configured) {
 			actionNodes = [E('span', { 'class': 'netfleet-pill is-muted' }, '未配置发布更新源')];
 		} else if (component.update_available && component.available_version) {
 			const updateBtn = button('更新至 ' + available, function() {
 				ui.showModal('确认升级 ' + (component.label || component.id), [
 					E('p', {}, component.id === 'mihomo'
-						? '升级 Mihomo 核心期间会短暂重载或重启核心服务；若 60 秒内健康检查或策略应用未恢复，将自动回滚至原版本。'
-						: '将下载并校验 SHA-256 与 APK 签名后在后台执行原子升级；若健康巡检失败，系统会自动回退并保留直连兜底。'),
+						? '升级 Mihomo 核心期间会短暂重载核心服务；若 60 秒内健康检查未恢复，将自动回滚至原版本。'
+						: '将下载并校验 SHA-256 与 ' + pkgNoun + ' 完整性后在后台执行原子升级；若健康巡检失败，系统会自动回退并保留直连兜底。'),
 					E('p', {}, '目标版本：' + available + '（' + component.available_version + '）'),
 					E('div', { 'class': 'right' }, [
 						button('取消', ui.hideModal), ' ',
@@ -250,16 +305,16 @@ function softwareSection(controller, snapshot) {
 			}, locked);
 			actionNodes = [
 				E('div', { 'class': 'netfleet-inline-actions' }, [
-					E('span', { 'class': 'netfleet-pill is-accent' }, '有可用更新'),
+					E('span', { 'class': 'netfleet-pill is-accent' }, '可升级'),
 					updateBtn
 				])
 			];
 		} else if (feed.error) {
-			actionNodes = [E('span', { 'class': 'netfleet-pill is-warning' }, '上次检查失败')];
+			actionNodes = [E('span', { 'class': 'netfleet-pill is-warning' }, '上次检查异常')];
 		} else if (feed.checked_at) {
 			actionNodes = [E('span', { 'class': 'netfleet-pill is-ok' }, '已是最新')];
 		} else {
-			actionNodes = [E('small', {}, '点击右上角“检查更新”获取候选版本')];
+			actionNodes = [E('small', {}, '点击右上角「检查更新」核对最新版本')];
 		}
 
 		return E('tr', {}, [
@@ -272,26 +327,28 @@ function softwareSection(controller, snapshot) {
 	if (dashboard) {
 		const openUrl = dashboard.available && controller.dashboardUrl;
 		rows.push(E('tr', {}, [
-			E('td', {}, [E('strong', {}, 'Zashboard'), E('small', {}, '内置实时连接、日志与代理组管理面板（跟随代理核心启用）')]),
+			E('td', {}, [E('strong', {}, 'Zashboard 实时面板'), E('small', {}, '内置实时连接流向、流量图谱与代理组检视面板（随核心启用）')]),
 			E('td', {}, [
 				E('span', { 'class': 'netfleet-pill ' + (dashboard.available ? 'is-ok' : 'is-muted') }, dashboard.available ? '已内置就绪' : '当前不可用'),
-				dashboard.ui_name ? E('small', {}, '面板名称：' + dashboard.ui_name) : null
+				dashboard.ui_name ? E('small', {}, '面板主题：' + dashboard.ui_name) : null
 			].filter(Boolean)),
 			E('td', { 'class': 'netfleet-component-actions' }, [
-				openUrl ? E('a', { 'class': 'netfleet-dashboard-link', 'href': controller.dashboardUrl, 'target': '_blank', 'rel': 'noopener' }, '打开面板 ↗') : E('small', {}, '随 Mihomo 核心监听按需开启')
+				openUrl
+					? E('a', { 'class': 'netfleet-dashboard-link', 'href': controller.dashboardUrl, 'target': '_blank', 'rel': 'noopener' }, '打开面板 ↗')
+					: (dashboard.available ? E('button', { 'type': 'button', 'class': 'netfleet-dashboard-link', 'click': function() { return controller.openDashboard && controller.openDashboard(); } }, '打开面板 ↗') : E('small', {}, '随 Mihomo 核心监听开启'))
 			])
 		]));
 	}
 
 	items.push(E('div', { 'class': 'netfleet-component-table netfleet-software-table' }, E('table', { 'class': 'table' }, [
-		E('thead', {}, E('tr', {}, ['组件', '当前版本', '更新与操作'].map(function(label) { return E('th', {}, label); }))),
+		E('thead', {}, E('tr', {}, ['软件组件', '当前版本', '状态与操作'].map(function(label) { return E('th', {}, label); }))),
 		E('tbody', {}, rows)
 	])));
 
 	items.push(E('div', { 'class': 'netfleet-component-checks', 'role': 'status' }, [
-		E('span', {}, '打包与交付：' + (snapshot.supported ? 'APK 签名包直装' : (snapshot.package_manager || '只读')) + (snapshot.architecture ? ' · ' + snapshot.architecture : '')),
-		E('span', {}, '更新源：' + (feed.configured ? feed.url : '未配置')),
-		E('span', {}, '检查状态：' + (feed.checked_at ? resultTime(feed.checked_at, '检查于') : '尚未检查'))
+		E('span', {}, '交付格式：' + deliveryFormatLabel(snapshot) + (snapshot.architecture ? ' · ' + snapshot.architecture : '')),
+		E('span', {}, '发布源：' + (feed.configured ? feed.url : '未配置')),
+		E('span', {}, '最近检查：' + (feed.checked_at ? resultTime(feed.checked_at, '检查于') : '尚未检查'))
 	]));
 
 	return E('section', { 'class': 'cbi-section netfleet-system-section' }, items);
@@ -545,6 +602,7 @@ function cloudSyncSection(controller, snapshot) {
 			? cloud.recent_receipts[cloud.recent_receipts.length - 1]
 			: null;
 
+		const revAligned = (cloud.applied_revision ?? 0) === (cloud.desired_revision ?? 0);
 		return E('section', { 'class': 'cbi-section netfleet-system-section' }, [
 			E('div', { 'class': 'netfleet-section-heading' }, [
 				E('div', {}, [
@@ -553,15 +611,24 @@ function cloudSyncSection(controller, snapshot) {
 				]),
 				E('div', { 'class': 'netfleet-inline-actions' }, [syncBtn, adoptBtn, disconnectBtn].filter(Boolean))
 			]),
-			E('dl', { 'class': 'netfleet-component-meta' }, [
+			E('dl', { 'class': 'netfleet-component-meta nf-cloud-meta-grid' }, [
 				E('dt', {}, 'Cloud 控制台'), E('dd', {}, cloud.origin ? E('a', { 'href': cloud.origin, 'target': '_blank', 'rel': 'noopener' }, cloud.origin + ' ↗') : '未提供'),
-				E('dt', {}, '站点标识'), E('dd', {}, [siteName, cloud.site_id].filter(Boolean).join(' · ') || '未提供'),
+				E('dt', {}, '站点标识'), E('dd', {}, E('strong', {}, [siteName, cloud.site_id].filter(Boolean).join(' · ') || '未提供')),
 				E('dt', {}, '设备标识'), E('dd', { 'class': 'netfleet-num' }, cloud.device_id || '未生成'),
-				E('dt', {}, '订阅托管模式'), E('dd', {}, cloud.managed_subscriptions_mode === 'cloud' ? '云端统一托管' : '本地独立托管（' + String(localCount) + ' 条本地订阅）'),
-				E('dt', {}, '版本与心跳'), E('dd', { 'class': 'netfleet-num' }, '已应用 rev ' + String(cloud.applied_revision ?? 0) + ' / 目标 rev ' + String(cloud.desired_revision ?? 0) + ' · 间隔 ' + String(cloud.poll_interval_seconds || 60) + ' 秒'),
+				E('dt', {}, '订阅托管模式'), E('dd', {}, cloud.managed_subscriptions_mode === 'cloud'
+					? E('span', { 'class': 'nf-cloud-pill' }, '云端统一托管')
+					: ('本地独立托管（' + String(localCount) + ' 条本地订阅）')),
+				E('dt', {}, '策略版本对齐'), E('dd', { 'class': 'netfleet-num' }, [
+					E('span', { 'class': 'netfleet-pill ' + (revAligned ? 'is-ok' : 'is-accent') }, revAligned ? ('已对齐 rev ' + String(cloud.applied_revision ?? 0)) : ('同步中 rev ' + String(cloud.applied_revision ?? 0) + ' → ' + String(cloud.desired_revision ?? 0))),
+					' · 心跳每 ' + String(cloud.poll_interval_seconds || 60) + ' 秒'
+				]),
 				E('dt', {}, '最近心跳同步'), E('dd', {}, syncText),
 				latestReceipt ? E('dt', {}, '最近云端指令') : null,
-				latestReceipt ? E('dd', {}, (latestReceipt.kind || 'command') + (latestReceipt.ok ? '（已执行）' : '（失败）')) : null,
+				latestReceipt ? E('dd', {}, [
+					E('span', {}, receiptKindLabel(latestReceipt.kind)),
+					' ',
+					E('span', { 'class': 'netfleet-pill ' + (latestReceipt.ok ? 'is-ok' : 'is-warning') }, latestReceipt.ok ? '已执行' : '执行失败')
+				]) : null,
 				cloud.last_error ? E('dt', {}, '最近同步错误') : null,
 				cloud.last_error ? E('dd', { 'class': 'is-warning' }, errorLabel(cloud.last_error)) : null
 			].filter(Boolean))
@@ -671,7 +738,7 @@ function componentsPage(controller) {
 			E('div', { 'class': 'netfleet-section-heading' }, [
 				E('h3', {}, '核心软件与版本更新'),
 				E('div', { 'class': 'netfleet-inline-actions' }, [
-					button('↻', function() { return loadComponents(controller); }, controller.componentsLoading)
+					button('刷新状态', function() { return loadComponents(controller); }, controller.componentsLoading)
 				])
 			]),
 			controller.componentsError
@@ -680,6 +747,7 @@ function componentsPage(controller) {
 		]);
 	}
 	return E('div', { 'class': 'netfleet-components' }, [
+		systemOverviewStrip(controller, snapshot),
 		softwareSection(controller, snapshot),
 		updaterPolicySection(controller, snapshot),
 		cloudSyncSection(controller, snapshot)

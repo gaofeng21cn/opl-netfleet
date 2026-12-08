@@ -195,6 +195,11 @@ const productController = {
 		managed.readOperations(this);
 		if (this.currentView === 'config') this.loadConfig();
 		if (this.currentView === 'components') managed.loadComponents(this);
+		if (this.currentView === 'events' && this.diagnosticSection === 'website') this.refreshConnections();
+		if (this.currentView === 'events' && this.diagnosticSection === 'core') {
+			management.load(this, 'maintenance');
+			management.load(this, 'diagnostics');
+		}
 		return Promise.resolve();
 	},
 
@@ -257,8 +262,8 @@ const productController = {
 		} else if (this.currentView === 'events' && this.eventSections) {
 			const sections = eventsPage(this.status, this.events, this.connections, this.connectionsLoading, this.connectionsError,
 				this.eventPage, page => { this.eventPage = page; this.redraw(); });
-			for (const index of this.diagnosticSection === 'core' ? [1, 3] : this.diagnosticSection === 'events' ? [0] : []) {
-				this.eventSections[index].replaceWith(sections[index]);
+			for (const index of this.diagnosticSection === 'core' ? [1] : this.diagnosticSection === 'events' ? [0] : []) {
+				if (this.eventSections[index]?.replaceWith) this.eventSections[index].replaceWith(sections[index]);
 				this.eventSections[index] = sections[index];
 			}
 		}
@@ -338,12 +343,12 @@ const productController = {
 				} }, item[1]);
 			}));
 			content = [tabs].concat(this.diagnosticSection === 'website' ? [product.diagnosis(this, regionalDisplayName), sections[2]] :
-				this.diagnosticSection === 'core' ? [sections[1], sections[3], management.maintenance(this)] : [sections[0]]);
+				this.diagnosticSection === 'core' ? [sections[1], management.maintenance(this)] : [sections[0]]);
 		}
 		else content = overviewPage(this.status, this.events, function(target) {
 			self.context.navigate(target);
 		}, this);
-		if (content && this.currentView === 'overview') content.splice(2, 0, operatingModeControls(this));
+		if (content && this.currentView === 'overview') content.splice(1, 0, operatingModeControls(this));
 		if (content && this.currentView !== 'components' && this.currentView !== 'config')
 			if (content) content.unshift(managed.operationNode(this, 'selection'), managed.operationNode(this, 'subscription'));
 		if (content) content.unshift(managed.operationNode(this, 'mode'), managed.operationNode(this, 'configuration'));

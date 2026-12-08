@@ -100,6 +100,15 @@ function pending(controller, kind, title) {
 function table(headers, rows, kind) {
 	return E('div', { 'class': 'netfleet-management-table' + (kind ? ' netfleet-management-' + kind : '') }, E('table', { 'class': 'table' }, [ E('thead', {}, E('tr', {}, headers.map(function(label) { return E('th', {}, label); }))), E('tbody', {}, rows) ]));
 }
+function settingsCard(title, description, children) {
+	return E('section', { 'class': 'nf-settings-card' }, [
+		E('div', { 'class': 'nf-settings-card-head' }, [
+			E('h4', {}, title),
+			description ? E('p', {}, description) : null
+		].filter(Boolean)),
+		E('div', { 'class': 'nf-settings-card-body' }, children)
+	]);
+}
 function network(controller) {
 	const state = controller.networkState;
 	if (!state) return pending(controller, 'network', '网络接入');
@@ -113,78 +122,97 @@ function network(controller) {
 	};
 	function policies(key, title, preserved) {
 		return E('section', { 'class': 'netfleet-management-section' }, [ E('h4', {}, title),
-			E('p', { 'class': 'netfleet-management-help' }, '精确域名只匹配该域名；域名后缀同时匹配该域名及其子域名。'),
+			E('p', { 'class': 'netfleet-management-help' }, '精确域名只匹配单个域名；域名后缀同时匹配该域名及其所有子域名。'),
 			table(['匹配方式', '域名', 'DNS 服务器', '操作'], draft.dns[key].map(function(item, index) {
 			return E('tr', {}, [ E('td', {}, choice(item.match, function(value) { item.match = value; controller.redraw(); }, [ [ 'exact', '精确域名' ], [ 'suffix', '域名后缀' ] ], title + ' 匹配方式')),
-				E('td', {}, input(item.domain, function(value) { item.domain = value; }, 'text', { 'aria-label': '匹配域名' })),
+				E('td', {}, input(item.domain, function(value) { item.domain = value; }, 'text', { 'aria-label': '匹配域名', 'placeholder': 'example.com' })),
 				E('td', {}, lines(item.nameservers, function(value) { item.nameservers = value; }, 'DNS 服务器')),
 				E('td', {}, button('移除', function() { draft.dns[key].splice(index, 1); controller.redraw(); }, locked, true)) ]);
 		})), button('添加域名 DNS', function() { draft.dns[key].push({ domain: '', match: 'exact', nameservers: [] }); controller.redraw(); }, locked),
-			preserved ? E('p', { 'class': 'netfleet-management-help' }, '另有 ' + preserved + ' 条规则（如 geosite:、rule-set:）由当前配置保留，不在此处编辑。') : '' ]);
+			preserved ? E('p', { 'class': 'netfleet-management-help' }, '另有 ' + preserved + ' 条内置规则集（geosite: / rule-set:）已自动保留，无需在此维护。') : '' ]);
 	}
 	const credentials = draft.listeners.credentials || [];
-	const rows = [
-		row('常规 DNS', lines(draft.dns.nameservers, function(value) { draft.dns.nameservers = value; }, '常规 DNS'), '留空表示沿用 Profile 或核心默认解析。'),
-		row('启动解析 DNS', lines(draft.dns.default_nameservers, function(value) { draft.dns.default_nameservers = value; }, '启动解析 DNS')),
-		row('代理节点 DNS', lines(draft.dns.proxy_nameservers, function(value) { draft.dns.proxy_nameservers = value; }, '代理节点 DNS')),
-		row('直连 DNS', lines(draft.dns.direct_nameservers, function(value) { draft.dns.direct_nameservers = value; }, '直连 DNS'))
+	const dnsRows = [
+		row('常规解析 DNS', lines(draft.dns.nameservers, function(value) { draft.dns.nameservers = value; }, '常规 DNS'), '每行一个 DoH / DoT / IP 地址；留空沿用核心默认解析。'),
+		row('引导解析 DNS', lines(draft.dns.default_nameservers, function(value) { draft.dns.default_nameservers = value; }, '启动解析 DNS'), '用于首次解析上方加密 DNS（DoH / DoT）服务器自身的 IP。'),
+		row('机场节点域名 DNS', lines(draft.dns.proxy_nameservers, function(value) { draft.dns.proxy_nameservers = value; }, '代理节点 DNS'), '用于解析机场订阅中代理服务器节点的接入域名。'),
+		row('国内直连 DNS', lines(draft.dns.direct_nameservers, function(value) { draft.dns.direct_nameservers = value; }, '直连 DNS'), '供命中直连主干的国内域名与局域网请求使用。')
 	];
-	return E('section', {}, [ E('div', { 'class': 'netfleet-config-heading' }, [ E('h3', {}, '网络接入'), E('p', {}, 'TProxy') ]),
-		E('fieldset', { 'disabled': locked || null, 'class': 'netfleet-management-fields' }, [ E('h4', {}, 'DNS'), E('div', { 'class': 'netfleet-config-rows' }, rows),
-			policies('policies', '按域名指定 DNS', state.resources.preserved_dns_policy_count),
-			policies('proxy_policies', '按代理节点域名指定 DNS', state.resources.preserved_proxy_policy_count),
-			state.resources.subscription_dns_count ? E('p', { 'class': 'netfleet-management-help' }, '另有 ' + state.resources.subscription_dns_count + ' 个节点域名使用订阅自带的 DNS，随订阅刷新自动更新。') : '',
-			advanced.render(controller),
-			E('h4', {}, '代理范围'),
-			row('路由器本机', toggle(draft.router.enabled, function(value) { draft.router.enabled = value; controller.redraw(); })),
-			row('局域网设备', toggle(draft.lan.enabled, function(value) { draft.lan.enabled = value; controller.redraw(); })),
-			row('接入接口', E('div', { 'class': 'netfleet-region-checks' }, (state.resources.interfaces || []).map(function(item) {
-				return toggle(draft.lan.interfaces.indexOf(item.name) >= 0, function(value) {
-					draft.lan.interfaces = value ? draft.lan.interfaces.concat([item.name]) : draft.lan.interfaces.filter(function(name) { return name !== item.name; }); controller.redraw();
-				}, item.name + (item.up ? '' : '（未连接）'));
-			}))),
-			E('h4', {}, '设备访问控制'),
-			table(['启用', 'IPv4 / IPv6 / MAC', '代理', 'DNS 接管', '顺序'], draft.lan.rules.map(function(rule, index) {
-				return E('tr', {}, [ E('td', {}, toggle(rule.enabled, function(value) { rule.enabled = value; })),
-					E('td', {}, isDefaultRule(rule) ? [ E('strong', {}, '其余设备（默认规则）'), E('p', {}, '匹配未被前面规则覆盖的所有设备，无需填写地址。') ] : [
-						E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'IPv4 地址或网段'), lines(rule.ipv4, function(value) { rule.ipv4 = value; }, 'IPv4 地址或网段') ]),
-						E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'IPv6 地址或网段'), lines(rule.ipv6, function(value) { rule.ipv6 = value; }, 'IPv6 地址或网段') ]),
-						E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'MAC 地址'), lines(rule.mac, function(value) { rule.mac = value; }, 'MAC 地址') ]),
-						E('small', {}, '请填写设备地址；留空并启用会匹配其余所有设备。') ]),
-					E('td', {}, toggle(rule.proxy, function(value) { rule.proxy = value; })), E('td', {}, toggle(rule.dns, function(value) { rule.dns = value; })),
-					E('td', { 'class': 'netfleet-inline-actions' }, [ button('↑', function() { draft.lan.rules.splice(index - 1, 0, draft.lan.rules.splice(index, 1)[0]); controller.redraw(); }, index === 0),
-						button('↓', function() { draft.lan.rules.splice(index + 1, 0, draft.lan.rules.splice(index, 1)[0]); controller.redraw(); }, index === draft.lan.rules.length - 1),
-						button('移除', function() { draft.lan.rules.splice(index, 1); controller.redraw(); }, false, true) ]) ]);
-			}), 'devices'), button('添加设备规则', function() {
-				const fallback = draft.lan.rules.findIndex(isDefaultRule);
-				draft.lan.rules.splice(fallback < 0 ? draft.lan.rules.length : fallback, 0, { id: 'new_lan_' + Date.now(), enabled: false, ipv4: [], ipv6: [], mac: [], proxy: true, dns: true });
-				controller.redraw();
-			}),
-			E('h4', {}, '代理监听与认证'),
-			row('混合代理端口', input(draft.listeners.mixed_port, function(value) { draft.listeners.mixed_port = Number(value); }, 'number', { min: 0, max: 65535 })),
-			row('HTTP 代理端口', input(draft.listeners.http_port, function(value) { draft.listeners.http_port = Number(value); }, 'number', { min: 0, max: 65535 })),
-			row('SOCKS 代理端口', input(draft.listeners.socks_port, function(value) { draft.listeners.socks_port = Number(value); }, 'number', { min: 0, max: 65535 })),
-			row('连接认证', toggle(draft.listeners.authentication_enabled, function(value) { draft.listeners.authentication_enabled = value; controller.redraw(); })),
-			table(['用户名', '密码', '操作'], credentials.map(function(item, index) {
-				return E('tr', {}, [ E('td', {}, input(item.username, function(value) { item.username = value; }, 'text', { autocomplete: 'off', 'aria-label': '代理用户名' })),
-					E('td', {}, input(item.password, function(value) { if (value) item.password = value; else delete item.password; }, 'password', { autocomplete: 'new-password', placeholder: item.password_configured ? '已保存，留空保留' : '设置密码', 'aria-label': '代理密码' })),
-					E('td', {}, button('移除', function() { credentials.splice(index, 1); controller.redraw(); }, false, true)) ]);
-			})), button('添加账户', function() { credentials.push({ id: 'new_auth_' + Date.now(), username: '', password: '' }); controller.redraw(); })
+	return E('section', {}, [
+		E('div', { 'class': 'netfleet-config-heading' }, [
+			E('h3', {}, '网络接入'),
+			E('p', {}, '管理透明代理（TProxy）接管范围、局域网设备分流例外、分层 DNS 解析与本地代理监听端口。')
 		]),
-		E('div', { 'class': 'netfleet-config-actions' }, [ E('span', {}, controller.networkResult || ''), E('div', {}, [
+		E('fieldset', { 'disabled': locked || null, 'class': 'netfleet-management-fields nf-settings-stack' }, [
+			settingsCard('透明代理接管范围', '控制路由器自身与局域网内接入设备的透明转发及 DNS 接管开关。', [
+				E('div', { 'class': 'netfleet-config-rows' }, [
+					row('路由器本机流量', toggle(draft.router.enabled, function(value) { draft.router.enabled = value; controller.redraw(); }), '开启后，路由器自身发起的海外请求同样经过分流策略。'),
+					row('局域网接入设备', toggle(draft.lan.enabled, function(value) { draft.lan.enabled = value; controller.redraw(); }), '开启后，所选局域网接口下的终端无需安装客户端即可自动分流。'),
+					row('接管局域网接口', E('div', { 'class': 'netfleet-region-checks' }, (state.resources.interfaces || []).map(function(item) {
+						return toggle(draft.lan.interfaces.indexOf(item.name) >= 0, function(value) {
+							draft.lan.interfaces = value ? draft.lan.interfaces.concat([item.name]) : draft.lan.interfaces.filter(function(name) { return name !== item.name; }); controller.redraw();
+						}, item.name + (item.up ? '' : '（未连接）'));
+					})), '默认接管 lan 接口；访客网或 IoT VLAN 可按需勾选。')
+				])
+			]),
+			settingsCard('局域网设备访问控制', '按顺序匹配终端 IP 或 MAC，可为特定 NAS、电视盒子或服务器单独关闭透明代理或 DNS 接管。', [
+				table(['启用', 'IPv4 / IPv6 / MAC', '透明代理', 'DNS 接管', '顺序与操作'], draft.lan.rules.map(function(rule, index) {
+					return E('tr', {}, [ E('td', {}, toggle(rule.enabled, function(value) { rule.enabled = value; })),
+						E('td', {}, isDefaultRule(rule) ? [ E('strong', {}, '其余局域网设备（默认兜底规则）'), E('p', { 'class': 'netfleet-muted' }, '匹配未被上方特定地址规则覆盖的所有局域网设备。') ] : [
+							E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'IPv4 地址或网段'), lines(rule.ipv4, function(value) { rule.ipv4 = value; }, 'IPv4 地址或网段') ]),
+							E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'IPv6 地址或网段'), lines(rule.ipv6, function(value) { rule.ipv6 = value; }, 'IPv6 地址或网段') ]),
+							E('label', { 'class': 'netfleet-address-field' }, [ E('span', {}, 'MAC 地址'), lines(rule.mac, function(value) { rule.mac = value; }, 'MAC 地址') ]) ]),
+						E('td', {}, toggle(rule.proxy, function(value) { rule.proxy = value; })), E('td', {}, toggle(rule.dns, function(value) { rule.dns = value; })),
+						E('td', { 'class': 'netfleet-inline-actions' }, [ button('↑', function() { draft.lan.rules.splice(index - 1, 0, draft.lan.rules.splice(index, 1)[0]); controller.redraw(); }, index === 0),
+							button('↓', function() { draft.lan.rules.splice(index + 1, 0, draft.lan.rules.splice(index, 1)[0]); controller.redraw(); }, index === draft.lan.rules.length - 1),
+							button('移除', function() { draft.lan.rules.splice(index, 1); controller.redraw(); }, isDefaultRule(rule), true) ]) ]);
+				}), 'devices'),
+				button('添加特定设备规则', function() {
+					const fallback = draft.lan.rules.findIndex(isDefaultRule);
+					draft.lan.rules.splice(fallback < 0 ? draft.lan.rules.length : fallback, 0, { id: 'new_lan_' + Date.now(), enabled: true, ipv4: [], ipv6: [], mac: [], proxy: true, dns: true });
+					controller.redraw();
+				})
+			]),
+			settingsCard('分层 DNS 解析策略', '区分常规解析、引导解析、节点接入解析与国内直连解析，避免 DNS 污染并确保国内 CDN 就近命中。', [
+				E('div', { 'class': 'netfleet-config-rows' }, dnsRows),
+				state.resources.subscription_dns_count ? E('p', { 'class': 'netfleet-management-help' }, '已自动保护 ' + state.resources.subscription_dns_count + ' 个机场节点接入域名使用订阅内置专属 DNS，随订阅更新自动同步。') : '',
+				policies('policies', '按业务域名指定 DNS', state.resources.preserved_dns_policy_count),
+				policies('proxy_policies', '按节点域名指定 DNS', state.resources.preserved_proxy_policy_count)
+			]),
+			settingsCard('本地代理端口与连接认证', '供显式配置 HTTP / SOCKS5 代理的终端或命令行工具接入（透明代理设备无需配置端口）。', [
+				E('div', { 'class': 'netfleet-config-rows' }, [
+					row('混合代理端口（HTTP + SOCKS5）', input(draft.listeners.mixed_port, function(value) { draft.listeners.mixed_port = Number(value); }, 'number', { min: 0, max: 65535 }), '常用默认端口为 7890；设为 0 表示关闭。'),
+					row('独立 HTTP 代理端口', input(draft.listeners.http_port, function(value) { draft.listeners.http_port = Number(value); }, 'number', { min: 0, max: 65535 }), '设为 0 表示不单独监听（至少需保留混合端口或 HTTP 端口之一）。'),
+					row('独立 SOCKS5 代理端口', input(draft.listeners.socks_port, function(value) { draft.listeners.socks_port = Number(value); }, 'number', { min: 0, max: 65535 }), '设为 0 表示不单独监听。'),
+					row('显式代理认证', toggle(draft.listeners.authentication_enabled, function(value) { draft.listeners.authentication_enabled = value; controller.redraw(); }), '开启后，通过上方显式端口连接时需验证用户名与密码。')
+				]),
+				draft.listeners.authentication_enabled || credentials.length ? E('div', { 'class': 'netfleet-management-section' }, [
+					table(['用户名', '密码', '操作'], credentials.map(function(item, index) {
+						return E('tr', {}, [ E('td', {}, input(item.username, function(value) { item.username = value; }, 'text', { autocomplete: 'off', 'aria-label': '代理用户名' })),
+							E('td', {}, input(item.password, function(value) { if (value) item.password = value; else delete item.password; }, 'password', { autocomplete: 'new-password', placeholder: item.password_configured ? '已保存，留空保留不变' : '输入新密码', 'aria-label': '代理密码' })),
+							E('td', {}, button('移除', function() { credentials.splice(index, 1); controller.redraw(); }, false, true)) ]);
+					})),
+					button('添加认证账户', function() { credentials.push({ id: 'new_auth_' + Date.now(), username: '', password: '' }); controller.redraw(); })
+				]) : null
+			].filter(Boolean)),
+			settingsCard('核心与 GeoData 高级参数', '调整 Mihomo 内核嗅探、Fake-IP、并发连接及规则数据库加载行为；未覆盖项默认遵循核心推荐值。', [
+				advanced.render(controller)
+			])
+		]),
+		E('div', { 'class': 'netfleet-config-actions' }, [ E('span', {}, controller.networkResult || '网络接入设置独立提交并即时校验，不影响运行策略草稿。'), E('div', {}, [
 			button('放弃更改', function() { return load(controller, 'network', true); }, locked),
 			button('校验配置', function() { if (!advanced.valid(controller)) return; return api.networkValidate({ revision: state.revision, settings: clone(draft) }).then(function(result) { controller.networkResult = '校验通过'; controller.redraw(); ui.showModal('配置校验与变更', [advanced.preview(result), button('关闭', ui.hideModal)]); }).catch(notice); }, locked),
-			button('应用网络配置', function() {
+			E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-action', 'disabled': locked || null, 'click': function() {
 				if (!advanced.valid(controller)) return;
 				const changes = product.networkChanges(state.settings, draft);
-				if (!changes.length) { controller.networkResult = '草稿与上次读取一致，无需应用。'; controller.redraw(); return; }
+				if (!changes.length) { controller.networkResult = '草稿与当前设备配置一致，无需重复应用。'; controller.redraw(); return; }
 				const request = { revision: state.revision, settings: clone(draft) };
-				ui.showModal('应用网络配置', [ E('p', {}, '将改变：' + changes.join('、') + '。'),
-					E('p', {}, state.running ? '会重启当前核心并重新接管网络，已有连接可能中断。失败时尝试恢复操作前配置，并报告恢复结果。' : '只保存配置，不启动核心或接管网络。'),
-					E('div', { 'class': 'right' }, [ button('取消', ui.hideModal), ' ', button('确认应用', function() {
+				ui.showModal('应用网络接入配置', [ E('p', {}, '即将更新：' + changes.join('、') + '。'),
+					E('p', {}, state.running ? '将热更新或重启透明代理接管规则，失败时自动回滚至变更前状态。' : '当前未开启代理接管，仅保存网络接入参数。'),
+					E('div', { 'class': 'right' }, [ button('取消', ui.hideModal), ' ', E('button', { 'type': 'button', 'class': 'btn cbi-button cbi-button-action', 'click': function() {
 						ui.hideModal(); return run(controller, '应用网络配置', function() { return api.networkApply(request); }, function() { return load(controller, 'network', true).then(function(network) { if (!network) throw new Error('network_read_failed'); return controller.refreshData(true, true); }); });
-					}) ]) ]);
-			}, locked)
+					} }, '确认应用') ]) ]);
+			} }, '应用网络配置')
 		]) ])
 	]);
 }
@@ -230,7 +258,7 @@ function files(controller) {
 		if (file.size > 32 * 1024 * 1024) { notice(new Error('backup_too_large')); return; }
 		file.text().then(function(text) {
 			const backup = JSON.parse(text);
-			confirm('恢复配置备份', '将替换 NetFleet 自有配置与订阅。备份不包含系统网络配置；失败时恢复操作前状态。', function() {
+			confirm('恢复配置备份', '将替换 NetFleet 自有策略配置与订阅源。备份不包含系统网络接口配置；失败时自动恢复操作前状态。', function() {
 				return run(controller, '恢复配置备份', function() { return api.backupRestore({ revision: state.revision, confirm: true, backup: backup }); }, function() {
 					controller.networkState = null; controller.subscriptionState = null;
 					return load(controller, 'maintenance', true).then(function() { return controller.refreshData(true, true); });
@@ -238,20 +266,37 @@ function files(controller) {
 			});
 		}).catch(notice).finally(function() { event.target.value = ''; });
 	} });
-	return E('section', {}, [ E('div', { 'class': 'netfleet-section-heading' }, [ E('h3', {}, '配置文件'), E('div', { 'class': 'netfleet-inline-actions' }, [
-		button('重新读取', function() { return load(controller, 'maintenance', true); }, !!controller.maintenanceRead), button('导入配置', function() { editProfile(controller); }, locked) ]) ]),
-		table(['文件名', '大小', '更新时间', '状态', '操作'], (state.profiles || []).map(function(profile) {
-			return E('tr', {}, [ E('td', {}, profile.id), E('td', {}, Math.ceil(profile.size_bytes / 1024) + ' KiB'), E('td', {}, time(profile.modified_at)),
-				E('td', {}, profile.referenced ? '使用中' : '未使用'), E('td', { 'class': 'netfleet-inline-actions' }, [
-					button('下载', function() { return api.profileGet(profile.id).then(function(result) { download(profile.id, result.profile.content, 'text/plain'); }).catch(notice); }, locked),
-					button('编辑', function() { return editProfile(controller, profile); }, locked || !profile.editable),
-					button('删除', function() { confirm('删除配置文件', '确认删除 ' + profile.id + '？', function() {
-						return run(controller, '删除配置文件', function() { return api.profileDelete({ revision: state.revision, id: profile.id }); }, function() { return load(controller, 'maintenance', true); });
-					}); }, locked || profile.referenced, true) ]) ]);
-		})),
-		E('section', { 'class': 'netfleet-management-section' }, [ E('h3', {}, '配置备份与恢复'), E('p', { 'class': 'is-warning' }, '备份包含订阅地址、认证信息等私有数据，请妥善保管。'),
-			row('导出配置', button('下载备份', function() { return api.backupExport().then(function(result) { download('netfleet-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(result.backup || result, null, 2)); }).catch(notice); }, locked)),
-			row('恢复配置', backupFile)
+	return E('section', { 'class': 'nf-settings-stack' }, [
+		E('div', { 'class': 'netfleet-config-heading' }, [
+			E('h3', {}, '配置文件与备份'),
+			E('p', {}, '检视生成的运行配置与原生恢复档案，或导出加密前完整策略备份以便跨设备迁移。')
+		]),
+		settingsCard('本地配置档案', '当前使用中的配置受运行保护不可直接删除；原生恢复配置可在停用 NetFleet 时自动接管。', [
+			E('div', { 'class': 'netfleet-inline-actions' }, [
+				button('重新读取', function() { return load(controller, 'maintenance', true); }, !!controller.maintenanceRead),
+				button('导入配置文件', function() { editProfile(controller); }, locked)
+			]),
+			table(['文件名', '大小', '最后更新', '状态', '操作'], (state.profiles || []).map(function(profile) {
+				return E('tr', {}, [
+					E('td', {}, E('strong', {}, profile.id)),
+					E('td', { 'class': 'netfleet-num' }, Math.ceil(profile.size_bytes / 1024) + ' KiB'),
+					E('td', { 'class': 'netfleet-num' }, time(profile.modified_at)),
+					E('td', {}, E('span', { 'class': 'netfleet-pill ' + (profile.referenced ? 'is-ok' : 'is-muted') }, profile.referenced ? '当前使用' : '存档文件')),
+					E('td', { 'class': 'netfleet-inline-actions' }, [
+						button('下载', function() { return api.profileGet(profile.id).then(function(result) { download(profile.id, result.profile.content, 'text/plain'); }).catch(notice); }, locked),
+						button('编辑', function() { return editProfile(controller, profile); }, locked || !profile.editable),
+						button('删除', function() { confirm('删除配置文件', '确认永久删除 ' + profile.id + '？', function() {
+							return run(controller, '删除配置文件', function() { return api.profileDelete({ revision: state.revision, id: profile.id }); }, function() { return load(controller, 'maintenance', true); });
+						}); }, locked || profile.referenced, true)
+					])
+				]);
+			}))
+		]),
+		settingsCard('策略与订阅备份', '备份文件包含机场订阅链接与认证凭据等敏感信息，请妥善保存在私密位置。', [
+			E('div', { 'class': 'netfleet-config-rows' }, [
+				row('导出当前备份', button('下载 JSON 备份', function() { return api.backupExport().then(function(result) { download('netfleet-backup-' + new Date().toISOString().slice(0, 10) + '.json', JSON.stringify(result.backup || result, null, 2)); }).catch(notice); }, locked), '打包策略配置（policy.json）与本地订阅源元数据。'),
+				row('从备份文件恢复', backupFile, '选择此前导出的 .json 备份文件，校验通过后自动热重载。')
+			])
 		])
 	]);
 }
@@ -269,18 +314,35 @@ function diagnosticWarnings(diagnostics) {
 function maintenance(controller) {
 	const state = controller.maintenanceState;
 	const diagnostics = controller.diagnosticsState;
-	return E('section', { 'class': 'cbi-section netfleet-maintenance' }, [ E('div', { 'class': 'netfleet-section-heading' }, [ E('h3', {}, '核心维护'),
-		E('div', { 'class': 'netfleet-inline-actions' }, [ button('读取日志', function() { return load(controller, 'diagnostics', true); }, !!controller.diagnosticsRead) ].concat(['reload', 'restart'].map(function(action) {
-			const label = action === 'reload' ? '重载配置' : '重启核心';
-			return button(label, function() { confirm(label, '将重新加载当前配置并确认网络恢复，期间连接可能短暂中断。', function() {
-				return run(controller, label, function() { return api.coreAction({ revision: state.revision, action: action, confirm: true }); }, function() {
-					return load(controller, 'maintenance', true).then(function() { return load(controller, 'diagnostics', true); }).then(function() { return controller.refreshData(true); });
-				});
-			}); }, disabled(controller) || !state || !state.supported || !(state.core.actions || []).includes(action));
-		}))) ]),
+	const fallbackLines = controller.events && Array.isArray(controller.events.core_lines) ? controller.events.core_lines : [];
+	const rawLines = diagnostics && Array.isArray(diagnostics.lines) && diagnostics.lines.length
+		? diagnostics.lines.map(function(line) { return typeof line === 'string' ? line : line.message || ''; })
+		: fallbackLines;
+	const loadingLogs = Boolean(controller.diagnosticsRead || controller.eventsLoading);
+	return E('section', { 'class': 'cbi-section netfleet-maintenance' }, [
+		E('div', { 'class': 'netfleet-section-heading' }, [
+			E('div', {}, [
+				E('h3', {}, '核心控制与运行日志'),
+				E('p', { 'class': 'cbi-section-descr' }, '汇总 Mihomo 核心启动日志、透明代理自检提示与热重载控制。')
+			]),
+			E('div', { 'class': 'netfleet-inline-actions' }, [
+				button(loadingLogs ? '读取中…' : '刷新日志', function() {
+					controller.refreshEvents?.(true);
+					return load(controller, 'diagnostics', true);
+				}, loadingLogs)
+			].concat(['reload', 'restart'].map(function(action) {
+				const label = action === 'reload' ? '重载配置' : '重启核心';
+				return button(label, function() { confirm(label, '将重新加载当前配置并确认网络接管恢复，期间活动连接可能短暂重连。', function() {
+					return run(controller, label, function() { return api.coreAction({ revision: state.revision, action: action, confirm: true }); }, function() {
+						return load(controller, 'maintenance', true).then(function() { return load(controller, 'diagnostics', true); }).then(function() { return controller.refreshData(true); });
+					});
+				}); }, disabled(controller) || !state || !state.supported || !(state.core.actions || []).includes(action));
+			})))
+		]),
 		controller.diagnosticsError ? E('p', { 'class': 'is-warning' }, errorText(controller.diagnosticsError)) : '',
 		diagnosticWarnings(diagnostics),
-		diagnostics ? E('pre', { 'class': 'netfleet-core-log', 'aria-label': '核心启动与运行日志' }, (diagnostics.lines || []).map(function(line) { return typeof line === 'string' ? line : line.message || ''; }).join('\n') || '暂无日志') : E('p', {}, '尚未读取核心日志')
+		E('pre', { 'class': 'netfleet-core-log nf-terminal-log', 'aria-label': '核心启动与运行日志' },
+			rawLines.length ? rawLines.join('\n') : (loadingLogs ? '正在读取 Mihomo 核心运行日志…' : '暂无核心运行日志。'))
 	]);
 }
 return baseclass.extend({ load: load, network: network, files: files, maintenance: maintenance });

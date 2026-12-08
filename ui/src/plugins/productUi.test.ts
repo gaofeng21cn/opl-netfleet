@@ -210,6 +210,49 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     assert.equal(provMonthlyRendered.includes('99.5%'), true);
     assert.equal(provMonthlyRendered.includes('12.0h / 1 次'), true);
     assert.equal(provMonthlyRendered.includes('主力推荐'), false);
+
+    const summaryRendered = textOf(views.statusSummary({
+      active: true,
+      operating_mode: 'netfleet',
+      runtime: {
+        mihomo_running: true,
+        controller_available: true,
+        lan_runtime: {
+          lan_proxy_enabled: true,
+          transparent_proxy_ready: true,
+          dns_hijack_enabled: true,
+          dns_ready: true,
+          dashboard_lan_ready: true,
+        },
+        supervisor: {
+          installed: true,
+          enabled: true,
+          running: true,
+          interval_seconds: 1800,
+        },
+      },
+    }));
+    assert.equal(summaryRendered.includes('已启用 · 正常'), true);
+    assert.equal(summaryRendered.includes('正常 · 局域网访问'), true);
+    assert.equal(summaryRendered.includes('运行中 · 每 30 分钟'), true);
+    assert.equal(summaryRendered.includes('状态未确认'), false);
+
+    const decisionRendered = textOf(views.overviewDecision(status, {
+      events: [{
+        ts: 1700000100,
+        type: 'egress.failover',
+        egress_id: 'overseas',
+        region_id: 'tw',
+        provider_id: 'p1',
+        leaf: 'Taiwan 01',
+        initiator: 'auto',
+        ok: true,
+        reason: '节点突发带宽不足，自动切流',
+      }],
+    }, () => {}));
+    assert.equal(decisionRendered.includes('故障切流'), true);
+    assert.equal(decisionRendered.includes('自动巡检'), true);
+    assert.equal(decisionRendered.includes('TW 台湾 / Kuromis / Taiwan 01'), true);
   `], { stdio: 'pipe' });
 });
 
@@ -282,5 +325,17 @@ it('layers built-in and custom service probes cleanly in LuCI config safety sect
     assert.match(pageText, /OPL Gateway/);
     assert.match(cfg.changeText({ scope: 'safety', id: 'ai-gemini', field: 'service_probes', before: null, after: ['advisory'] }, controller), /^Gemini API：/);
     assert.match(cfg.changeText({ scope: 'safety', id: '', field: 'tailscale_bypass', before: true, after: false }, controller), /Tailscale 直连例外/);
+
+    controller.configSection = 'providers';
+    controller.siteSyncStatus = { connected: true, managed_subscriptions_mode: 'cloud' };
+    controller.configDraft.providers = [
+      { id: 'kuromis', section: 's1', display_name: 'Kuromis', enabled: true, role: 'primary', billing: 'subscription', region_ids: ['sg'] },
+      { id: 'mojie', section: 's2', display_name: '魔戒.net', enabled: true, role: 'primary', billing: 'buyout', region_ids: ['sg'] },
+    ];
+    const providersText = textOf(cfg.render(controller));
+    assert.equal(providersText.includes('调度层级'), true);
+    assert.equal(providersText.includes('计费与权重'), true);
+    assert.equal(providersText.includes('+60ms 软权重'), true);
+    assert.equal(providersText.includes('OPL Cloud 统一托管'), true);
   `], { stdio: 'pipe' });
 });

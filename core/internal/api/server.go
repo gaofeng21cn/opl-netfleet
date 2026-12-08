@@ -65,6 +65,7 @@ type Event struct {
 	Initiator        string `json:"initiator,omitempty"`
 	EgressID         string `json:"egress_id,omitempty"`
 	SelectedEgressID string `json:"selected_egress_id,omitempty"`
+	ServiceID        string `json:"service_id,omitempty"`
 	ProviderID       string `json:"provider_id,omitempty"`
 	RegionID         string `json:"region_id,omitempty"`
 	Leaf             string `json:"leaf,omitempty"`
@@ -755,6 +756,103 @@ func (s *Server) emit(kind, msg string, detail any) {
 	})
 }
 
+func detailString(m map[string]any, keys ...string) string {
+	if m == nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k]; ok && v != nil {
+			if str, isStr := v.(string); isStr && strings.TrimSpace(str) != "" {
+				return strings.TrimSpace(str)
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeDecisionEvent(ev Event) Event {
+	if ev.Kind == "" {
+		ev.Kind = ev.Action
+	}
+	if ev.Action == "" {
+		ev.Action = ev.Kind
+	}
+	detailMap, _ := ev.Detail.(map[string]any)
+	if ev.EgressID == "" {
+		ev.EgressID = detailString(detailMap, "egress_id", "egress")
+		if ev.EgressID == "" && (ev.Action == "egress.selected" || ev.Action == "egress.auto") && strings.TrimSpace(ev.Message) != "" {
+			ev.EgressID = strings.TrimSpace(ev.Message)
+		}
+	}
+	if ev.ServiceID == "" {
+		ev.ServiceID = detailString(detailMap, "service_id", "service")
+	}
+	if ev.RegionID == "" {
+		ev.RegionID = detailString(detailMap, "region_id", "region")
+	}
+	if ev.ProviderID == "" {
+		ev.ProviderID = detailString(detailMap, "provider_id", "provider")
+	}
+	if ev.Leaf == "" {
+		ev.Leaf = detailString(detailMap, "leaf")
+	}
+	if strings.HasPrefix(ev.Leaf, "[") {
+		if closeIdx := strings.Index(ev.Leaf, "] "); closeIdx > 1 {
+			if ev.ProviderID == "" {
+				ev.ProviderID = strings.TrimSpace(ev.Leaf[1:closeIdx])
+			}
+			ev.Leaf = strings.TrimSpace(ev.Leaf[closeIdx+2:])
+		}
+	}
+	if ev.Trigger == "" {
+		ev.Trigger = detailString(detailMap, "trigger")
+	}
+	if ev.Error == "" {
+		ev.Error = detailString(detailMap, "error")
+	}
+	if ev.OK == nil {
+		okVal := ev.Error == "" && !strings.HasSuffix(ev.Action, "_failed") && !strings.HasSuffix(ev.Action, ".failed")
+		ev.OK = &okVal
+	}
+	if ev.Initiator == "" {
+		switch ev.Action {
+		case "egress.failover", "runtime.post_upgrade_recompiled", "runtime.post_upgrade_recompile_failed",
+			"runtime.recovery_triggered", "runtime.recovery_failed", "service_card.expired":
+			ev.Initiator = "supervisor"
+		case "egress.selected", "egress.auto", "service_card.updated", "network.updated", "policy.updated",
+			"runtime.enabled", "runtime.disabled", "upgrade.started", "subscriptions.refreshed",
+			"extensions.updated", "mode.changed", "runtime.reload_failed":
+			ev.Initiator = "manual"
+		}
+	}
+	if ev.Reason == "" {
+		switch ev.Action {
+		case "egress.selected":
+			ev.Reason = "手动指定出口地区"
+		case "egress.auto":
+			ev.Reason = "恢复自动选优"
+		case "service_card.updated":
+			act := detailString(detailMap, "activation")
+			switch act {
+			case "temporary":
+				ev.Reason = "启用临时独立分流"
+			case "permanent":
+				ev.Reason = "启用常驻独立分流"
+			case "follow_trunk":
+				ev.Reason = "恢复跟随默认通道"
+			default:
+				ev.Reason = "更新业务分流规则"
+			}
+		default:
+			msg := strings.TrimSpace(ev.Message)
+			if msg != "" && msg != ev.EgressID {
+				ev.Reason = msg
+			}
+		}
+	}
+	return ev
+}
+
 func (s *Server) EmitDecisionEvent(ev Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -763,12 +861,7 @@ func (s *Server) EmitDecisionEvent(ev Event) {
 	if ev.At <= 0 {
 		ev.At = time.Now().Unix()
 	}
-	if ev.Kind == "" {
-		ev.Kind = ev.Action
-	}
-	if ev.Action == "" {
-		ev.Action = ev.Kind
-	}
+	ev = normalizeDecisionEvent(ev)
 	s.events = append(s.events, ev)
 	if len(s.events) > s.eventCap {
 		s.events = s.events[len(s.events)-s.eventCap:]
@@ -795,6 +888,9 @@ func (s *Server) loadEventsLocked() {
 	}
 	if len(saved.Events) > s.eventCap {
 		saved.Events = saved.Events[len(saved.Events)-s.eventCap:]
+	}
+	for i := range saved.Events {
+		saved.Events[i] = normalizeDecisionEvent(saved.Events[i])
 	}
 	s.events = saved.Events
 	s.nextEvent = saved.NextID
