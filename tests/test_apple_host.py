@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import plistlib
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APPLE = ROOT / "apple"
+
+
+def load_xcodeproj_generator():
+    spec = importlib.util.spec_from_file_location("generate_xcodeproj", ROOT / "scripts" / "apple" / "generate-xcodeproj.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class AppleHostStage1CAnd1DTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.gen = load_xcodeproj_generator()
+        self.xcodeproj = self.gen.generate_project(ROOT)
+
+    def test_xcodeproj_generation_is_deterministic_and_embeds_tunnel_extension(self) -> None:
+        pbxproj = self.xcodeproj / "project.pbxproj"
+        first = pbxproj.read_text(encoding="utf-8")
+        second = (self.gen.generate_project(ROOT) / "project.pbxproj").read_text(encoding="utf-8")
+        self.assertEqual(first, second)
+        self.assertEqual(first.count("{"), first.count("}"))
+        self.assertEqual(first.count("("), first.count(")"))
+        self.assertIn('productType = "com.apple.product-type.application";', first)
+        self.assertIn('productType = "com.apple.product-type.app-extension";', first)
+        self.assertIn('SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";', first)
+        self.assertIn('path = "../.build/apple/NetFleetCore.xcframework";', first)
+        self.assertIn("dstSubfolderSpec = 13;", first)
+        for expected_file in (
+            "ControlPlaneModels.swift",
+            "MobileBundleImporter.swift",
+            "MacEngineConvergence.swift",
+            "OverviewTabView.swift",
+            "EgressRoutingTabView.swift",
+            "ServiceCardsTabView.swift",
+            "CloudSubscriptionsTabView.swift",
+            "NetworkSystemTabView.swift",
+        ):
+            self.assertIn(expected_file, first)
+
+    def test_plists_and_entitlements_enforce_app_group_url_scheme_and_packet_tunnel_contracts(self) -> None:
+        host_plist = plistlib.loads((APPLE / "Config" / "Host-Info.plist").read_bytes())
+        tunnel_plist = plistlib.loads((APPLE / "Config" / "Tunnel-Info.plist").read_bytes())
+        self.assertEqual("APPL", host_plist["CFBundlePackageType"])
+        self.assertEqual("XPC!", tunnel_plist["CFBundlePackageType"])
+        url_types = host_plist.get("CFBundleURLTypes", [])
+        self.assertTrue(any("opl-netfleet" in item.get("CFBundleURLSchemes", []) for item in url_types))
+        ext = tunnel_plist["NSExtension"]
+        self.assertEqual("com.apple.networkextension.packet-tunnel", ext["NSExtensionPointIdentifier"])
+        self.assertEqual("$(PRODUCT_MODULE_NAME).PacketTunnelProvider", ext["NSExtensionPrincipalClass"])
+
+        for name in (
+            "OPLNetFleetHost.ios.entitlements",
+            "OPLNetFleetHost.macos.entitlements",
+            "OPLNetFleetTunnel.ios.entitlements",
+            "OPLNetFleetTunnel.macos.entitlements",
+        ):
+            ent = plistlib.loads((APPLE / "Config" / name).read_bytes())
+            self.assertEqual(["packet-tunnel-provider"], ent["com.apple.developer.networking.networkextension"])
+            self.assertEqual(["group.com.onepersonlab.netfleet"], ent["com.apple.security.application-groups"])
+
+    def test_swift_sources_uphold_zero_private_kvc_zero_port_ipc_and_stage1d_contracts(self) -> None:
+        swift_files = sorted(APPLE.rglob("*.swift"))
+        combined = "\n".join(p.read_text(encoding="utf-8") for p in swift_files)
+        for forbidden in ("value(forKey", "valueForKey", "_packetFlow", "NWListener", "CFSocketCreate", "192.168."):
+            self.assertNotIn(forbidden, combined)
+        for required in (
+            "NEOnDemandRuleDisconnect",
+            "!trustedSSIDs.isEmpty",
+            "sendProviderMessage",
+            "CFNotificationCenterGetDarwinNotifyCenter",
+            "completeUntilFirstUserAuthentication",
+            "TASK_VM_INFO",
+            "phys_footprint",
+            "NFDiscoverUtunFD",
+            "NFEngineConfigureTUN",
+            "NFEngineNetworkChanged",
+            "/v1/service-cards/",
+            "/v1/egresses/",
+            "/v1/apple/synthesize",
+            "/v1/cloud",
+            "MacEngineBackendMode",
+            "MobileBundleImporter",
+            "LocalAppGroupProjector",
+        ):
+            self.assertIn(required, combined)
+
+
+if __name__ == "__main__":
+    unittest.main()

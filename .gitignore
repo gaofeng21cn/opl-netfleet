@@ -1,10 +1,12 @@
 .DS_Store
 /.build/
 /.venv/
+/.tmp-visual-qa/
 dist/
 .netfleet-package-build/
 .codegraph/
 __pycache__/
+xcuserdata/
 /log/
 /ui/node_modules/
 /ui/dist/
@@ -12,6 +14,7 @@ __pycache__/
 /ui/.playwright-cli/
 /.playwright-cli/
 /ui/*.tsbuildinfo
+/apple/Resources/builtin/
 
 # Private target topology and device-operation context
 /AGENTS.local.md

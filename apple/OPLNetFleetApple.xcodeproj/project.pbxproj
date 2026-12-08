@@ -1,0 +1,460 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		68A669C5EBD32ADB526069AA = {isa = PBXBuildFile; fileRef = E1C899305C3C16562E6DE311; };
+		9CC7EAA6B4E451D59B5FD5DB = {isa = PBXBuildFile; fileRef = 74C94D807464198E34496F6C; };
+		9E1441844208E38D2AC9E298 = {isa = PBXBuildFile; fileRef = 262483B3A80724C7FB3F0512; };
+		E439E0712F7B118DF58698F7 = {isa = PBXBuildFile; fileRef = 5580EF1CF367BCDC3C09EF91; };
+		861F7777A8E71315A22B3561 = {isa = PBXBuildFile; fileRef = E4EBD3A17C00EDBB41BAC9B8; };
+		57C3CC95B014E162271F32F2 = {isa = PBXBuildFile; fileRef = 30171DE26DDC78AB202BB03C; };
+		34424E3D3EE37E0A5E4A68EC = {isa = PBXBuildFile; fileRef = 5DE2D5644066B66E5D747A00; };
+		2D165FE73AFFEBF8FB9DAA94 = {isa = PBXBuildFile; fileRef = 841D0E003A59EC911D165469; };
+		40B8E0C9B9E4DAD995217569 = {isa = PBXBuildFile; fileRef = EB66A00611837BCCC51FF47E; };
+		1C76B4B86C775523DA52223C = {isa = PBXBuildFile; fileRef = 80AC46A85780A8FE02ABE465; };
+		E4D287D598A20ADDA458FA46 = {isa = PBXBuildFile; fileRef = E4E2045528221929A804C44E; };
+		9CF455514D12511DE127144E = {isa = PBXBuildFile; fileRef = 438A2E8702F23D4FEF826D4D; };
+		9FFA75DE7ACCFA349FB55AB1 = {isa = PBXBuildFile; fileRef = 764C5727870901D5806358EC; };
+		1E7DCCE15ACD7A0670E4F582 = {isa = PBXBuildFile; fileRef = 919052A6977DAC031F126629; };
+		EDCDC9D2D172F9927D38CE7D = {isa = PBXBuildFile; fileRef = 5D0D1BDA642C05EFF2422CF1; };
+		F0FCE8AAF21C83D8E70B84F0 = {isa = PBXBuildFile; fileRef = E1C899305C3C16562E6DE311; };
+		096ED0A4CE7D2763BB6E6C66 = {isa = PBXBuildFile; fileRef = 74C94D807464198E34496F6C; };
+		E9436237874A652D18A0946C = {isa = PBXBuildFile; fileRef = 262483B3A80724C7FB3F0512; };
+		C8E0533036881F05DCE92063 = {isa = PBXBuildFile; fileRef = 5580EF1CF367BCDC3C09EF91; };
+		0DAE579CD566B1D9F7B83E9E = {isa = PBXBuildFile; fileRef = 4CD16DA00B52E890CCAC61A5; };
+		9E8C480F4C63FB108BB592C5 = {isa = PBXBuildFile; fileRef = 660C8091C671C79EE46B00AC; };
+		1037EBD75658D5E0DEBBFE41 = {isa = PBXBuildFile; fileRef = 5CFB73A346D28DD1444597F6; };
+		C09398942E0ED44E101DAF67 = {isa = PBXBuildFile; fileRef = C8F1B9481774A4756B73D61F; };
+		A853267494C0A4CAABFE9591 = {isa = PBXBuildFile; fileRef = 8E44D29C475A9F28979187EE; };
+		96E96BFD12FC973044E517B5 = {isa = PBXBuildFile; fileRef = 333D3EBBD75626B446117D1C; };
+		A7CE2972D62CCB4428A148A1 = {isa = PBXBuildFile; fileRef = 8E44D29C475A9F28979187EE; };
+		02F360990F4C29BD382D23B3 = {isa = PBXBuildFile; fileRef = 310ECAF720462FE39A2EFB86; };
+		751BBAEBA8FFFB2A814C070F = {isa = PBXBuildFile; fileRef = D0F28544239410066129AE55; };
+		28828AEDD6B463D893D4B358 = {isa = PBXBuildFile; fileRef = A58FAAB03A016AD6B0A39614; };
+		7A87896CDD54F14C8AC69ED1 = {isa = PBXBuildFile; fileRef = 0DBD6F4246803476D5DEFF76; };
+		C9B20FF562B18BE827071F6D = {isa = PBXBuildFile; fileRef = CE078019610548B5614E0700; };
+		4D251E55FE33029C170927F4 = {isa = PBXBuildFile; fileRef = CE078019610548B5614E0700; };
+		BB3622E1DF87F088A3EC7EAE = {isa = PBXBuildFile; fileRef = CBFB89602DF4AF1D822337CF; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		39DA082AA91B3B624E67A740 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 13B2A5ECF8AE808E739F31C0;
+			proxyType = 1;
+			remoteGlobalIDString = E12C9FD9509F9F6341DA3C68;
+			remoteInfo = OPLNetFleetTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E056FA17FB9870F99C4A6365 = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				BB3622E1DF87F088A3EC7EAE,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		919052A6977DAC031F126629 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSubscriptionsTabView.swift; sourceTree = "<group>"; };
+		438A2E8702F23D4FEF826D4D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EgressRoutingTabView.swift; sourceTree = "<group>"; };
+		841D0E003A59EC911D165469 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetFleetTheme.swift; sourceTree = "<group>"; };
+		5D0D1BDA642C05EFF2422CF1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkSystemTabView.swift; sourceTree = "<group>"; };
+		EB66A00611837BCCC51FF47E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OPLNetFleetAppleApp.swift; sourceTree = "<group>"; };
+		E4E2045528221929A804C44E = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverviewTabView.swift; sourceTree = "<group>"; };
+		764C5727870901D5806358EC = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceCardsTabView.swift; sourceTree = "<group>"; };
+		80AC46A85780A8FE02ABE465 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelHostRootView.swift; sourceTree = "<group>"; };
+		3D1A847D5B7C8BC80C7C8024 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Host-Info.plist"; sourceTree = "<group>"; };
+		1E80457C6FF7C6C22DC7A177 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OPLNetFleetHost.ios.entitlements; sourceTree = "<group>"; };
+		353BB26EBCE3D1D4F3A485B1 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OPLNetFleetHost.macos.entitlements; sourceTree = "<group>"; };
+		81CD06F4584445D0E4FBEF14 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OPLNetFleetTunnel.ios.entitlements; sourceTree = "<group>"; };
+		CF78BB9ED93BED9C52522160 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OPLNetFleetTunnel.macos.entitlements; sourceTree = "<group>"; };
+		D0D7423B073C9BDC8F3CE5FC = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Tunnel-Info.plist"; sourceTree = "<group>"; };
+		4CD16DA00B52E890CCAC61A5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeneratedCABIAdapter.swift; sourceTree = "<group>"; };
+		5CFB73A346D28DD1444597F6 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JetsamMemoryMonitor.swift; sourceTree = "<group>"; };
+		660C8091C671C79EE46B00AC = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetFleetCoreBridge.swift; sourceTree = "<group>"; };
+		C8F1B9481774A4756B73D61F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		262483B3A80724C7FB3F0512 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroupIPC.swift; sourceTree = "<group>"; };
+		E4EBD3A17C00EDBB41BAC9B8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlPlaneModels.swift; sourceTree = "<group>"; };
+		5580EF1CF367BCDC3C09EF91 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacEngineConvergence.swift; sourceTree = "<group>"; };
+		30171DE26DDC78AB202BB03C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileBundleImporter.swift; sourceTree = "<group>"; };
+		E1C899305C3C16562E6DE311 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetFleetConstants.swift; sourceTree = "<group>"; };
+		74C94D807464198E34496F6C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDemandRuleBuilder.swift; sourceTree = "<group>"; };
+		5DE2D5644066B66E5D747A00 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelManagerController.swift; sourceTree = "<group>"; };
+		CE078019610548B5614E0700 = {isa = PBXFileReference; lastKnownFileType = folder; path = builtin; sourceTree = "<group>"; };
+		333D3EBBD75626B446117D1C = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NetFleetCore.xcframework; path = "../.build/apple/NetFleetCore.xcframework"; sourceTree = "<group>"; };
+		8E44D29C475A9F28979187EE = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
+		310ECAF720462FE39A2EFB86 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		D0F28544239410066129AE55 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
+		A58FAAB03A016AD6B0A39614 = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
+		0DBD6F4246803476D5DEFF76 = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
+		B7D7ECBEA5ED3F0F85F23CC1 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OPLNetFleetHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CBFB89602DF4AF1D822337CF = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OPLNetFleetTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		04D3AEF04CFF3A6D19180EC9 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A853267494C0A4CAABFE9591,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D60C127A61743BDBA316BA5A = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				96E96BFD12FC973044E517B5,
+				A7CE2972D62CCB4428A148A1,
+				02F360990F4C29BD382D23B3,
+				751BBAEBA8FFFB2A814C070F,
+				28828AEDD6B463D893D4B358,
+				7A87896CDD54F14C8AC69ED1,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		65CA487459EAA286AC94CE08 = {
+			isa = PBXGroup;
+			children = (
+				E757FE655D7B27BB164E36AF,
+				97049EC213118B22E67C6C82,
+				892C37B593BF9A6902CFC92E,
+				E7DE3708E03C97E32606391D,
+				4948AEF8A320395B3B8FF541,
+				BF94A2B80B8F2F05950E6949,
+				164131A65A85ED46EFFCA047,
+			);
+			sourceTree = "<group>";
+		};
+		E757FE655D7B27BB164E36AF = {
+			isa = PBXGroup;
+			children = (
+				E1C899305C3C16562E6DE311,
+				74C94D807464198E34496F6C,
+				262483B3A80724C7FB3F0512,
+				5580EF1CF367BCDC3C09EF91,
+				E4EBD3A17C00EDBB41BAC9B8,
+				30171DE26DDC78AB202BB03C,
+				5DE2D5644066B66E5D747A00,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		97049EC213118B22E67C6C82 = {
+			isa = PBXGroup;
+			children = (
+				841D0E003A59EC911D165469,
+				EB66A00611837BCCC51FF47E,
+				80AC46A85780A8FE02ABE465,
+				E4E2045528221929A804C44E,
+				438A2E8702F23D4FEF826D4D,
+				764C5727870901D5806358EC,
+				919052A6977DAC031F126629,
+				5D0D1BDA642C05EFF2422CF1,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		892C37B593BF9A6902CFC92E = {
+			isa = PBXGroup;
+			children = (
+				4CD16DA00B52E890CCAC61A5,
+				660C8091C671C79EE46B00AC,
+				5CFB73A346D28DD1444597F6,
+				C8F1B9481774A4756B73D61F,
+			);
+			path = Extension;
+			sourceTree = "<group>";
+		};
+		E7DE3708E03C97E32606391D = {
+			isa = PBXGroup;
+			children = (
+				3D1A847D5B7C8BC80C7C8024,
+				D0D7423B073C9BDC8F3CE5FC,
+				1E80457C6FF7C6C22DC7A177,
+				353BB26EBCE3D1D4F3A485B1,
+				81CD06F4584445D0E4FBEF14,
+				CF78BB9ED93BED9C52522160,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		4948AEF8A320395B3B8FF541 = {
+			isa = PBXGroup;
+			children = (
+				CE078019610548B5614E0700,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		BF94A2B80B8F2F05950E6949 = {
+			isa = PBXGroup;
+			children = (
+				333D3EBBD75626B446117D1C,
+				8E44D29C475A9F28979187EE,
+				310ECAF720462FE39A2EFB86,
+				D0F28544239410066129AE55,
+				A58FAAB03A016AD6B0A39614,
+				0DBD6F4246803476D5DEFF76,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		164131A65A85ED46EFFCA047 = {
+			isa = PBXGroup;
+			children = (
+				B7D7ECBEA5ED3F0F85F23CC1,
+				CBFB89602DF4AF1D822337CF,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6ABEB7C430A8AA728429D931 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 72ACAEE9A18ABAD635E49E9A;
+			buildPhases = (
+				7EF9502C35EDC6DBD5307AA6,
+				04D3AEF04CFF3A6D19180EC9,
+				EBCB0E0D18888F9C08646F03,
+				E056FA17FB9870F99C4A6365,
+			);
+			buildRules = ();
+			dependencies = (
+				3220BDF7944E255CB8BDDCB3,
+			);
+			name = OPLNetFleetHost;
+			productName = OPLNetFleetHost;
+			productReference = B7D7ECBEA5ED3F0F85F23CC1;
+			productType = "com.apple.product-type.application";
+		};
+		E12C9FD9509F9F6341DA3C68 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 11E421D7C1031F78ACC7D114;
+			buildPhases = (
+				6E0CFB672192ABE9D27C883A,
+				D60C127A61743BDBA316BA5A,
+				D1BE2C017FF3138E9A1AE501,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = OPLNetFleetTunnel;
+			productName = OPLNetFleetTunnel;
+			productReference = CBFB89602DF4AF1D822337CF;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		13B2A5ECF8AE808E739F31C0 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = C055608155E7DEBCFD1BD6E1;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (en, "zh-Hans", Base);
+			mainGroup = 65CA487459EAA286AC94CE08;
+			productRefGroup = 164131A65A85ED46EFFCA047;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				6ABEB7C430A8AA728429D931,
+				E12C9FD9509F9F6341DA3C68,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EBCB0E0D18888F9C08646F03 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C9B20FF562B18BE827071F6D, ); runOnlyForDeploymentPostprocessing = 0; };
+		D1BE2C017FF3138E9A1AE501 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (4D251E55FE33029C170927F4, ); runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		7EF9502C35EDC6DBD5307AA6 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				68A669C5EBD32ADB526069AA,
+				9CC7EAA6B4E451D59B5FD5DB,
+				9E1441844208E38D2AC9E298,
+				E439E0712F7B118DF58698F7,
+				861F7777A8E71315A22B3561,
+				57C3CC95B014E162271F32F2,
+				34424E3D3EE37E0A5E4A68EC,
+				2D165FE73AFFEBF8FB9DAA94,
+				40B8E0C9B9E4DAD995217569,
+				1C76B4B86C775523DA52223C,
+				E4D287D598A20ADDA458FA46,
+				9CF455514D12511DE127144E,
+				9FFA75DE7ACCFA349FB55AB1,
+				1E7DCCE15ACD7A0670E4F582,
+				EDCDC9D2D172F9927D38CE7D,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6E0CFB672192ABE9D27C883A = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F0FCE8AAF21C83D8E70B84F0,
+				096ED0A4CE7D2763BB6E6C66,
+				E9436237874A652D18A0946C,
+				C8E0533036881F05DCE92063,
+				0DAE579CD566B1D9F7B83E9E,
+				9E8C480F4C63FB108BB592C5,
+				1037EBD75658D5E0DEBBFE41,
+				C09398942E0ED44E101DAF67,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		3220BDF7944E255CB8BDDCB3 = {isa = PBXTargetDependency; target = E12C9FD9509F9F6341DA3C68; targetProxy = 39DA082AA91B3B624E67A740; };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		61972B3567D73EBE31269ECC = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.0.3;
+				NETFLEET_BUNDLE_ID_PREFIX = com.onepersonlab.netfleet.apple;
+				ONLY_ACTIVE_ARCH = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = singlefile;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BB84382E9C6829596D0F12FE = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MARKETING_VERSION = 1.0.3;
+				NETFLEET_BUNDLE_ID_PREFIX = com.onepersonlab.netfleet.apple;
+				ONLY_ACTIVE_ARCH = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		338DAB152CCB127081AD9AE7 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;
+				INFOPLIST_FILE = Config/Host-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+			};
+			name = Debug;
+		};
+		811957499B91540F528987B0 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;
+				INFOPLIST_FILE = Config/Host-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+			};
+			name = Release;
+		};
+		FC4999C2F7F223F49B2B0F4B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetTunnel.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetTunnel.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetTunnel.macos.entitlements;
+				INFOPLIST_FILE = Config/Tunnel-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv", "-lc++");
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX).tunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		9E97C6E94835583BD77B3422 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetTunnel.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetTunnel.ios.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetTunnel.macos.entitlements;
+				INFOPLIST_FILE = Config/Tunnel-Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				OTHER_LDFLAGS = ("$(inherited)", "-lresolv", "-lc++");
+				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX).tunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C055608155E7DEBCFD1BD6E1 = {isa = XCConfigurationList; buildConfigurations = (61972B3567D73EBE31269ECC, BB84382E9C6829596D0F12FE, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		72ACAEE9A18ABAD635E49E9A = {isa = XCConfigurationList; buildConfigurations = (338DAB152CCB127081AD9AE7, 811957499B91540F528987B0, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		11E421D7C1031F78ACC7D114 = {isa = XCConfigurationList; buildConfigurations = (FC4999C2F7F223F49B2B0F4B, 9E97C6E94835583BD77B3422, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+/* End XCConfigurationList section */
+	};
+	rootObject = 13B2A5ECF8AE808E739F31C0;
+}

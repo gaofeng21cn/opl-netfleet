@@ -8,4 +8,4 @@
 
 ## 提案列表
 
-当前暂无未进入实现的公开提案。
+- [三端同构控制核心与 Apple `NetworkExtension` 统一隧道方案](apple-unified-tunnel-and-ios.md)：定义 OpenWrt / macOS / iOS 同心圆三层同构边界、`RuntimeProfile` 资源包络、Apple 双端共享单进程 `NEPacketTunnelProvider` 引擎与真机 50 MB 内存验收路径。

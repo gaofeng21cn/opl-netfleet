@@ -1,0 +1,4 @@
+module NetFleetCoreC {
+    header "NetFleetCoreC.h"
+    export *
+}
