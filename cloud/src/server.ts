@@ -160,8 +160,9 @@ async function route(
     })();
 
     if (method === "GET" && path === "/api/v1/auth/oidc/login") {
+      const rawReturnTo = parsedUrl.searchParams.get("return_to");
       const started = app.oidcStart(
-        parsedUrl.searchParams.get("return_to"),
+        rawReturnTo,
         loopbackOrigin,
       );
       if (started.status === 302 && started.location && started.txCookie) {
@@ -174,6 +175,30 @@ async function route(
           ),
         });
         return response.end();
+      }
+      if (
+        started.status === 503 &&
+        loopbackOrigin &&
+        process.env.OPL_NETFLEET_DEV_SEED === "1" &&
+        process.env.NODE_ENV !== "production" &&
+        !process.env.K_SERVICE
+      ) {
+        const devLogin = await app.login({ token: "dev-seed-token" });
+        if (devLogin.status === 200 && devLogin.session) {
+          const safeReturnTo =
+            rawReturnTo && /^\/(?!\/)[\x21-\x7e]*$/.test(rawReturnTo)
+              ? rawReturnTo
+              : "/";
+          response.writeHead(302, {
+            location: safeReturnTo,
+            "cache-control": "no-store",
+            "set-cookie": sessionCookieString(
+              devLogin.session,
+              SESSION_MAX_AGE_SECONDS,
+            ),
+          });
+          return response.end();
+        }
       }
       return sendJson(
         response,

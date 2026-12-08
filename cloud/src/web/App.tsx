@@ -817,7 +817,7 @@ export function App() {
       {drawerOpen && (
         <button
           type="button"
-          className="drawer-backdrop"
+          className="drawer-backdrop is-open"
           aria-label="关闭导航菜单"
           tabIndex={-1}
           onClick={closeMobileNav}

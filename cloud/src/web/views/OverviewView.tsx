@@ -446,7 +446,7 @@ export function OverviewView({
               <button
                 type="button"
                 className={
-                  viewMode === "table" ? "switch-btn is-active" : "switch-btn"
+                  viewMode === "table" ? "seg-btn is-active" : "seg-btn"
                 }
                 aria-pressed={viewMode === "table"}
                 onClick={() => setViewMode("table")}
@@ -458,7 +458,7 @@ export function OverviewView({
               <button
                 type="button"
                 className={
-                  viewMode === "cards" ? "switch-btn is-active" : "switch-btn"
+                  viewMode === "cards" ? "seg-btn is-active" : "seg-btn"
                 }
                 aria-pressed={viewMode === "cards"}
                 onClick={() => setViewMode("cards")}

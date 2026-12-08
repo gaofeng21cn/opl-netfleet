@@ -1,16 +1,19 @@
 import { useId, type ReactNode } from "react";
-import { formatBps, formatShortTime, rttTier } from "../api.js";
 
 function SvgIcon({
   children,
   className,
+  size = 16,
 }: {
   children: ReactNode;
   className?: string;
+  size?: number;
 }) {
   return (
     <svg
       className={className ? `icon ${className}` : "icon"}
+      width={size}
+      height={size}
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -32,7 +35,14 @@ export function BrandMark() {
   const hubGrad = `nf-hub-${uid}`;
 
   return (
-    <svg className="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+    <svg
+      className="brand-mark"
+      width={28}
+      height={28}
+      viewBox="0 0 64 64"
+      fill="none"
+      aria-hidden="true"
+    >
       <defs>
         <linearGradient id={tileGrad} x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
           <stop offset="0" stopColor="#F8FBFF" />
@@ -220,13 +230,13 @@ export const IconClose = () => (
 );
 
 export const IconChevronRight = () => (
-  <SvgIcon>
+  <SvgIcon size={14}>
     <path d="M6 3.5L10.5 8 6 12.5" />
   </SvgIcon>
 );
 
 export const IconChevronDown = () => (
-  <SvgIcon>
+  <SvgIcon size={13}>
     <path d="M4 6.2L8 10.2l4-4" />
   </SvgIcon>
 );
@@ -238,14 +248,14 @@ export const IconEdit = () => (
 );
 
 export const IconTable = () => (
-  <SvgIcon>
+  <SvgIcon size={14}>
     <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1" />
     <path d="M2.2 6.5h11.6M6.5 6.5v6.7" />
   </SvgIcon>
 );
 
 export const IconGrid = () => (
-  <SvgIcon>
+  <SvgIcon size={14}>
     <rect x="2.2" y="2.2" width="5" height="5" rx="1" />
     <rect x="8.8" y="2.2" width="5" height="5" rx="1" />
     <rect x="2.2" y="8.8" width="5" height="5" rx="1" />
@@ -262,14 +272,14 @@ export const IconEye = ({ open }: { open: boolean }) => (
 );
 
 export const IconGlobe = () => (
-  <SvgIcon>
+  <SvgIcon size={14}>
     <circle cx="8" cy="8" r="5.6" />
     <path d="M2.6 8h10.8M8 2.4c1.6 1.5 2.4 3.4 2.4 5.6S9.6 12.1 8 13.6C6.4 12.1 5.6 10.2 5.6 8S6.4 3.9 8 2.4z" />
   </SvgIcon>
 );
 
 export const IconPin = ({ pinned }: { pinned?: boolean }) => (
-  <SvgIcon className={pinned ? "pin-icon is-pinned" : "pin-icon"}>
+  <SvgIcon size={13} className={pinned ? "pin-icon is-pinned" : "pin-icon"}>
     <path
       d="M9.8 2.6l3.6 3.6-1.3 1.3-1.1-.3-2.5 2.5.4 1.8-1.1 1.1-2.4-2.4-2.7 2.7-.6-.6 2.7-2.7-2.4-2.4 1.1-1.1 1.8.4 2.5-2.5-.3-1.1 1.3-1.3z"
       fill={pinned ? "currentColor" : "none"}
@@ -285,51 +295,66 @@ export function ServiceRuleGlyph({
   name?: string;
 }) {
   const id = egressId.toLowerCase();
-  if (id === "overseas") return <IconGlobe />;
+  if (id === "overseas") {
+    return (
+      <span className="rule-glyph" aria-hidden="true">
+        <IconGlobe />
+      </span>
+    );
+  }
   if (id === "gemini") {
     return (
-      <svg className="rule-glyph" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-        <path d="M8 1.5c.4 3.4 3.1 6.1 6.5 6.5-3.4.4-6.1 3.1-6.5 6.5-.4-3.4-3.1-6.1-6.5-6.5 3.4-.4 6.1-3.1 6.5-6.5z" />
-      </svg>
+      <span className="rule-glyph" aria-hidden="true">
+        <svg className="icon" width={13} height={13} viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 1.5c.4 3.4 3.1 6.1 6.5 6.5-3.4.4-6.1 3.1-6.5 6.5-.4-3.4-3.1-6.1-6.5-6.5 3.4-.4 6.1-3.1 6.5-6.5z" />
+        </svg>
+      </span>
     );
   }
   if (id === "openai") {
     return (
-      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
-        <circle cx="8" cy="8" r="2.2" />
-        <path d="M8 2.2v2.1M8 11.7v2.1M2.9 5.1l1.8 1.1M11.3 9.8l1.8 1.1M13.1 5.1l-1.8 1.1M4.7 9.8l-1.8 1.1" strokeLinecap="round" />
-        <circle cx="8" cy="8" r="5.6" strokeDasharray="3.2 2.2" />
-      </svg>
+      <span className="rule-glyph" aria-hidden="true">
+        <svg className="icon" width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 2.2v2.1M8 11.7v2.1M2.9 5.1l1.8 1.1M11.3 9.8l1.8 1.1M13.1 5.1l-1.8 1.1M4.7 9.8l-1.8 1.1" strokeLinecap="round" />
+          <circle cx="8" cy="8" r="5.6" strokeDasharray="3.2 2.2" />
+        </svg>
+      </span>
     );
   }
   if (id === "claude") {
     return (
-      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-        <path d="M8 2.2v11.6M2.2 8h11.6M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2" />
-      </svg>
+      <span className="rule-glyph" aria-hidden="true">
+        <svg className="icon" width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M8 2.2v11.6M2.2 8h11.6M3.9 3.9l8.2 8.2M12.1 3.9l-8.2 8.2" />
+        </svg>
+      </span>
     );
   }
   if (id === "gmail") {
     return (
-      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2" y="3.5" width="12" height="9" rx="1.6" />
-        <path d="M2.6 4.4L8 8.6l5.4-4.2" />
-      </svg>
+      <span className="rule-glyph" aria-hidden="true">
+        <svg className="icon" width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2" y="3.5" width="12" height="9" rx="1.6" />
+          <path d="M2.6 4.4L8 8.6l5.4-4.2" />
+        </svg>
+      </span>
     );
   }
   if (id === "disney" || id === "disney-plus" || id === "netflix" || id === "youtube") {
     return (
-      <svg className="rule-glyph" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2" y="3" width="12" height="10" rx="1.8" />
-        <path d="M6.6 5.7L10.6 8 6.6 10.3V5.7z" fill="currentColor" stroke="none" />
-      </svg>
+      <span className="rule-glyph" aria-hidden="true">
+        <svg className="icon" width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+          <rect x="2" y="3" width="12" height="10" rx="1.8" />
+          <path d="M6.6 5.7L10.6 8 6.6 10.3V5.7z" fill="currentColor" stroke="none" />
+        </svg>
+      </span>
     );
   }
   const letter = (name || egressId || "?").trim().slice(0, 1).toUpperCase();
   return (
-    <span className="rule-glyph-monogram" aria-hidden="true">
-      {letter}
+    <span className="rule-glyph" aria-hidden="true">
+      <span className="rule-glyph-monogram">{letter}</span>
     </span>
   );
 }
-

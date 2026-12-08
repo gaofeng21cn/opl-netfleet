@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   formatRegionName,
   formatRemainingTTL,
@@ -6,12 +6,10 @@ import {
   heartbeatDisabledEgresses,
   heartbeatEnabledEgresses,
   resolveSiteServiceCards,
-  rttTier,
   sanitizeNodeName,
-  type HeartbeatServiceCard,
   type Site,
 } from "../api.js";
-import { IconChevronDown, IconClose, IconGlobe, IconPin, ServiceRuleGlyph } from "../charts.js";
+import { IconChevronDown, IconGlobe, IconPin, ServiceRuleGlyph } from "../charts.js";
 import type { InspectorTarget } from "../inspector.js";
 
 export const PINNED_RULES_STORAGE_KEY = "opl-netfleet-pinned-rules-v1";
@@ -34,6 +32,24 @@ export function loadPinnedRules(): Record<string, string[]> {
   }
 }
 
+function compactNodeSuffix(
+  regionDisplay: string | undefined,
+  rawNode: string | undefined,
+): string {
+  const cleaned = sanitizeNodeName(rawNode);
+  if (!cleaned) return "";
+  // Strip leading regional indicator flag pairs so flag isn't duplicated right after regionDisplay
+  const noFlag = cleaned.replace(/^(?:[\u{1F1E6}-\u{1F1FF}]{2}\s*)+/u, "").trim();
+  if (!regionDisplay) return cleaned;
+  const plainRegion = regionDisplay
+    .replace(/^(?:[\u{1F1E6}-\u{1F1FF}]{2}\s*)+/u, "")
+    .trim();
+  if (plainRegion && noFlag.startsWith(`${plainRegion} `)) {
+    return noFlag.slice(plainRegion.length).trim();
+  }
+  return noFlag || cleaned;
+}
+
 export function SiteEgressCluster({
   site,
   pinnedIds,
@@ -48,6 +64,30 @@ export function SiteEgressCluster({
   onInspect: (target: InspectorTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: globalThis.MouseEvent) => {
+      if (
+        wrapRef.current &&
+        event.target instanceof Node &&
+        !wrapRef.current.contains(event.target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
   const latest = site.snapshot?.latest;
   const enabled = heartbeatEnabledEgresses(latest);
   const disabled = heartbeatDisabledEgresses(latest);
@@ -76,6 +116,15 @@ export function SiteEgressCluster({
       cap.state === "unavailable",
   );
 
+  const overseasRegionLabel =
+    overseas.region_name || overseas.region
+      ? formatRegionName(overseas.region_name, overseas.region)
+      : undefined;
+  const overseasCompactNode = compactNodeSuffix(
+    overseasRegionLabel,
+    overseas.node_name,
+  );
+
   return (
     <div className="egress-cluster">
       <button
@@ -92,51 +141,47 @@ export function SiteEgressCluster({
       >
         <IconGlobe />
         <strong>{overseas.name || overseas.id}</strong>
-        {(overseas.region_name || overseas.region) && (
-          <span> · {formatRegionName(overseas.region_name, overseas.region)}</span>
+        {overseasRegionLabel && (
+          <span className="exit-chip-sep">· {overseasRegionLabel}</span>
         )}
-        {overseas.node_name && (
+        {overseasCompactNode && (
           <span className="muted exit-trunk-node">
-            {" "}
-            · {sanitizeNodeName(overseas.node_name)}
+            · {overseasCompactNode}
           </span>
         )}
       </button>
 
-      {pinnedSpecial.map((cap) => (
-        <button
-          key={cap.id}
-          type="button"
-          className={
-            isInspected(cap.id)
-              ? "exit-pinned-chip is-selected"
-              : "exit-pinned-chip"
-          }
-          title={`${cap.name || cap.id}（已置顶${cap.temporary ? ` · ${formatRemainingTTL(undefined, cap.expires_at)}` : ""}）${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
-          onClick={() =>
-            onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
-          }
-        >
-          <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
-          <strong>{cap.name || cap.id}</strong>
-          {cap.temporary && <span className="ttl-pill-badge">限时</span>}
-          {(cap.region_name || cap.region) && (
-            <span> · {formatRegionName(cap.region_name, cap.region)}</span>
-          )}
-        </button>
-      ))}
+      {pinnedSpecial.map((cap) => {
+        const capRegion =
+          cap.region_name || cap.region
+            ? formatRegionName(cap.region_name, cap.region)
+            : undefined;
+        return (
+          <button
+            key={cap.id}
+            type="button"
+            className={
+              isInspected(cap.id)
+                ? "exit-pinned-chip is-selected"
+                : "exit-pinned-chip"
+            }
+            title={`${cap.name || cap.id}（已置顶${cap.temporary ? ` · ${formatRemainingTTL(undefined, cap.expires_at)}` : ""}）${cap.node_name ? ` · ${sanitizeNodeName(cap.node_name)}` : ""}`}
+            onClick={() =>
+              onInspect({ kind: "exit", siteId: site.id, egressId: cap.id })
+            }
+          >
+            <ServiceRuleGlyph egressId={cap.id} name={cap.name} />
+            <strong>{cap.name || cap.id}</strong>
+            {cap.temporary && <span className="ttl-pill-badge">限时</span>}
+            {capRegion && <span className="exit-chip-sep">· {capRegion}</span>}
+          </button>
+        );
+      })}
 
       {(specialEnabled.length > 0 || disabled.length > 0 || cards.length > 0) && (
         <div
+          ref={wrapRef}
           className="rule-cluster-wrap"
-          onMouseEnter={() => setOpen(true)}
-          onMouseLeave={() => setOpen(false)}
-          onFocus={() => setOpen(true)}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setOpen(false);
-            }
-          }}
         >
           <button
             type="button"
@@ -192,7 +237,10 @@ export function SiteEgressCluster({
                       cap.region_name || cap.region
                         ? formatRegionName(cap.region_name, cap.region)
                         : formatRouteState(cap.state);
-                    const nodeLabel = sanitizeNodeName(cap.node_name || cap.node);
+                    const nodeLabel = compactNodeSuffix(
+                      regionLabel,
+                      cap.node_name || cap.node,
+                    );
                     return (
                       <li key={cap.id} className="rule-popover-row">
                         <button
@@ -254,7 +302,7 @@ export function SiteEgressCluster({
                 </p>
               )}
               {foldedOverseasNames.length > 0 && (
-                <div className="rule-popover-foot">
+                <div className="rule-popover-foot mono-xs muted">
                   跟随海外加速：{foldedOverseasNames.slice(0, 8).join("、")}
                   {foldedOverseasNames.length > 8
                     ? ` 等 ${foldedOverseasNames.length} 项`

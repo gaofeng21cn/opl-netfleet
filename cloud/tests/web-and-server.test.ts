@@ -377,17 +377,52 @@ test("assertDevSeedAllowed and createDevSeededApp enforce fail-closed non-produc
       new Headers({ authorization: "Bearer dev-seed-token" }),
     );
     assert.equal(overview.status, 200);
-    const sites = (overview.body as { sites: Array<{ id: string }> }).sites;
-    assert.equal(sites.length, 2);
+    const sites = (
+      overview.body as {
+        sites: Array<{
+          id: string;
+          burst_active?: boolean;
+          snapshot?: { trend?: unknown[] };
+        }>;
+      }
+    ).sites;
+    assert.equal(sites.length, 3);
+    assert.equal(sites.every((s) => !s.burst_active), true);
+    assert.equal(sites.every((s) => s.snapshot?.trend?.length === 40), true);
     const bundles = await devApp.listMobileBundles(
       new Headers({ authorization: "Bearer dev-seed-token" }),
     );
     assert.equal(bundles.status, 200);
     assert.equal(
       ((bundles.body as { mobile_bundles: unknown[] }).mobile_bundles).length,
-      1,
+      2,
     );
+
+    process.env.OPL_NETFLEET_DEV_SEED = "1";
+    const devServer = createCloudServer(devApp);
+    const loginRes = await dispatchSyntheticRequest(
+      devServer,
+      "GET",
+      "/api/v1/auth/oidc/login?return_to=%2F%23%2Fpolicy",
+      { host: "127.0.0.1:8788" },
+    );
+    assert.equal(loginRes.status, 302);
+    assert.equal(loginRes.headers.get("location"), "/#/policy");
+    assert.match(
+      loginRes.headers.get("set-cookie") ?? "",
+      /^opl_netfleet_session=[^;]+/,
+    );
+
+    const evilRedirect = await dispatchSyntheticRequest(
+      devServer,
+      "GET",
+      "/api/v1/auth/oidc/login?return_to=%2F%2Fevil.example",
+      { host: "127.0.0.1:8788" },
+    );
+    assert.equal(evilRedirect.status, 302);
+    assert.equal(evilRedirect.headers.get("location"), "/");
   } finally {
+    delete process.env.OPL_NETFLEET_DEV_SEED;
     delete process.env.OPL_NETFLEET_CLOUD_MASTER_KEY_FILE;
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     sqlite.close();
