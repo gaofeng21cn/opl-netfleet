@@ -6,14 +6,13 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && vite build",
+    "build": "rm -rf dist && tsc -p tsconfig.server.json && tsc -p tsconfig.web.json && vite build",
+    "dev": "node --import tsx src/dev.ts",
     "start": "node dist/server.js",
     "fleet-policy": "node dist/fleet-policy-cli.js",
     "test": "node --test --import tsx tests/*.test.ts"
   },
-  "dependencies": {
-    "@google-cloud/firestore": "^7.11.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.18",

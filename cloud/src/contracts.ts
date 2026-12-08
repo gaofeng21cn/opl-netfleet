@@ -346,20 +346,47 @@ export type Site = {
   device_id?: string;
   token_hash?: string;
 };
+export type SubscriptionSeatHolder = {
+  kind: "site" | "bundle";
+  id: string;
+  name: string;
+  ips: number;
+};
 export type Subscription = {
   id: string;
   name: string;
   alias?: string;
   user_agent?: string;
   quota_reset_day?: number;
+  max_concurrent_ips?: number;
+  billing?: "subscription" | "buyout";
   has_info_url?: boolean;
   fingerprint: string;
   envelope: string;
   owner: string;
 };
+export type MobileBundleTier = "important" | "standard" | "custom";
+export type MobileProviderDelivery = "proxy_url" | "direct_url";
+export type MobileBundle = {
+  id: string;
+  name: string;
+  owner: string;
+  tier?: MobileBundleTier;
+  reserved_ips: number;
+  grants: string[];
+  provider_roles: Record<string, "primary" | "reserve">;
+  provider_delivery: MobileProviderDelivery;
+  bypass_ssids?: string[];
+  revision: number;
+  token_hash?: string;
+  last_pulled_at?: string;
+  created_at: string;
+  updated_at: string;
+};
 export type Catalog = {
   sites: Record<string, Site>;
   subscriptions: Record<string, Subscription>;
+  mobile_bundles?: Record<string, MobileBundle>;
   fleet_policy?: FleetPolicy;
 };
 export type Change<T> = { result: T; write?: true; removeSnapshot?: string };
@@ -367,12 +394,24 @@ export type DeviceTokenBinding = {
   owner: string;
   site_id: string;
 };
+export type BundleTokenBinding = {
+  owner: string;
+  bundle_id: string;
+};
 export interface Store {
   catalog(ownerId: string): Promise<Catalog>;
   deviceContext?(
     ownerId: string,
     siteId: string,
   ): Promise<{ site: Site | null; fleet_policy?: FleetPolicy }>;
+  bundleContext?(
+    ownerId: string,
+    bundleId: string,
+  ): Promise<{
+    bundle: MobileBundle | null;
+    subscriptions: Record<string, Subscription>;
+    fleet_policy?: FleetPolicy;
+  }>;
   change<T>(ownerId: string, fn: (catalog: Catalog) => Change<T>): Promise<T>;
   snapshots(ownerId: string, ids: string[]): Promise<(Snapshot | null)[]>;
   heartbeat<T>(
@@ -384,5 +423,8 @@ export interface Store {
     ) => { result: T; snapshot?: Snapshot; writeSite?: boolean },
   ): Promise<T>;
   resolveDeviceToken(tokenHash: string): Promise<DeviceTokenBinding | null>;
+  resolveBundleToken?(tokenHash: string): Promise<BundleTokenBinding | null>;
   listTenantIds(): Promise<string[]>;
+  ping?(): Promise<boolean> | boolean;
+  close?(): Promise<void> | void;
 }

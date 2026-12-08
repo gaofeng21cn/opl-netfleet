@@ -24,12 +24,50 @@ export function only(value: RecordValue, keys: string[]) {
 }
 export const siteId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z][a-z0-9-]{1,47}$/.test(value);
+export const bundleId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z][a-z0-9_-]{1,47}$/.test(value);
 export const sourceId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z][a-z0-9_-]{1,47}$/.test(value);
 export const localSourceId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{1,48}$/.test(value);
 export const identifier = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z][a-z0-9_-]{0,47}$/i.test(value);
+export const validMaxConcurrentIps = (
+  value: unknown,
+): value is number | null =>
+  value === null ||
+  (typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= 1024);
+export const validBilling = (
+  value: unknown,
+): value is "subscription" | "buyout" =>
+  value === "subscription" || value === "buyout";
+export const validMobileBundleTier = (
+  value: unknown,
+): value is "important" | "standard" | "custom" =>
+  value === "important" || value === "standard" || value === "custom";
+export const validMobileProviderDelivery = (
+  value: unknown,
+): value is "proxy_url" | "direct_url" =>
+  value === "proxy_url" || value === "direct_url";
+export const validReservedIps = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  value >= 1 &&
+  value <= 64;
+export const validBypassSsids = (value: unknown): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= 16 &&
+  value.every(
+    (s) =>
+      validDisplayText(s, 32) &&
+      s.trim() === s &&
+      !/[:,]/.test(s) &&
+      s.toLowerCase() !== "default" &&
+      s.toLowerCase() !== "cellular",
+  );
 export const validDisplayText = (
   value: unknown,
   maxLength = 120,

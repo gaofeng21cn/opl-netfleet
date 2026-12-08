@@ -1,0 +1,291 @@
+/* ==========================================================================
+   OPL NetFleet Cloud — UniFi Site Manager × Swiss Minimalist Precision UI
+   Zero inline styles (strict CSP: style-src 'self'; img-src 'self' data:).
+   Two-tier radii (6px control / 8px surface), 1px crisp hairlines,
+   zero card drop shadows, 34px uniform controls, light & dark adaptive.
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas,
+    monospace;
+
+  /* Light palette — UniFi Cool Slate & Pure Surface */
+  --bg-canvas: #f4f6f8;
+  --bg-sidebar: #eef1f5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f8fafc;
+  --bg-hover: #f1f5f9;
+  --bg-selected: rgba(0, 111, 255, 0.07);
+  --bg-dirty: rgba(0, 111, 255, 0.045);
+  --bg-terminal: #0f172a;
+  --ink-terminal: #e2e8f0;
+
+  --ink-primary: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
+
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  /* Single primary brand accent — UniFi Electric Blue */
+  --accent: #006fff;
+  --accent-hover: #005ce6;
+  --accent-tint: rgba(0, 111, 255, 0.08);
+  --accent-soft: rgba(0, 111, 255, 0.14);
+  --accent-contrast: #ffffff;
+
+  /* Restrained semantic tokens */
+  --ok: #059669;
+  --ok-dot: #10b981;
+  --ok-bg: rgba(16, 185, 129, 0.1);
+  --ok-border: rgba(16, 185, 129, 0.24);
+
+  --warn: #b45309;
+  --warn-dot: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.11);
+  --warn-border: rgba(245, 158, 11, 0.28);
+
+  --danger: #dc2626;
+  --danger-dot: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.09);
+  --danger-border: rgba(239, 68, 68, 0.24);
+
+  /* Strict two-tier geometric radii + pill */
+  --radius-control: 6px;
+  --radius-surface: 8px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+
+  /* Control & layout dimensions */
+  --control-h: 34px;
+  --control-h-sm: 28px;
+  --topbar-h: 52px;
+  --sidebar-w: 228px;
+  --sidebar-rail-w: 56px;
+
+  /* Elevation strictly reserved for floating popovers, modals, apply-bar & toast */
+  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%2364748b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: #0c1017;
+    --bg-sidebar: #10151e;
+    --bg-surface: #151b24;
+    --bg-subtle: #1b222e;
+    --bg-hover: #212938;
+    --bg-selected: rgba(59, 147, 255, 0.13);
+    --bg-dirty: rgba(59, 147, 255, 0.08);
+    --bg-terminal: #090d13;
+    --ink-terminal: #e2e8f0;
+
+    --ink-primary: #f1f5f9;
+    --ink-secondary: #cbd5e1;
+    --ink-muted: #8b9bb4;
+
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.17);
+
+    --accent: #3b93ff;
+    --accent-hover: #5ca5ff;
+    --accent-tint: rgba(59, 147, 255, 0.14);
+    --accent-soft: rgba(59, 147, 255, 0.22);
+    --accent-contrast: #08111f;
+
+    --ok: #34d399;
+    --ok-dot: #10b981;
+    --ok-bg: rgba(16, 185, 129, 0.15);
+    --ok-border: rgba(52, 211, 153, 0.28);
+
+    --warn: #fbbf24;
+    --warn-dot: #f59e0b;
+    --warn-bg: rgba(245, 158, 11, 0.15);
+    --warn-border: rgba(251, 191, 36, 0.28);
+
+    --danger: #f87171;
+    --danger-dot: #ef4444;
+    --danger-bg: rgba(239, 68, 68, 0.15);
+    --danger-border: rgba(248, 113, 113, 0.3);
+
+    --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.52),
+      0 2px 8px rgba(0, 0, 0, 0.32);
+
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%238b9bb4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg-canvas: #0c1017;
+  --bg-sidebar: #10151e;
+  --bg-surface: #151b24;
+  --bg-subtle: #1b222e;
+  --bg-hover: #212938;
+  --bg-selected: rgba(59, 147, 255, 0.13);
+  --bg-dirty: rgba(59, 147, 255, 0.08);
+  --bg-terminal: #090d13;
+  --ink-terminal: #e2e8f0;
+
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #8b9bb4;
+
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.17);
+
+  --accent: #3b93ff;
+  --accent-hover: #5ca5ff;
+  --accent-tint: rgba(59, 147, 255, 0.14);
+  --accent-soft: rgba(59, 147, 255, 0.22);
+  --accent-contrast: #08111f;
+
+  --ok: #34d399;
+  --ok-dot: #10b981;
+  --ok-bg: rgba(16, 185, 129, 0.15);
+  --ok-border: rgba(52, 211, 153, 0.28);
+
+  --warn: #fbbf24;
+  --warn-dot: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.15);
+  --warn-border: rgba(251, 191, 36, 0.28);
+
+  --danger: #f87171;
+  --danger-dot: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.15);
+  --danger-border: rgba(248, 113, 113, 0.3);
+
+  --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.32);
+
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%238b9bb4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5'/%3E%3C/svg%3E");
+}
+
+/* --------------------------------------------------------------------------
+   Base & Typography
+   -------------------------------------------------------------------------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.28;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+code,
+pre,
+.tabular,
+.mono-xs,
+.mono-pill {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-xs {
+  font-size: 11.5px;
+}
+
+.muted,
+.muted-copy {
+  color: var(--ink-muted);
+}
+
+.muted-copy {
+  font-size: 12.5px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.no-margin {
+  margin: 0 !important;
+}
+
+.no-padding {
+  padding: 0 !important;
+}
+
+.no-top-margin {
+  margin-top: 0 !important;
+}
+
+.mr-auto {
+  margin-right: auto;
+}
+
+.justify-end {
+  justify-content: flex-end;
+}
+
+.justify-center {
+  justify-content: center;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}

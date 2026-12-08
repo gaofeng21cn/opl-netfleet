@@ -1,42 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RemoteCommandKind } from "../contracts.js";
 import {
+  aggregateSourceQuotas,
   api,
   ApiError,
   classifySite,
+  evaluateSiteSync,
   formatCommandKind,
-  formatSiteOptionLabel,
   isPolicySynced,
-  isRevisionSynced,
   resolveAuthErrorMessage,
   type AuthUser,
   type FleetActionResult,
   type FleetPolicy,
   type FleetPolicyInput,
+  type MobileBundleInput,
+  type PublicMobileBundle,
   type Site,
   type SiteConfigPatch,
   type Source,
   type ThemeMode,
 } from "./api.js";
+import { IconRefresh } from "./charts.js";
 import {
-  BrandMark,
-  IconClose,
-  IconMenu,
-  IconMonitor,
-  IconMoon,
-  IconOverview,
-  IconPolicy,
-  IconRefresh,
-  IconSearch,
-  IconSignOut,
-  IconSites,
-  IconSubscriptions,
-  IconSun,
-} from "./charts.js";
+  AppSidebar,
+  AppStatusbar,
+  AppTopbar,
+  hashForRoute,
+  parseHashRoute,
+  type Route,
+} from "./components/shell-chrome.js";
 import {
   CommandPaletteDialog,
   ConfirmDialog,
   ConnectDeviceDialog,
+  MobileBundleDialog,
+  MobileBundleUrlDialog,
   RenameSiteDialog,
   SubscriptionDialog,
   TokenRevealDialog,
@@ -45,55 +43,22 @@ import { InspectorDrawer, type InspectorTarget } from "./inspector.js";
 import {
   FleetPolicyView,
   LoginView,
+  MobileBundlesView,
   OverviewView,
   SiteDetailView,
   SubscriptionsView,
 } from "./views.js";
 
-type Route =
-  | { page: "overview" }
-  | { page: "policy" }
-  | { page: "subscriptions" }
-  | { page: "site"; siteId: string };
-
 const NARROW_MEDIA_QUERY = "(max-width: 720px)";
 const THEME_STORAGE_KEY = "opl-netfleet-cloud-theme";
-
-const THEME_LABELS: Record<ThemeMode, string> = {
-  system: "跟随系统",
-  light: "浅色",
-  dark: "深色",
-};
-
-function parseHashRoute(): Route {
-  const hash = window.location.hash.replace(/^#\/?/, "");
-  if (hash === "policy") return { page: "policy" };
-  if (hash === "subscriptions") return { page: "subscriptions" };
-  if (hash.startsWith("sites/")) {
-    const id = decodeURIComponent(hash.slice("sites/".length));
-    if (/^[a-z][a-z0-9-]{1,47}$/.test(id)) return { page: "site", siteId: id };
-  }
-  return { page: "overview" };
-}
-
-function hashForRoute(route: Route): string {
-  switch (route.page) {
-    case "overview":
-      return "#/overview";
-    case "policy":
-      return "#/policy";
-    case "subscriptions":
-      return "#/subscriptions";
-    case "site":
-      return `#/sites/${encodeURIComponent(route.siteId)}`;
-  }
-}
+const SIDEBAR_STORAGE_KEY = "opl-netfleet-cloud-sidebar-collapsed";
 
 export function App() {
   const [auth, setAuth] = useState<"loading" | "signed-out" | "signed-in">("loading");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [sites, setSites] = useState<Site[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
+  const [mobileBundles, setMobileBundles] = useState<PublicMobileBundle[]>([]);
   const [fleetPolicy, setFleetPolicy] = useState<FleetPolicy | null>(null);
   const [route, setRoute] = useState<Route>(() => parseHashRoute());
   const [error, setError] = useState(() => {
@@ -114,12 +79,27 @@ export function App() {
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string>("");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [isNarrow, setIsNarrow] = useState(() => window.matchMedia(NARROW_MEDIA_QUERY).matches);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
   const accountMenuRef = useRef<HTMLDetailsElement>(null);
+  const siteCrumbMenuRef = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SIDEBAR_STORAGE_KEY, sidebarCollapsed ? "1" : "0");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [sidebarCollapsed]);
 
   useEffect(() => {
     const media = window.matchMedia(NARROW_MEDIA_QUERY);
@@ -144,14 +124,27 @@ export function App() {
 
   useEffect(() => {
     const onPointerDown = (event: globalThis.MouseEvent) => {
-      const details = accountMenuRef.current;
-      if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
-        details.open = false;
+      const accountDetails = accountMenuRef.current;
+      if (
+        accountDetails?.open &&
+        event.target instanceof Node &&
+        !accountDetails.contains(event.target)
+      ) {
+        accountDetails.open = false;
+      }
+      const siteDetails = siteCrumbMenuRef.current;
+      if (
+        siteDetails?.open &&
+        event.target instanceof Node &&
+        !siteDetails.contains(event.target)
+      ) {
+        siteDetails.open = false;
       }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (accountMenuRef.current?.open) accountMenuRef.current.open = false;
+      if (siteCrumbMenuRef.current?.open) siteCrumbMenuRef.current.open = false;
       if (mobileNavOpen) closeMobileNav();
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -173,7 +166,18 @@ export function App() {
     open: false,
     source: null,
   });
+  const [mobileBundleDialog, setMobileBundleDialog] = useState<{
+    open: boolean;
+    bundle: PublicMobileBundle | null;
+  }>({
+    open: false,
+    bundle: null,
+  });
   const [issuedToken, setIssuedToken] = useState<{ id: string; device_token: string } | null>(null);
+  const [issuedBundleToken, setIssuedBundleToken] = useState<{
+    bundle: PublicMobileBundle;
+    bundle_token: string;
+  } | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -188,7 +192,9 @@ export function App() {
     connectOpen ||
     !!renameSiteTarget ||
     subDialog.open ||
+    mobileBundleDialog.open ||
     !!issuedToken ||
+    !!issuedBundleToken ||
     !!confirmState ||
     paletteOpen;
 
@@ -207,14 +213,18 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
-  const navigate = useCallback((next: Route) => {
-    const targetHash = hashForRoute(next);
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
-    }
-    setRoute(next);
-    if (mobileNavOpen) closeMobileNav();
-  }, [closeMobileNav, mobileNavOpen]);
+  const navigate = useCallback(
+    (next: Route) => {
+      const targetHash = hashForRoute(next);
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      }
+      setRoute(next);
+      if (siteCrumbMenuRef.current?.open) siteCrumbMenuRef.current.open = false;
+      if (mobileNavOpen) closeMobileNav();
+    },
+    [closeMobileNav, mobileNavOpen],
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -238,11 +248,14 @@ export function App() {
     setUser(null);
     setSites([]);
     setSources([]);
+    setMobileBundles([]);
     setFleetPolicy(null);
     setIssuedToken(null);
+    setIssuedBundleToken(null);
     setConfirmState(null);
     setConnectOpen(false);
     setRenameSiteTarget(null);
+    setInspector(null);
   }, []);
 
   const report = useCallback(
@@ -262,13 +275,19 @@ export function App() {
     const now = Date.now();
     const shouldFetchUser =
       !userRef.current || now - lastUserFetchAtRef.current >= 60_000;
-    const [meRes, siteRes, subRes, polRes] = await Promise.all([
+    const [meRes, siteRes, subRes, polRes, mbRes] = await Promise.all([
       shouldFetchUser
         ? api<AuthUser>("/auth/me")
         : Promise.resolve(userRef.current as AuthUser),
       api<{ sites: Site[] }>("/sites"),
       api<{ subscriptions: Source[] }>("/subscriptions"),
       api<{ policy: FleetPolicy | null }>("/policy"),
+      api<{ mobile_bundles: PublicMobileBundle[] }>("/mobile-bundles").catch(
+        (cause) =>
+          cause instanceof ApiError && cause.status === 404
+            ? { mobile_bundles: [] }
+            : Promise.reject(cause),
+      ),
     ]);
     userRef.current = meRes;
     if (shouldFetchUser) lastUserFetchAtRef.current = now;
@@ -276,6 +295,7 @@ export function App() {
     setUser(meRes);
     setSites(siteRes.sites);
     setSources(subRes.subscriptions);
+    setMobileBundles(mbRes.mobile_bundles ?? []);
     setFleetPolicy(polRes.policy ?? null);
     setAuth("signed-in");
     setLastUpdated(
@@ -400,6 +420,22 @@ export function App() {
     }
   }, [auth, route, activeSite, navigate]);
 
+  const quotaMap = useMemo(
+    () => aggregateSourceQuotas(sources, sites),
+    [sources, sites],
+  );
+
+  const inspectorVisible = useMemo(() => {
+    if (!inspector) return false;
+    if (inspector.kind === "exit") {
+      const s = sites.find((item) => item.id === inspector.siteId);
+      return Boolean(
+        s?.snapshot?.latest.egresses.some((e) => e.id === inspector.egressId),
+      );
+    }
+    return sources.some((item) => item.id === inspector.sourceId);
+  }, [inspector, sites, sources]);
+
   async function handleCreateSite(payload: {
     id: string;
     name: string;
@@ -409,7 +445,7 @@ export function App() {
       "/sites",
       "POST",
       { id: payload.id, name: payload.name },
-      `站点「${payload.id}」已创建。`,
+      `站点「${payload.name}」已创建。`,
     );
     if (!created) return false;
     if (payload.issueToken) {
@@ -441,6 +477,8 @@ export function App() {
     user_agent?: string;
     info_url?: string;
     quota_reset_day?: number | null;
+    max_concurrent_ips?: number | null;
+    billing?: "subscription" | "buyout" | null;
   }): Promise<boolean> {
     if (subDialog.source) {
       const body: Record<string, unknown> = {
@@ -448,6 +486,8 @@ export function App() {
         alias: payload.alias ?? "",
         user_agent: payload.user_agent ?? "clash.meta",
         quota_reset_day: payload.quota_reset_day ?? null,
+        max_concurrent_ips: payload.max_concurrent_ips ?? null,
+        billing: payload.billing ?? null,
       };
       if (payload.url) body.url = payload.url;
       if (payload.info_url) body.info_url = payload.info_url;
@@ -455,7 +495,7 @@ export function App() {
         `/subscriptions/${subDialog.source.id}`,
         "PUT",
         body,
-        `已更新订阅「${subDialog.source.id}」。`,
+        `已更新订阅「${payload.name}」。`,
       );
       return !!updated;
     }
@@ -463,9 +503,101 @@ export function App() {
       "/subscriptions",
       "POST",
       payload,
-      `已加密添加订阅「${payload.id}」。`,
+      `已加密添加订阅「${payload.name}」。`,
     );
     return !!created;
+  }
+
+  async function handleSaveMobileBundle(payload: MobileBundleInput): Promise<boolean> {
+    if (mobileBundleDialog.bundle) {
+      const { id: _ignoreId, ...patch } = payload;
+      const updated = await mutate<{ bundle: PublicMobileBundle }>(
+        `/mobile-bundles/${mobileBundleDialog.bundle.id}`,
+        "PUT",
+        patch,
+        `已更新移动设备订阅「${payload.name}」。`,
+      );
+      return !!updated;
+    }
+    const created = await mutate<{ bundle: PublicMobileBundle; bundle_token: string }>(
+      "/mobile-bundles",
+      "POST",
+      payload,
+      `已创建移动设备订阅「${payload.name}」。`,
+    );
+    if (!created) return false;
+    setIssuedBundleToken(created);
+    return true;
+  }
+
+  function requestRotateMobileBundleToken(bundle: PublicMobileBundle) {
+    if (!bundle.token_active) {
+      void mutate<{ id: string; bundle_token: string; bundle: PublicMobileBundle }>(
+        `/mobile-bundles/${bundle.id}/token`,
+        "POST",
+        undefined,
+        `已启用「${bundle.name}」并生成导入链接。`,
+      ).then((res) => {
+        if (res) {
+          setIssuedBundleToken({ bundle: res.bundle, bundle_token: res.bundle_token });
+        }
+      });
+      return;
+    }
+    setConfirmState({
+      title: `重新生成导入链接 · ${bundle.name}`,
+      message:
+        "重新生成后将签发新的 43 位专属导入链接，原链接立即失效，已导入原链接的客户端需更新为新链接。确定继续？",
+      confirmLabel: "确认重新生成",
+      danger: true,
+      action: async () => {
+        const res = await mutate<{
+          id: string;
+          bundle_token: string;
+          bundle: PublicMobileBundle;
+        }>(`/mobile-bundles/${bundle.id}/token`, "POST");
+        setConfirmState(null);
+        if (res) {
+          setIssuedBundleToken({ bundle: res.bundle, bundle_token: res.bundle_token });
+        }
+      },
+    });
+  }
+
+  function requestRevokeMobileBundleToken(bundle: PublicMobileBundle) {
+    setConfirmState({
+      title: `停用移动订阅并释放席位 · ${bundle.name}`,
+      message: `停用后「${bundle.name}」的导入链接将立即失效，并向全局席位池归还 ${bundle.reserved_ips} 个并发 IP 席位（配置本身保留，可随时重新启用）。`,
+      confirmLabel: "确认停用并释放席位",
+      danger: true,
+      action: async () => {
+        await mutate(
+          `/mobile-bundles/${bundle.id}/token`,
+          "DELETE",
+          undefined,
+          `已停用「${bundle.name}」并释放并发 IP 席位。`,
+        );
+        setConfirmState(null);
+      },
+    });
+  }
+
+  function requestDeleteMobileBundle(bundle: PublicMobileBundle) {
+    setConfirmState({
+      title: `删除移动设备订阅 · ${bundle.name}`,
+      message: `删除「${bundle.name}」将永久撤销其专属导入链接并释放占用的并发 IP 席位，确定继续？`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: async () => {
+        await mutate(
+          `/mobile-bundles/${bundle.id}`,
+          "DELETE",
+          undefined,
+          `已删除移动设备订阅「${bundle.name}」。`,
+        );
+        setConfirmState(null);
+      },
+    });
   }
 
   function siteLabelById(id: string): string {
@@ -477,7 +609,7 @@ export function App() {
       "/policy",
       "PUT",
       input,
-      "统一策略已保存，正在自动同步至全部在线站点。",
+      "统一策略已保存，正在自动下发至全部在线站点。",
     );
     return !!res;
   }
@@ -491,7 +623,7 @@ export function App() {
       `/sites/${siteId}/config`,
       "PUT",
       patch,
-      `站点「${label}」配置变更已加入下发队列，正在等待设备同步。`,
+      `站点「${label}」配置变更已加入下发队列。`,
     );
     return !!res;
   }
@@ -505,7 +637,7 @@ export function App() {
       `/sites/${siteId}/actions`,
       "POST",
       payload ? { kind, payload } : { kind },
-      `${formatCommandKind(kind)} 指令已下发。`,
+      `${formatCommandKind(kind)}指令已下发。`,
     );
     return !!res;
   }
@@ -531,7 +663,7 @@ export function App() {
     } else if (res.dispatched_count > 0) {
       showToast(`已向 ${res.dispatched_count} 个站点下发${label}，正在等待设备回执。`);
     } else {
-      showToast(`本次未下发${label}（${res.skipped_count} 个站点已跳过或无需升级）。`);
+      showToast(`本次未下发${label}（${res.skipped_count} 个站点已跳过或已是最新）。`);
     }
     return true;
   }
@@ -549,7 +681,7 @@ export function App() {
     const suffix = targets.length > 5 ? ` 等共 ${targets.length} 台在线站点` : "";
     setConfirmState({
       title: `一键升级 ${targets.length} 个站点`,
-      message: `确认向以下在线站点推送软件升级：${summary}${suffix}？路由器将校验 SHA-256/包结构并保留 60 秒健康回退保护，离线或升级中站点会自动跳过。`,
+      message: `确认向以下在线站点推送软件升级：${summary}${suffix}？路由器将自动校验包签名与 SHA-256，并保留 60 秒健康回退保护。`,
       confirmLabel: `确认升级（${targets.length}）`,
       action: async () => {
         await handleDispatchFleetAction("apply_software_update", {
@@ -573,10 +705,10 @@ export function App() {
       return;
     }
     setConfirmState({
-      title: `轮转设备凭据 · ${site.name}`,
+      title: `重新签发设备凭据 · ${site.name}`,
       message:
-        "轮转后将生成新的一次性设备凭据，路由器当前使用的旧凭据会立即失效。确定继续？",
-      confirmLabel: "确认轮转",
+        "重新签发后将生成新的一次性设备凭据，路由器当前使用的旧凭据会立即失效。确定继续？",
+      confirmLabel: "确认重新签发",
       danger: true,
       action: async () => {
         const issued = await mutate<{ id: string; device_token: string }>(
@@ -593,7 +725,7 @@ export function App() {
     setConfirmState({
       title: `吊销设备凭据 · ${site.name}`,
       message:
-        "吊销后该路由器将立即停止云端状态上报与订阅同步，直到重新签发并写入新凭据。",
+        "吊销后该路由器将立即停止云端状态上报与订阅同步，但保留局域网既有运行配置，直到重新配对或写入新凭据。",
       confirmLabel: "确认吊销",
       danger: true,
       action: async () => {
@@ -610,9 +742,9 @@ export function App() {
 
   function requestDeleteSite(site: Site) {
     setConfirmState({
-      title: `删除站点 · ${site.name}`,
-      message: `删除「${site.name}」（标识 ${site.id}）将永久清除其设备凭据、订阅授权与历史快照，确定继续？`,
-      confirmLabel: "删除站点",
+      title: `删除网关站点 · ${site.name}`,
+      message: `删除「${site.name}」（标识 ${site.id}）将永久清除其云端设备凭据、订阅授权与历史监控快照，该操作不可撤销。确定删除？`,
+      confirmLabel: "确认永久删除",
       danger: true,
       action: async () => {
         const ok = await mutate(
@@ -631,8 +763,8 @@ export function App() {
 
   function requestDeleteSubscription(source: Source) {
     setConfirmState({
-      title: `删除订阅 · ${source.name}`,
-      message: `删除「${source.name}」会从所有已授权站点移除该订阅，并同步更新设备订阅列表。`,
+      title: `删除上游订阅 · ${source.name}`,
+      message: `删除「${source.name}」会从所有已授权网关站点与移动设备订阅中移除该订阅源。确定继续？`,
       confirmLabel: "确认删除",
       danger: true,
       action: async () => {
@@ -652,7 +784,7 @@ export function App() {
       <main className="login-shell">
         <div className="loading-state" role="status">
           <IconRefresh spinning />
-          <span>正在检查登录会话…</span>
+          <span>正在验证 OPL Cloud 登录会话…</span>
         </div>
       </main>
     );
@@ -670,12 +802,16 @@ export function App() {
 
   const drawerOpen = isNarrow && mobileNavOpen;
   const onlineSites = sites.filter((s) => s.online).length;
-  const syncedSites = sites.filter(isRevisionSynced).length;
+  const syncedSites = sites.filter((s) => evaluateSiteSync(s, fleetPolicy).synced).length;
+  const activeMobileCount = mobileBundles.filter((b) => b.token_active).length;
+  const activeSiteHealth = activeSite ? classifySite(activeSite, fleetPolicy).health : "online";
 
   return (
     <div
       className={
-        sidebarCollapsed ? "app-shell is-sidebar-collapsed" : "app-shell"
+        sidebarCollapsed && !isNarrow
+          ? "app-shell is-sidebar-collapsed"
+          : "app-shell"
       }
     >
       {drawerOpen && (
@@ -688,375 +824,194 @@ export function App() {
         />
       )}
 
-      <aside id="main-sidebar" className={drawerOpen ? "sidebar is-open" : "sidebar"}>
-        <div className="sidebar-head">
-          <button
-            type="button"
-            className="sidebar-brand"
-            onClick={() => navigate({ page: "overview" })}
-          >
-            <BrandMark />
-            <span className="brand-text">NetFleet Cloud</span>
-          </button>
-          <button
-            ref={drawerCloseRef}
-            type="button"
-            className="icon-btn drawer-close-btn"
-            aria-label="关闭导航菜单"
-            onClick={closeMobileNav}
-          >
-            <IconClose />
-          </button>
-        </div>
-
-        <nav className="sidebar-nav" aria-label="主导航">
-          <button
-            type="button"
-            className={route.page === "overview" ? "nav-item is-active" : "nav-item"}
-            aria-current={route.page === "overview" ? "page" : undefined}
-            onClick={() => navigate({ page: "overview" })}
-          >
-            <IconOverview />
-            <span className="nav-label">站点总览</span>
-          </button>
-          <button
-            type="button"
-            className={route.page === "policy" ? "nav-item is-active" : "nav-item"}
-            aria-current={route.page === "policy" ? "page" : undefined}
-            onClick={() => navigate({ page: "policy" })}
-          >
-            <IconPolicy />
-            <span className="nav-label">统一策略</span>
-            {fleetPolicy && (
-              <span className="count-badge tabular">v{fleetPolicy.revision}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={
-              route.page === "subscriptions" ? "nav-item is-active" : "nav-item"
-            }
-            aria-current={route.page === "subscriptions" ? "page" : undefined}
-            onClick={() => navigate({ page: "subscriptions" })}
-          >
-            <IconSubscriptions />
-            <span className="nav-label">订阅库</span>
-            <span className="count-badge tabular">{sources.length}</span>
-          </button>
-
-          <div className="nav-section">
-            <div className="nav-section-head">
-              <IconSites />
-              <span>纳管站点</span>
-              <span className="count-badge tabular">{sites.length}</span>
-            </div>
-            <div className="nav-site-list">
-              {sites.map((site) => {
-                const { health } = classifySite(site);
-                const selected =
-                  route.page === "site" && route.siteId === site.id;
-                return (
-                  <button
-                    key={site.id}
-                    type="button"
-                    className={
-                      selected ? "nav-sub-item is-active" : "nav-sub-item"
-                    }
-                    aria-current={selected ? "page" : undefined}
-                    onClick={() => navigate({ page: "site", siteId: site.id })}
-                  >
-                    <span
-                      className={`status-dot is-${health}`}
-                      aria-hidden="true"
-                    />
-                    <span className="nav-site-name">
-                      {formatSiteOptionLabel(site, sites)}
-                    </span>
-                  </button>
-                );
-              })}
-              {sites.length === 0 && (
-                <span className="nav-empty muted">暂无站点</span>
-              )}
-            </div>
-          </div>
-        </nav>
-      </aside>
-
-      <div className="workspace">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button
-              ref={sidebarToggleRef}
-              type="button"
-              className="icon-btn sidebar-toggle-btn"
-              aria-controls="main-sidebar"
-              aria-expanded={isNarrow ? mobileNavOpen : !sidebarCollapsed}
-              aria-label={isNarrow
-                ? (mobileNavOpen ? "关闭导航菜单" : "打开导航菜单")
-                : (sidebarCollapsed ? "展开导航侧栏" : "收起导航侧栏")}
-              onClick={() => {
-                if (isNarrow) setMobileNavOpen((prev) => !prev);
-                else setSidebarCollapsed((prev) => !prev);
-              }}
-            >
-              <IconMenu />
-            </button>
-            {sites.length > 0 ? (
-              <div className="site-switcher-wrap">
-                <label htmlFor="unifi-site-switcher" className="sr-only">
-                  切换站点视图
-                </label>
-                <select
-                  id="unifi-site-switcher"
-                  className="site-switcher"
-                  value={route.page === "site" ? route.siteId : ""}
-                  onChange={(event) => {
-                    const nextId = event.target.value;
-                    if (nextId) navigate({ page: "site", siteId: nextId });
-                    else navigate({ page: "overview" });
-                  }}
-                >
-                  <option value="">全部站点 ({sites.length})</option>
-                  {sites.map((site) => (
-                    <option key={site.id} value={site.id}>
-                      {formatSiteOptionLabel(site, sites)}
-                      {site.online ? "" : "（离线）"}
-                    </option>
-                  ))}
-                </select>
-                {route.page === "policy" && (
-                  <span className="topbar-context-pill">统一策略</span>
-                )}
-                {route.page === "subscriptions" && (
-                  <span className="topbar-context-pill">订阅库</span>
-                )}
-              </div>
-            ) : (
-              <span className="crumb-current">
-                {route.page === "policy"
-                  ? "统一策略"
-                  : route.page === "subscriptions"
-                    ? "订阅库"
-                    : "全部站点"}
-              </span>
-            )}
-          </div>
-
-          <div className="topbar-right">
-            <button
-              type="button"
-              className={
-                hasBurstOrPending
-                  ? "sync-status-btn is-burst tabular"
-                  : "sync-status-btn tabular"
-              }
-              disabled={busy}
-              aria-label="立即刷新状态"
-              title={
-                lastUpdated
-                  ? `点击立即刷新 · 最近更新 ${lastUpdated}`
-                  : "点击立即刷新"
-              }
-              onClick={() => void load().catch(report)}
-            >
-              <IconRefresh spinning={busy} />
-              <span className="sync-status-label">
-                {hasBurstOrPending ? "3s 跟踪" : "15s 同步"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="search-trigger"
-              onClick={() => setPaletteOpen(true)}
-            >
-              <IconSearch />
-              <span className="search-trigger-label">快速搜索…</span>
-              <kbd className="kbd-pill">⌘K</kbd>
-            </button>
-
-            <details ref={accountMenuRef} className="account-menu">
-              <summary
-                className="account-menu-trigger"
-                aria-label="账户与外观设置"
-              >
-                <span className="account-avatar" aria-hidden="true">
-                  {(user?.email?.[0] ?? "U").toUpperCase()}
-                </span>
-                <span className="account-email hide-xs">
-                  {user?.email || "账户"}
-                </span>
-              </summary>
-              <div className="account-menu-popover">
-                {user?.email && (
-                  <div className="account-menu-head">
-                    <span className="muted">当前登录账号</span>
-                    <strong className="mono-xs">{user.email}</strong>
-                  </div>
-                )}
-                <div className="account-theme-block">
-                  <span className="muted">外观主题</span>
-                  <div className="account-theme-row" role="group" aria-label="选择外观主题">
-                    {(["system", "light", "dark"] as ThemeMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        className={
-                          theme === mode ? "pill-btn is-active" : "pill-btn"
-                        }
-                        aria-pressed={theme === mode}
-                        onClick={() => setTheme(mode)}
-                      >
-                        {mode === "light" ? (
-                          <IconSun />
-                        ) : mode === "dark" ? (
-                          <IconMoon />
-                        ) : (
-                          <IconMonitor />
-                        )}
-                        <span>{THEME_LABELS[mode]}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn danger-outline btn-sm account-logout-btn"
-                  disabled={busy}
-                  onClick={() => {
-                    if (accountMenuRef.current) accountMenuRef.current.open = false;
-                    void handleLogout();
-                  }}
-                >
-                  <IconSignOut />
-                  <span>退出登录</span>
-                </button>
-              </div>
-            </details>
-          </div>
-        </header>
-
-        <main className="main-content">
-          {error && (
-            <div className="callout is-danger" role="alert">
-              <span>{error}</span>
-              <button
-                type="button"
-                className="btn-inline-link"
-                onClick={() => setError("")}
-              >
-                关闭
-              </button>
-            </div>
-          )}
-
-          {route.page === "overview" && (
-            <OverviewView
-              sites={sites}
-              sources={sources}
-              busy={busy}
-              onOpenSite={(siteId) => navigate({ page: "site", siteId })}
-              onConnectDevice={() => setConnectOpen(true)}
-              onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
-              onDispatchAction={handleDispatchAction}
-              onDispatchFleetCheck={() => handleDispatchFleetAction("check_software_update")}
-              onRequestFleetUpgrade={requestFleetUpgrade}
-              onInspect={setInspector}
-            />
-          )}
-
-          {route.page === "policy" && (
-            <FleetPolicyView
-              policy={fleetPolicy}
-              sites={sites}
-              busy={busy}
-              onSavePolicy={handleSaveFleetPolicy}
-              onOpenSite={(siteId) => navigate({ page: "site", siteId })}
-            />
-          )}
-
-          {route.page === "site" && activeSite && (
-            <SiteDetailView
-              site={activeSite}
-              sites={sites}
-              sources={sources}
-              fleetPolicy={fleetPolicy}
-              busy={busy}
-              onRenameSite={(target) => setRenameSiteTarget(target)}
-              onSaveSiteConfig={handleSaveSiteConfig}
-              onDispatchAction={handleDispatchAction}
-              onRotateToken={requestRotateToken}
-              onRevokeToken={requestRevokeToken}
-              onDeleteSite={requestDeleteSite}
-              onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
-              onOpenPolicy={() => navigate({ page: "policy" })}
-              onInspect={setInspector}
-            />
-          )}
-
-          {route.page === "subscriptions" && (
-            <SubscriptionsView
-              sites={sites}
-              sources={sources}
-              busy={busy}
-              onAddSubscription={() =>
-                setSubDialog({ open: true, source: null })
-              }
-              onEditSubscription={(source) =>
-                setSubDialog({ open: true, source })
-              }
-              onDeleteSubscription={requestDeleteSubscription}
-              onSaveSiteGrants={async (siteId, subscription_ids) =>
-                !!(await mutate(
-                  `/sites/${siteId}/grants`,
-                  "PUT",
-                  { subscription_ids },
-                  `已保存站点「${siteLabelById(siteId)}」的订阅授权。`,
-                ))
-              }
-              onOpenSite={(siteId) => navigate({ page: "site", siteId })}
-              onInspect={setInspector}
-            />
-          )}
-        </main>
-
-        <footer className="statusbar">
-          <div className="statusbar-left tabular">
-            <span
-              className={
-                onlineSites === sites.length && sites.length > 0
-                  ? "status-dot is-online"
-                  : "status-dot is-warn"
-              }
-              aria-hidden="true"
-            />
-            <span>
-              {onlineSites}/{sites.length} 在线 · {syncedSites} 已同步 ·{" "}
-              {sources.length} 条加密订阅
-            </span>
-          </div>
-          <div className="statusbar-right mono-xs muted">
-            {lastUpdated
-              ? `更新于 ${lastUpdated} · ${hasBurstOrPending ? "3s 快速跟踪" : "15s 监视"}`
-              : "自动实时监视"}
-          </div>
-        </footer>
-      </div>
-
-      <InspectorDrawer
-        target={inspector}
+      <AppSidebar
+        route={route}
         sites={sites}
         sources={sources}
-        busy={busy}
-        onClose={() => setInspector(null)}
-        onDispatchAction={async (siteId, kind, payload) => {
-          await handleDispatchAction(siteId, kind, payload);
-        }}
-        onEditSubscription={(source) => setSubDialog({ open: true, source })}
-        onDeleteSubscription={requestDeleteSubscription}
-        onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+        mobileBundles={mobileBundles}
+        fleetPolicy={fleetPolicy}
+        drawerOpen={drawerOpen}
+        drawerCloseRef={drawerCloseRef}
+        onCloseMobileNav={closeMobileNav}
+        onNavigate={navigate}
       />
+
+      <div className="workspace">
+        <AppTopbar
+          route={route}
+          sites={sites}
+          activeSite={activeSite}
+          activeSiteHealth={activeSiteHealth}
+          fleetPolicy={fleetPolicy}
+          user={user}
+          theme={theme}
+          busy={busy}
+          hasBurstOrPending={hasBurstOrPending}
+          lastUpdated={lastUpdated}
+          isNarrow={isNarrow}
+          mobileNavOpen={mobileNavOpen}
+          sidebarCollapsed={sidebarCollapsed}
+          sidebarToggleRef={sidebarToggleRef}
+          siteCrumbMenuRef={siteCrumbMenuRef}
+          accountMenuRef={accountMenuRef}
+          onToggleSidebar={() => {
+            if (isNarrow) setMobileNavOpen((prev) => !prev);
+            else setSidebarCollapsed((prev) => !prev);
+          }}
+          onNavigate={navigate}
+          onRefresh={() => void load().catch(report)}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onSetTheme={setTheme}
+          onLogout={() => void handleLogout()}
+        />
+
+        <div
+          className={
+            inspectorVisible ? "workspace-body has-inspector" : "workspace-body"
+          }
+        >
+          <main className="main-content">
+            {error && (
+              <div className="callout is-danger" role="alert">
+                <span>{error}</span>
+                <button
+                  type="button"
+                  className="btn-inline-link"
+                  onClick={() => setError("")}
+                >
+                  关闭
+                </button>
+              </div>
+            )}
+
+            {route.page === "overview" && (
+              <OverviewView
+                sites={sites}
+                fleetPolicy={fleetPolicy}
+                inspector={inspector}
+                busy={busy}
+                onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+                onConnectDevice={() => setConnectOpen(true)}
+                onDispatchAction={handleDispatchAction}
+                onDispatchFleetCheck={() =>
+                  handleDispatchFleetAction("check_software_update")
+                }
+                onRequestFleetUpgrade={requestFleetUpgrade}
+                onInspect={setInspector}
+              />
+            )}
+
+            {route.page === "policy" && (
+              <FleetPolicyView
+                policy={fleetPolicy}
+                sites={sites}
+                busy={busy}
+                onSavePolicy={handleSaveFleetPolicy}
+                onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+              />
+            )}
+
+            {route.page === "site" && activeSite && (
+              <SiteDetailView
+                site={activeSite}
+                sites={sites}
+                sources={sources}
+                fleetPolicy={fleetPolicy}
+                inspector={inspector}
+                busy={busy}
+                onRenameSite={(target) => setRenameSiteTarget(target)}
+                onSaveSiteConfig={handleSaveSiteConfig}
+                onDispatchAction={handleDispatchAction}
+                onRotateToken={requestRotateToken}
+                onRevokeToken={requestRevokeToken}
+                onDeleteSite={requestDeleteSite}
+                onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
+                onOpenPolicy={() => navigate({ page: "policy" })}
+                onInspect={setInspector}
+              />
+            )}
+
+            {route.page === "subscriptions" && (
+              <SubscriptionsView
+                sites={sites}
+                sources={sources}
+                quotaMap={quotaMap}
+                fleetPolicy={fleetPolicy}
+                inspector={inspector}
+                busy={busy}
+                onAddSubscription={() =>
+                  setSubDialog({ open: true, source: null })
+                }
+                onEditSubscription={(source) =>
+                  setSubDialog({ open: true, source })
+                }
+                onDeleteSubscription={requestDeleteSubscription}
+                onSaveSiteGrants={async (siteId, subscription_ids) =>
+                  !!(await mutate(
+                    `/sites/${siteId}/grants`,
+                    "PUT",
+                    { subscription_ids },
+                    `已保存站点「${siteLabelById(siteId)}」的订阅授权。`,
+                  ))
+                }
+                onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+                onOpenMobile={() => navigate({ page: "mobile" })}
+                onInspect={setInspector}
+              />
+            )}
+
+            {route.page === "mobile" && (
+              <MobileBundlesView
+                sources={sources}
+                mobileBundles={mobileBundles}
+                busy={busy}
+                onCreateMobileBundle={() =>
+                  setMobileBundleDialog({
+                    open: true,
+                    bundle: null,
+                  })
+                }
+                onEditMobileBundle={(bundle) =>
+                  setMobileBundleDialog({
+                    open: true,
+                    bundle,
+                  })
+                }
+                onRotateMobileBundleToken={requestRotateMobileBundleToken}
+                onRevokeMobileBundleToken={requestRevokeMobileBundleToken}
+                onDeleteMobileBundle={requestDeleteMobileBundle}
+                onOpenSubscriptions={() => navigate({ page: "subscriptions" })}
+              />
+            )}
+          </main>
+
+          <InspectorDrawer
+            target={inspector}
+            sites={sites}
+            sources={sources}
+            quotaMap={quotaMap}
+            busy={busy}
+            onClose={() => setInspector(null)}
+            onDispatchAction={async (siteId, kind, payload) => {
+              await handleDispatchAction(siteId, kind, payload);
+            }}
+            onEditSubscription={(source) => setSubDialog({ open: true, source })}
+            onDeleteSubscription={requestDeleteSubscription}
+            onOpenSite={(siteId) => navigate({ page: "site", siteId })}
+          />
+        </div>
+
+        <AppStatusbar
+          onlineSites={onlineSites}
+          totalSites={sites.length}
+          syncedSites={syncedSites}
+          totalSources={sources.length}
+          activeMobileCount={activeMobileCount}
+          totalMobileBundles={mobileBundles.length}
+          hasBurstOrPending={hasBurstOrPending}
+          lastUpdated={lastUpdated}
+        />
+      </div>
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">
@@ -1066,6 +1021,7 @@ export function App() {
 
       <ConnectDeviceDialog
         open={connectOpen}
+        existingSites={sites}
         busy={busy}
         onClose={() => setConnectOpen(false)}
         onManualCreate={handleCreateSite}
@@ -1080,9 +1036,23 @@ export function App() {
       <SubscriptionDialog
         open={subDialog.open}
         source={subDialog.source}
+        existingSources={sources}
         busy={busy}
         onClose={() => setSubDialog({ open: false, source: null })}
         onSubmit={handleSaveSubscription}
+      />
+      <MobileBundleDialog
+        open={mobileBundleDialog.open}
+        bundle={mobileBundleDialog.bundle}
+        existingBundles={mobileBundles}
+        sources={sources}
+        busy={busy}
+        onClose={() => setMobileBundleDialog({ open: false, bundle: null })}
+        onSubmit={handleSaveMobileBundle}
+      />
+      <MobileBundleUrlDialog
+        issued={issuedBundleToken}
+        onClose={() => setIssuedBundleToken(null)}
       />
       <TokenRevealDialog
         issued={issuedToken}
@@ -1099,14 +1069,23 @@ export function App() {
         open={paletteOpen}
         sites={sites}
         sources={sources}
+        mobileBundles={mobileBundles}
+        fleetPolicy={fleetPolicy}
         theme={theme}
         onClose={() => setPaletteOpen(false)}
         onNavigateOverview={() => navigate({ page: "overview" })}
         onNavigateSite={(siteId) => navigate({ page: "site", siteId })}
         onNavigateSubscriptions={() => navigate({ page: "subscriptions" })}
+        onNavigateMobile={() => navigate({ page: "mobile" })}
         onNavigatePolicy={() => navigate({ page: "policy" })}
         onConnectDevice={() => setConnectOpen(true)}
         onAddSubscription={() => setSubDialog({ open: true, source: null })}
+        onCreateMobileBundle={() =>
+          setMobileBundleDialog({ open: true, bundle: null })
+        }
+        onInspectSubscription={(sourceId) =>
+          setInspector({ kind: "subscription", sourceId })
+        }
         onCycleTheme={cycleTheme}
         onRefresh={() => void load().catch(report)}
       />

@@ -226,14 +226,23 @@ export class OplGatewayIdentityProvider implements IdentityProvider {
         redirect: "error",
       });
       if (!response.ok) return null;
-      const body = await response.json();
+      const body = (await response.json()) as {
+        code?: unknown;
+        data?: {
+          id?: unknown;
+          subject?: unknown;
+          status?: unknown;
+          email?: unknown;
+          role?: unknown;
+        };
+      } | null;
       const user = body?.data;
       const subject = user?.id ?? user?.subject;
       if (
         body?.code !== 0 ||
         user?.status !== "active" ||
         !(
-          (Number.isSafeInteger(subject) && subject > 0) ||
+          (Number.isSafeInteger(subject) && (subject as number) > 0) ||
           (typeof subject === "string" &&
             /^[a-zA-Z0-9_-]{1,100}$/.test(subject))
         )
@@ -286,7 +295,13 @@ export class OplGatewayIdentityProvider implements IdentityProvider {
         redirect: "error",
       });
       if (!response.ok) return null;
-      const body = await response.json();
+      const body = (await response.json()) as {
+        code?: unknown;
+        data?: {
+          access_token?: unknown;
+          refresh_token?: unknown;
+        };
+      } | null;
       const token = body?.data?.access_token;
       if (body?.code !== 0 || typeof token !== "string" || !token) {
         return null;

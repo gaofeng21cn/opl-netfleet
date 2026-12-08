@@ -1,70 +1,149 @@
+import { existsSync, readFileSync } from "node:fs";
 import {
   createServer,
   type IncomingMessage,
+  type Server,
   type ServerResponse,
 } from "node:http";
-import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { CloudApp, SESSION_MAX_AGE_SECONDS } from "./app.js";
+import {
+  dispatchDeclarativeJsonRoute,
+  readRequestBodyJson,
+  redactRouteForLog,
+} from "./http-routes.js";
 import { OIDC_TX_COOKIE_NAME, OIDC_TX_MAX_AGE_SECONDS } from "./oidc.js";
 import { FirestoreStore, SqliteStore } from "./store.js";
 
-const files = { js: "text/javascript", css: "text/css", html: "text/html" };
+const STATIC_MIMES = {
+  js: "text/javascript",
+  css: "text/css",
+  html: "text/html",
+  svg: "image/svg+xml",
+} as const;
 
-async function body(request: IncomingMessage) {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > 262144) return null;
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return null;
-  }
+export type RouteErrorLogEntry = {
+  method: string;
+  route: string;
+  error_name: string;
+  error_code?: string;
+};
+
+export type CloudServerOptions = {
+  headersTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  keepAliveTimeoutMs?: number;
+  onError?: (entry: RouteErrorLogEntry) => void;
+};
+
+function defaultErrorLogger(entry: RouteErrorLogEntry) {
+  console.error(
+    JSON.stringify({
+      level: "error",
+      event: "unhandled_route_error",
+      ...entry,
+    }),
+  );
 }
 
-function json(
+function sendJson(
   response: ServerResponse,
   status: number,
   value: unknown,
-  headers = {},
+  headers: Record<string, string | string[]> = {},
+  headOnly = false,
 ) {
+  const payload = Buffer.from(JSON.stringify(value), "utf8");
   response.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    "content-length": String(payload.byteLength),
     ...headers,
   });
-  response.end(JSON.stringify(value));
+  response.end(headOnly ? undefined : payload);
 }
 
-async function route(app: CloudApp, request: IncomingMessage, response: ServerResponse) {
+function resolvePublicOrigin(headers: Headers): string {
+  const configured = process.env.OPL_NETFLEET_CLOUD_PUBLIC_ORIGIN?.trim().replace(
+    /\/+$/,
+    "",
+  );
+  if (configured && /^https?:\/\/[A-Za-z0-9.:-]+$/i.test(configured)) {
+    return configured;
+  }
+  const rawHost = (
+    headers.get("x-forwarded-host") ??
+    headers.get("host") ??
+    "localhost"
+  )
+    .split(",")[0]!
+    .trim();
+  const safeHost = /^[A-Za-z0-9.:-]+$/.test(rawHost) ? rawHost : "localhost";
+  const fwdProto = headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+    .toLowerCase();
+  const isLoopback = /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(
+    safeHost,
+  );
+  const proto =
+    fwdProto === "http" || fwdProto === "https"
+      ? fwdProto
+      : isLoopback
+        ? "http"
+        : "https";
+  return `${proto}://${safeHost}`;
+}
+
+async function route(
+  app: CloudApp,
+  request: IncomingMessage,
+  response: ServerResponse,
+) {
   response.setHeader("x-content-type-options", "nosniff");
   response.setHeader(
     "content-security-policy",
-    "default-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   );
+
   const parsedUrl = new URL(request.url ?? "/", "http://localhost");
   const path = parsedUrl.pathname;
-  const method = request.method;
+  const method = request.method ?? "GET";
+  const isHead = method === "HEAD";
+  const isGetOrHead = method === "GET" || isHead;
+
   const headers = new Headers();
-  for (const [key, value] of Object.entries(request.headers))
+  for (const [key, value] of Object.entries(request.headers)) {
     if (typeof value === "string") headers.set(key, value);
+  }
+
   const secure =
     !!process.env.K_SERVICE ||
     process.env.OPL_NETFLEET_CLOUD_SECURE_COOKIE !== "0";
-  if (method === "GET" && ["/readyz", "/healthz"].includes(path))
-    return json(response, 200, { status: "ok" });
+
+  if (isGetOrHead && path === "/healthz") {
+    return sendJson(response, 200, { status: "ok" }, {}, isHead);
+  }
+  if (isGetOrHead && path === "/readyz") {
+    const ok = await app.ready();
+    return sendJson(
+      response,
+      ok ? 200 : 503,
+      { status: ok ? "ok" : "unavailable" },
+      {},
+      isHead,
+    );
+  }
 
   if (path.startsWith("/api/")) {
     if (
-      ["POST", "PUT", "DELETE"].includes(method ?? "") &&
+      ["POST", "PUT", "DELETE"].includes(method) &&
       headers.get("sec-fetch-site") === "cross-site"
     ) {
-      return json(response, 403, { error: "origin_forbidden" });
+      return sendJson(response, 403, { error: "origin_forbidden" });
     }
+
     const sessionCookieString = (value: string, age: number) =>
       `opl_netfleet_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
     const oidcTxCookieString = (value: string, age: number) =>
@@ -79,6 +158,7 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
       }
       return undefined;
     })();
+
     if (method === "GET" && path === "/api/v1/auth/oidc/login") {
       const started = app.oidcStart(
         parsedUrl.searchParams.get("return_to"),
@@ -95,8 +175,13 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
         });
         return response.end();
       }
-      return json(response, started.status, started.body ?? { error: "oidc_unconfigured" });
+      return sendJson(
+        response,
+        started.status,
+        started.body ?? { error: "oidc_unconfigured" },
+      );
     }
+
     if (method === "GET" && path === "/api/v1/auth/oidc/callback") {
       const callback = await app.oidcCallback(
         parsedUrl.searchParams,
@@ -116,148 +201,307 @@ async function route(app: CloudApp, request: IncomingMessage, response: ServerRe
       });
       return response.end();
     }
+
     if (method === "POST" && path === "/api/v1/auth/login") {
-      const login = await app.login(await body(request));
-      return json(
+      const login = await app.login(await readRequestBodyJson(request));
+      return sendJson(
         response,
         login.status,
         login.body,
         login.session ? cookie(login.session, SESSION_MAX_AGE_SECONDS) : {},
       );
     }
-    if (method === "POST" && path === "/api/v1/auth/logout")
-      return json(response, 200, { ok: true }, cookie("", 0));
+
+    if (method === "POST" && path === "/api/v1/auth/logout") {
+      return sendJson(response, 200, { ok: true }, cookie("", 0));
+    }
 
     const rulesetMatch = path.match(
       /^\/api\/v1\/agent\/rulesets\/([a-z0-9][a-z0-9-]{0,63}(?:\.mrs)?)$/,
     );
-    if (method === "GET" && rulesetMatch) {
+    if (isGetOrHead && rulesetMatch) {
       const rsResult = await app.agentRuleset(
         headers,
-        rulesetMatch[1],
+        rulesetMatch[1]!,
         parsedUrl.searchParams.get("sha256"),
       );
       if ("rawBody" in rsResult) {
         if (!rsResult.rawBody || rsResult.rawBody.byteLength === 0) {
-          return json(response, 404, { error: "ruleset_not_found" });
+          return sendJson(
+            response,
+            404,
+            { error: "ruleset_not_found" },
+            {},
+            isHead,
+          );
         }
         response.writeHead(rsResult.status, {
           "content-type": "application/octet-stream",
           "cache-control": "public, max-age=31536000, immutable",
+          "content-length": String(rsResult.rawBody.byteLength),
         });
-        return response.end(rsResult.rawBody);
+        return isHead ? response.end() : response.end(rsResult.rawBody);
       }
-      return json(response, rsResult.status, rsResult.body);
+      return sendJson(response, rsResult.status, rsResult.body, {}, isHead);
     }
 
-    const site = path.match(
-      /^\/api\/v1\/sites\/([a-z][a-z0-9-]{1,47})(?:\/(token|grants|config|actions))?$/,
+    const mobileProfileMatch = path.match(
+      /^\/api\/v1\/mobile\/([A-Za-z0-9_-]{43})\/([A-Za-z0-9._-]{1,64}\.yaml)$/,
     );
-    const source = path.match(
-      /^\/api\/v1\/subscriptions\/([a-z][a-z0-9_-]{1,47})$/,
+    if (isGetOrHead && mobileProfileMatch) {
+      const target =
+        parsedUrl.searchParams.get("target") === "mihomo" ? "mihomo" : "stash";
+      const publicOrigin = resolvePublicOrigin(headers);
+      const canonicalUrl = `${publicOrigin}${path}${parsedUrl.search}`;
+      const profRes = await app.mobileProfile(
+        mobileProfileMatch[1]!,
+        target,
+        publicOrigin,
+        canonicalUrl,
+      );
+      if ("yamlBody" in profRes) {
+        const encodedTitle = Buffer.from(
+          profRes.profileTitle,
+          "utf8",
+        ).toString("base64");
+        const encodedUtf8Filename = encodeURIComponent(
+          `${profRes.profileTitle}.yaml`,
+        );
+        const yamlBytes = Buffer.from(profRes.yamlBody, "utf8");
+        response.writeHead(profRes.status, {
+          "content-type": "text/yaml; charset=utf-8",
+          "cache-control": "no-store",
+          "content-length": String(yamlBytes.byteLength),
+          "profile-title": `base64:${encodedTitle}`,
+          "profile-update-interval": "12",
+          "profile-web-page-url": `${publicOrigin}/#/subscriptions`,
+          "content-disposition": `attachment; filename="${profRes.filename}"; filename*=UTF-8''${encodedUtf8Filename}`,
+          ...(profRes.subscriptionUserinfo
+            ? { "subscription-userinfo": profRes.subscriptionUserinfo }
+            : {}),
+        });
+        return isHead ? response.end() : response.end(yamlBytes);
+      }
+      return sendJson(response, profRes.status, profRes.body, {}, isHead);
+    }
+
+    const mobileProviderMatch = path.match(
+      /^\/api\/v1\/mobile\/([A-Za-z0-9_-]{43})\/providers\/([a-z][a-z0-9_-]{1,47})(?:\.yaml)?$/,
     );
-    let result;
-    if (method === "GET" && path === "/api/v1/auth/me")
-      result = await app.me(headers);
-    else if (method === "GET" && path === "/api/v1/policy")
-      result = await app.getPolicy(headers);
-    else if (method === "PUT" && path === "/api/v1/policy")
-      result = await app.updatePolicy(headers, await body(request));
-    else if (method === "POST" && path === "/api/v1/agent/enroll")
-      result = await app.enroll(headers, await body(request));
-    else if (method === "POST" && path === "/api/v1/agent/unenroll")
-      result = await app.unenroll(headers);
-    else if (method === "POST" && path === "/api/v1/agent/heartbeat")
-      result = await app.heartbeat(headers, await body(request));
-    else if (method === "GET" && path === "/api/v1/agent/subscriptions")
-      result = await app.subscriptions(headers);
-    else if (method === "GET" && path === "/api/v1/agent/policy")
-      result = await app.agentPolicy(headers);
-    else if (method === "GET" && path === "/api/v1/agent/rule-bundle")
-      result = await app.agentRuleBundle(
-        headers,
-        parsedUrl.searchParams.get("version"),
+    if (isGetOrHead && mobileProviderMatch) {
+      const provRes = await app.mobileProvider(
+        mobileProviderMatch[1]!,
+        mobileProviderMatch[2]!,
+        parsedUrl.searchParams.get("refresh") === "1",
       );
-    else if (
-      method === "POST" &&
-      path === "/api/v1/agent/adopt-subscriptions"
-    )
-      result = await app.adoptSubscriptions(headers, await body(request));
-    else if (method === "POST" && path === "/api/v1/agent/command-receipt")
-      result = await app.commandReceipt(headers, await body(request));
-    else if (method === "POST" && path === "/api/v1/internal/watchdog")
-      result = await app.watchdog(headers);
-    else if (method === "GET" && path === "/api/v1/sites")
-      result = await app.overview(headers);
-    else if (method === "POST" && path === "/api/v1/sites")
-      result = await app.createSite(headers, await body(request));
-    else if (method === "POST" && path === "/api/v1/sites/actions")
-      result = await app.dispatchFleetAction(headers, await body(request));
-    else if (site?.[2] === "token" && method === "POST")
-      result = await app.rotateToken(headers, site[1]);
-    else if (site?.[2] === "token" && method === "DELETE")
-      result = await app.revokeToken(headers, site[1]);
-    else if (site?.[2] === "grants" && method === "PUT")
-      result = await app.grants(headers, site[1], await body(request));
-    else if (site?.[2] === "config" && method === "PUT")
-      result = await app.updateSiteConfig(headers, site[1], await body(request));
-    else if (site?.[2] === "actions" && method === "POST")
-      result = await app.dispatchSiteAction(
-        headers,
-        site[1],
-        await body(request),
+      if ("yamlBody" in provRes) {
+        const yamlBytes = Buffer.from(provRes.yamlBody, "utf8");
+        response.writeHead(provRes.status, {
+          "content-type": "text/yaml; charset=utf-8",
+          "cache-control": "private, max-age=120",
+          "content-length": String(yamlBytes.byteLength),
+          ...(provRes.subscriptionUserinfo
+            ? { "subscription-userinfo": provRes.subscriptionUserinfo }
+            : {}),
+        });
+        return isHead ? response.end() : response.end(yamlBytes);
+      }
+      return sendJson(response, provRes.status, provRes.body, {}, isHead);
+    }
+
+    const mobileRulesetMatch = path.match(
+      /^\/api\/v1\/mobile\/([A-Za-z0-9_-]{43})\/rulesets\/([a-z0-9][a-z0-9-]{0,63}(?:\.mrs)?)$/,
+    );
+    if (isGetOrHead && mobileRulesetMatch) {
+      const rsRes = await app.mobileRuleset(
+        mobileRulesetMatch[1]!,
+        mobileRulesetMatch[2]!,
       );
-    else if (site && !site[2] && method === "PUT")
-      result = await app.renameSite(headers, site[1], await body(request));
-    else if (site && !site[2] && method === "DELETE")
-      result = await app.deleteSite(headers, site[1]);
-    else if (method === "GET" && path === "/api/v1/subscriptions")
-      result = await app.listSubscriptions(headers);
-    else if (method === "POST" && path === "/api/v1/subscriptions")
-      result = await app.createSubscription(headers, await body(request));
-    else if (source && method === "PUT")
-      result = await app.updateSubscription(
-        headers,
-        source[1],
-        await body(request),
-      );
-    else if (source && method === "DELETE")
-      result = await app.deleteSubscription(headers, source[1]);
-    if (result) return json(response, result.status, result.body);
+      if ("rawBody" in rsRes) {
+        response.writeHead(rsRes.status, {
+          "content-type": "application/octet-stream",
+          "cache-control": "public, max-age=86400",
+          "content-length": String(rsRes.rawBody.byteLength),
+        });
+        return isHead ? response.end() : response.end(rsRes.rawBody);
+      }
+      return sendJson(response, rsRes.status, rsRes.body, {}, isHead);
+    }
+
+    const jsonResult = await dispatchDeclarativeJsonRoute(
+      app,
+      method,
+      parsedUrl,
+      headers,
+      request,
+    );
+    if (jsonResult) {
+      return sendJson(response, jsonResult.status, jsonResult.body);
+    }
   }
 
   if (
-    method === "GET" &&
-    (path === "/" || /^\/assets\/[\w-]+\.(?:js|css)$/.test(path))
+    isGetOrHead &&
+    (path === "/" ||
+      path === "/favicon.svg" ||
+      /^\/assets\/[\w-]+\.(?:js|css|svg)$/.test(path))
   ) {
     const asset = path === "/" ? "/index.html" : path;
     const full = fileURLToPath(new URL(`../web${asset}`, import.meta.url));
     if (existsSync(full)) {
-      const type = asset.split(".").at(-1) as keyof typeof files;
+      const ext = asset.split(".").at(-1) as keyof typeof STATIC_MIMES;
+      const content = readFileSync(full);
       response.writeHead(200, {
-        "content-type": `${files[type]}; charset=utf-8`,
+        "content-type": `${STATIC_MIMES[ext]}; charset=utf-8`,
+        "content-length": String(content.byteLength),
         "cache-control":
-          type === "html" ? "no-cache" : "public, max-age=31536000, immutable",
+          ext === "html" ? "no-cache" : "public, max-age=31536000, immutable",
       });
-      return response.end(readFileSync(full));
+      return isHead ? response.end() : response.end(content);
     }
   }
-  return json(response, 404, { error: "not_found" });
+
+  return sendJson(response, 404, { error: "not_found" }, {}, isHead);
 }
 
-export function createCloudServer(app: CloudApp) {
-  return createServer((request, response) => {
-    void route(app, request, response).catch(() => {
-      if (!response.headersSent && !response.destroyed)
-        json(response, 503, { error: "service_unavailable" });
+export function createCloudServer(
+  app: CloudApp,
+  options: CloudServerOptions = {},
+): Server {
+  const onError = options.onError ?? defaultErrorLogger;
+  const server = createServer((request, response) => {
+    void route(app, request, response).catch((err: unknown) => {
+      const errorObj = err instanceof Error ? err : new Error("unknown_error");
+      const code =
+        typeof (err as { code?: unknown })?.code === "string"
+          ? ((err as { code: string }).code)
+          : undefined;
+      onError({
+        method: request.method ?? "UNKNOWN",
+        route: redactRouteForLog(request.url),
+        error_name: errorObj.name || "Error",
+        ...(code ? { error_code: code } : {}),
+      });
+      if (!response.headersSent && !response.destroyed) {
+        sendJson(
+          response,
+          503,
+          { error: "service_unavailable" },
+          {},
+          request.method === "HEAD",
+        );
+      }
     });
   });
+
+  server.headersTimeout = options.headersTimeoutMs ?? 15_000;
+  server.requestTimeout = options.requestTimeoutMs ?? 30_000;
+  server.keepAliveTimeout = options.keepAliveTimeoutMs ?? 5_000;
+  return server;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const store = process.env.OPL_NETFLEET_CLOUD_STORE === "firestore"
-    ? new FirestoreStore()
-    : new SqliteStore(process.env.OPL_NETFLEET_CLOUD_SQLITE_FILE ?? ":memory:");
+export function installGracefulShutdown(
+  server: Server,
+  app: CloudApp,
+  options: {
+    drainTimeoutMs?: number;
+    onExit?: (code: number) => void;
+    registerSignals?: boolean;
+  } = {},
+) {
+  const drainTimeoutMs = options.drainTimeoutMs ?? 5_000;
+  const onExit = options.onExit ?? ((code: number) => process.exit(code));
+  let shuttingDown: Promise<void> | null = null;
+
+  const shutdown = (): Promise<void> => {
+    if (shuttingDown) return shuttingDown;
+    shuttingDown = (async () => {
+      let exitCode = 0;
+      try {
+        await new Promise<void>((resolve) => {
+          const forceTimer = setTimeout(() => {
+            server.closeAllConnections?.();
+            resolve();
+          }, drainTimeoutMs);
+          forceTimer.unref?.();
+
+          server.close(() => {
+            clearTimeout(forceTimer);
+            resolve();
+          });
+          server.closeIdleConnections?.();
+        });
+      } catch {
+        exitCode = 1;
+      }
+
+      try {
+        await app.close();
+      } catch {
+        exitCode = 1;
+      }
+
+      onExit(exitCode);
+    })();
+    return shuttingDown;
+  };
+
+  const onSigTerm = () => {
+    void shutdown();
+  };
+  const onSigInt = () => {
+    void shutdown();
+  };
+
+  if (options.registerSignals !== false) {
+    process.once("SIGTERM", onSigTerm);
+    process.once("SIGINT", onSigInt);
+  }
+
+  return {
+    shutdown,
+    dispose: () => {
+      process.removeListener("SIGTERM", onSigTerm);
+      process.removeListener("SIGINT", onSigInt);
+    },
+  };
+}
+
+async function startMain() {
+  const bindHost = process.env.HOST ?? "0.0.0.0";
   const port = Number(process.env.PORT ?? 8788);
-  createCloudServer(new CloudApp(store)).listen(port, "0.0.0.0");
+  const store =
+    process.env.OPL_NETFLEET_CLOUD_STORE === "firestore"
+      ? await FirestoreStore.connect()
+      : new SqliteStore(
+          process.env.OPL_NETFLEET_CLOUD_SQLITE_FILE ?? ":memory:",
+        );
+
+  let app: CloudApp;
+  if (process.env.OPL_NETFLEET_DEV_SEED === "1") {
+    const { createDevSeededApp } = await import("./dev-seed.js");
+    app = await createDevSeededApp(store, process.env, bindHost);
+  } else {
+    app = new CloudApp(store);
+  }
+
+  const server = createCloudServer(app);
+  installGracefulShutdown(server, app);
+  server.listen(port, bindHost);
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  void startMain().catch((err) => {
+    console.error(
+      JSON.stringify({
+        level: "fatal",
+        event: "startup_failed",
+        error: err instanceof Error ? err.message : "unknown_startup_error",
+      }),
+    );
+    process.exit(1);
+  });
 }
