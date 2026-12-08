@@ -60,12 +60,14 @@ class NativeLifecycleTest(unittest.TestCase):
 
     def test_package_upgrade_guard_prevents_starting_core_resources(self):
         with tempfile.TemporaryDirectory() as directory:
-            guard = Path(directory) / 'upgrade-state'
+            root = Path(directory)
+            guard = root / 'upgrade-state'
             guard.write_text('native-mihomo 1 1 1 1\n')
-            script = INIT.read_text().replace('/tmp/opl-netfleet-package-upgrade-state', str(guard))
+            source = root / 'init'
+            source.write_text(INIT.read_text().replace('/tmp/opl-netfleet-package-upgrade-state', str(guard)))
             res = subprocess.run(
-                ['sh', '-c', 'extra_command() { :; }\ngateway_action() { echo unexpected-prepare; }\n. /dev/stdin\nstart_service', 'test'],
-                input=script, check=False, text=True, capture_output=True,
+                ['sh', '-c', 'extra_command() { :; }\ngateway_action() { echo unexpected-prepare; }\n. "$1"\nstart_service', 'test', str(source)],
+                check=False, text=True, capture_output=True,
             )
             self.assertEqual(res.returncode, 0)
             self.assertEqual(res.stdout, '')
