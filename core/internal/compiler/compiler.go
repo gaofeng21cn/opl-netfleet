@@ -63,18 +63,21 @@ type Source struct {
 }
 
 type CompileOptions struct {
-	Policy            policy.PolicyDocumentV3
-	Base              policy.BaseBundle
-	BuiltinProbes     *prober.ProbePackage
-	Sources           []Source
-	OutputDir         string
-	ProbeVersion      string
-	ControllerAddr    string
-	ControllerSecret  string
-	MixedPort         int
-	ExistingSlots     []ProbeSlot
-	Now               func() time.Time
-	PseudoProxyFilter string
+	Policy                   policy.PolicyDocumentV3
+	Base                     policy.BaseBundle
+	BuiltinProbes            *prober.ProbePackage
+	Sources                  []Source
+	OutputDir                string
+	ProbeVersion             string
+	ControllerAddr           string
+	ControllerSecret         string
+	MixedPort                int
+	MaxProbeSlots            int
+	OmitProbeListeners       bool
+	PruneUnusedRuleProviders bool
+	ExistingSlots            []ProbeSlot
+	Now                      func() time.Time
+	PseudoProxyFilter        string
 }
 
 type Manifest struct {
@@ -484,6 +487,9 @@ func Compile(opts CompileOptions) (Compiled, error) {
 	if slotCount > 4 {
 		slotCount = 4
 	}
+	if opts.MaxProbeSlots > 0 && slotCount > opts.MaxProbeSlots {
+		slotCount = opts.MaxProbeSlots
+	}
 	usedPorts := map[int]bool{}
 	slots := make([]ProbeSlot, slotCount)
 	for i := range slots {
@@ -511,7 +517,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		for _, n := range manifest.Nodes {
 			members = append(members, NodeName(n.ProviderID, n.Name))
 		}
-		if slot.Port == 0 {
+		if !opts.OmitProbeListeners && slot.Port == 0 {
 			slot.Port = randomPort()
 			for usedPorts[slot.Port] {
 				slot.Port = randomPort()
@@ -522,7 +528,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 		groups = append(groups, groupConfig(name, "select", members, fileProviders, true))
 		manifest.Slots = append(manifest.Slots, slot)
 	}
-	if len(manifest.Slots) > 0 {
+	if !opts.OmitProbeListeners && len(manifest.Slots) > 0 {
 		listeners := make([]any, 0, len(manifest.Slots))
 		for _, slot := range manifest.Slots {
 			listeners = append(listeners, map[string]any{
@@ -638,11 +644,15 @@ func Compile(opts CompileOptions) (Compiled, error) {
 
 	config["proxy-groups"] = groups
 	rules, ruleProviders := compileRules(p, opts.Base, unitNameByEgress, serviceGroups)
+	directDNS := collectDirectDNSMeta(p, opts.Base, unitNameByEgress, serviceGroups)
+	if opts.PruneUnusedRuleProviders && len(ruleProviders) > 0 {
+		ruleProviders = pruneUnreferencedRuleProviders(ruleProviders, rules, directDNS)
+	}
 	config["rules"] = rules
 	if len(ruleProviders) > 0 {
 		config["rule-providers"] = ruleProviders
 	}
-	if directDNS := collectDirectDNSMeta(p, opts.Base, unitNameByEgress, serviceGroups); len(directDNS) > 0 {
+	if len(directDNS) > 0 {
 		config["netfleet-direct-dns"] = directDNS
 	}
 	manifest.Rules = make([]string, 0, len(rules))
@@ -978,6 +988,51 @@ func compileRules(p policy.PolicyDocumentV3, b policy.BaseBundle, groups, servic
 		rules = append(rules, "MATCH,"+target)
 	}
 	return rules, providers
+}
+
+func pruneUnreferencedRuleProviders(providers map[string]any, rules []any, directDNS map[string]any) map[string]any {
+	if len(providers) == 0 {
+		return providers
+	}
+	used := map[string]bool{}
+	const token = "RULE-SET,"
+	for _, raw := range rules {
+		s, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(s)
+		searchFrom := 0
+		for {
+			idx := strings.Index(upper[searchFrom:], token)
+			if idx < 0 {
+				break
+			}
+			start := searchFrom + idx + len(token)
+			end := start
+			for end < len(s) && s[end] != ',' && s[end] != ')' {
+				end++
+			}
+			if id := strings.TrimSpace(s[start:end]); id != "" {
+				used[id] = true
+			}
+			searchFrom = end
+		}
+	}
+	if len(directDNS) > 0 {
+		for _, id := range stringList(directDNS["rule_sets"]) {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				used[trimmed] = true
+			}
+		}
+	}
+	pruned := make(map[string]any, len(used))
+	for id, val := range providers {
+		if used[id] {
+			pruned[id] = val
+		}
+	}
+	return pruned
 }
 
 func blockProxyQUICRules(services []policy.Service, serviceTargets map[string]string, providers map[string]any, rules *[]any) {

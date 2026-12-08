@@ -2,6 +2,7 @@ package prober
 
 import (
 	"math"
+	"sort"
 	"time"
 )
 
@@ -415,14 +416,31 @@ func (t *HealthTable) EffectiveDelay(uid string, fallbackDelayMS int, now time.T
 	return eff, deg
 }
 
+// CompactionStats reports how many stale or overflow entries were reclaimed.
+type CompactionStats struct {
+	EvictedNodes          int `json:"evicted_nodes"`
+	EvictedQualifications int `json:"evicted_qualifications"`
+	EvictedProbeResults   int `json:"evicted_probe_results"`
+	RemainingNodes        int `json:"remaining_nodes"`
+	RemainingQuals        int `json:"remaining_qualifications"`
+}
+
 // PruneNodes bounds control-plane memory by removing stale node UIDs no longer
 // present in the active compiled manifest.
 func (t *HealthTable) PruneNodes(validUIDs map[string]bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.pruneNodesLocked(validUIDs)
+}
+
+func (t *HealthTable) pruneNodesLocked(validUIDs map[string]bool) (evictedNodes, evictedQuals, evictedResults int) {
+	if len(validUIDs) == 0 {
+		return 0, 0, 0
+	}
 	for uid := range t.entries {
 		if !validUIDs[uid] {
 			delete(t.entries, uid)
+			evictedNodes++
 		}
 	}
 	for uid := range t.stability {
@@ -438,11 +456,13 @@ func (t *HealthTable) PruneNodes(validUIDs map[string]bool) {
 	for k := range t.qualification {
 		if !validUIDs[k.NodeUID] {
 			delete(t.qualification, k)
+			evictedQuals++
 		}
 	}
 	for k := range t.probeResults {
 		if !validUIDs[k.NodeUID] {
 			delete(t.probeResults, k)
+			evictedResults++
 		}
 	}
 	if len(t.providerStability) > 0 {
@@ -458,4 +478,74 @@ func (t *HealthTable) PruneNodes(validUIDs map[string]bool) {
 			}
 		}
 	}
+	return evictedNodes, evictedQuals, evictedResults
+}
+
+// CompactMemory enforces strict in-memory cache bounds across iOS, macOS, and
+// OpenWrt by removing retired node UIDs, dropping superseded PolicySHA entries,
+// and capping qualification/probe-result caches to maxEntries (evicting oldest first).
+func (t *HealthTable) CompactMemory(validUIDs map[string]bool, activePolicySHA string, maxEntries int) CompactionStats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	var stats CompactionStats
+	if len(validUIDs) > 0 {
+		n, q, r := t.pruneNodesLocked(validUIDs)
+		stats.EvictedNodes += n
+		stats.EvictedQualifications += q
+		stats.EvictedProbeResults += r
+	}
+	if activePolicySHA != "" {
+		for k := range t.qualification {
+			if k.PolicySHA != "" && k.PolicySHA != activePolicySHA {
+				delete(t.qualification, k)
+				stats.EvictedQualifications++
+			}
+		}
+	}
+	if maxEntries > 0 && len(t.qualification) > maxEntries {
+		type timedQual struct {
+			key QualificationKey
+			at  int64
+		}
+		items := make([]timedQual, 0, len(t.qualification))
+		for k, v := range t.qualification {
+			items = append(items, timedQual{key: k, at: v.At.UnixNano()})
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].at != items[j].at {
+				return items[i].at < items[j].at
+			}
+			return items[i].key.NodeUID < items[j].key.NodeUID
+		})
+		overflow := len(items) - maxEntries
+		for i := 0; i < overflow; i++ {
+			delete(t.qualification, items[i].key)
+			stats.EvictedQualifications++
+		}
+	}
+	if maxEntries > 0 && len(t.probeResults) > maxEntries {
+		type timedRes struct {
+			key ProbeResultKey
+			at  int64
+		}
+		items := make([]timedRes, 0, len(t.probeResults))
+		for k, v := range t.probeResults {
+			items = append(items, timedRes{key: k, at: v.At.UnixNano()})
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].at != items[j].at {
+				return items[i].at < items[j].at
+			}
+			return items[i].key.NodeUID < items[j].key.NodeUID
+		})
+		overflow := len(items) - maxEntries
+		for i := 0; i < overflow; i++ {
+			delete(t.probeResults, items[i].key)
+			stats.EvictedProbeResults++
+		}
+	}
+	stats.RemainingNodes = len(t.entries)
+	stats.RemainingQuals = len(t.qualification)
+	return stats
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
 )
 
 // Platform implements OpenWrt native-mihomo / nikki-mihomo lifecycle and compilation.
@@ -195,16 +196,19 @@ func (p *Platform) Compile(ctx context.Context, pol policy.PolicyDocumentV3, bas
 	secret := p.Gateway.uciGet(ctx, "mixin", "api_secret", "")
 	listen := p.Gateway.uciGet(ctx, "mixin", "api_listen", "0.0.0.0:9090")
 
+	budget := runtimeprofile.Gateway()
 	compiled, err := compiler.Compile(compiler.CompileOptions{
-		Policy:           pol,
-		Base:             base,
-		BuiltinProbes:    p.Probes,
-		Sources:          sources,
-		OutputDir:        p.ProviderStageDir(),
-		ExistingSlots:    readEffectiveProbeSlots(p.EffectiveConfigPath(), filepath.Join(p.ProviderStageDir(), "manifest.json")),
-		MixedPort:        mixed,
-		ControllerAddr:   listen,
-		ControllerSecret: secret,
+		Policy:                   pol,
+		Base:                     base,
+		BuiltinProbes:            p.Probes,
+		Sources:                  sources,
+		OutputDir:                p.ProviderStageDir(),
+		ExistingSlots:            readEffectiveProbeSlots(p.EffectiveConfigPath(), filepath.Join(p.ProviderStageDir(), "manifest.json")),
+		MixedPort:                mixed,
+		MaxProbeSlots:            budget.MaxProbeSlots,
+		PruneUnusedRuleProviders: budget.PruneUnusedRuleProviders,
+		ControllerAddr:           listen,
+		ControllerSecret:         secret,
 	})
 	if err != nil {
 		return compiler.Compiled{}, err

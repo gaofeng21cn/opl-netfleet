@@ -1122,8 +1122,9 @@ type RoundOptions struct {
 	TargetEgressID        string
 	Layer1Client          *http.Client
 	QuotaByProv           map[string]string
-	RemainingBytesByProv  map[string]int64
-	MaxDelayWait          time.Duration
+	RemainingBytesByProv         map[string]int64
+	MaxDelayWait                 time.Duration
+	MaxQualificationCacheEntries int
 	BandwidthProbeURL     string
 	BandwidthProbeBytes   int
 	BandwidthProbeTimeout time.Duration
@@ -1364,15 +1365,16 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		})
 	}
 	if opts.TargetEgressID == "" {
+		var validUIDs map[string]bool
 		if len(opts.Manifest.Nodes) > 0 {
-			validUIDs := make(map[string]bool, len(opts.Manifest.Nodes))
+			validUIDs = make(map[string]bool, len(opts.Manifest.Nodes))
 			for _, mn := range opts.Manifest.Nodes {
 				if mn.UID != "" {
 					validUIDs[mn.UID] = true
 				}
 			}
-			opts.Health.PruneNodes(validUIDs)
 		}
+		opts.Health.CompactMemory(validUIDs, policySHA, opts.MaxQualificationCacheEntries)
 		opts.Health.RecordLayer1Round(nodes, opts.QuotaByProv, opts.Now())
 	}
 

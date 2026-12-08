@@ -33,6 +33,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
@@ -271,6 +272,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		PolicyPath:    filepath.Join(opts.StateDir, "policy.json"),
 		EventsPath:    eventsPath,
 		BearerToken:   opts.Token,
+		EventCapacity: runtimeprofile.Gateway().EventCapacity,
 		Reconciler:    rec,
 		Subscriptions: subs,
 		BaseBundle:    basePtr,
@@ -2194,8 +2196,9 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 	selErr := d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: manifest, Probes: probes, Health: d.health, SlotPool: slotPool,
 		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: dp,
-		BandwidthProbeURL: prober.DefaultBandwidthProbeURL,
-		BandwidthObserver: d.ledger.ObservePeakBandwidth,
+		MaxQualificationCacheEntries: runtimeprofile.Gateway().QualificationCacheMaxEntries,
+		BandwidthProbeURL:            prober.DefaultBandwidthProbeURL,
+		BandwidthObserver:            d.ledger.ObservePeakBandwidth,
 		Now:               d.now,
 		Abort:             func() bool { return d.currentGeneration() != generation },
 	})

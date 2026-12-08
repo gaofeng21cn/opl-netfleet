@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime/debug"
 	"strconv"
 	"syscall"
 	"time"
@@ -19,15 +18,18 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
 var version = "0.1.0-netfleetd"
 
 func main() {
-	if os.Getenv("GOMEMLIMIT") == "" {
-		// Guard router RSS by defaulting to a 32 MiB soft heap limit when unset.
-		debug.SetMemoryLimit(32 << 20)
+	respectEnv := os.Getenv("GOMEMLIMIT") != ""
+	if len(os.Args) > 1 && os.Args[1] == "desktop" {
+		runtimeprofile.Desktop().ApplyProcessMemoryLimit(respectEnv)
+	} else {
+		runtimeprofile.Gateway().ApplyProcessMemoryLimit(respectEnv)
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "version") {
 		fmt.Println(version)

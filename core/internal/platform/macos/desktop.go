@@ -30,6 +30,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
@@ -298,6 +299,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 	app.apiSrv, err = api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
 		PolicyPath:    app.policyPath,
+		EventCapacity: runtimeprofile.Desktop().EventCapacity,
 		Reconciler:    app.rec,
 		Subscriptions: app.subs,
 		BaseBundle:    app.base,
@@ -1232,16 +1234,19 @@ func (a *DesktopApp) applyCompiledPolicy(ctx context.Context, p policy.PolicyDoc
 	if a.manifest != nil {
 		existingSlots = a.manifest.Slots
 	}
+	budget := runtimeprofile.Desktop()
 	compiled, err := compiler.Compile(compiler.CompileOptions{
-		ExistingSlots:    existingSlots,
-		Policy:           p,
-		Base:             *a.base,
-		BuiltinProbes:    a.probes,
-		Sources:          sources,
-		OutputDir:        a.core.RuntimeDir,
-		MixedPort:        st.Ports.Mixed,
-		ControllerAddr:   fmt.Sprintf("127.0.0.1:%d", st.Ports.Controller),
-		ControllerSecret: st.ControllerSecret,
+		ExistingSlots:            existingSlots,
+		Policy:                   p,
+		Base:                     *a.base,
+		BuiltinProbes:            a.probes,
+		Sources:                  sources,
+		OutputDir:                a.core.RuntimeDir,
+		MixedPort:                st.Ports.Mixed,
+		MaxProbeSlots:            budget.MaxProbeSlots,
+		PruneUnusedRuleProviders: budget.PruneUnusedRuleProviders,
+		ControllerAddr:           fmt.Sprintf("127.0.0.1:%d", st.Ports.Controller),
+		ControllerSecret:         st.ControllerSecret,
 	})
 	if err != nil {
 		a.configErr = err.Error()
@@ -1378,8 +1383,9 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		TargetEgressID:       targetEgressID,
 		QuotaByProv:          quota,
 		RemainingBytesByProv: remainingBytes,
-		Debounce:             prober.DefaultDebouncePolicy(),
-		BandwidthProbeURL:    prober.DefaultBandwidthProbeURL,
+		MaxQualificationCacheEntries: runtimeprofile.Desktop().QualificationCacheMaxEntries,
+		Debounce:                     prober.DefaultDebouncePolicy(),
+		BandwidthProbeURL:            prober.DefaultBandwidthProbeURL,
 		BandwidthObserver:    a.ledger.ObservePeakBandwidth,
 	})
 	if selErr == nil {
