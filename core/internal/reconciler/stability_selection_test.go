@@ -514,15 +514,18 @@ func TestBaselineUnitPeriodicSwitchEvictsStaleConnections(t *testing.T) {
 	}
 }
 
-func TestRunSelectionRoundPrefersSteadyProviderOverFlakyPrimarySiblings(t *testing.T) {
+func TestRunSelectionRoundSingleNodeDemotionAndBuyoutSoftWeight(t *testing.T) {
 	now := time.Unix(1_700_010_000, 0)
-	// Flaky airport A has two fast 30ms nodes; steady airport B has one 70ms node in the same region.
+	// Subscription airport "sub" has two degraded nodes (sub-1, sub-2) and one healthy 35ms sibling (sub-3);
+	// Buyout traffic-pack airport "pack" (also Role=primary, Billing=buyout) has a faster 20ms raw node (pack-1).
+	// Single-node penalty must NOT drag down healthy sibling sub-3, and +60ms buyout soft weight (20+60=80ms > 35ms)
+	// must pick subscription sibling sub-3 first while keeping pack-1 ready as dual-primary failover.
 	httpCli := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay") {
-				body := `{"delay":30}`
-				if strings.Contains(r.URL.Path, "steady") {
-					body = `{"delay":70}`
+				body := `{"delay":35}`
+				if strings.Contains(r.URL.Path, "pack") {
+					body = `{"delay":20}`
 				}
 				return &http.Response{
 					StatusCode: 200,
@@ -546,16 +549,17 @@ func TestRunSelectionRoundPrefersSteadyProviderOverFlakyPrimarySiblings(t *testi
 	}
 	rec := New(NoopPlatform{}, nil, filepath.Join(t.TempDir(), "recovery.json"))
 	defer rec.Close()
-	rec.SetClient(&MihomoClient{BaseURL: "http://127.0.0.1:9090", Client: httpCli})
+	rec.SetClient(&MihomoClient{BaseURL: "http://mihomo.local", Client: httpCli})
 
 	health := prober.NewHealthTable()
-	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-1", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
-	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-2", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
-	health.Put(prober.Sample{Node: prober.Node{UID: "steady-1", ProviderID: "steady", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 70, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "sub-1", ProviderID: "sub", RegionID: "sg", Role: "primary", Billing: "subscription"}, State: prober.Available, DelayMS: 18, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "sub-2", ProviderID: "sub", RegionID: "sg", Role: "primary", Billing: "subscription"}, State: prober.Available, DelayMS: 19, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "sub-3", ProviderID: "sub", RegionID: "sg", Role: "primary", Billing: "subscription"}, State: prober.Available, DelayMS: 35, At: now})
+	health.Put(prober.Sample{Node: prober.Node{UID: "pack-1", ProviderID: "pack", RegionID: "sg", Role: "primary", Billing: "buyout"}, State: prober.Available, DelayMS: 20, At: now})
 
-	// Flaky airport failed over twice in 2 minutes -> provider co-penalty applies cleanly.
-	health.ObserveFailoverWithProvider("flaky-1", "flaky", now)
-	health.ObserveFailoverWithProvider("flaky-2", "flaky", now.Add(45*time.Second))
+	// Two failovers on sub-1 and sub-2 demote ONLY those two nodes (zero airport-wide co-penalty on sub-3).
+	health.ObserveFailoverWithProvider("sub-1", "sub", now)
+	health.ObserveFailoverWithProvider("sub-2", "sub", now.Add(45*time.Second))
 
 	pol := policy.PolicyDocumentV3{
 		SchemaVersion:   3,
@@ -563,8 +567,8 @@ func TestRunSelectionRoundPrefersSteadyProviderOverFlakyPrimarySiblings(t *testi
 		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
 		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
 		Providers: map[string]policy.Provider{
-			"flaky":  {Section: "flaky", Enabled: true, Role: "primary", Billing: "subscription"},
-			"steady": {Section: "steady", Enabled: true, Role: "primary", Billing: "subscription"},
+			"sub":  {Section: "sub", Enabled: true, Role: "primary", Billing: "subscription"},
+			"pack": {Section: "pack", Enabled: true, Role: "primary", Billing: "buyout"},
 		},
 		Regions: map[string]policy.Region{
 			"sg": {DisplayName: "新加坡", Mode: "automatic"},
@@ -574,35 +578,182 @@ func TestRunSelectionRoundPrefersSteadyProviderOverFlakyPrimarySiblings(t *testi
 		},
 	}
 	man := compiler.Manifest{
-		PolicySHA: "sha-prov-penalty",
+		PolicySHA: "sha-dual-primary",
 		Providers: []compiler.ManifestProvider{
-			{ID: "flaky", Section: "flaky", Role: "primary", Digest: "d1"},
-			{ID: "steady", Section: "steady", Role: "primary", Digest: "d2"},
+			{ID: "sub", Section: "sub", Role: "primary", Billing: "subscription", Digest: "d1"},
+			{ID: "pack", Section: "pack", Role: "primary", Billing: "buyout", Digest: "d2"},
 		},
 		Nodes: []compiler.ManifestNode{
-			{UID: "flaky-1", ProviderID: "flaky", Name: "SG-01", RegionID: "sg", Role: "primary"},
-			{UID: "flaky-2", ProviderID: "flaky", Name: "SG-02", RegionID: "sg", Role: "primary"},
-			{UID: "flaky-3", ProviderID: "flaky", Name: "SG-03", RegionID: "sg", Role: "primary"},
-			{UID: "steady-1", ProviderID: "steady", Name: "SG-Steady", RegionID: "sg", Role: "primary"},
+			{UID: "sub-1", ProviderID: "sub", Name: "SG-01", RegionID: "sg", Role: "primary", Billing: "subscription"},
+			{UID: "sub-2", ProviderID: "sub", Name: "SG-02", RegionID: "sg", Role: "primary", Billing: "subscription"},
+			{UID: "sub-3", ProviderID: "sub", Name: "SG-03", RegionID: "sg", Role: "primary", Billing: "subscription"},
+			{UID: "pack-1", ProviderID: "pack", Name: "SG-Pack", RegionID: "sg", Role: "primary", Billing: "buyout"},
 		},
 		RouteUnits: []compiler.RouteUnit{
 			{
 				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select",
-				Members: []string{"[flaky] SG-01", "[flaky] SG-02", "[flaky] SG-03", "[steady] SG-Steady"},
+				Members: []string{"[sub] SG-01", "[sub] SG-02", "[sub] SG-03", "[pack] SG-Pack"},
 			},
 		},
 	}
 
-	// Pre-populate flaky-3 and steady-1 via passive/layer1 cache with TargetEgressID="overseas"
-	// so we isolate the provider co-penalty ranking decision deterministically.
-	health.Put(prober.Sample{Node: prober.Node{UID: "flaky-3", ProviderID: "flaky", RegionID: "sg", Role: "primary"}, State: prober.Available, DelayMS: 30, At: now})
 	if err := rec.RunSelectionRound(context.Background(), RoundOptions{
 		Policy: pol, Manifest: man, Health: health, Layer1Client: httpCli, TargetEgressID: "overseas", Now: func() time.Time { return now.Add(time.Minute) },
 	}); err != nil {
 		t.Fatalf("RunSelectionRound: %v", err)
 	}
 	routes := rec.Snapshot().Routes
-	if len(routes) == 0 || routes[0].ProviderID != "steady" || routes[0].SelectedLeaf != "[steady] SG-Steady" {
-		t.Fatalf("expected steady provider to beat untested flaky sibling despite 30ms vs 70ms raw delay, got routes=%+v", routes)
+	if len(routes) == 0 || routes[0].ProviderID != "sub" || routes[0].SelectedLeaf != "[sub] SG-03" {
+		t.Fatalf("expected healthy subscription sibling [sub] SG-03 (35ms) to beat buyout [pack] SG-Pack (20ms+60ms) without airport co-penalty, got routes=%+v", routes)
+	}
+
+	// Once sub-3 also degrades, dual-primary buyout node [pack] SG-Pack seamlessly takes over within the same region!
+	health.ObserveFailoverWithProvider("sub-3", "sub", now.Add(90*time.Second))
+	if err := rec.RunSelectionRound(context.Background(), RoundOptions{
+		Policy: pol, Manifest: man, Health: health, Layer1Client: httpCli, TargetEgressID: "overseas", Now: func() time.Time { return now.Add(2 * time.Minute) },
+	}); err != nil {
+		t.Fatalf("RunSelectionRound failover to buyout: %v", err)
+	}
+	routesAfter := rec.Snapshot().Routes
+	if len(routesAfter) == 0 || routesAfter[0].ProviderID != "pack" || routesAfter[0].SelectedLeaf != "[pack] SG-Pack" {
+		t.Fatalf("expected dual-primary buyout [pack] SG-Pack to take over when all subscription nodes degrade, got routes=%+v", routesAfter)
 	}
 }
+
+type slotTrackingCtrl struct {
+	mu       sync.Mutex
+	slotLeaf map[int]string
+}
+
+func (s *slotTrackingCtrl) SetSlot(_ context.Context, slot int, providerID, nodeName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.slotLeaf == nil {
+		s.slotLeaf = map[int]string{}
+	}
+	s.slotLeaf[slot] = compiler.NodeName(providerID, nodeName)
+	return nil
+}
+
+func (s *slotTrackingCtrl) currentLeaf() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.slotLeaf[0]
+}
+
+func TestRunSelectionRoundEscapes100KBpsThrottledNodeAndPrefersHighPeakBandwidth(t *testing.T) {
+	now := time.Unix(1_700_050_000, 0)
+	ctrl := &slotTrackingCtrl{}
+	slotPool := prober.NewSlotPool(1, ctrl)
+
+	fastPayload := bytes.Repeat([]byte("A"), 256*1024)
+	httpCli := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "bw.probe.local" {
+				leaf := ctrl.currentLeaf()
+				if strings.Contains(leaf, "SG-Choked") {
+					// Simulate 100 KB/s choked node: returns only 45 KB over 450ms before deadline!
+					time.Sleep(460 * time.Millisecond)
+					return &http.Response{
+						StatusCode: 200,
+						Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+						Body: io.NopCloser(io.Reader(readFunc(func(p []byte) (int, error) {
+							n := copy(p, bytes.Repeat([]byte("x"), 20*1024))
+							time.Sleep(220 * time.Millisecond)
+							return n, context.DeadlineExceeded
+						}))),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+					Body:       io.NopCloser(bytes.NewReader(fastPayload)),
+				}, nil
+			}
+			if strings.HasPrefix(r.URL.Path, "/proxies/") && strings.HasSuffix(r.URL.Path, "/delay") {
+				body := `{"delay":34}`
+				if strings.Contains(r.URL.Path, "SG-Choked") {
+					body = `{"delay":17}`
+				}
+				return jsonHTTPResp(200, json.RawMessage(body)), nil
+			}
+			if strings.HasPrefix(r.URL.Path, "/providers/proxies/") {
+				return jsonHTTPResp(404, map[string]any{"message": "not found"}), nil
+			}
+			return jsonHTTPResp(204, map[string]any{}), nil
+		}),
+	}
+
+	rec := New(NoopPlatform{}, &MihomoClient{BaseURL: "http://mihomo.local", Client: httpCli}, "")
+	defer rec.Close()
+
+	pol := policy.PolicyDocumentV3{
+		SchemaVersion:   3,
+		Main:            policy.Main{Target: "openwrt", Enabled: true},
+		PolicySource:    policy.PolicySource{Kind: "bundle", Ref: "bundle:base-v2"},
+		RecoveryProfile: policy.RecoveryProfile{Ref: "file:Original.json"},
+		Providers: map[string]policy.Provider{
+			"kuromis": {Section: "kuromis", Enabled: true, Role: "primary", Billing: "subscription"},
+		},
+		Regions: map[string]policy.Region{
+			"sg": {DisplayName: "新加坡", Mode: "automatic"},
+			"tw": {DisplayName: "台湾", Mode: "automatic"},
+		},
+		Egresses: map[string]policy.Egress{
+			"overseas": {DisplayName: "海外加速", Enabled: true, Mode: "automatic"},
+		},
+	}
+	man := compiler.Manifest{
+		PolicySHA: "sha-bw-escape",
+		Providers: []compiler.ManifestProvider{
+			{ID: "kuromis", Section: "kuromis", Role: "primary", Billing: "subscription", Digest: "d1"},
+		},
+		Nodes: []compiler.ManifestNode{
+			{UID: "u-sg-choked", ProviderID: "kuromis", Name: "SG-Choked", RegionID: "sg", Role: "primary", Billing: "subscription"},
+			{UID: "u-tw-fast", ProviderID: "kuromis", Name: "TW-Fast", RegionID: "tw", Role: "primary", Billing: "subscription"},
+		},
+		RouteUnits: []compiler.RouteUnit{
+			{
+				ID: "ru-overseas", EgressID: "overseas", Name: "海外加速", Group: "海外加速", Kind: "select",
+				Members: []string{"[kuromis] SG-Choked", "[kuromis] TW-Fast"},
+			},
+		},
+	}
+
+	health := prober.NewHealthTable()
+	var observedPeak int64
+	if err := rec.RunSelectionRound(context.Background(), RoundOptions{
+		Policy:                pol,
+		Manifest:              man,
+		Health:                health,
+		SlotPool:              slotPool,
+		Executor:              prober.ProbeExecutor{Client: httpCli},
+		Layer1Client:          httpCli,
+		BandwidthProbeURL:     "http://bw.probe.local/512k",
+		BandwidthProbeBytes:   256 * 1024,
+		BandwidthProbeTimeout: 500 * time.Millisecond,
+		BandwidthObserver: func(_, _, uid string, bps int64, _ time.Time) {
+			if uid == "u-tw-fast" && bps > observedPeak {
+				observedPeak = bps
+			}
+		},
+		Now: func() time.Time { return now },
+	}); err != nil {
+		t.Fatalf("RunSelectionRound bandwidth escape: %v", err)
+	}
+
+	routes := rec.Snapshot().Routes
+	if len(routes) != 1 || routes[0].SelectedLeaf != "[kuromis] TW-Fast" || routes[0].RegionID != "tw" {
+		t.Fatalf("expected automatic escape from 17ms/100KBps SG-Choked to 34ms/fast TW-Fast, got routes=%+v", routes)
+	}
+	if !health.IsDegraded("u-sg-choked", now) {
+		t.Fatalf("expected u-sg-choked to be marked degraded due to severe bandwidth throttle")
+	}
+	if observedPeak <= 0 {
+		t.Fatalf("expected BandwidthObserver to record fast peak bandwidth on u-tw-fast")
+	}
+}
+
+type readFunc func([]byte) (int, error)
+
+func (f readFunc) Read(p []byte) (int, error) { return f(p) }

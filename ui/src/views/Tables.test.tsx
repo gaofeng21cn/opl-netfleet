@@ -49,7 +49,7 @@ it('shows successful results alongside quota exclusions and names every candidat
   expect(html).not.toContain('未通过');
 });
 
-it('states a candidate latency failure without inventing a cause', () => {
+it('states a candidate latency failure in the UniFi probe matrix without inventing a cause', () => {
   const snapshot = structuredClone(fixtureScenarios.healthy.status);
   const region = snapshot.regions.find(item => item.id === 'singapore')!;
   const provider = snapshot.providers[0];
@@ -57,8 +57,8 @@ it('states a candidate latency failure without inventing a cause', () => {
     { provider_id: provider.id, region_id: region.id, ok: false, delay_ms: null, quota_state: 'available', reason: 'group_latency_failed', measurement_reason: 'group_latency_failed' },
   ] };
   const html = renderToStaticMarkup(<RegionTable snapshot={snapshot} />);
+  expect(html).toContain('nf-probe-grid');
   expect(html).toContain('候选线路测速失败');
-  expect(html).toContain('测速失败仅表示未取得有效延迟，核心不提供更细的错误原因');
   expect(html).not.toContain('未提供底层错误');
 });
 
@@ -129,7 +129,7 @@ it('renders region stability bars, node penalty breakdown, and 30-day provider r
     best_raw_delay_ms: 106,
     healthy_node_count: 1,
     degraded_node_count: 1,
-    provider_penalty_ms: 180,
+    provider_penalty_ms: 0,
     failover_ewma: 0.57,
     timeline_2h: region.stability.timeline_2h,
     ledger_30d: {
@@ -146,8 +146,8 @@ it('renders region stability bars, node penalty breakdown, and 30-day provider r
       probe_passed: 19,
       probe_pass_rate_pct: 95,
       grade: 'good',
-      grade_label: '表现稳健',
-      advice: '整体可靠性良好，可继续保留在主力/主备阵列',
+      grade_label: '正常',
+      advice: '可用率 96.4% · 均值 88ms · 切流 3 次',
       days: [{ date: '2026-12-07', state: 'ok', uptime_pct: 98, avg_effective_delay_ms: 88, active_hours: 12, failover_count: 0 }],
     },
   };
@@ -155,12 +155,12 @@ it('renders region stability bars, node penalty breakdown, and 30-day provider r
     window_days: 30,
     observed_days: 12,
     updated_at: 1700000500,
-    headline: '近 30 天口碑账本（已累积 12 天实测）',
-    recommendations: ['测试建议：主备配合良好'],
+    headline: '近 30 天运行统计（已记录 12 天）',
+    recommendations: [],
     providers: [{
-      id: provider.id, display_name: provider.display_name || provider.id, role: 'primary', grade: 'good', grade_label: '表现稳健',
+      id: provider.id, display_name: provider.display_name || provider.id, role: 'primary', grade: 'good', grade_label: '正常',
       uptime_pct: 96.4, avg_effective_delay_ms: 88, active_hours: 48.5, failover_count: 3, failovers_per_active_hour: 0.06, probe_pass_rate_pct: 95,
-      advice: '整体可靠性良好',
+      advice: '可用率 96.4% · 均值 88ms · 切流 3 次',
     }],
     regions: [],
   };
@@ -170,11 +170,13 @@ it('renders region stability bars, node penalty breakdown, and 30-day provider r
   expect(regionHtml).toContain('查看节点稳定性明细（2 个）');
   expect(regionHtml).toContain('等效 <strong>114 ms</strong>');
   expect(regionHtml).toContain('SG-Flap');
-  expect(regionHtml).toContain('机场连带 180ms');
+  expect(regionHtml).toContain('单节点罚时 1000ms');
 
   const providerHtml = renderToStaticMarkup(<ProviderTable snapshot={snapshot} full />);
-  expect(providerHtml).toContain('近 30 天口碑账本（已累积 12 天实测）');
-  expect(providerHtml).toContain('连带罚时 +180ms');
-  expect(providerHtml).toContain('表现稳健');
-  expect(providerHtml).toContain('复制月度报告');
+  expect(providerHtml).toContain('近 30 天运行统计（已记录 12 天）');
+  expect(providerHtml).toContain('稳定性与等效延迟');
+  expect(providerHtml).toContain('nf-unifi-sla-grid');
+  expect(providerHtml).toContain('正常');
+  expect(providerHtml).toContain('复制统计');
+  expect(providerHtml).not.toContain('主力推荐');
 });

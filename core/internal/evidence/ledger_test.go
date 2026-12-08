@@ -111,11 +111,11 @@ func TestLedgerFlushThrottlingAndNormalizedFailoverRate(t *testing.T) {
 	}, []ReviewEntity{
 		{ID: "tw", DisplayName: "台湾", Enabled: true},
 	}, cur)
-	if len(review.Providers) != 2 || review.Providers[0].ID != "prov-a" {
-		t.Fatalf("expected prov-a ranked ahead of prov-b in monthly review, got %+v", review.Providers)
+	if len(review.Providers) != 2 || review.Providers[0].ID != "prov-a" || review.Providers[0].GradeLabel != "平稳" {
+		t.Fatalf("expected objective steady label on prov-a ranked ahead of prov-b, got %+v", review.Providers)
 	}
-	if len(review.Recommendations) == 0 || !strings.Contains(strings.Join(review.Recommendations, "\n"), "虚快机场") {
-		t.Fatalf("expected monthly review recommendation calling out flaky provider, got %v", review.Recommendations)
+	if len(review.Recommendations) != 0 {
+		t.Fatalf("expected zero subjective recommendation prose in objective review, got %v", review.Recommendations)
 	}
 }
 
@@ -152,16 +152,16 @@ func TestObserveFailoverForNodeCoalescesMultiEgressAndGuardsDay1HighUptime(t *te
 	if sum.FailoverCount != 2 {
 		t.Fatalf("expected deduplicated FailoverCount=2, got %d", sum.FailoverCount)
 	}
-	if sum.Grade != "watch" || sum.GradeLabel != "偶有切流" {
-		t.Fatalf("expected 100%% uptime / 17ms Day-1 provider with 2 leaf switches graded watch/偶有切流 (not poor/不稳定), got %s/%s (%s)", sum.Grade, sum.GradeLabel, sum.Advice)
+	if sum.Grade != "watch" || sum.GradeLabel != "有波动" {
+		t.Fatalf("expected 100%% uptime / 17ms Day-1 provider with 2 leaf switches graded watch/有波动, got %s/%s (%s)", sum.Grade, sum.GradeLabel, sum.Advice)
 	}
 
-	// Even with legacy 4 failovers on Day 1 (1.05/h) at 100% pool uptime & 100% probe pass, it must NOT be condemned as 不稳定.
+	// Even with legacy 4 failovers on Day 1 (1.05/h) at 100% pool uptime & 100% probe pass, it stays watch/有波动.
 	l.ObserveFailover("kuromis", "hong_kong", cur.Add(40*time.Minute))
 	l.ObserveFailover("kuromis", "hong_kong", cur.Add(45*time.Minute))
 	legacySum := l.ProviderSummary("kuromis", "primary", cur.Add(50*time.Minute))
-	if legacySum.Grade == "poor" || legacySum.GradeLabel == "不稳定" {
-		t.Fatalf("100%% uptime / 100%% probe Day-1 sample must not show contradictory 不稳定 badge, got %+v", legacySum)
+	if legacySum.Grade == "poor" || strings.Contains(legacySum.GradeLabel, "推荐") {
+		t.Fatalf("Day-1 sample must stay objective and non-poor, got %+v", legacySum)
 	}
 }
 
@@ -187,6 +187,19 @@ func TestRecordSelectionRoundPopulatesTimelineAndLedger(t *testing.T) {
 	sum := ledger.ProviderSummary("p1", "primary", now)
 	if sum.ObservedDays != 1 || sum.ProbePassed != 1 || sum.ProbeTotal != 1 {
 		t.Fatalf("unexpected provider ledger summary: %+v", sum)
+	}
+
+	// Continuous 45s health ticks across the next 5-minute buckets must fill every
+	// intermediate 2h timeline slot ("ok" without gray gaps) without inflating ObservedRounds.
+	health.Put(prober.Sample{Node: prober.Node{UID: "u2", ProviderID: "p2", RegionID: "hk"}, State: prober.Available, DelayMS: 24, At: now.Add(5 * time.Minute)})
+	for step := 1; step <= 5; step++ {
+		RecordContinuousTimelineWithQuota(health, man, nil, now.Add(time.Duration(step*5)*time.Minute))
+	}
+	tlAfter := health.Timeline2h("region", "hk", now.Add(25*time.Minute))
+	for idx := 19; idx <= 23; idx++ {
+		if tlAfter[idx].State != "ok" {
+			t.Fatalf("expected continuous 5m bucket %d to be ok (no gray gaps), got %+v", idx, tlAfter[idx])
+		}
 	}
 }
 
@@ -269,14 +282,7 @@ func TestQuotaExhaustedIsolationAndDirtyLedgerSelfHealing(t *testing.T) {
 		{ID: "doggo_b", DisplayName: "狗狗加速 · 副号", Role: "reserve", Enabled: true, QuotaExhausted: true},
 		{ID: "doggo_c", DisplayName: "狗狗加速 · 三号", Role: "reserve", Enabled: true, QuotaExhausted: true},
 	}, nil, now)
-	joined := strings.Join(review.Recommendations, "\n")
-	if strings.Contains(joined, "评为不稳定") {
-		t.Fatalf("monthly review must never condemn quota-exhausted providers as unstable: %s", joined)
-	}
-	if !strings.Contains(joined, "建议升档套餐容量或补充流量包") {
-		t.Fatalf("expected quota upgrade recommendation for high-grade exhausted provider, got: %s", joined)
-	}
-	if !strings.Contains(joined, "「狗狗加速 · 副号」「狗狗加速 · 三号」流量已耗尽") {
-		t.Fatalf("expected multiple frozen exhausted providers merged into one concise line, got: %s", joined)
+	if len(review.Recommendations) != 0 || review.Providers[0].GradeLabel != "平稳" || !review.Providers[0].QuotaExhausted {
+		t.Fatalf("expected objective exhausted provider metrics with zero subjective recommendations, got %+v", review)
 	}
 }

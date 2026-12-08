@@ -180,10 +180,13 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       active: true,
       runtime: { netfleet_present: true, controller_available: true },
       egresses: [ { id: 'overseas', display_name: '海外加速', enabled: true, region_id: 'sg', selectable_regions: [ 'sg' ] } ],
-      providers: [ { id: 'p1', display_name: 'Alpha', role: 'primary', billing: 'subscription', selected: true, stability: { state: 'warning', provider_penalty_ms: 180, best_effective_delay_ms: 92, timeline_2h: [], ledger_30d: { window_days: 30, observed_days: 5, grade: 'good', grade_label: '表现稳健', uptime_pct: 95, active_hours: 12, failover_count: 1, advice: '稳健', days: [] } } } ],
+      providers: [
+        { id: 'p1', display_name: 'Alpha', role: 'primary', billing: 'subscription', selected: true, measurement: { sampled_at: 1700000000, best_delay_ms: 42, measured_count: 1, exclusions: {}, entries: [ { provider_id: 'p1', region_id: 'sg', ok: true, delay_ms: 42, quota_state: 'available' } ] }, stability: { state: 'healthy', provider_penalty_ms: 0, best_effective_delay_ms: 48, timeline_2h: [ { bucket_unix: 1700000000, state: 'ok', best_effective_delay_ms: 48, healthy_nodes: 2, total_nodes: 2, failover_count: 0 } ], ledger_30d: { window_days: 30, observed_days: 5, grade: 'excellent', grade_label: '平稳', uptime_pct: 99.5, active_hours: 12, failover_count: 1, advice: '', days: [] } } },
+        { id: 'p2', display_name: 'Mojie', role: 'primary', billing: 'buyout', selected: false, quota: { state: 'available', remaining_bytes: 8589934592, total_bytes: 21474836480 }, stability: { state: 'healthy', provider_penalty_ms: 0, best_effective_delay_ms: 54, timeline_2h: [ { bucket_unix: 1700000000, state: 'ok', best_effective_delay_ms: 54, healthy_nodes: 2, total_nodes: 2, failover_count: 0 } ] } }
+      ],
       subscriptions: [],
       regions: [ { id: 'sg', display_name: '🇸🇬 新加坡', mode: 'automatic', selected: true, available_provider_count: 1, provider_count: 1, available_node_count: 2, node_count: 2, available_count: 2, measurement: { sampled_at: 1700000000, best_delay_ms: 42, measured_count: 1, exclusions: {} }, stability: { state: 'healthy', best_effective_delay_ms: 48, best_raw_delay_ms: 42, healthy_node_count: 2, degraded_node_count: 0, healthy_provider_count: 1, timeline_2h: [ { bucket_unix: 1700000000, state: 'ok', best_effective_delay_ms: 48, healthy_nodes: 2, total_nodes: 2, failover_count: 0 } ], nodes: [ { uid: 'n1', name: 'SG-01', provider_id: 'p1', role: 'primary', active_egresses: ['海外加速'], available: true, degraded: false, state: 'healthy', raw_delay_ms: 42, jitter_ms: 6, node_penalty_ms: 0, provider_penalty_ms: 0, effective_delay_ms: 48, fail_eff: 0, bucket_label: '健康 · 主用' } ] } } ],
-      monthly_review: { window_days: 30, observed_days: 5, headline: '近 30 天口碑账本（已累积 5 天实测）', recommendations: ['推荐保持主力'], providers: [ { id: 'p1', display_name: 'Alpha', role: 'primary', grade: 'good', grade_label: '表现稳健', uptime_pct: 95, avg_effective_delay_ms: 65, active_hours: 12, failover_count: 1, advice: '稳健' } ] },
+      monthly_review: { window_days: 30, observed_days: 5, headline: '近 30 天运行统计（已记录 5 天）', recommendations: [], providers: [ { id: 'p1', display_name: 'Alpha', role: 'primary', grade: 'excellent', grade_label: '平稳', uptime_pct: 99.5, avg_effective_delay_ms: 48, active_hours: 12, failover_count: 1, advice: '' } ] },
     };
     const regRendered = textOf(views.regionsPage(regStatus, { regionTableState: {} }));
     assert.equal(regRendered.includes('地区稳定性概览'), true);
@@ -201,10 +204,12 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
     assert.equal(lockedRendered.includes('恢复自动'), true);
     assert.equal(panel.children[0].children[0].children.length, 1, 'normal egressPanel suppresses redundant static subtitle');
     const provMonthlyRendered = textOf(views.providersPage(regStatus, provCtrl));
-    assert.equal(provMonthlyRendered.includes('近 30 天口碑账本（已累积 5 天实测）'), true);
-    assert.equal(provMonthlyRendered.includes('连带罚时 +180ms'), true);
-    assert.equal(provMonthlyRendered.includes('在线 95.0%'), true);
-    assert.equal(provMonthlyRendered.includes('切流 1 次'), true);
+    assert.equal(provMonthlyRendered.includes('近 30 天运行统计（已记录 5 天）'), true);
+    assert.equal(provMonthlyRendered.includes('稳定性与等效延迟'), true);
+    assert.equal(provMonthlyRendered.includes('+60ms 软权重'), true);
+    assert.equal(provMonthlyRendered.includes('99.5%'), true);
+    assert.equal(provMonthlyRendered.includes('12.0h / 1 次'), true);
+    assert.equal(provMonthlyRendered.includes('主力推荐'), false);
   `], { stdio: 'pipe' });
 });
 

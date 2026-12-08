@@ -253,6 +253,9 @@ func (d *Daemon) dashboardInfo(ctx context.Context) map[string]any {
 
 func (d *Daemon) componentsGet(ctx context.Context) map[string]any {
 	pol := loadUpdaterPolicy(d.opts.StateDir)
+	if op := d.currentUpgradeOp(); op != nil {
+		pol.LastOp = op
+	}
 	feed := d.readReleaseFeed()
 	pkgMgr, supported := d.detectPackageManager(ctx)
 	arch := d.detectArch(ctx)

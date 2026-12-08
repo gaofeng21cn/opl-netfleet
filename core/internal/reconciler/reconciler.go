@@ -62,6 +62,8 @@ type ConnectionInfo struct {
 	Chains          []string       `json:"chains"`
 	Rule            string         `json:"rule"`
 	RulePayload     string         `json:"rulePayload"`
+	Upload          int64          `json:"upload"`
+	Download        int64          `json:"download"`
 	Metadata        map[string]any `json:"metadata"`
 }
 
@@ -393,14 +395,20 @@ func (c *MihomoClient) CloseConnectionsMatchingPayloads(ctx context.Context, rul
 	return len(ids), nil
 }
 
+// buyoutSelectionWeightMS applies a soft +60ms preference weight to non-expiring
+// buyout traffic packs so periodic subscriptions (whose quota expires/resets) are
+// consumed first when both providers are healthy in primary role, while still
+// allowing buyout nodes to win seamlessly if subscription nodes degrade or lag.
+const buyoutSelectionWeightMS = 60
+
 type Candidate struct {
-	ProviderID, RegionID, NodeUID, NodeName, Role string
-	DelayMS                                       int
-	EffectiveDelayMS                              int
-	Degraded                                      bool
-	RemainingBytes                                *int64
-	Available                                     bool
-	Qualification                                 prober.Verdict
+	ProviderID, RegionID, NodeUID, NodeName, Role, Billing string
+	DelayMS                                                int
+	EffectiveDelayMS                                       int
+	Degraded                                               bool
+	RemainingBytes                                         *int64
+	Available                                              bool
+	Qualification                                          prober.Verdict
 }
 
 func (c Candidate) effectiveDelay() int {
@@ -408,6 +416,14 @@ func (c Candidate) effectiveDelay() int {
 		return c.EffectiveDelayMS
 	}
 	return c.DelayMS
+}
+
+func (c Candidate) selectionDelay() int {
+	d := c.effectiveDelay()
+	if c.Billing == "buyout" {
+		d += buyoutSelectionWeightMS
+	}
+	return d
 }
 
 type SelectionDecision struct {
@@ -464,9 +480,12 @@ func compareCandidates(a, b Candidate, anchorRegion string) bool {
 	if roleRank(a.Role) != roleRank(b.Role) {
 		return roleRank(a.Role) < roleRank(b.Role)
 	}
-	da, db := a.effectiveDelay(), b.effectiveDelay()
+	da, db := a.selectionDelay(), b.selectionDelay()
 	if da != db {
 		return da < db
+	}
+	if billingRank(a.Billing) != billingRank(b.Billing) {
+		return billingRank(a.Billing) < billingRank(b.Billing)
 	}
 	if a.RemainingBytes != nil && b.RemainingBytes != nil && *a.RemainingBytes != *b.RemainingBytes {
 		return *a.RemainingBytes > *b.RemainingBytes
@@ -531,8 +550,8 @@ func SelectBest(candidates []Candidate, current *Candidate, manualRegion string,
 	if bestBucket > curBucket {
 		return SelectionDecision{Candidate: *current, Changed: false, Reason: "region stickiness retained"}
 	}
-	curEff := current.effectiveDelay()
-	bestEff := best.effectiveDelay()
+	curEff := current.selectionDelay()
+	bestEff := best.selectionDelay()
 	if current.Degraded {
 		if curEff-bestEff < 35 {
 			return SelectionDecision{Candidate: *current, Changed: false, Reason: "leaf switch margin not met"}
@@ -571,6 +590,13 @@ func roleRank(v string) int {
 		return 0
 	}
 	return 1
+}
+
+func billingRank(v string) int {
+	if v == "buyout" {
+		return 1
+	}
+	return 0
 }
 
 func same(a *Candidate, b Candidate) bool {
@@ -1084,22 +1110,26 @@ func (r *Reconciler) Resume(ctx context.Context, compiled compiler.Compiled, con
 }
 
 type RoundOptions struct {
-	Policy               policy.PolicyDocumentV3
-	Manifest             compiler.Manifest
-	Probes               prober.ProbePackage
-	Health               *prober.HealthTable
-	SlotPool             *prober.SlotPool
-	Executor             prober.ProbeExecutor
-	Debounce             prober.DebouncePolicy
-	LatencyURL           string
-	ManualRegion         string
-	TargetEgressID       string
-	Layer1Client         *http.Client
-	QuotaByProv          map[string]string
-	RemainingBytesByProv map[string]int64
-	MaxDelayWait         time.Duration
-	Now                  func() time.Time
-	Abort                func() bool
+	Policy                policy.PolicyDocumentV3
+	Manifest              compiler.Manifest
+	Probes                prober.ProbePackage
+	Health                *prober.HealthTable
+	SlotPool              *prober.SlotPool
+	Executor              prober.ProbeExecutor
+	Debounce              prober.DebouncePolicy
+	LatencyURL            string
+	ManualRegion          string
+	TargetEgressID        string
+	Layer1Client          *http.Client
+	QuotaByProv           map[string]string
+	RemainingBytesByProv  map[string]int64
+	MaxDelayWait          time.Duration
+	BandwidthProbeURL     string
+	BandwidthProbeBytes   int
+	BandwidthProbeTimeout time.Duration
+	BandwidthObserver     func(providerID, regionID, nodeUID string, bps int64, now time.Time)
+	Now                   func() time.Time
+	Abort                 func() bool
 }
 
 func selectionAborted(ctx context.Context, abort func() bool) error {
@@ -1183,6 +1213,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 			Server:       n.Server,
 			RegionID:     n.RegionID,
 			Role:         n.Role,
+			Billing:      n.Billing,
 			InUse:        inUseLeaf[full],
 			ManualRegion: egManual,
 			QuotaState:   opts.QuotaByProv[n.ProviderID],
@@ -1236,6 +1267,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 	}
 
 	unitHasPrimary := map[string]bool{}
+	unitHasPrimarySub := map[string]bool{}
 	for _, ru := range activeUnits {
 		eg := opts.Policy.Egresses[ru.EgressID]
 		mr := effectiveManualRegion(ru.EgressID)
@@ -1251,7 +1283,10 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				continue
 			}
 			unitHasPrimary[ru.ID] = true
-			break
+			if mn.Billing != "buyout" && opts.QuotaByProv[mn.ProviderID] != "exhausted" {
+				unitHasPrimarySub[ru.ID] = true
+				break
+			}
 		}
 	}
 
@@ -1303,6 +1338,9 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 					continue
 				}
 				if unitHasPrimary[ru.ID] && sample.Node.Role != "primary" {
+					continue
+				}
+				if unitHasPrimarySub[ru.ID] && sample.Node.Billing == "buyout" {
 					continue
 				}
 				if err := client.Select(ctx, ru.Group, full); err == nil {
@@ -1380,6 +1418,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				NodeUID:          mn.UID,
 				NodeName:         mn.Name,
 				Role:             mn.Role,
+				Billing:          mn.Billing,
 				DelayMS:          sample.DelayMS,
 				EffectiveDelayMS: effDelay,
 				Degraded:         degraded,
@@ -1479,6 +1518,34 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		}
 	}
 
+	const maxBandwidthProbesPerRound = 2
+	bandwidthProbesUsed := 0
+	probeCandidateBandwidth := func(cand Candidate) (bps int64, throttled bool, probed bool) {
+		if opts.SlotPool == nil || opts.BandwidthProbeURL == "" || cand.NodeUID == "" || cand.NodeName == "" {
+			return 0, false, false
+		}
+		if bandwidthProbesUsed >= maxBandwidthProbesPerRound || !opts.Health.NeedsBandwidthProbeOnSelect(cand.NodeUID, nowAt) {
+			return 0, false, false
+		}
+		bandwidthProbesUsed++
+		measuredBps, _, perr := opts.SlotPool.ProbeBandwidth(
+			ctx,
+			prober.Node{ProviderID: cand.ProviderID, Name: cand.NodeName, UID: cand.NodeUID},
+			opts.BandwidthProbeURL,
+			opts.BandwidthProbeBytes,
+			opts.BandwidthProbeTimeout,
+			opts.Executor.Client,
+		)
+		if perr != nil || measuredBps <= 0 {
+			return 0, false, false
+		}
+		opts.Health.ObserveBandwidthSample(cand.NodeUID, measuredBps, true, nowAt)
+		if measuredBps >= prober.BandwidthThrottleThresholdBps && opts.BandwidthObserver != nil {
+			opts.BandwidthObserver(cand.ProviderID, cand.RegionID, cand.NodeUID, measuredBps, nowAt)
+		}
+		return measuredBps, measuredBps < prober.BandwidthThrottleThresholdBps, true
+	}
+
 	// Pass 1: evaluate unprobed route units directly (flat 1:1 select group) and anchor optional baseline.
 	for _, ru := range baselineUnits {
 		if err := selectionAborted(ctx, opts.Abort); err != nil {
@@ -1488,24 +1555,43 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 		manualRegion := effectiveManualRegion(ru.EgressID)
 		regionMargin, leafMargin := egressMargins(eg)
 		prev := currentRoutes[ru.ID]
-		candidates := buildCandidates(ru)
-
-		var curCand *Candidate
-		if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
-			if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && ((manualRegion != "" && mn.RegionID == manualRegion) || (manualRegion == "" && candidateAllowedInAuto(opts.Policy, eg, mn))) {
-				s, hasS := opts.Health.Get(mn.UID)
-				avail := hasS && s.State == prober.Available
-				effDelay, degraded, _, _, _, _ := opts.Health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, s.DelayMS, nowAt)
-				curCand = &Candidate{
-					ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role,
-					DelayMS: s.DelayMS, EffectiveDelayMS: effDelay, Degraded: degraded, Available: avail,
+		buildCurCand := func() *Candidate {
+			var cur *Candidate
+			if prev.SelectedLeaf != "" && containsString(ru.Members, prev.SelectedLeaf) {
+				if mn, ok := nodeByFullName[prev.SelectedLeaf]; ok && ((manualRegion != "" && mn.RegionID == manualRegion) || (manualRegion == "" && candidateAllowedInAuto(opts.Policy, eg, mn))) {
+					s, hasS := opts.Health.Get(mn.UID)
+					avail := hasS && s.State == prober.Available
+					effDelay, degraded, _, _, _, _ := opts.Health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, s.DelayMS, nowAt)
+					cur = &Candidate{
+						ProviderID: mn.ProviderID, RegionID: mn.RegionID, NodeUID: mn.UID, NodeName: mn.Name, Role: mn.Role, Billing: mn.Billing,
+						DelayMS: s.DelayMS, EffectiveDelayMS: effDelay, Degraded: degraded, Available: avail,
+					}
 				}
 			}
+			if cur == nil && manualRegion == "" && regionAllowedInAuto(eg, prev.RegionID) {
+				cur = &Candidate{RegionID: prev.RegionID, Available: false}
+			}
+			return cur
 		}
-		if curCand == nil && manualRegion == "" && regionAllowedInAuto(eg, prev.RegionID) {
-			curCand = &Candidate{RegionID: prev.RegionID, Available: false}
-		}
+		candidates := buildCandidates(ru)
+		curCand := buildCurCand()
 		dec := SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
+		for attempt := 0; attempt < maxBandwidthProbesPerRound && dec.Candidate.NodeName != ""; attempt++ {
+			if curCand != nil && curCand.Available && same(curCand, dec.Candidate) {
+				break
+			}
+			_, _, probed := probeCandidateBandwidth(dec.Candidate)
+			if !probed {
+				break
+			}
+			prevUID := dec.Candidate.NodeUID
+			candidates = buildCandidates(ru)
+			curCand = buildCurCand()
+			dec = SelectBest(candidates, curCand, manualRegion, regionMargin, leafMargin)
+			if dec.Candidate.NodeUID == prevUID {
+				break
+			}
+		}
 		if dec.Candidate.NodeName != "" {
 			full := compiler.NodeName(dec.Candidate.ProviderID, dec.Candidate.NodeName)
 			egressBaseline[ru.EgressID] = full
@@ -1593,6 +1679,7 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 
 		var chosen *Candidate
 		var chosenVerdict prober.Verdict
+		var fallbackThrottled *Candidate
 		sawUnknownInUse := false
 		unknownRounds := prev.UnknownRounds
 
@@ -1701,6 +1788,15 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 				}
 
 				if allPassed {
+					if !inUse {
+						if _, throttled, _ := probeCandidateBandwidth(cand); throttled {
+							if fallbackThrottled == nil {
+								cp := cand
+								fallbackThrottled = &cp
+							}
+							continue
+						}
+					}
 					cp := cand
 					chosen = &cp
 					chosenVerdict = prober.Passed
@@ -1715,6 +1811,10 @@ func (r *Reconciler) RunSelectionRound(ctx context.Context, opts RoundOptions) e
 						break
 					}
 				}
+			}
+			if chosen == nil && fallbackThrottled != nil {
+				chosen = fallbackThrottled
+				chosenVerdict = prober.Passed
 			}
 		}
 
@@ -1981,8 +2081,8 @@ func orderCandidatesForProbingWithRegion(candidates []Candidate, currentLeaf, ba
 		if roleRank(cand.Role) != roleRank(inUse.Role) {
 			return roleRank(cand.Role) < roleRank(inUse.Role)
 		}
-		curEff := inUse.effectiveDelay()
-		candEff := cand.effectiveDelay()
+		curEff := inUse.selectionDelay()
+		candEff := cand.selectionDelay()
 		if inUse.Degraded {
 			return curEff-candEff >= 35
 		}

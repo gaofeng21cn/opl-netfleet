@@ -246,3 +246,38 @@ func TestMainExcludeProtocolsValidationAndNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestSynthesizePolicyInfersBuyoutBillingWithoutForcingReserveRole(t *testing.T) {
+	totalSub := int64(1000 << 30)
+	remSub := int64(503 << 30)
+	expSub := "2027-03-12T16:00:00Z"
+	resetDay := 13
+
+	totalPack := int64(10 << 40)
+	remPack := int64(8 << 40)
+
+	doc, recognized, err := SynthesizePolicy("openwrt", "", []DiscoverInput{
+		{
+			ID: "kuromis", Section: "kuromis",
+			Quota:     &Quota{TotalBytes: &totalSub, RemainingBytes: &remSub, ExpiresAt: &expSub, ResetDay: &resetDay},
+			NodeNames: []string{"🇸🇬 Singapore 01", "🇹🇼 Taiwan 01"},
+		},
+		{
+			ID: "mojie", Section: "mojie",
+			Quota:     &Quota{TotalBytes: &totalPack, RemainingBytes: &remPack},
+			NodeNames: []string{"🇸🇬新加坡①", "🇯🇵日本①"},
+		},
+	}, nil, nil)
+	if err != nil || !recognized {
+		t.Fatalf("SynthesizePolicy mixed failed: recognized=%v err=%v", recognized, err)
+	}
+	if err := doc.Validate(); err != nil {
+		t.Fatalf("synthesized policy failed Validate: %v", err)
+	}
+	if got := doc.Providers["kuromis"]; got.Role != "primary" || got.Billing != "subscription" {
+		t.Fatalf("expected kuromis primary+subscription, got %+v", got)
+	}
+	if got := doc.Providers["mojie"]; got.Role != "primary" || got.Billing != "buyout" {
+		t.Fatalf("expected non-expiring pack mojie to keep primary role with buyout billing, got %+v", got)
+	}
+}

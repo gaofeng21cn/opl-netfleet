@@ -113,6 +113,7 @@ type DesktopApp struct {
 	ruleBundle *rulebundle.Manager
 	directCDN        *directcdn.Manager
 	slotPool         *prober.SlotPool
+	speedTracker     *reconciler.TrafficSpeedTracker
 	logWatcher       *reconciler.LogWatcher
 	healthStreaks    map[string]int
 	healthFailoverAt map[string]time.Time
@@ -172,15 +173,17 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 	}
 
 	app := &DesktopApp{
-		opts:       opts,
-		statePath:  filepath.Join(opts.StateDir, "state.json"),
-		policyPath: filepath.Join(opts.StateDir, "policy.json"),
-		ownerLock:  lf,
-		health:     prober.NewHealthTable(),
-		ledger:     evidence.NewLedger(filepath.Join(opts.StateDir, "evidence.json")),
-		webToken:   randomHexString(32),
-		doneCh:     make(chan struct{}),
+		opts:         opts,
+		statePath:    filepath.Join(opts.StateDir, "state.json"),
+		policyPath:   filepath.Join(opts.StateDir, "policy.json"),
+		ownerLock:    lf,
+		health:       prober.NewHealthTable(),
+		ledger:       evidence.NewLedger(filepath.Join(opts.StateDir, "evidence.json")),
+		speedTracker: reconciler.NewTrafficSpeedTracker(),
+		webToken:     randomHexString(32),
+		doneCh:       make(chan struct{}),
 	}
+	app.health.HydrateNodeMaxBandwidth(app.ledger.NodeMaxBandwidths())
 
 	if err := app.loadOrInitState(); err != nil {
 		lf.Close()
@@ -530,6 +533,7 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 			a.actionMu.Lock()
 			a.expireTemporaryCardsLocked(ctx)
 			if running && a.manifest != nil && a.core.Status(ctx)["running"] == true {
+				a.samplePassiveTrafficSpeedLocked(ctx, now)
 				selEvery := 1800 * time.Second
 				if p, _, perr := policy.NewStore(a.policyPath).Read(); perr == nil {
 					sec := p.DefaultAutomation().SelectionIntervalSeconds
@@ -600,6 +604,70 @@ func (a *DesktopApp) activeLeafRoutes() map[string][]string {
 	return out
 }
 
+func (a *DesktopApp) samplePassiveTrafficSpeedLocked(ctx context.Context, now time.Time) {
+	if a.speedTracker == nil || a.rec == nil || a.manifest == nil {
+		return
+	}
+	mclient := a.activeControllerClient()
+	if mclient == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	conns, err := mclient.GetConnections(cctx)
+	cancel()
+	if err != nil {
+		return
+	}
+	nodesByFull := make(map[string]compiler.ManifestNode, len(a.manifest.Nodes))
+	for _, n := range a.manifest.Nodes {
+		nodesByFull[compiler.NodeName(n.ProviderID, n.Name)] = n
+	}
+	choked := a.speedTracker.Sample(conns, nodesByFull, a.health, a.ledger.ObservePeakBandwidth, now)
+	if len(choked) == 0 || a.slotPool == nil {
+		return
+	}
+	leafEgresses := a.activeLeafRoutes()
+	mn := choked[0]
+	full := compiler.NodeName(mn.ProviderID, mn.Name)
+	egresses := leafEgresses[full]
+	if len(egresses) == 0 {
+		return
+	}
+	bps, _, perr := a.slotPool.ProbeBandwidth(ctx, prober.Node{ProviderID: mn.ProviderID, Name: mn.Name, UID: mn.UID}, prober.DefaultBandwidthProbeURL, prober.DefaultBandwidthProbeBytes, 2500*time.Millisecond, nil)
+	if perr != nil || bps <= 0 {
+		return
+	}
+	a.health.ObserveBandwidthSample(mn.UID, bps, true, now)
+	if bps >= prober.BandwidthThrottleThresholdBps {
+		a.ledger.ObservePeakBandwidth(mn.ProviderID, mn.RegionID, mn.UID, bps, now)
+		return
+	}
+	if a.healthFailoverAt == nil {
+		a.healthFailoverAt = map[string]time.Time{}
+	}
+	for _, egID := range egresses {
+		if egID == "" {
+			continue
+		}
+		if last := a.healthFailoverAt[egID]; !last.IsZero() && now.Sub(last) < 60*time.Second {
+			continue
+		}
+		a.healthFailoverAt[egID] = now
+		nodeKey := full
+		if mn.UID != "" {
+			nodeKey = mn.UID
+		}
+		if a.ledger.ObserveFailoverForNode(mn.ProviderID, mn.RegionID, nodeKey, now) {
+			a.health.ObserveFailoverWithProvider(mn.UID, mn.ProviderID, now)
+			a.health.RecordTimelineFailover(mn.ProviderID, mn.RegionID, now)
+		}
+		a.apiSrv.EmitEvent("egress.failover", "活动节点实测吞吐受限，已触发高速节点重选", map[string]any{
+			"egress_id": egID, "leaf": full, "measured_bps": bps, "trigger": "bandwidth_choke",
+		})
+		_ = a.runSelectionTargetLocked(ctx, egID)
+	}
+}
+
 func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.Time) {
 	if a.rec == nil || a.manifest == nil {
 		return
@@ -664,8 +732,22 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 			activeRegions = append(activeRegions, n.RegionID)
 		}
 	}
-	a.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
-	_ = a.ledger.Flush(false)
+	if a.ledger != nil {
+		a.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
+		_ = a.ledger.Flush(false)
+	}
+	quotaByProv := map[string]string{}
+	if a.subs != nil {
+		for _, s := range a.subs.List() {
+			if s.Quota.State != "" {
+				quotaByProv[s.ID] = s.Quota.State
+				if s.Section != "" {
+					quotaByProv[s.Section] = s.Quota.State
+				}
+			}
+		}
+	}
+	api.RecordTimelineTickWithQuota(a.health, a.manifest, quotaByProv, now)
 	seenEg := map[string]bool{}
 	for _, n := range nodes {
 		full := compiler.NodeName(n.ProviderID, n.Name)
@@ -1260,15 +1342,17 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 	quota := map[string]string{}
 	remainingBytes := map[string]int64{}
 	subBySection := map[string]subscriptions.Source{}
-	for _, s := range a.subs.List() {
-		if s.Section != "" {
-			subBySection[s.Section] = s
-		}
-		if s.Quota.State != "" {
-			quota[s.ID] = s.Quota.State
-		}
-		if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
-			remainingBytes[s.ID] = *s.Quota.RemainingBytes
+	if a.subs != nil {
+		for _, s := range a.subs.List() {
+			if s.Section != "" {
+				subBySection[s.Section] = s
+			}
+			if s.Quota.State != "" {
+				quota[s.ID] = s.Quota.State
+			}
+			if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
+				remainingBytes[s.ID] = *s.Quota.RemainingBytes
+			}
 		}
 	}
 	for pid, pr := range p.Providers {
@@ -1295,10 +1379,16 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		QuotaByProv:          quota,
 		RemainingBytesByProv: remainingBytes,
 		Debounce:             prober.DefaultDebouncePolicy(),
+		BandwidthProbeURL:    prober.DefaultBandwidthProbeURL,
+		BandwidthObserver:    a.ledger.ObservePeakBandwidth,
 	})
-	if selErr == nil && targetEgressID == "" {
-		api.RecordRoundEvidenceWithQuota(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, quota, time.Now())
-		_ = a.ledger.Flush(false)
+	if selErr == nil {
+		if targetEgressID == "" {
+			api.RecordRoundEvidenceWithQuota(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, quota, time.Now())
+			_ = a.ledger.Flush(false)
+		} else {
+			api.RecordTimelineTickWithQuota(a.health, a.manifest, quota, time.Now())
+		}
 	}
 	return selErr
 }

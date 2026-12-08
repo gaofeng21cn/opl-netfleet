@@ -190,18 +190,31 @@ func (a *daemonCloudAdapter) SyncSubscriptions(ctx context.Context, sources []si
 		if nextPol.ProviderRegions == nil {
 			nextPol.ProviderRegions = map[string][]policy.ProviderRegion{}
 		}
-		// Ensure providers granted by Cloud are enabled and retain/apply role.
+		subByID := map[string]subscriptions.Source{}
+		for _, s := range a.d.subs.List() {
+			subByID[s.ID] = s
+			if s.Section != "" {
+				subByID[s.Section] = s
+			}
+		}
+		// Ensure providers granted by Cloud are enabled, retain explicit role, and infer buyout billing for non-expiring packs.
 		for sec, cs := range granted {
+			_, existed := prevPolicy.Providers[sec]
 			pr := nextPol.Providers[sec]
 			pr.Section = sec
 			pr.Enabled = true
+			sub, hasSub := subByID[sec]
+			hasQuotaBytes := hasSub && ((sub.Quota.TotalBytes != nil && *sub.Quota.TotalBytes > 0) || (sub.Quota.RemainingBytes != nil && *sub.Quota.RemainingBytes > 0))
+			isBuyoutPack := hasSub && policy.IsNonExpiringTrafficPack(hasQuotaBytes, sub.Quota.ExpiresAt, sub.Quota.ResetDay != nil)
+			if isBuyoutPack && (!existed || pr.Billing == "" || pr.Billing == "subscription") {
+				pr.Billing = "buyout"
+			} else if pr.Billing == "" {
+				pr.Billing = "subscription"
+			}
 			if cs.Role == "primary" || cs.Role == "reserve" {
 				pr.Role = cs.Role
 			} else if pr.Role == "" {
 				pr.Role = "primary"
-			}
-			if pr.Billing == "" {
-				pr.Billing = "subscription"
 			}
 			nextPol.Providers[sec] = pr
 			if len(nextPol.ProviderRegions[sec]) == 0 {

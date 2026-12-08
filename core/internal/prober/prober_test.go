@@ -647,6 +647,14 @@ func TestGeminiRegionProbeRejectsGeoRedirectAndFakeKeyFalsePositive(t *testing.T
 		case 2: // Old false-positive payload (400 API_KEY_INVALID) must NOT pass
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"API_KEY_INVALID"}}`))
+		case 3: // Risk-control redirect to sorry endpoint
+			w.Header().Set("Location", "https://search.example.invalid/sorry/index?q=abc")
+			w.WriteHeader(http.StatusFound)
+		case 4: // HTTP 429 rate-limited egress IP
+			w.WriteHeader(http.StatusTooManyRequests)
+		case 5: // Inline 200 interstitial body
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<html><body>Our systems have detected unusual traffic from your computer network.</body></html>`))
 		}
 	}))
 	defer srv.Close()
@@ -665,5 +673,12 @@ func TestGeminiRegionProbeRejectsGeoRedirectAndFakeKeyFalsePositive(t *testing.T
 	res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
 	if err != nil || res.State == Passed {
 		t.Fatalf("expected 400 API_KEY_INVALID not to falsely pass, got %+v err=%v", res, err)
+	}
+	for _, m := range []int32{3, 4, 5} {
+		mode.Store(m)
+		res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+		if err != nil || res.State != Denied || res.Reason != "gemini_risk_controlled" {
+			t.Fatalf("mode %d: expected risk-control response to be denied as gemini_risk_controlled, got %+v err=%v", m, res, err)
+		}
 	}
 }

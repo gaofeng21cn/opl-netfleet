@@ -113,35 +113,36 @@ func TestNodeStabilityEWMAHalfLifeDeadzoneAndPassiveBucketDedupe(t *testing.T) {
 	}
 }
 
-func TestProviderCoPenaltyAnd2hTimelineRing(t *testing.T) {
+func TestNodeOnlyPenaltySparesHealthySiblingsAndPreserves2hTimeline(t *testing.T) {
 	tbl := NewHealthTable()
 	now := time.Unix(1_700_003_600, 0)
 	tbl.Put(Sample{Node: Node{UID: "a1", ProviderID: "flaky", RegionID: "sg"}, State: Available, DelayMS: 35, At: now})
 	tbl.Put(Sample{Node: Node{UID: "a2", ProviderID: "flaky", RegionID: "sg"}, State: Available, DelayMS: 35, At: now})
 	tbl.Put(Sample{Node: Node{UID: "b1", ProviderID: "steady", RegionID: "sg"}, State: Available, DelayMS: 65, At: now})
 
-	// Single isolated node failover (0.35 < 0.45 trigger) adds zero co-penalty to untested siblings.
+	// Repeated failovers on a1 demote ONLY a1 while sparing healthy sibling a2 (0ms provider co-penalty).
 	tbl.ObserveFailoverWithProvider("a1", "flaky", now)
-	if pen := tbl.ProviderPenaltyMS("flaky", now); pen != 0 {
-		t.Fatalf("expected single failover to spare sibling nodes (0ms penalty), got %dms", pen)
-	}
-
-	// Second failover in the same provider within 15m triggers systemic co-penalty (> 0.45) on a2.
 	tbl.ObserveFailoverWithProvider("a1", "flaky", now.Add(20*time.Second))
-	effA2, degA2, _, _, _, provPen := tbl.EffectiveDelayWithProvider("a2", "flaky", 35, now.Add(20*time.Second))
-	if degA2 {
-		t.Fatalf("provider co-penalty must keep healthy node degraded=false for Fail-Open region stickiness")
-	}
-	if provPen < 150 || effA2 <= 65 {
-		t.Fatalf("expected provider co-penalty to push untested sibling a2 past steady b1(65ms), got provPen=%d eff=%d", provPen, effA2)
+
+	effA1, degA1, _, _, nodePenA1, provPenA1 := tbl.EffectiveDelayWithProvider("a1", "flaky", 35, now.Add(20*time.Second))
+	if !degA1 || nodePenA1 < 900 || provPenA1 != 0 || effA1 < 935 {
+		t.Fatalf("expected failed node a1 demoted at node level with 0ms provider penalty, got deg=%v nodePen=%d provPen=%d eff=%d", degA1, nodePenA1, provPenA1, effA1)
 	}
 
-	// Healthy rounds gradually heal provider co-penalty back down.
+	effA2, degA2, _, _, nodePenA2, provPenA2 := tbl.EffectiveDelayWithProvider("a2", "flaky", 35, now.Add(20*time.Second))
+	if degA2 || nodePenA2 != 0 || provPenA2 != 0 || effA2 != 35 {
+		t.Fatalf("expected healthy sibling a2 spared from provider-wide penalty (35ms), got deg=%v nodePen=%d provPen=%d eff=%d", degA2, nodePenA2, provPenA2, effA2)
+	}
+
+	// Observational provider failover EWMA is still tracked and decays over healthy rounds.
+	if tbl.ProviderFailEWMA("flaky", now.Add(20*time.Second)) <= 0 {
+		t.Fatal("expected observational ProviderFailEWMA > 0 after failovers")
+	}
 	for i := 0; i < 6; i++ {
 		tbl.ObserveProviderHealthyRound("flaky", now.Add(time.Duration(i+1)*time.Minute))
 	}
-	if healedPen := tbl.ProviderPenaltyMS("flaky", now.Add(30*time.Minute)); healedPen != 0 {
-		t.Fatalf("expected provider penalty to heal after healthy rounds and half-life decay, got %d", healedPen)
+	if pen := tbl.ProviderPenaltyMS("flaky", now.Add(30*time.Minute)); pen != 0 {
+		t.Fatalf("expected 0ms provider penalty, got %d", pen)
 	}
 
 	// 2h timeline ring preserves chronological 24 slots and coalesces failovers in the same 5m bucket.

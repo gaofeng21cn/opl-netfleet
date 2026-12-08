@@ -26,15 +26,13 @@ const (
 	providerRatioCapMS        = 175.0
 )
 
-// ProviderStability tracks bounded runtime stability per provider ID so
-// systemic upstream hiccups demote untested siblings softly before wasting rounds.
+// ProviderStability tracks bounded runtime stability per provider ID for 2h/30d telemetry.
 type ProviderStability struct {
 	FailoverEWMA float32
 	LastFailUnix int64
 }
 
-// NodeStability stores bounded, fixed-size (40-byte value type) in-memory
-// runtime stability telemetry per NodeUID. It is never persisted to disk.
+// NodeStability stores bounded, fixed-size in-memory runtime stability telemetry per NodeUID.
 type NodeStability struct {
 	RTTEWMA        float32
 	JitterEWMA     float32
@@ -164,9 +162,6 @@ func (t *HealthTable) ObserveFailure(uid string, now time.Time) float64 {
 
 // ObserveFailover explicitly demotes an evicted active node (floor >= 0.50) so
 // an immediate reselection round will not bounce straight back to it.
-// If the node is associated with a provider in HealthTable, it also advances
-// provider-level failover telemetry so repeated failures within 15m apply a soft
-// co-penalty to sibling nodes from the same unstable provider.
 func (t *HealthTable) ObserveFailover(uid string, now time.Time) float64 {
 	if uid == "" {
 		return 0
@@ -180,8 +175,7 @@ func (t *HealthTable) ObserveFailover(uid string, now time.Time) float64 {
 	return next
 }
 
-// ObserveFailoverWithProvider records both node-level failover demotion and
-// provider-level soft co-penalty even before a node sample exists in entries.
+// ObserveFailoverWithProvider records node-level failover demotion and observational provider telemetry.
 func (t *HealthTable) ObserveFailoverWithProvider(uid, providerID string, now time.Time) float64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -306,56 +300,14 @@ func (t *HealthTable) ProviderFailEWMA(providerID string, now time.Time) float64
 	return effectiveProviderFailAt(s, unixAt(now))
 }
 
-func (t *HealthTable) providerPenaltyLocked(providerID string, ts int64) int {
-	if providerID == "" {
-		return 0
-	}
-	var failoverPen int
-	if t.providerStability != nil {
-		if ps, ok := t.providerStability[providerID]; ok {
-			pFail := effectiveProviderFailAt(ps, ts)
-			if pFail >= providerPenaltyTrigger {
-				failoverPen = int(math.Round(providerMaxPenaltyMS * pFail))
-				if failoverPen > int(providerFailoverCapMS) {
-					failoverPen = int(providerFailoverCapMS)
-				}
-			}
-		}
-	}
-	measured := 0
-	unhealthy := 0
-	for _, smp := range t.entries {
-		if smp.Node.ProviderID != providerID {
-			continue
-		}
-		measured++
-		if smp.State != Available {
-			unhealthy++
-			continue
-		}
-		if ns, ok := t.stability[smp.Node.UID]; ok && effectiveFailAt(ns, ts) >= stabilityDegradedThresh {
-			unhealthy++
-		}
-	}
-	var ratioPen int
-	if measured >= 3 {
-		ratio := float64(unhealthy) / float64(measured)
-		if ratio >= 0.50 {
-			ratioPen = int(math.Round(250.0 * (ratio - 0.30)))
-			if ratioPen > int(providerRatioCapMS) {
-				ratioPen = int(providerRatioCapMS)
-			}
-		}
-	}
-	total := failoverPen + ratioPen
-	if total > int(providerMaxPenaltyMS) {
-		total = int(providerMaxPenaltyMS)
-	}
-	return total
+func (t *HealthTable) providerPenaltyLocked(_ string, _ int64) int {
+	// Penalties are strictly scoped to individual nodes (NodeStability / NodeBandwidth)
+	// rather than penalizing all healthy sibling nodes across an entire provider.
+	return 0
 }
 
-// ProviderPenaltyMS returns the soft co-penalty (0..350ms) applied to all nodes of providerID
-// when repeated failovers or high provider-wide failure ratios indicate systemic instability.
+// ProviderPenaltyMS returns 0 because routing penalties are strictly scoped to
+// individual degraded/failed/throttled nodes rather than penalizing an entire provider.
 func (t *HealthTable) ProviderPenaltyMS(providerID string, now time.Time) int {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -401,15 +353,19 @@ func (t *HealthTable) EffectiveFail(uid string, now time.Time) float64 {
 	return effectiveFailAt(s, unixAt(now))
 }
 
-// IsDegraded reports whether uid's decayed failure rate has crossed the 0.35 demotion line.
+// IsDegraded reports whether uid's decayed failure rate has crossed the 0.35 demotion line
+// or an active throughput probe flagged the node as severely throttled (< 300 KB/s).
 func (t *HealthTable) IsDegraded(uid string, now time.Time) bool {
-	return t.EffectiveFail(uid, now) >= stabilityDegradedThresh
+	if t.EffectiveFail(uid, now) >= stabilityDegradedThresh {
+		return true
+	}
+	_, _, _, _, throttled := t.BandwidthInfo(uid, now)
+	return throttled
 }
 
 // EffectiveDelayWithProvider computes the full effective delay breakdown including
-// node RTT baseline, 2*JitterEWMA, node failure penalty, and soft provider co-penalty.
-// Note that provider co-penalty never marks a healthy node as degraded so region stickiness
-// and Fail-Open behavior are strictly preserved.
+// node RTT baseline, 2*JitterEWMA, node failure penalty, bandwidth throttle/speed adjustment,
+// and provider penalty (0 for single-node scoping).
 func (t *HealthTable) EffectiveDelayWithProvider(uid, providerID string, fallbackDelayMS int, now time.Time) (effMS int, degraded bool, rawBaseMS int, jitterMS int, nodePenMS int, provPenMS int) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -420,54 +376,43 @@ func (t *HealthTable) EffectiveDelayWithProvider(uid, providerID string, fallbac
 		}
 	}
 	provPenMS = t.providerPenaltyLocked(providerID, ts)
-	if t.stability == nil {
-		return fallbackDelayMS + provPenMS, false, fallbackDelayMS, 0, 0, provPenMS
+	bwDeltaMS, bwThrottled, _, _, _ := t.bandwidthScoreLocked(uid, ts)
+
+	rawBaseMS = fallbackDelayMS
+	var failEff float64
+	if t.stability != nil {
+		if s, ok := t.stability[uid]; ok {
+			failEff = effectiveFailAt(s, ts)
+			base := float64(s.RTTEWMA)
+			if base <= 0 {
+				base = float64(fallbackDelayMS)
+			}
+			rawBaseMS = int(math.Round(base))
+			jitterMS = int(math.Round(stabilityJitterWeight * float64(s.JitterEWMA)))
+			if failEff >= stabilityFailFloor {
+				nodePenMS = int(math.Round(stabilityMaxPenaltyMS * failEff))
+			}
+		}
 	}
-	s, ok := t.stability[uid]
-	if !ok {
-		return fallbackDelayMS + provPenMS, false, fallbackDelayMS, 0, 0, provPenMS
-	}
-	failEff := effectiveFailAt(s, ts)
-	base := float64(s.RTTEWMA)
-	if base <= 0 {
-		base = float64(fallbackDelayMS)
-	}
-	rawBaseMS = int(math.Round(base))
-	jitterMS = int(math.Round(stabilityJitterWeight * float64(s.JitterEWMA)))
-	if failEff >= stabilityFailFloor {
-		nodePenMS = int(math.Round(stabilityMaxPenaltyMS * failEff))
+	if bwDeltaMS > 0 {
+		nodePenMS += bwDeltaMS
 	}
 	effMS = rawBaseMS + jitterMS + nodePenMS + provPenMS
-	return effMS, failEff >= stabilityDegradedThresh, rawBaseMS, jitterMS, nodePenMS, provPenMS
+	if bwDeltaMS < 0 && effMS > 0 {
+		effMS += bwDeltaMS
+		if effMS < 1 {
+			effMS = 1
+		}
+	}
+	degraded = failEff >= stabilityDegradedThresh || bwThrottled
+	return effMS, degraded, rawBaseMS, jitterMS, nodePenMS, provPenMS
 }
 
-// EffectiveDelay computes the millisecond-domain effective delay:
-//
-//	EffectiveDelayMS = round(baseRTT + 2*JitterEWMA) + PenaltyMS(fail_eff)
-//
-// along with whether the node is currently in the degraded health tier.
+// EffectiveDelay computes the millisecond-domain effective delay including RTT, jitter,
+// failure penalty, and bandwidth speed/throttle adjustment.
 func (t *HealthTable) EffectiveDelay(uid string, fallbackDelayMS int, now time.Time) (int, bool) {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if t.stability == nil {
-		return fallbackDelayMS, false
-	}
-	s, ok := t.stability[uid]
-	if !ok {
-		return fallbackDelayMS, false
-	}
-	ts := unixAt(now)
-	failEff := effectiveFailAt(s, ts)
-	base := float64(s.RTTEWMA)
-	if base <= 0 {
-		base = float64(fallbackDelayMS)
-	}
-	penalty := 0
-	if failEff >= stabilityFailFloor {
-		penalty = int(math.Round(stabilityMaxPenaltyMS * failEff))
-	}
-	eff := int(math.Round(base+stabilityJitterWeight*float64(s.JitterEWMA))) + penalty
-	return eff, failEff >= stabilityDegradedThresh
+	eff, deg, _, _, _, _ := t.EffectiveDelayWithProvider(uid, "", fallbackDelayMS, now)
+	return eff, deg
 }
 
 // PruneNodes bounds control-plane memory by removing stale node UIDs no longer
@@ -483,6 +428,11 @@ func (t *HealthTable) PruneNodes(validUIDs map[string]bool) {
 	for uid := range t.stability {
 		if !validUIDs[uid] {
 			delete(t.stability, uid)
+		}
+	}
+	for uid := range t.bandwidth {
+		if !validUIDs[uid] {
+			delete(t.bandwidth, uid)
 		}
 	}
 	for k := range t.qualification {

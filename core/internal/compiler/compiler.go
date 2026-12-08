@@ -32,6 +32,7 @@ type ProxyNode struct {
 	ProviderID string         `json:"provider_id,omitempty"`
 	RegionID   string         `json:"region_id,omitempty"`
 	Role       string         `json:"role,omitempty"`
+	Billing    string         `json:"billing,omitempty"`
 	UID        string         `json:"uid,omitempty"`
 	DelayMS    int            `json:"delay_ms,omitempty"`
 }
@@ -98,6 +99,7 @@ type ManifestProvider struct {
 	ID      string `json:"id"`
 	Section string `json:"section"`
 	Role    string `json:"role"`
+	Billing string `json:"billing,omitempty"`
 	Digest  string `json:"digest,omitempty"`
 	Path    string `json:"path,omitempty"`
 }
@@ -109,6 +111,7 @@ type ManifestNode struct {
 	DisplayName string `json:"display_name"`
 	RegionID    string `json:"region_id,omitempty"`
 	Role        string `json:"role"`
+	Billing     string `json:"billing,omitempty"`
 	Server      string `json:"server,omitempty"`
 	DelayMS     int    `json:"delay_ms,omitempty"`
 }
@@ -309,6 +312,7 @@ func FilterNodes(source Source, p policy.PolicyDocumentV3, filter string) ([]Pro
 		}
 		n.ProviderID = source.ProviderID
 		n.Role = p.Providers[source.ProviderID].Role
+		n.Billing = p.Providers[source.ProviderID].Billing
 		if n.UID == "" {
 			n.UID = StableNodeUID(n.ProviderID, n.Name, n.Server, n.Port)
 		}
@@ -386,6 +390,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 			}
 			n.ProviderID = id
 			n.Role = pr.Role
+			n.Billing = pr.Billing
 			if n.UID == "" {
 				n.UID = StableNodeUID(id, n.Name, n.Server, n.Port)
 			}
@@ -419,6 +424,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 			ID:      id,
 			Section: pr.Section,
 			Role:    pr.Role,
+			Billing: pr.Billing,
 			Digest:  src.Digest,
 			Path:    providerPath,
 		})
@@ -430,6 +436,7 @@ func Compile(opts CompileOptions) (Compiled, error) {
 				DisplayName: n.Name,
 				RegionID:    n.RegionID,
 				Role:        n.Role,
+				Billing:     n.Billing,
 				Server:      n.Server,
 				DelayMS:     n.DelayMS,
 			})

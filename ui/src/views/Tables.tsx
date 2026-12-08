@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { SubscriptionsPreview } from '../config/SubscriptionsPreview';
 import { averageDelay, countPair, delay, providerExpiry, providerName, quota, quotaResetLabel, regionName, sortProvidersForDisplay, sortRegionsForDisplay } from '../lib/format';
-import { Ledger30dStrip, LedgerInspectorSection, MonthlyReviewCard, NodePenaltyDetails, StabilityPill, Timeline2hStrip } from './StabilityBars';
+import { formatRateBps, Ledger30dStrip, LedgerInspectorSection, MonthlyReviewCard, NodePenaltyDetails, StabilityPill, Timeline2hStrip } from './StabilityBars';
 import type { Measurement, Provider, Region, StatusSnapshot, SubscriptionStatus } from '../types';
 
 const role = (value: string) => value === 'reserve' ? '备用' : '主用';
@@ -31,22 +31,73 @@ const measurementReasons: Record<string, string> = {
   "no_verified_leaf": "未能确认节点归属或测速健康；旧记录未保留细节",
   "measurement_unavailable": "未取得有效测速，记录未提供具体原因"
 };
-function MeasurementCell({ value, snapshot }: { value?: Measurement | null; snapshot: StatusSnapshot }) {
+const probeTone = (ms?: number | null) => {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return 'is-unknown';
+  return ms < 80 ? 'is-fast' : ms < 180 ? 'is-mid' : 'is-slow';
+};
+
+function MeasurementCell({ value, snapshot, context }: { value?: Measurement | null; snapshot: StatusSnapshot; context?: 'provider' | 'region' }) {
   if (!value) return <td>尚无测速记录</td>;
   const entries = value.entries || [];
   const exhausted = value.exclusions.quota_exhausted || 0;
   const unmeasured = entries.filter(entry => !entry.ok && entry.quota_state !== 'exhausted').length;
   const explanation = (reason: string | null) => measurementReasons[reason || 'measurement_unavailable'] || '未取得有效测速，原因暂无法解释';
-  return <td className="nf-measurement"><div className="nf-measurement-result"><span>{delay(value.best_delay_ms, '未取得有效测速')}</span>
+  const sorted = entries.slice().sort((a, b) => {
+    if (Boolean(a.ok) !== Boolean(b.ok)) return a.ok ? -1 : 1;
+    if (a.ok && b.ok) return (a.delay_ms ?? Infinity) - (b.delay_ms ?? Infinity);
+    if ((a.quota_state === 'exhausted') !== (b.quota_state === 'exhausted')) return a.quota_state === 'exhausted' ? 1 : -1;
+    return 0;
+  });
+  const maxDelay = sorted.reduce((acc, item) => (item.ok && item.delay_ms != null ? Math.max(acc, item.delay_ms) : acc), 120);
+  return <td className="nf-measurement"><div className="nf-measurement-result"><span className={`nf-measurement-best ${probeTone(value.best_delay_ms)}`}>{delay(value.best_delay_ms, '未取得有效测速')}</span>
     <small>{value.measured_count} 项测速成功{exhausted > 0 && ` · ${exhausted} 项流量耗尽`}{unmeasured > 0 && ` · ${unmeasured} 项无有效结果`}</small></div>
     <small className="nf-measurement-time">采样于 {sampledAt(value.sampled_at)}</small>
     <details><summary>查看测速详情{entries.length > 0 && `（${entries.length} 项）`}</summary>
-      <p>每项对应一个机场在一个地区的候选线路，显示本轮测速结果；测速失败仅表示未取得有效延迟，核心不提供更细的错误原因。</p>
-      {entries.length ? <ul>{entries.map((entry, index) => <li key={index}>
-        <strong>{providerName(snapshot, entry.provider_id)} · {regionName(snapshot, entry.region_id)}</strong>
-        <div>{entry.ok ? delay(entry.delay_ms, '未取得有效测速') : explanation(entry.measurement_reason)}</div>
-        {entry.quota_state === 'exhausted' && <div>{measurementReasons.quota_exhausted}</div>}
-      </li>)}</ul> : <p>此记录没有逐项详情。{Object.entries(value.exclusions).map(([reason, count]) => `${explanation(reason)}：${count} 项`).join('；')}</p>}
+      {sorted.length ? (
+        <div className="nf-probe-matrix">
+          <div className="nf-probe-grid">
+            {sorted.map((entry, index) => {
+              const pLabel = providerName(snapshot, entry.provider_id);
+              const rLabel = regionName(snapshot, entry.region_id);
+              const targetLabel = context === 'provider' ? rLabel : context === 'region' ? pLabel : `${pLabel} · ${rLabel}`;
+              if (entry.ok && entry.delay_ms != null) {
+                const tone = probeTone(entry.delay_ms);
+                const widthPct = Math.max(8, Math.min(100, Math.round((entry.delay_ms / maxDelay) * 100)));
+                return (
+                  <div key={index} className="nf-probe-tile" title={`${pLabel} · ${rLabel} · ${entry.delay_ms} ms`}>
+                    <div className="nf-probe-head">
+                      <span className="nf-probe-target">
+                        <span className={`nf-probe-dot ${tone}`} aria-hidden="true" />
+                        <strong>{targetLabel}</strong>
+                      </span>
+                      <span className={`nf-probe-ms ${tone}`}>{delay(entry.delay_ms, '--')}</span>
+                    </div>
+                    <div className="nf-probe-bar" aria-hidden="true">
+                      <span className={tone} style={{ width: `${widthPct}%` }} />
+                    </div>
+                  </div>
+                );
+              }
+              const isExhausted = entry.quota_state === 'exhausted';
+              const reasons = Array.from(new Set([
+                isExhausted ? measurementReasons.quota_exhausted : null,
+                !isExhausted || entry.measurement_reason ? explanation(entry.measurement_reason) : null,
+              ].filter(Boolean)));
+              return (
+                <div key={index} className="nf-probe-tile is-muted" title={`${pLabel} · ${rLabel}`}>
+                  <div className="nf-probe-head">
+                    <span className="nf-probe-target">
+                      <span className={`nf-probe-dot ${isExhausted ? 'is-exhausted' : 'is-down'}`} aria-hidden="true" />
+                      <strong>{targetLabel}</strong>
+                    </span>
+                  </div>
+                  <small className="nf-probe-reason">{reasons.join(' · ')}</small>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : <p>{Object.entries(value.exclusions).map(([reason, count]) => `${explanation(reason)}：${count} 项`).join('；') || '暂无逐项测速明细'}</p>}
     </details>
   </td>;
 }
@@ -171,8 +222,11 @@ export function ProviderTable({ snapshot, full = false, onManageSubscriptions, s
       {full && <p className="nf-table-caption">{availabilityMeasured ? '资源数：当前可用 / 已加载。排序与口碑结合节点可用率、实战断流率与等效延迟，而非单次瞬时延迟。' : snapshot.active ? '控制接口暂不可读；以下延迟为历史有效测量。' : 'NetFleet 未接管；以下延迟为历史有效测量。'}</p>}
       <div className={`nf-master-detail ${focused ? 'has-detail' : ''}`}>
       <div className="nf-table-wrap" tabIndex={0} role="region" aria-label="机场比较表">
+        {(() => {
+          const hasAnyProviderStability = providers.some(p => p.stability != null);
+          return (
         <table className="nf-provider-table">
-          <thead><tr><th className="nf-col-name">机场</th><th className="nf-col-role">定位</th><th>可用资源</th><th className="nf-col-measurement">最近一次测速</th><th>订阅状态</th><th>剩余流量</th><th className="nf-col-expiry">到期时间</th></tr></thead>
+          <thead><tr><th className="nf-col-name">机场</th><th className="nf-col-role">定位</th>{hasAnyProviderStability && <th className="nf-col-stability">稳定性与等效延迟</th>}<th>可用资源</th><th className="nf-col-measurement">最近一次测速</th><th>订阅状态</th><th>剩余流量</th><th className="nf-col-expiry">到期时间</th></tr></thead>
           <tbody>{providers.map((provider) => {
             const subscription = subscriptionFor(snapshot, provider);
             const section = provider.subscription_section || '';
@@ -180,7 +234,7 @@ export function ProviderTable({ snapshot, full = false, onManageSubscriptions, s
             const expanded = expandedProviderId === provider.id;
             const statusCls = subscriptionStateClass(subscription);
             const stab = provider.stability;
-            const ledger = stab?.ledger_30d;
+            const isBuyoutPrimary = provider.billing === 'buyout' && provider.role !== 'reserve' && provider.quota?.state !== 'exhausted';
             return <tr key={provider.id} className={expanded ? 'is-inspected' : provider.selected ? 'is-selected' : ''}>
                 <td className="nf-col-name">
                   <div className="nf-name-with-dot">
@@ -188,30 +242,47 @@ export function ProviderTable({ snapshot, full = false, onManageSubscriptions, s
                     <button className="nf-name-link" type="button" aria-expanded={expanded} aria-controls={focused ? 'nf-provider-inspector' : undefined} onClick={e => { opener.current = e.currentTarget; setExpandedProviderId(provider.id); }}>{providerName(snapshot, provider.id)}</button>
                   </div>
                   {provider.selected && <small>当前使用</small>}
-                  {stab && stab.provider_penalty_ms > 0 && <span className="nf-inline-penalty">连带罚时 +{stab.provider_penalty_ms}ms</span>}
-                  {ledger && (ledger.observed_days > 0 || ledger.quota_exhausted) && (
-                    <div className="nf-row-ledger-mini">
-                      <span className={`nf-grade-pill is-${ledger.grade}`}>{ledger.grade_label}</span>
-                      {ledger.quota_exhausted && ledger.grade !== 'insufficient' && <span className="nf-grade-pill is-insufficient">流量耗尽</span>}
-                      {ledger.uptime_pct != null && <small>{ledger.uptime_pct.toFixed(0)}%</small>}
-                    </div>
-                  )}
                 </td>
-                <td className="nf-col-role">{role(provider.role)} · {billing(provider.billing)}</td>
+                <td className="nf-col-role">
+                  <span>{role(provider.role)} · {billing(provider.billing)}</span>
+                  {isBuyoutPrimary && <small className="nf-weight-tag">+60ms 软权重</small>}
+                </td>
+                {hasAnyProviderStability && (
+                  <td className="nf-col-stability">
+                    {stab ? (
+                      <div className="nf-region-stab-cell">
+                        <div className="nf-region-stab-top">
+                          <StabilityPill state={stab.state} />
+                          {stab.best_effective_delay_ms != null && (
+                            <span className="nf-eff-delay">
+                              等效 <strong>{stab.best_effective_delay_ms} ms</strong>
+                              {stab.best_raw_delay_ms != null && stab.best_effective_delay_ms - stab.best_raw_delay_ms > 5 && (
+                                <small>（原始 {stab.best_raw_delay_ms} ms）</small>
+                              )}
+                            </span>
+                          )}
+                          {formatRateBps(stab.peak_bps) && (
+                            <span className="nf-peak-tag">峰值 {formatRateBps(stab.peak_bps)}</span>
+                          )}
+                        </div>
+                        <Timeline2hStrip slots={stab.timeline_2h} label={providerName(snapshot, provider.id)} />
+                      </div>
+                    ) : '待采样'}
+                  </td>
+                )}
                 <td>
                   <span>{availabilityMeasured ? `${countPair(provider.available_region_count, provider.region_count)} 地区` : snapshot.active ? '暂不可读' : '未接管'}</span>
                   {availabilityMeasured && <small>{providerNodes(provider, subscription)}</small>}
-                  {stab && stab.best_effective_delay_ms != null && (
-                    <small>等效 {stab.best_effective_delay_ms} ms</small>
-                  )}
                 </td>
-                <MeasurementCell value={provider.measurement} snapshot={snapshot} />
+                <MeasurementCell value={provider.measurement} snapshot={snapshot} context="provider" />
                 <td className={`nf-col-status${statusCls ? ` ${statusCls}` : ''}`}>{subscriptionState(subscription)}</td>
                 <td>{quota(provider.quota)}<QuotaMeter provider={provider} />{provider.billing === 'subscription' && quotaResetLabel(resetDay) && <small title="手动设置，仅供套餐参考；实际结算以机场为准">{quotaResetLabel(resetDay)}{section in resetDayDrafts && '（本地草稿）'}</small>}</td>
                 <td className="nf-col-expiry">{providerExpiry(provider)}</td>
               </tr>;
           })}</tbody>
         </table>
+          );
+        })()}
         {providers.length === 0 && <p className="nf-empty">没有匹配的机场</p>}
       </div>
       {focused && <aside className="nf-inspector" id="nf-provider-inspector" aria-label="机场详情" onKeyDown={e => { if (e.key === 'Escape') close(); }}>
@@ -313,6 +384,9 @@ export function RegionTable({ snapshot, full = false, onChooseRegion, blockedRea
                             )}
                           </span>
                         )}
+                        {formatRateBps(stab.peak_bps) && (
+                          <span className="nf-peak-tag">峰值 {formatRateBps(stab.peak_bps)}</span>
+                        )}
                       </div>
                       <Timeline2hStrip slots={stab.timeline_2h} label={regionName(snapshot, region.id)} />
                       <NodePenaltyDetails nodes={stab.nodes} snapshot={snapshot} />
@@ -322,7 +396,7 @@ export function RegionTable({ snapshot, full = false, onChooseRegion, blockedRea
               )}
               <td>{snapshot.active && snapshot.runtime.controller_available ? countPair(region.available_provider_count, region.provider_count) : '未测量'}</td>
               <td>{!statusMeasuredValue(snapshot) ? '未测量' : region.node_count == null ? '节点清单暂不可读' : countPair(region.available_node_count, region.node_count)}</td>
-              <MeasurementCell value={region.measurement} snapshot={snapshot} />
+              <MeasurementCell value={region.measurement} snapshot={snapshot} context="region" />
               <td><details><summary>历史测量</summary><div>最近 {delay(region.last_best_delay_ms)}</div><div>平均 {averageDelay(region.average_best_delay_ms, region.delay_sample_count)}</div><small>{region.delay_sample_count == null ? '统计暂不可读' : `${region.delay_sample_count} 次`}{full && region.delay_sampled_at && ` · ${sampledAt(region.delay_sampled_at)}`}</small></details>{stab?.ledger_30d && stab.ledger_30d.observed_days > 0 && <Ledger30dStrip days={stab.ledger_30d.days} label={regionName(snapshot, region.id)} />}</td><td>{mode(region.mode)}</td>{onChooseRegion && <td className="nf-region-action"><button type="button" className="nf-button-secondary" disabled={Boolean(blockedReason) || !snapshot.egresses.some(item => item.enabled && item.selectable_regions?.includes(region.id))} title={blockedReason || (snapshot.egresses.some(item => item.enabled && item.selectable_regions?.includes(region.id)) ? '选择一个出口后保持此地区，出口内线路继续自动选择' : '当前没有可切换的授权地区')} onClick={() => onChooseRegion(region.id)}>改用此地区</button></td>}
             </tr>
             );

@@ -40,12 +40,12 @@ const (
 )
 
 type Node struct {
-	ProviderID, Name, UID, Server, RegionID, Role string
-	Port                                          int
-	DelayMS                                       int
-	InUse                                         bool
-	ManualRegion                                  bool
-	QuotaState                                    string
+	ProviderID, Name, UID, Server, RegionID, Role, Billing string
+	Port                                                   int
+	DelayMS                                                int
+	InUse                                                  bool
+	ManualRegion                                           bool
+	QuotaState                                             string
 }
 
 type Layer1Config struct {
@@ -126,6 +126,7 @@ type HealthTable struct {
 	mu                sync.RWMutex
 	entries           map[string]Sample
 	stability         map[string]NodeStability
+	bandwidth         map[string]NodeBandwidth
 	providerStability map[string]ProviderStability
 	regionTimeline    map[string][]TimelineSlot
 	providerTimeline  map[string][]TimelineSlot
@@ -141,6 +142,7 @@ func NewHealthTable() *HealthTable {
 	return &HealthTable{
 		entries:           map[string]Sample{},
 		stability:         map[string]NodeStability{},
+		bandwidth:         map[string]NodeBandwidth{},
 		providerStability: map[string]ProviderStability{},
 		regionTimeline:    map[string][]TimelineSlot{},
 		providerTimeline:  map[string][]TimelineSlot{},
@@ -576,13 +578,23 @@ func priority(n Node) int {
 	if n.InUse || n.ManualRegion {
 		return 0
 	}
+	isBuyout := n.Billing == "buyout"
 	if n.Role == "primary" && n.RegionID != "" {
+		if isBuyout {
+			return 2
+		}
 		return 1
 	}
 	if n.Role == "primary" {
-		return 2
+		if isBuyout {
+			return 4
+		}
+		return 3
 	}
-	return 3
+	if isBuyout {
+		return 6
+	}
+	return 5
 }
 
 func delay(ctx context.Context, client *http.Client, base, secret string, n Node, target string, timeout time.Duration, nowFn func() time.Time) Sample {

@@ -15,21 +15,24 @@ import (
 const maxRegionProjectedNodes = 20
 
 type stabilityNodeView struct {
-	UID             string   `json:"uid"`
-	Name            string   `json:"name"`
-	ProviderID      string   `json:"provider_id"`
-	Role            string   `json:"role"`
-	ActiveEgresses  []string `json:"active_egresses"`
-	Available       bool     `json:"available"`
-	Degraded        bool     `json:"degraded"`
-	State           string   `json:"state"` // healthy | degraded | down | exhausted | unknown
-	RawDelayMS      *int     `json:"raw_delay_ms,omitempty"`
-	JitterMS        int      `json:"jitter_ms"`
-	NodePenaltyMS   int      `json:"node_penalty_ms"`
-	ProvPenaltyMS   int      `json:"provider_penalty_ms"`
-	EffectiveDelay  *int     `json:"effective_delay_ms,omitempty"`
-	FailEff         float64  `json:"fail_eff"`
-	BucketLabel     string   `json:"bucket_label"`
+	UID              string   `json:"uid"`
+	Name             string   `json:"name"`
+	ProviderID       string   `json:"provider_id"`
+	Role             string   `json:"role"`
+	ActiveEgresses   []string `json:"active_egresses"`
+	Available        bool     `json:"available"`
+	Degraded         bool     `json:"degraded"`
+	Throttled        bool     `json:"throttled,omitempty"`
+	State            string   `json:"state"` // healthy | degraded | down | exhausted | unknown
+	RawDelayMS       *int     `json:"raw_delay_ms,omitempty"`
+	JitterMS         int      `json:"jitter_ms"`
+	NodePenaltyMS    int      `json:"node_penalty_ms"`
+	ProvPenaltyMS    int      `json:"provider_penalty_ms"`
+	BandwidthDeltaMS int      `json:"bandwidth_delta_ms,omitempty"`
+	PeakBps          *int64   `json:"peak_bps,omitempty"`
+	EffectiveDelay   *int     `json:"effective_delay_ms,omitempty"`
+	FailEff          float64  `json:"fail_eff"`
+	BucketLabel      string   `json:"bucket_label"`
 }
 
 type stabilityEntityAcc struct {
@@ -43,6 +46,7 @@ type stabilityEntityAcc struct {
 	bestHealthyRaw   int
 	bestAnyEff       int
 	bestAnyRaw       int
+	maxPeakBps       int64
 	nodes            []stabilityNodeView
 }
 
@@ -139,9 +143,12 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 			rawDelay  int
 			effDelay  int
 			degraded  bool
+			throttled bool
 			jitterMS  int
 			nodePenMS int
 			provPenMS int
+			bwDeltaMS int
+			peakBps   int64
 			failEff   float64
 		)
 		if !provExhausted {
@@ -155,6 +162,13 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 				}
 				failEff = health.EffectiveFail(mn.UID, now)
 				effDelay, degraded, _, jitterMS, nodePenMS, provPenMS = health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, rawDelay, now)
+				effPeak, histMax, _, bDelta, bThrot := health.BandwidthInfo(mn.UID, now)
+				bwDeltaMS = bDelta
+				throttled = bThrot
+				peakBps = effPeak
+				if histMax > peakBps {
+					peakBps = histMax
+				}
 			} else if mn.DelayMS > 0 {
 				rawDelay = mn.DelayMS
 				effDelay = mn.DelayMS
@@ -173,7 +187,11 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 		} else if avail {
 			if degraded {
 				nodeState = "degraded"
-				bucketLabel = "降级 · " + roleText
+				if throttled {
+					bucketLabel = "限速降级 · " + roleText
+				} else {
+					bucketLabel = "降级 · " + roleText
+				}
 			} else {
 				nodeState = "healthy"
 				bucketLabel = "健康 · " + roleText
@@ -192,29 +210,40 @@ func newStabilityContext(active bool, manifest *compiler.Manifest, health *probe
 			v := effDelay
 			effPtr = &v
 		}
+		var peakPtr *int64
+		if peakBps > 0 {
+			v := peakBps
+			peakPtr = &v
+		}
 
 		view := stabilityNodeView{
-			UID:            mn.UID,
-			Name:           mn.Name,
-			ProviderID:     mn.ProviderID,
-			Role:           nonEmptyString(mn.Role, "primary"),
-			ActiveEgresses: activeOn,
-			Available:      avail,
-			Degraded:       degraded,
-			State:          nodeState,
-			RawDelayMS:     rawPtr,
-			JitterMS:       jitterMS,
-			NodePenaltyMS:  nodePenMS,
-			ProvPenaltyMS:  provPenMS,
-			EffectiveDelay: effPtr,
-			FailEff:        math.Round(failEff*1000) / 1000,
-			BucketLabel:    bucketLabel,
+			UID:              mn.UID,
+			Name:             mn.Name,
+			ProviderID:       mn.ProviderID,
+			Role:             nonEmptyString(mn.Role, "primary"),
+			ActiveEgresses:   activeOn,
+			Available:        avail,
+			Degraded:         degraded,
+			Throttled:        throttled,
+			State:            nodeState,
+			RawDelayMS:       rawPtr,
+			JitterMS:         jitterMS,
+			NodePenaltyMS:    nodePenMS,
+			ProvPenaltyMS:    provPenMS,
+			BandwidthDeltaMS: bwDeltaMS,
+			PeakBps:          peakPtr,
+			EffectiveDelay:   effPtr,
+			FailEff:          math.Round(failEff*1000) / 1000,
+			BucketLabel:      bucketLabel,
 		}
 
 		if !provExhausted {
 			recordEntity := func(a *stabilityEntityAcc, countProvider bool) {
 				if a == nil {
 					return
+				}
+				if peakBps > a.maxPeakBps {
+					a.maxPeakBps = peakBps
 				}
 				if avail {
 					a.availNodes++
@@ -354,10 +383,18 @@ func RecordRoundEvidenceWithQuota(health *prober.HealthTable, ledger *evidence.L
 	evidence.RecordSelectionRoundWithQuota(health, ledger, man, outcomes, quotaByProv, now)
 }
 
+// RecordTimelineTickWithQuota updates the 2-hour 5-minute timeline rings during routine
+// 45-second health checks or targeted failovers so the 2h SLA strip stays continuous.
+func RecordTimelineTickWithQuota(health *prober.HealthTable, man *compiler.Manifest, quotaByProv map[string]string, now time.Time) {
+	evidence.RecordContinuousTimelineWithQuota(health, man, quotaByProv, now)
+}
+
 func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID string, rawDelayMS int) map[string]any {
 	var (
 		effPtr    any
+		peakPtr   any
 		degraded  bool
+		throttled bool
 		state     = "unknown"
 		jitterMS  int
 		nodePenMS int
@@ -376,6 +413,15 @@ func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID stri
 			jitterMS = j
 			nodePenMS = np
 			provPenMS = pp
+			effPeak, histMax, _, _, bThrot := sc.health.BandwidthInfo(nodeUID, sc.now)
+			throttled = bThrot
+			pk := effPeak
+			if histMax > pk {
+				pk = histMax
+			}
+			if pk > 0 {
+				peakPtr = pk
+			}
 			if deg {
 				state = "degraded"
 			} else if pp > 0 {
@@ -388,14 +434,19 @@ func (sc *stabilityContext) egressStabilityFieldsForUID(nodeUID, providerID stri
 		effPtr = rawDelayMS
 		state = "healthy"
 	}
-	return map[string]any{
+	out := map[string]any{
 		"effective_delay_ms":  effPtr,
 		"degraded":            degraded,
+		"throttled":           throttled,
 		"stability_state":     state,
 		"jitter_ms":           jitterMS,
 		"penalty_ms":          nodePenMS + provPenMS,
 		"provider_penalty_ms": provPenMS,
 	}
+	if peakPtr != nil {
+		out["peak_bps"] = peakPtr
+	}
+	return out
 }
 
 func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
@@ -419,11 +470,13 @@ func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 			timeline = cleaned
 		}
 	}
-	var bestEffPtr, bestRawPtr any
+	var bestEffPtr, bestRawPtr, peakPtr any
 	var healthyNodes, degradedNodes int
+	var maxPeak int64
 	if pa != nil {
 		healthyNodes = pa.healthyNodes
 		degradedNodes = pa.degradedNodes
+		maxPeak = pa.maxPeakBps
 		eff, raw := pa.bestHealthyEff, pa.bestHealthyRaw
 		if eff == 0 {
 			eff, raw = pa.bestAnyEff, pa.bestAnyRaw
@@ -435,18 +488,30 @@ func (sc *stabilityContext) providerStability(pid, role string) map[string]any {
 			bestRawPtr = raw
 		}
 	}
+	var ledgerSum *evidence.ReputationSummary
+	if sc.ledger != nil {
+		sum := sc.ledger.ProviderSummaryWithQuota(pid, role, quotaExhausted, sc.now)
+		ledgerSum = &sum
+		if sum.PeakBandwidthBps != nil && *sum.PeakBandwidthBps > maxPeak {
+			maxPeak = *sum.PeakBandwidthBps
+		}
+	}
+	if maxPeak > 0 {
+		peakPtr = maxPeak
+	}
 	out := map[string]any{
 		"state":                   entityStabilityState(sc.active, pa, provPenMS, quotaExhausted),
 		"best_effective_delay_ms": bestEffPtr,
 		"best_raw_delay_ms":       bestRawPtr,
+		"peak_bps":                peakPtr,
 		"healthy_node_count":      healthyNodes,
 		"degraded_node_count":     degradedNodes,
 		"provider_penalty_ms":     provPenMS,
 		"failover_ewma":           failEWMA,
 		"timeline_2h":             timeline,
 	}
-	if sc.ledger != nil {
-		out["ledger_30d"] = sc.ledger.ProviderSummaryWithQuota(pid, role, quotaExhausted, sc.now)
+	if ledgerSum != nil {
+		out["ledger_30d"] = *ledgerSum
 	}
 	return out
 }
@@ -457,13 +522,15 @@ func (sc *stabilityContext) regionStability(rid string) map[string]any {
 	if sc.health != nil {
 		timeline = sc.health.Timeline2h("region", rid, sc.now)
 	}
-	var bestEffPtr, bestRawPtr any
+	var bestEffPtr, bestRawPtr, peakPtr any
 	var healthyNodes, degradedNodes, healthyProviders int
+	var maxPeak int64
 	nodes := []stabilityNodeView{}
 	if ra != nil {
 		healthyNodes = ra.healthyNodes
 		degradedNodes = ra.degradedNodes
 		healthyProviders = len(ra.healthyProviders)
+		maxPeak = ra.maxPeakBps
 		eff, raw := ra.bestHealthyEff, ra.bestHealthyRaw
 		if eff == 0 {
 			eff, raw = ra.bestAnyEff, ra.bestAnyRaw
@@ -478,18 +545,30 @@ func (sc *stabilityContext) regionStability(rid string) map[string]any {
 			nodes = ra.nodes
 		}
 	}
+	var ledgerSum *evidence.ReputationSummary
+	if sc.ledger != nil {
+		sum := sc.ledger.RegionSummary(rid, sc.now)
+		ledgerSum = &sum
+		if sum.PeakBandwidthBps != nil && *sum.PeakBandwidthBps > maxPeak {
+			maxPeak = *sum.PeakBandwidthBps
+		}
+	}
+	if maxPeak > 0 {
+		peakPtr = maxPeak
+	}
 	out := map[string]any{
 		"state":                   entityStabilityState(sc.active, ra, 0, false),
 		"best_effective_delay_ms": bestEffPtr,
 		"best_raw_delay_ms":       bestRawPtr,
+		"peak_bps":                peakPtr,
 		"healthy_node_count":      healthyNodes,
 		"degraded_node_count":     degradedNodes,
 		"healthy_provider_count":  healthyProviders,
 		"timeline_2h":             timeline,
 		"nodes":                   nodes,
 	}
-	if sc.ledger != nil {
-		out["ledger_30d"] = sc.ledger.RegionSummary(rid, sc.now)
+	if ledgerSum != nil {
+		out["ledger_30d"] = *ledgerSum
 	}
 	return out
 }

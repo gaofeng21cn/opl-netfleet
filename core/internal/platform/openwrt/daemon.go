@@ -95,6 +95,7 @@ type Daemon struct {
 	healthNow                     func() time.Time
 	healthCooldown                time.Duration
 	lastHealthCheck               time.Time
+	speedTracker                  *reconciler.TrafficSpeedTracker
 	logWatcher                    *reconciler.LogWatcher
 	postUpgradeRecompileAttempted bool
 }
@@ -208,8 +209,10 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 		healthFailoverAt:        map[string]time.Time{},
 		healthNow:               time.Now,
 		healthCooldown:          60 * time.Second,
+		speedTracker:            reconciler.NewTrafficSpeedTracker(),
 		activeCycles:            map[uint64]context.CancelFunc{},
 	}
+	d.health.HydrateNodeMaxBandwidth(d.ledger.NodeMaxBandwidths())
 	dcAddr := opts.DirectCDNAddr
 	if dcAddr == "" {
 		if opts.StateDir == "/etc/opl-netfleet" {
@@ -703,6 +706,7 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 	if startup {
 		d.maybePostUpgradeHotRecompile(ctx, generation, p)
 	}
+	d.samplePassiveTrafficSpeed(ctx, generation)
 	if p.Automation.Enabled {
 		selEvery := time.Duration(maxInt(p.Automation.SelectionIntervalSeconds, 300)) * time.Second
 		if lastSelect.IsZero() || now.Sub(*lastSelect) >= selEvery {
@@ -915,8 +919,22 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			activeRegions = append(activeRegions, n.RegionID)
 		}
 	}
-	d.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
-	_ = d.ledger.Flush(false)
+	if d.ledger != nil {
+		d.ledger.ObserveActiveTick(activeProviders, activeRegions, 45, now)
+		_ = d.ledger.Flush(false)
+	}
+	quotaByProv := map[string]string{}
+	if d.subs != nil {
+		for _, s := range d.subs.List() {
+			if s.Quota.State != "" {
+				quotaByProv[s.ID] = s.Quota.State
+				if s.Section != "" {
+					quotaByProv[s.Section] = s.Quota.State
+				}
+			}
+		}
+	}
+	api.RecordTimelineTickWithQuota(d.health, &man, quotaByProv, now)
 	var toReselect []reselectTarget
 	d.mu.Lock()
 	for _, n := range nodes {
@@ -978,6 +996,81 @@ func (d *Daemon) egressUsesLeaf(egressID, leaf string) bool {
 		}
 	}
 	return false
+}
+
+func (d *Daemon) samplePassiveTrafficSpeed(ctx context.Context, generation uint64) {
+	if d.speedTracker == nil {
+		return
+	}
+	d.mu.Lock()
+	manifest := d.manifest
+	slotPool := d.slotPool
+	if manifest == nil {
+		d.mu.Unlock()
+		return
+	}
+	man := *manifest
+	d.mu.Unlock()
+
+	client, err := d.plat.ControllerClient(ctx)
+	if err != nil || client == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	conns, cerr := client.GetConnections(cctx)
+	cancel()
+	if cerr != nil {
+		return
+	}
+	nodesByFull := make(map[string]compiler.ManifestNode, len(man.Nodes))
+	for _, n := range man.Nodes {
+		nodesByFull[compiler.NodeName(n.ProviderID, n.Name)] = n
+	}
+	now := d.now()
+	choked := d.speedTracker.Sample(conns, nodesByFull, d.health, d.ledger.ObservePeakBandwidth, now)
+	if len(choked) == 0 || slotPool == nil {
+		return
+	}
+	leafEgresses := d.activeLeafRoutes()
+	mn := choked[0]
+	full := compiler.NodeName(mn.ProviderID, mn.Name)
+	egresses := leafEgresses[full]
+	if len(egresses) == 0 {
+		return
+	}
+	bps, _, perr := slotPool.ProbeBandwidth(ctx, prober.Node{ProviderID: mn.ProviderID, Name: mn.Name, UID: mn.UID}, prober.DefaultBandwidthProbeURL, prober.DefaultBandwidthProbeBytes, 2500*time.Millisecond, nil)
+	if perr != nil || bps <= 0 {
+		return
+	}
+	d.health.ObserveBandwidthSample(mn.UID, bps, true, now)
+	if bps >= prober.BandwidthThrottleThresholdBps {
+		d.ledger.ObservePeakBandwidth(mn.ProviderID, mn.RegionID, mn.UID, bps, now)
+		return
+	}
+	var targets []string
+	d.mu.Lock()
+	for _, egID := range egresses {
+		if last := d.healthFailoverAt[egID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
+			continue
+		}
+		d.healthFailoverAt[egID] = now
+		targets = append(targets, egID)
+	}
+	d.mu.Unlock()
+	for _, egID := range targets {
+		if d.commitGeneration(generation) != nil {
+			return
+		}
+		nodeKey := nonEmptyStr(mn.UID, full)
+		if d.ledger.ObserveFailoverForNode(mn.ProviderID, mn.RegionID, nodeKey, now) {
+			d.health.ObserveFailoverWithProvider(mn.UID, mn.ProviderID, now)
+			d.health.RecordTimelineFailover(mn.ProviderID, mn.RegionID, now)
+		}
+		d.apiSrv.EmitEvent("egress.failover", "活动节点实测吞吐受限，已触发高速节点重选", map[string]any{
+			"egress_id": egID, "leaf": full, "measured_bps": bps, "trigger": "bandwidth_choke",
+		})
+		_ = d.runSelectionTargetUnderBG(ctx, generation, egID)
+	}
 }
 
 func (d *Daemon) activeLeafRoutes() map[string][]string {
@@ -2055,15 +2148,17 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 	quota := map[string]string{}
 	remainingBytes := map[string]int64{}
 	subBySection := map[string]subscriptions.Source{}
-	for _, s := range d.subs.List() {
-		if s.Section != "" {
-			subBySection[s.Section] = s
-		}
-		if s.Quota.State != "" {
-			quota[s.ID] = s.Quota.State
-		}
-		if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
-			remainingBytes[s.ID] = *s.Quota.RemainingBytes
+	if d.subs != nil {
+		for _, s := range d.subs.List() {
+			if s.Section != "" {
+				subBySection[s.Section] = s
+			}
+			if s.Quota.State != "" {
+				quota[s.ID] = s.Quota.State
+			}
+			if s.Quota.State == "available" && s.Quota.RemainingBytes != nil && *s.Quota.RemainingBytes > 0 {
+				remainingBytes[s.ID] = *s.Quota.RemainingBytes
+			}
 		}
 	}
 	for pid, pr := range p.Providers {
@@ -2090,12 +2185,18 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 	selErr := d.rec.RunSelectionRound(ctx, reconciler.RoundOptions{
 		Policy: p, Manifest: manifest, Probes: probes, Health: d.health, SlotPool: slotPool,
 		LatencyURL: latURL, TargetEgressID: targetEgressID, QuotaByProv: quota, RemainingBytesByProv: remainingBytes, Debounce: dp,
-		Now:   d.now,
-		Abort: func() bool { return d.currentGeneration() != generation },
+		BandwidthProbeURL: prober.DefaultBandwidthProbeURL,
+		BandwidthObserver: d.ledger.ObservePeakBandwidth,
+		Now:               d.now,
+		Abort:             func() bool { return d.currentGeneration() != generation },
 	})
-	if selErr == nil && targetEgressID == "" {
-		api.RecordRoundEvidenceWithQuota(d.health, d.ledger, &manifest, d.rec.Snapshot().Routes, quota, d.now())
-		_ = d.ledger.Flush(false)
+	if selErr == nil {
+		if targetEgressID == "" {
+			api.RecordRoundEvidenceWithQuota(d.health, d.ledger, &manifest, d.rec.Snapshot().Routes, quota, d.now())
+			_ = d.ledger.Flush(false)
+		} else {
+			api.RecordTimelineTickWithQuota(d.health, &manifest, quota, d.now())
+		}
 	}
 	return selErr
 }
@@ -2322,7 +2423,27 @@ func (d *Daemon) onboardingApply(ctx context.Context, raw json.RawMessage) (map[
 				names = append(names, n.Name)
 			}
 		}
-		inputs = append(inputs, policy.DiscoverInput{ID: s.ID, Section: nonEmptyStr(s.Section, s.ID), NodeNames: names})
+		var qPtr *policy.Quota
+		if s.Quota.State != "" || s.Quota.TotalBytes != nil || s.Quota.RemainingBytes != nil {
+			var expPtr, rdsPtr *string
+			if s.Quota.ExpiresAt != "" {
+				exp := s.Quota.ExpiresAt
+				expPtr = &exp
+			}
+			if s.Quota.ResetDaySource != "" {
+				rds := s.Quota.ResetDaySource
+				rdsPtr = &rds
+			}
+			qPtr = &policy.Quota{
+				State:          s.Quota.State,
+				RemainingBytes: s.Quota.RemainingBytes,
+				TotalBytes:     s.Quota.TotalBytes,
+				ExpiresAt:      expPtr,
+				ResetDay:       s.Quota.ResetDay,
+				ResetDaySource: rdsPtr,
+			}
+		}
+		inputs = append(inputs, policy.DiscoverInput{ID: s.ID, Section: nonEmptyStr(s.Section, s.ID), Quota: qPtr, NodeNames: names})
 	}
 	target := nonEmptyStr(req.Target, "openwrt")
 	doc, recognized, err := policy.SynthesizePolicy(target, "file:Original.json", inputs, nil, nil)

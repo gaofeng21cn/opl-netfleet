@@ -21,9 +21,20 @@ func RecordSelectionRound(health *prober.HealthTable, ledger *Ledger, man *compi
 	RecordSelectionRoundWithQuota(health, ledger, man, probes, nil, now)
 }
 
+// RecordContinuousTimelineWithQuota updates the 2-hour 5-minute in-memory stability
+// timeline rings from current health telemetry (e.g. during 45s active health checks
+// or targeted reselection rounds) without mutating the 30-day selection-round counter.
+func RecordContinuousTimelineWithQuota(health *prober.HealthTable, man *compiler.Manifest, quotaByProv map[string]string, now time.Time) {
+	recordEvidenceWithQuota(health, nil, man, nil, quotaByProv, true, now)
+}
+
 // RecordSelectionRoundWithQuota aggregates node telemetry while exempting quota-exhausted
 // providers from false downtime rounds and excluding their dormant nodes from region denominators.
 func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, man *compiler.Manifest, probes []ProbeOutcome, quotaByProv map[string]string, now time.Time) {
+	recordEvidenceWithQuota(health, ledger, man, probes, quotaByProv, false, now)
+}
+
+func recordEvidenceWithQuota(health *prober.HealthTable, ledger *Ledger, man *compiler.Manifest, probes []ProbeOutcome, quotaByProv map[string]string, timelineOnly bool, now time.Time) {
 	if health == nil || man == nil {
 		return
 	}
@@ -34,6 +45,7 @@ func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, m
 
 	type agg struct {
 		totalNodes     int
+		sampledNodes   int
 		availNodes     int
 		healthyNodes   int
 		degradedNodes  int
@@ -80,7 +92,16 @@ func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, m
 			ra.totalNodes++
 		}
 		smp, hasSmp := health.Get(mn.UID)
-		if !hasSmp || smp.State != prober.Available {
+		if !hasSmp {
+			continue
+		}
+		if pa != nil {
+			pa.sampledNodes++
+		}
+		if ra != nil {
+			ra.sampledNodes++
+		}
+		if smp.State != prober.Available {
 			continue
 		}
 		effDelay, degraded, _, _, _, _ := health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, smp.DelayMS, now)
@@ -129,9 +150,13 @@ func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, m
 			eff = a.bestAnyEff
 			raw = a.bestAnyRaw
 		}
+		denom := a.totalNodes
+		if timelineOnly && a.sampledNodes > 0 {
+			denom = a.sampledNodes
+		}
 		state := "down"
 		if a.healthyNodes > 0 {
-			if a.degradedNodes > 0 || (a.availNodes*2 <= a.totalNodes && a.totalNodes >= 2) {
+			if a.degradedNodes > 0 || (a.availNodes*2 <= denom && denom >= 2) {
 				state = "degraded"
 			} else {
 				state = "ok"
@@ -139,14 +164,16 @@ func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, m
 		} else if a.availNodes > 0 {
 			state = "degraded"
 		}
-		health.RecordTimelineSample(kind, id, prober.TimelineSlot{
-			BucketUnix:      bucketUnix,
-			State:           state,
-			BestEffectiveMS: eff,
-			BestRawMS:       raw,
-			HealthyNodes:    a.healthyNodes,
-			TotalNodes:      a.totalNodes,
-		})
+		if !timelineOnly || a.sampledNodes > 0 {
+			health.RecordTimelineSample(kind, id, prober.TimelineSlot{
+				BucketUnix:      bucketUnix,
+				State:           state,
+				BestEffectiveMS: eff,
+				BestRawMS:       raw,
+				HealthyNodes:    a.healthyNodes,
+				TotalNodes:      a.totalNodes,
+			})
+		}
 		return RoundEntitySnap{
 			AvailableNodes:     a.availNodes,
 			TotalNodes:         a.totalNodes,
@@ -157,7 +184,7 @@ func RecordSelectionRoundWithQuota(health *prober.HealthTable, ledger *Ledger, m
 		}
 	}
 
-	if ledger == nil {
+	if timelineOnly || ledger == nil {
 		for pid, a := range provAgg {
 			if a.totalNodes > 0 {
 				_ = buildSnap("provider", pid, a)

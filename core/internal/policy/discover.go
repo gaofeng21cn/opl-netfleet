@@ -4,7 +4,27 @@ import (
 	"errors"
 	"regexp"
 	"sort"
+	"strings"
 )
+
+// IsNonExpiringTrafficPack reports whether a subscription quota represents a pay-as-you-go
+// non-expiring traffic pack (positive total/remaining byte quota with no expiry timestamp
+// and no periodic reset day, such as buyout traffic packs).
+func IsNonExpiringTrafficPack(hasQuotaBytes bool, expiresAt string, hasResetDay bool) bool {
+	return hasQuotaBytes && strings.TrimSpace(expiresAt) == "" && !hasResetDay
+}
+
+func quotaIsNonExpiringPack(q *Quota) bool {
+	if q == nil {
+		return false
+	}
+	hasBytes := (q.TotalBytes != nil && *q.TotalBytes > 0) || (q.RemainingBytes != nil && *q.RemainingBytes > 0)
+	exp := ""
+	if q.ExpiresAt != nil {
+		exp = *q.ExpiresAt
+	}
+	return IsNonExpiringTrafficPack(hasBytes, exp, q.ResetDay != nil)
+}
 
 type RegionTemplate struct {
 	ID          string
@@ -52,12 +72,17 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 
 	for _, in := range sorted {
 		role := in.Role
+		billing := in.Billing
+		isBuyoutPack := quotaIsNonExpiringPack(in.Quota)
+		if billing == "" {
+			if isBuyoutPack {
+				billing = "buyout"
+			} else {
+				billing = "subscription"
+			}
+		}
 		if role == "" {
 			role = "primary"
-		}
-		billing := in.Billing
-		if billing == "" {
-			billing = "subscription"
 		}
 		sec := in.Section
 		if sec == "" {
@@ -75,7 +100,11 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 				if prev.Role != "" {
 					p := providers[in.ID]
 					p.Role = prev.Role
-					p.Billing = prev.Billing
+					if isBuyoutPack && (prev.Billing == "" || prev.Billing == "subscription") {
+						p.Billing = "buyout"
+					} else if prev.Billing != "" {
+						p.Billing = prev.Billing
+					}
 					if p.Quota == nil {
 						p.Quota = prev.Quota
 					}

@@ -151,6 +151,8 @@ export interface EgressStatus {
   jitter_ms?: number;
   penalty_ms?: number;
   provider_penalty_ms?: number;
+  throttled?: boolean;
+  peak_bps?: number | null;
   qualification?: Qualification;
 }
 
@@ -268,6 +270,7 @@ export interface DailyBarView {
   state: 'ok' | 'degraded' | 'down' | 'no_data' | string;
   uptime_pct?: number | null;
   avg_effective_delay_ms?: number | null;
+  peak_bandwidth_bps?: number | null;
   active_hours: number;
   failover_count: number;
   probe_pass_rate_pct?: number | null;
@@ -281,6 +284,7 @@ export interface ReputationSummary {
   avg_node_availability_pct?: number | null;
   avg_effective_delay_ms?: number | null;
   avg_raw_delay_ms?: number | null;
+  peak_bandwidth_bps?: number | null;
   active_hours: number;
   failover_count: number;
   failovers_per_active_hour?: number | null;
@@ -302,11 +306,14 @@ export interface NodeStabilityView {
   active_egresses: string[];
   available: boolean;
   degraded: boolean;
+  throttled?: boolean;
   state: 'healthy' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   raw_delay_ms?: number | null;
   jitter_ms: number;
   node_penalty_ms: number;
   provider_penalty_ms: number;
+  bandwidth_delta_ms?: number;
+  peak_bps?: number | null;
   effective_delay_ms?: number | null;
   fail_eff: number;
   bucket_label: string;
@@ -316,6 +323,7 @@ export interface ProviderStability {
   state: 'healthy' | 'warning' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   best_effective_delay_ms?: number | null;
   best_raw_delay_ms?: number | null;
+  peak_bps?: number | null;
   healthy_node_count: number;
   degraded_node_count: number;
   provider_penalty_ms: number;
@@ -328,6 +336,7 @@ export interface RegionStability {
   state: 'healthy' | 'warning' | 'degraded' | 'down' | 'exhausted' | 'unknown' | string;
   best_effective_delay_ms?: number | null;
   best_raw_delay_ms?: number | null;
+  peak_bps?: number | null;
   healthy_node_count: number;
   degraded_node_count: number;
   healthy_provider_count: number;
@@ -345,6 +354,7 @@ export interface MonthlyReviewProviderItem {
   grade_label: string;
   uptime_pct?: number | null;
   avg_effective_delay_ms?: number | null;
+  peak_bandwidth_bps?: number | null;
   active_hours: number;
   failover_count: number;
   failovers_per_active_hour?: number | null;
