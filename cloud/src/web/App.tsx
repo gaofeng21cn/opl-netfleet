@@ -102,6 +102,8 @@ export function App() {
       <LoginView
         busy={busy}
         error={shell.error}
+        effectiveTheme={shell.effectiveTheme}
+        onToggleTheme={shell.toggleExplicitTheme}
         onLogin={actions.handleLogin}
       />
     );
@@ -156,6 +158,7 @@ export function App() {
           fleetPolicy={fleet.fleetPolicy}
           user={fleet.user}
           theme={shell.theme}
+          effectiveTheme={shell.effectiveTheme}
           busy={busy}
           hasBurstOrPending={fleet.hasBurstOrPending}
           lastUpdated={fleet.lastUpdated}
@@ -170,6 +173,7 @@ export function App() {
           onRefresh={() => void fleet.load().catch(fleet.report)}
           onOpenPalette={() => modals.setPaletteOpen(true)}
           onSetTheme={shell.setTheme}
+          onToggleExplicitTheme={shell.toggleExplicitTheme}
           onLogout={() => void actions.handleLogout()}
         />
 

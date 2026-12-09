@@ -7,8 +7,36 @@ import {
 } from "../components/shell-chrome.js";
 
 const NARROW_MEDIA_QUERY = "(max-width: 720px)";
+const OPL_THEME_STORAGE_KEY = "opl-theme";
 const THEME_STORAGE_KEY = "opl-netfleet-cloud-theme";
 const SIDEBAR_STORAGE_KEY = "opl-netfleet-cloud-sidebar-collapsed";
+
+function readInitialThemeMode(): ThemeMode {
+  try {
+    const oplSaved = window.localStorage.getItem(OPL_THEME_STORAGE_KEY);
+    if (oplSaved === "light" || oplSaved === "dark") {
+      return oplSaved;
+    }
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") {
+      window.localStorage.setItem(OPL_THEME_STORAGE_KEY, saved);
+      return saved;
+    }
+    if (saved === "system") {
+      return "system";
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return "system";
+}
+
+function resolveEffectiveTheme(mode: ThemeMode): "light" | "dark" {
+  if (mode === "light" || mode === "dark") return mode;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
 
 export function useShellChromeState() {
   const [route, setRoute] = useState<Route>(() => parseHashRoute());
@@ -39,12 +67,10 @@ export function useShellChromeState() {
     () => window.matchMedia(NARROW_MEDIA_QUERY).matches,
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [theme, setTheme] = useState<ThemeMode>(() => {
-    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return saved === "light" || saved === "dark" || saved === "system"
-      ? saved
-      : "system";
-  });
+  const [theme, setTheme] = useState<ThemeMode>(() => readInitialThemeMode());
+  const [effectiveTheme, setEffectiveTheme] = useState<"light" | "dark">(() =>
+    resolveEffectiveTheme(readInitialThemeMode()),
+  );
 
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const drawerCloseRef = useRef<HTMLButtonElement>(null);
@@ -119,12 +145,47 @@ export function useShellChromeState() {
   }, [closeMobileNav, mobileNavOpen]);
 
   useEffect(() => {
-    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
-    if (theme === "system") {
-      document.documentElement.removeAttribute("data-theme");
-    } else {
-      document.documentElement.setAttribute("data-theme", theme);
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = (mode: ThemeMode) => {
+      const nextEffective = resolveEffectiveTheme(mode);
+      setEffectiveTheme(nextEffective);
+      document.documentElement.setAttribute("data-theme", nextEffective);
+      const meta = document.querySelector<HTMLMetaElement>(
+        'meta[name="color-scheme"]',
+      );
+      if (meta) {
+        meta.content = mode === "system" ? "light dark" : mode;
+      }
+    };
+
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (theme === "system") {
+        window.localStorage.removeItem(OPL_THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(OPL_THEME_STORAGE_KEY, theme);
+      }
+    } catch {
+      // Ignore storage errors.
     }
+    apply(theme);
+
+    const onSystemChange = () => {
+      if (theme === "system") apply("system");
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === OPL_THEME_STORAGE_KEY || ev.key === THEME_STORAGE_KEY) {
+        const synced = readInitialThemeMode();
+        setTheme(synced);
+        apply(synced);
+      }
+    };
+    media.addEventListener("change", onSystemChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      media.removeEventListener("change", onSystemChange);
+      window.removeEventListener("storage", onStorage);
+    };
   }, [theme]);
 
   useEffect(() => {
@@ -162,6 +223,18 @@ export function useShellChromeState() {
     );
   }, []);
 
+  const toggleExplicitTheme = useCallback(() => {
+    const currentEffective = resolveEffectiveTheme(theme);
+    const target: "light" | "dark" =
+      currentEffective === "dark" ? "light" : "dark";
+    const systemPrefers: "light" | "dark" = window.matchMedia(
+      "(prefers-color-scheme: dark)",
+    ).matches
+      ? "dark"
+      : "light";
+    setTheme(target === systemPrefers ? "system" : target);
+  }, [theme]);
+
   const toggleSidebar = useCallback(() => {
     if (isNarrow) setMobileNavOpen((prev) => !prev);
     else setSidebarCollapsed((prev) => !prev);
@@ -175,8 +248,10 @@ export function useShellChromeState() {
     toast,
     showToast,
     theme,
+    effectiveTheme,
     setTheme,
     cycleTheme,
+    toggleExplicitTheme,
     sidebarCollapsed,
     isNarrow,
     mobileNavOpen,
