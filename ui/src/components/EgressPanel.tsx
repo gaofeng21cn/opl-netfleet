@@ -117,8 +117,7 @@ export function EgressPanel({
   onRestoreTrunk?(): void;
   onOpen?(): void;
 }) {
-  const attached = Boolean((active ?? snapshot.active) && snapshot.runtime.netfleet_present !== false);
-  const measured = attached && snapshot.runtime.controller_available !== false;
+  const { attached, measured } = exitMeasurementState(snapshot, active);
   const services = snapshot.services.filter(service => service.egress_id === egress.id);
   const relations = services.map(service => ({ service, rel: serviceRouteRelation(service, snapshot) }));
   const degradedCount = relations.filter(item => item.rel.degraded).length;
@@ -137,40 +136,39 @@ export function EgressPanel({
     ? `服务归属与探针明细（${services.length} 项服务${degradedCount > 0 ? ` · ${degradedCount} 项已回退` : ''}）`
     : '服务归属与探针明细';
   const chooser = <button type="button" className="nf-button-secondary" disabled={disabled || !onChooseRegion || !egress.selectable_regions?.length} onClick={onChooseRegion}>指定地区</button>;
-  return <article className={compact ? 'nf-egress-row' : 'nf-egress-panel'}>
-    <div className="nf-egress-heading">
-      <div>
-        <h2>
-          {egress.display_name || egress.id}
-          {isTemporary && <span className="nf-qual-pill is-warning">临时接管</span>}
-        </h2>
-        <p>{state}{qual ? ` · ${qualificationName(qual.state)}` : ''}</p>
-      </div>
-      <div className="nf-egress-actions">
-        {isTemporary && onRestoreTrunk && (
-          <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onRestoreTrunk}>
-            {boundCard?.base_trunk === 'direct' ? '恢复直连' : '并回海外加速'}
-          </button>
-        )}
-        {boundCard && onConfigureCard && !compact && (
-          <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onConfigureCard}>
-            卡片策略
-          </button>
-        )}
-        {onSelectAuto && egress.user_mode === 'manual_region' && <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onSelectAuto}>恢复自动选优</button>}
-        {disabled && onOpen ? <button type="button" className="nf-button-secondary" onClick={onOpen}>查看详情</button> : chooser}
-      </div>
-    </div>
-    <dl className="nf-egress-facts">
-      <div><dt>当前路径</dt><dd>{measured ? routeDescription(snapshot, egress) : attached ? '控制接口暂不可读' : '启用后显示'}{pathHint && <small>{pathHint}</small>}</dd></div>
-      <div><dt>选择方式</dt><dd>{selection}{egress.automation_paused && <small>后台自动选优暂停</small>}</dd></div>
-      <div><dt>延迟</dt><dd>{measured ? delay(egress.delay_ms) : '未测量'}</dd></div>
-      <div><dt>回退链路</dt><dd>{fallback}</dd></div>
-    </dl>
-    <details className="nf-egress-details" open={!compact}>
-      <summary>{detailSummary}</summary>
-      <ServiceRows services={services} snapshot={snapshot} />
-    </details>
+  const title = <>{egress.display_name || egress.id}{isTemporary && <span className="nf-qual-pill is-warning">临时接管</span>}</>;
+  const path = measured ? routeDescription(snapshot, egress) : attached ? '控制接口暂不可读' : '启用后显示';
+  const actions = <div className="nf-exit-actions">
+    {isTemporary && onRestoreTrunk && <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onRestoreTrunk}>
+      {boundCard?.base_trunk === 'direct' ? '恢复直连' : '并回海外加速'}
+    </button>}
+    {boundCard && onConfigureCard && !compact && <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onConfigureCard}>卡片策略</button>}
+    {onSelectAuto && egress.user_mode === 'manual_region' && <button type="button" className="nf-button-secondary" disabled={disabled} onClick={onSelectAuto}>恢复自动选优</button>}
+    {disabled && onOpen ? <button type="button" className="nf-button-secondary" onClick={onOpen}>查看详情</button> : chooser}
+  </div>;
+  const facts = <dl className="nf-exit-current">
+    <div className="nf-exit-path"><dt>当前路径</dt><dd title={path}>{path}{pathHint && <small>{pathHint}</small>}</dd></div>
+    <div><dt>选择方式</dt><dd>{selection}{egress.automation_paused && <small>后台自动选优暂停</small>}</dd></div>
+    {measured ? <>
+      <div><dt>延迟</dt><dd>{delay(egress.delay_ms)}</dd></div>
+      <div><dt>健康状态</dt><dd>{state}{qual && <small>{qualificationName(qual.state)}</small>}</dd></div>
+    </> : <div className="nf-exit-measure"><dt>本轮测量</dt><dd>{state}<small>未测量</small></dd></div>}
+  </dl>;
+  const details = <details className="nf-exit-details" open={!compact}>
+    <summary>{detailSummary}</summary>
+    <dl className="nf-exit-detail-fields"><div><dt>回退链路</dt><dd>{fallback}</dd></div></dl>
+    <ServiceRows services={services} snapshot={snapshot} />
+  </details>;
+  if (compact) return <article className="nf-exit-row">
+    <h3>{title}</h3>
+    {facts}
+    {actions}
+    {details}
+  </article>;
+  return <article className="nf-exit-panel">
+    <div className="nf-exit-panel-heading"><h2>{title}</h2>{actions}</div>
+    {facts}
+    {details}
   </article>;
 }
 

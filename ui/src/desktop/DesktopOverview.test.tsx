@@ -44,6 +44,16 @@ describe('桌面出口视图的状态证据', () => {
     expect(html).toContain('Netflix');
   });
 
+  it('概览出口行匹配桌面表格的列结构', () => {
+    const status = fixtureScenarios.healthy.status;
+    const html = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} compact />);
+    expect(html).toContain('<article class="nf-exit-row">');
+    expect(html).toContain('class="nf-exit-current"');
+    expect(html).toContain('class="nf-exit-actions"');
+    expect(html).toContain('class="nf-exit-details"');
+    expect(html).not.toContain('class="nf-egress-heading"');
+  });
+
   it('运行时回退展示被选中的海外加速线路', () => {
     const status = fixtureScenarios.degraded.status;
     const html = renderToStaticMarkup(<EgressPanel snapshot={status} egress={status.egresses[1]} />);

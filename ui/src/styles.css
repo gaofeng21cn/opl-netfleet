@@ -788,6 +788,9 @@
 .nf-exit-details summary { color: var(--nf-accent); cursor: pointer; }
 .nf-exit-business { display: grid; grid-template-columns: 130px minmax(0,1fr); gap: 12px; padding: 10px 0; line-height: 1.6; }
 .nf-exit-business small { display: block; color: var(--nf-muted); }
+.nf-egress-services { list-style: none; margin: 0; padding: 0; }
+.nf-egress-services > li { display: grid; grid-template-columns: minmax(92px,1fr) minmax(0,1.5fr) minmax(0,2fr); align-items: start; gap: 12px; padding: 8px 0; border-top: 1px solid var(--nf-border); overflow-wrap: anywhere; }
+.nf-egress-services strong + small { display: block; color: var(--nf-muted); }
 .nf-exit-detail-fields { margin: 0; }
 .nf-exit-detail-fields > div { display: grid; grid-template-columns: 130px minmax(0,1fr); gap: 12px; padding: 8px 0; }
 .nf-exit-detail-fields dd { margin: 0; }
