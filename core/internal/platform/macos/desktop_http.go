@@ -23,6 +23,21 @@ import (
 	"time"
 )
 
+func (a *DesktopApp) coreLogPath() string {
+	if strings.TrimSpace(a.opts.LogDir) != "" {
+		preferred := filepath.Join(a.opts.LogDir, "core.log")
+		if _, err := os.Stat(preferred); err == nil {
+			return preferred
+		}
+		legacy := filepath.Join(a.opts.StateDir, "core.log")
+		if _, err := os.Stat(legacy); err == nil {
+			return legacy
+		}
+		return preferred
+	}
+	return filepath.Join(a.opts.StateDir, "core.log")
+}
+
 func (a *DesktopApp) serveSocket(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/miniapp/status" {
 		if r.Method != http.MethodGet {
@@ -186,7 +201,7 @@ func (a *DesktopApp) dispatchAction(ctx context.Context, input map[string]any) (
 		}
 		return map[string]any{"stopped": true}, nil
 	case "logs":
-		b := readBoundedLogTail(filepath.Join(a.opts.StateDir, "core.log"), 24000)
+		b := readBoundedLogTail(a.coreLogPath(), 24000)
 		return map[string]any{"text": a.redact(string(b))}, nil
 	case "connections":
 		rt := a.core.Status(ctx)

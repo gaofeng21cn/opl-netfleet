@@ -65,16 +65,21 @@ if not isinstance(localizations, list) or not {"zh-Hans", "zh_CN", "en"}.issubse
     raise SystemExit("Expected CFBundleLocalizations in Info.plist to contain zh-Hans, zh_CN, and en")
 PY
 
-# 3. Shared OPL updater and native Sparkle updater wired into Swift host; retired hand-rolled DMG updater and raw ZIP EOCD parser removed.
+# 3. Shared OPL updater (opl-menubar-kit >= 0.10.1), OPLPaths storage hygiene, and native Sparkle updater wired into Swift host.
 grep -Fq 'import OPLMacMenuBarKit' "$APP_PKG/AppUpdater.swift"
 grep -Fq 'OPLAppUpdater' "$APP_PKG/AppUpdater.swift"
-grep -Fq '.product(name: "OPLMacMenuBarKit", package: "opl-mac-menubar-kit")' "$APP_PKG/Package.swift"
+grep -Fq 'mirrorFeedURL' "$APP_PKG/AppUpdater.swift"
+grep -Fq '.product(name: "OPLMacMenuBarKit", package: "opl-menubar-kit")' "$APP_PKG/Package.swift"
+grep -Fq '"identity" : "opl-menubar-kit"' "$APP_PKG/Package.resolved"
+grep -Fq 'OPLPaths.adoptKnownLegacyDirectories' "$APP_PKG/main.swift"
+grep -Fq 'OPLLegacyHygiene.sweepStaleApplicationStaging' "$APP_PKG/main.swift"
 grep -Fq 'checkForUpdates' "$APP_PKG/main.swift"
 grep -Fq 'automaticallyPresentScheduledUpdates: true' "$APP_PKG/main.swift"
 grep -Fq 'Installer.xpc' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Downloader.xpc' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Autoupdate' "$ROOT_DIR/scripts/macos/build-app.py"
 grep -Fq 'Updater.app' "$ROOT_DIR/scripts/macos/build-app.py"
+python3 "$ROOT_DIR/scripts/prepare-product-release.py" --check
 if [[ -d "$ROOT_DIR/desktop/runtime" || -d "$ROOT_DIR/desktop/ucode" ]]; then
   echo "Retired Node/UCode desktop runtime directories must not exist." >&2
   exit 1

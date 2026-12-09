@@ -1,6 +1,6 @@
 [project]
 name = "opl-netfleet-host"
-version = "0.9.26"
+version = "1.1.1"
 description = "Host-side OpenWrt package deployment orchestrator for OPL NetFleet"
 requires-python = ">=3.12"
 dependencies = [

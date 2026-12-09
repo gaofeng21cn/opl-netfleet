@@ -31,6 +31,7 @@ import (
 type DesktopOptions struct {
 	Version           string
 	StateDir          string
+	LogDir            string
 	RuntimeRoot       string
 	WebRoot           string
 	BuiltinRoot       string
@@ -140,7 +141,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		return nil, errors.New("state directory is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "0.1.0-netfleetd"
+		opts.Version = "1.1.1"
 	}
 	if opts.CorePath == "" && opts.RuntimeRoot != "" {
 		opts.CorePath = filepath.Join(opts.RuntimeRoot, "bin", "mihomo")
@@ -280,6 +281,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		opts.StateDir, opts.CorePath, app.panel.PanelRoot, app.panelState != nil,
 		app.network, func() DesktopState { app.stateMu.RLock(); defer app.stateMu.RUnlock(); return app.state },
 	)
+	app.core.LogDir = opts.LogDir
 	app.core.DisableCore = opts.DisableCore
 	if err := app.core.ReconcileStartup(context.Background()); err != nil {
 		app.directCDN.StopAndCleanup()

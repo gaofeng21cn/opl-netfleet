@@ -38,6 +38,7 @@ type CoreProcessRecord struct {
 type CoreOwner struct {
 	mu          sync.Mutex
 	StateDir    string
+	LogDir      string
 	RuntimeDir  string
 	CorePath    string
 	PanelRoot   string
@@ -438,7 +439,11 @@ func (c *CoreOwner) Start(ctx context.Context, authorize bool) (map[string]any, 
 		c.tunPID = intFromAny(res["corePid"])
 		c.mu.Unlock()
 	} else {
-		logWriter, err := newBoundedLogWriter(filepath.Join(c.StateDir, "core.log"), maxCoreLogFileBytes)
+		logRoot := c.StateDir
+		if strings.TrimSpace(c.LogDir) != "" {
+			logRoot = c.LogDir
+		}
+		logWriter, err := newBoundedLogWriter(filepath.Join(logRoot, "core.log"), maxCoreLogFileBytes)
 		if err != nil {
 			return nil, err
 		}

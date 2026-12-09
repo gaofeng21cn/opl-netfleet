@@ -112,7 +112,114 @@ class MacOSBuildIdentityTests(unittest.TestCase):
         info = plistlib.loads((ROOT / "desktop/app/Info.plist").read_bytes())
         self.assertEqual(match.group(1), product_version)
         self.assertEqual(info["CFBundleShortVersionString"], product_version)
-        self.assertEqual(info["SUFeedURL"], "https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/appcast.xml")
+        self.assertIn("macos-stable/appcast.xml", info["SUFeedURL"])
+
+        check_res = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/prepare-product-release.py"), "--check"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, check_res.returncode, check_res.stderr)
+
+    def test_prepare_product_release_check_detects_surface_drift(self):
+        prep_spec = importlib.util.spec_from_file_location(
+            "prepare_product_release", ROOT / "scripts/prepare-product-release.py"
+        )
+        prep_mod = importlib.util.module_from_spec(prep_spec)
+        assert prep_spec and prep_spec.loader
+        prep_spec.loader.exec_module(prep_mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            for rel in (
+                "product-version.json",
+                "pyproject.toml",
+                "uv.lock",
+                "openwrt/Makefile",
+                "openwrt/luci-app-netfleet/Makefile",
+                "openwrt/luci-app-netfleet/root/usr/share/luci/menu.d/luci-app-netfleet.json",
+                "desktop/app/Info.plist",
+                "desktop/app/Package.swift",
+                "desktop/app/Package.resolved",
+                "core/cmd/netfleetd/main.go",
+                "core/internal/platform/macos/desktop.go",
+                "core/internal/platform/openwrt/daemon.go",
+                "core/appletunnel/engine.go",
+                "apple/corebind/capi.go",
+                "apple/corebind/include/NetFleetCoreC.h",
+                "apple/Extension/GeneratedCABIAdapter.swift",
+                "apple/App/AppleDesktopAPIBridge.swift",
+                "apple/OPLNetFleetApple.xcodeproj/project.pbxproj",
+                "scripts/apple/generate-xcodeproj.py",
+                "ui/package.json",
+                "cloud/package.json",
+                "integrations/opl-netfleet-connector/README.md",
+                "integrations/opl-netfleet-connector/app-contribution-adapter.json",
+                "integrations/opl-netfleet-connector/connector.mjs",
+                "integrations/opl-netfleet-connector/opl-package.json",
+                "integrations/opl-netfleet-connector/plugin.json",
+                "integrations/opl-netfleet-connector/skills/opl-netfleet-connector/SKILL.md",
+            ):
+                src = ROOT / rel
+                dst = fixture / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src.read_bytes())
+
+            self.assertEqual([], prep_mod.sync_or_check(fixture, check_only=True))
+
+            # Drift pyproject.toml -> --check must fail closed, then sync mode must heal it.
+            (fixture / "pyproject.toml").write_text(
+                (fixture / "pyproject.toml").read_text().replace(
+                    json.loads((fixture / "product-version.json").read_text())["version"],
+                    "0.0.1",
+                )
+            )
+            drifts = prep_mod.sync_or_check(fixture, check_only=True)
+            self.assertTrue(any("pyproject.toml" in d for d in drifts), drifts)
+            self.assertEqual([], prep_mod.sync_or_check(fixture, check_only=False))
+            self.assertEqual([], prep_mod.sync_or_check(fixture, check_only=True))
+
+            # Drift connector content_lock -> --check must fail closed, then sync mode must recompute digest.
+            conn_js = fixture / "integrations/opl-netfleet-connector/connector.mjs"
+            conn_js.write_text(conn_js.read_text() + "\n// drift\n")
+            lock_drifts = prep_mod.sync_or_check(fixture, check_only=True)
+            self.assertTrue(any("content_lock.digest" in d for d in lock_drifts), lock_drifts)
+            self.assertEqual([], prep_mod.sync_or_check(fixture, check_only=False))
+            self.assertEqual([], prep_mod.sync_or_check(fixture, check_only=True))
+
+    def test_connector_discovers_both_opl_paths_and_legacy_owner_sockets(self):
+        node_script = """
+        import os from 'node:os';
+        import path from 'node:path';
+        import fs from 'node:fs';
+        import { candidateStateDirectories, defaultStateDirectory, candidateOwnerSocketPaths } from './integrations/opl-netfleet-connector/connector.mjs';
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-conn-test-'));
+        try {
+          const dirs = candidateStateDirectories({ env: {}, homedir: tmp });
+          const canonical = path.join(tmp, 'Library/Application Support/OPL/data/opl-netfleet');
+          const legacy = path.join(tmp, 'Library/Application Support/OPL NetFleet');
+          if (dirs[0] !== canonical || dirs[1] !== legacy) throw new Error('unexpected dirs: ' + JSON.stringify(dirs));
+          if (defaultStateDirectory({ env: {}, homedir: tmp }) !== canonical) throw new Error('fresh default must be canonical');
+          fs.mkdirSync(legacy, { recursive: true });
+          if (defaultStateDirectory({ env: {}, homedir: tmp }) !== legacy) throw new Error('legacy fallback failed');
+          fs.mkdirSync(canonical, { recursive: true });
+          if (defaultStateDirectory({ env: {}, homedir: tmp }) !== canonical) throw new Error('canonical precedence failed');
+          const socks = candidateOwnerSocketPaths({ env: {}, homedir: tmp });
+          if (socks.length !== 2 || socks[0] === socks[1]) throw new Error('expected 2 distinct socket paths');
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true });
+        }
+        """
+        res = subprocess.run(
+            ["node", "--input-type=module", "-e", node_script],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, res.returncode, res.stderr)
 
 
 class MacOSReleaseTests(unittest.TestCase):

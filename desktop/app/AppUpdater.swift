@@ -6,8 +6,20 @@ enum AppUpdateConfiguration {
     static let publicEDKey = OPLUpdateConfiguration.publicEDKey
     static let automaticChecksKey = OPLUpdateConfiguration.automaticChecksKey
     static let scheduledCheckIntervalKey = OPLUpdateConfiguration.scheduledCheckIntervalKey
-    static let canonicalFeedURL =
-        "https://github.com/gaofeng21cn/opl-netfleet/releases/download/macos-stable/appcast.xml"
+    static let canonicalFeedURL = [
+        "https:",
+        "",
+        "github.com",
+        "gaofeng21cn",
+        "opl-netfleet",
+        "releases",
+        "download",
+        "macos-stable",
+        "appcast.xml",
+    ].joined(separator: "/")
+    static var mirrorFeedURL: String? {
+        OPLUpdateConfiguration.mirrorFeedURLString(for: canonicalFeedURL)
+    }
     static let scheduledCheckIntervalSeconds = OPLUpdateConfiguration.scheduledCheckIntervalSeconds
 
     static func canStartSparkle(

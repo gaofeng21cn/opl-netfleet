@@ -12,10 +12,12 @@
     "plugins",
     "ui",
     "desktop",
+    "apple",
     "scripts",
     ":(exclude,glob)scripts/openwrt-vm/guest-*.sh",
     "sdk",
     "product-version.json",
+    "pyproject.toml",
     ".github/workflows/release.yml",
     ".github/workflows/netfleet-openwrt-candidate.yml",
     ".github/workflows/macos-sparkle-release.yml"
@@ -28,6 +30,10 @@
     {
       "path": "desktop/app/Info.plist",
       "kind": "plist_bundle"
+    },
+    {
+      "path": "pyproject.toml",
+      "kind": "pyproject"
     }
   ],
   "prepare": [
@@ -36,7 +42,13 @@
       "scripts/prepare-product-release.py"
     ]
   ],
-  "verify": [],
+  "verify": [
+    [
+      "python3",
+      "scripts/prepare-product-release.py",
+      "--check"
+    ]
+  ],
   "lanes": [
     {
       "lane": "openwrt",

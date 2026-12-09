@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,14 +10,50 @@ import { pathToFileURL } from 'node:url';
 
 const execute = promisify(execFile);
 export const BUNDLE_ID = 'com.onepersonlab.netfleet';
+export const FAMILY_SLUG = 'opl-netfleet';
 const OPEN_ACTION = 'opl.netfleet.connector.v1#open';
 const MAX_STATUS_AGE_MS = 15000;
 const MAX_CLOCK_SKEW_MS = 5000;
 
-export function ownerSocketPath(stateDirectory = process.env.NETFLEET_STATE_DIR
-  || path.join(os.homedir(), 'Library/Application Support/OPL NetFleet')) {
+function expandTilde(inputPath, home) {
+  if (inputPath === '~') return home;
+  if (inputPath.startsWith('~/')) return path.join(home, inputPath.slice(2));
+  return inputPath;
+}
+
+export function candidateStateDirectories({ env = process.env, homedir = os.homedir() } = {}) {
+  const explicit = (env.NETFLEET_STATE_DIR || '').trim();
+  if (explicit) return [path.resolve(expandTilde(explicit, homedir))];
+  const candidates = [];
+  const oplData = (env.OPL_DATA_HOME || '').trim();
+  const oplHome = (env.OPL_HOME || '').trim();
+  if (oplData) {
+    candidates.push(path.resolve(expandTilde(oplData, homedir), FAMILY_SLUG));
+  } else if (oplHome) {
+    candidates.push(path.resolve(expandTilde(oplHome, homedir), 'data', FAMILY_SLUG));
+  }
+  candidates.push(path.resolve(homedir, 'Library/Application Support/OPL/data', FAMILY_SLUG));
+  candidates.push(path.resolve(homedir, 'Library/Application Support/OPL NetFleet'));
+  return [...new Set(candidates)];
+}
+
+export function defaultStateDirectory({ env = process.env, homedir = os.homedir(), exists = fsSync.existsSync } = {}) {
+  const candidates = candidateStateDirectories({ env, homedir });
+  for (const dir of candidates) {
+    try {
+      if (exists(dir)) return dir;
+    } catch { /* ignore */ }
+  }
+  return candidates[0];
+}
+
+export function ownerSocketPath(stateDirectory = defaultStateDirectory()) {
   const digest = crypto.createHash('sha256').update(path.resolve(stateDirectory)).digest('hex').slice(0, 12);
   return path.join(os.tmpdir(), `opl-netfleet-${process.getuid()}-${digest}`, 'owner.sock');
+}
+
+export function candidateOwnerSocketPaths({ env = process.env, homedir = os.homedir() } = {}) {
+  return candidateStateDirectories({ env, homedir }).map(dir => ownerSocketPath(dir));
 }
 
 export async function appInstalled({ platform = process.platform, run = execute } = {}) {
@@ -84,10 +121,21 @@ export async function contribute(operation, input = {}, options = {}) {
     } catch { return { state: 'unavailable', reason: 'open_failed' }; }
   }
   let ownerError;
-  const status = await readOwner(options.socketPath || ownerSocketPath(), options).catch(error => {
-    ownerError = error;
-    return null;
-  });
+  let status = null;
+  const socketCandidates = options.socketPath
+    ? [options.socketPath]
+    : candidateOwnerSocketPaths({ env: options.env, homedir: options.homedir });
+  for (const sock of socketCandidates) {
+    try {
+      status = await readOwner(sock, options);
+      ownerError = undefined;
+      break;
+    } catch (error) {
+      if (!ownerError || error?.message === 'owner_snapshot_stale' || error?.message === 'owner_clock_invalid') {
+        ownerError = error;
+      }
+    }
+  }
   const stale = ownerError?.message === 'owner_snapshot_stale';
   const reason = stale || ownerError?.message === 'owner_clock_invalid' ? ownerError.message : 'owner_unavailable';
   const freshness = { state: status ? 'fresh' : stale ? 'stale' : 'unavailable',

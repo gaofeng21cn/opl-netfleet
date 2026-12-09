@@ -22,7 +22,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
-var version = "0.1.0-netfleetd"
+var version = "1.1.1"
 
 func main() {
 	respectEnv := os.Getenv("GOMEMLIMIT") != ""
@@ -235,12 +235,18 @@ func writeJSON(v any) { _ = json.NewEncoder(os.Stdout).Encode(v) }
 func runDesktop(args []string) error {
 	fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
 	stateDir := fs.String("state", "", "macOS desktop state directory")
+	logDir := fs.String("log-dir", "", "macOS desktop log directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	home, _ := os.UserHomeDir()
 	if *stateDir == "" {
-		home, _ := os.UserHomeDir()
-		*stateDir = filepath.Join(home, "Library", "Application Support", "OPL NetFleet")
+		*stateDir = macos.ResolveDefaultDataDir(home, os.Getenv)
+	}
+	if *logDir == "" {
+		if os.Getenv("NETFLEET_LOG_DIR") != "" || os.Getenv("OPL_LOG_HOME") != "" {
+			*logDir = macos.ResolveDefaultLogDir(home, os.Getenv)
+		}
 	}
 	ppid := 0
 	if raw := os.Getenv("NETFLEET_PARENT_PID"); raw != "" {
@@ -271,6 +277,7 @@ func runDesktop(args []string) error {
 	return macos.RunDesktop(context.Background(), macos.DesktopOptions{
 		Version:       version,
 		StateDir:      *stateDir,
+		LogDir:        *logDir,
 		RuntimeRoot:   runtimeRoot,
 		AppRoot:       appRoot,
 		WebRoot:       webRoot,

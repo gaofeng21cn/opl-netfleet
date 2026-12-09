@@ -58,8 +58,11 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         var dashboardReason = "Zashboard 当前不可用"
     }
 
+    private static let familySlug = "opl-netfleet"
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        _ = OPLLegacyHygiene.sweepStaleApplicationStaging()
         if let iconURL = Bundle.main.url(forResource: "NetFleet", withExtension: "icns"),
            let icon = NSImage(contentsOf: iconURL) {
             NSApp.applicationIconImage = icon
@@ -622,6 +625,54 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    private struct RuntimeStorageDirectories {
+        let configDir: URL?
+        let dataDir: URL
+        let runtimeStateDir: URL?
+        let cacheDir: URL?
+        let logsDir: URL?
+    }
+
+    private static func prepareRuntimeStorage(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> RuntimeStorageDirectories {
+        if let explicitState = environment["NETFLEET_STATE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicitState.isEmpty {
+            let explicitLogs = environment["NETFLEET_LOG_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let logsURL = (explicitLogs?.isEmpty == false)
+                ? URL(fileURLWithPath: explicitLogs!, isDirectory: true)
+                : nil
+            return RuntimeStorageDirectories(
+                configDir: nil,
+                dataDir: URL(fileURLWithPath: explicitState, isDirectory: true),
+                runtimeStateDir: nil,
+                cacheDir: nil,
+                logsDir: logsURL
+            )
+        }
+
+        _ = try? OPLPaths.adoptKnownLegacyDirectories(slug: familySlug, environment: environment)
+        let configDir = (try? OPLPaths.ensureDirectory(.config, slug: familySlug, environment: environment))
+            ?? OPLPaths.configDir(slug: familySlug, environment: environment)
+        let dataDir = (try? OPLPaths.ensureDirectory(.data, slug: familySlug, environment: environment))
+            ?? OPLPaths.dataDir(slug: familySlug, environment: environment)
+        let runtimeStateDir = (try? OPLPaths.ensureDirectory(.state, slug: familySlug, environment: environment))
+            ?? OPLPaths.stateDir(slug: familySlug, environment: environment)
+        let cacheDir = (try? OPLPaths.ensureDirectory(.cache, slug: familySlug, environment: environment))
+            ?? OPLPaths.cacheDir(slug: familySlug, environment: environment)
+        let logsDir = (try? OPLPaths.ensureDirectory(.logs, slug: familySlug, environment: environment))
+            ?? OPLPaths.logsDir(slug: familySlug, environment: environment)
+        _ = OPLPaths.pruneLogs(slug: familySlug, environment: environment)
+
+        return RuntimeStorageDirectories(
+            configDir: configDir,
+            dataDir: dataDir,
+            runtimeStateDir: runtimeStateDir,
+            cacheDir: cacheDir,
+            logsDir: logsDir
+        )
+    }
+
     private func startService() {
         guard let resources = Bundle.main.resourceURL else { showError("应用资源目录缺失。请重新构建应用。"); return }
         let executable = resources.appendingPathComponent("runtime/bin/netfleetd")
@@ -629,12 +680,25 @@ final class NetFleetApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             showError("应用运行组件不完整。请使用仓库的 macOS 构建入口重新生成应用。")
             return
         }
-        let state = ProcessInfo.processInfo.environment["NETFLEET_STATE_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OPL NetFleet")
+        var environment = ProcessInfo.processInfo.environment
+        let storage = Self.prepareRuntimeStorage(environment: environment)
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["desktop", "--state", state.path]
-        var environment = ProcessInfo.processInfo.environment
+        var arguments = ["desktop", "--state", storage.dataDir.path]
+        if let logsDir = storage.logsDir {
+            arguments.append(contentsOf: ["--log-dir", logsDir.path])
+            environment["NETFLEET_LOG_DIR"] = logsDir.path
+        }
+        if let configDir = storage.configDir {
+            environment["NETFLEET_CONFIG_DIR"] = configDir.path
+        }
+        if let runtimeStateDir = storage.runtimeStateDir {
+            environment["NETFLEET_RUNTIME_STATE_DIR"] = runtimeStateDir.path
+        }
+        if let cacheDir = storage.cacheDir {
+            environment["NETFLEET_CACHE_DIR"] = cacheDir.path
+        }
+        process.arguments = arguments
         environment["PATH"] = resources.appendingPathComponent("runtime/bin").path + ":/usr/bin:/bin:/usr/sbin:/sbin"
         environment["NETFLEET_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         environment["NETFLEET_RUNTIME_ROOT"] = resources.appendingPathComponent("runtime").path

@@ -39,7 +39,7 @@ public enum MacEngineBackendMode: String, Codable, CaseIterable, Identifiable, S
         case .networkExtension:
             return "由系统 NEPacketTunnelProvider 托管单进程 Go + Embedded Mihomo，支持按需 Wi-Fi 旁路、零端口 IPC 与可选本地 Mixed-Port 代理。"
         case .legacyHelperDaemon:
-            return "停用当前 App 的 NetworkExtension 隧道接管，交回旧版 ~/Library/Application Support/OPL NetFleet 独立守护进程运行，避免双 TUN 冲突。"
+            return "停用当前 App 的 NetworkExtension 隧道接管，交回桌面独立守护进程（OPL/data/opl-netfleet，兼容旧版 OPL NetFleet）运行，避免双 TUN 冲突。"
         }
     }
 }
@@ -159,17 +159,64 @@ public enum MacEngineConvergenceManager {
         #endif
     }
 
-    public static func defaultLegacySupportDirectoryURL() -> URL {
-        let userHome: String
-        if let pw = getpwuid(getuid()), let dirPtr = pw.pointee.pw_dir {
-            userHome = String(cString: dirPtr)
+    public static func candidateDesktopSupportDirectoryURLs(
+        userHome: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [URL] {
+        let resolvedHome: String
+        if let explicitHome = userHome, !explicitHome.isEmpty {
+            resolvedHome = explicitHome
+        } else if let pw = getpwuid(getuid()), let dirPtr = pw.pointee.pw_dir {
+            resolvedHome = String(cString: dirPtr)
         } else {
-            userHome = NSHomeDirectory()
+            resolvedHome = NSHomeDirectory()
         }
-        return URL(fileURLWithPath: userHome, isDirectory: true)
+        let homeURL = URL(fileURLWithPath: resolvedHome, isDirectory: true)
+        var urls: [URL] = []
+        if let explicit = environment["NETFLEET_STATE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            urls.append(URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath, isDirectory: true))
+        }
+        if let oplData = environment["OPL_DATA_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !oplData.isEmpty {
+            urls.append(
+                URL(fileURLWithPath: (oplData as NSString).expandingTildeInPath, isDirectory: true)
+                    .appendingPathComponent("opl-netfleet", isDirectory: true)
+            )
+        } else if let oplHome = environment["OPL_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !oplHome.isEmpty {
+            urls.append(
+                URL(fileURLWithPath: (oplHome as NSString).expandingTildeInPath, isDirectory: true)
+                    .appendingPathComponent("data", isDirectory: true)
+                    .appendingPathComponent("opl-netfleet", isDirectory: true)
+            )
+        }
+        let appSupport = homeURL
             .appendingPathComponent("Library", isDirectory: true)
             .appendingPathComponent("Application Support", isDirectory: true)
-            .appendingPathComponent("OPL NetFleet", isDirectory: true)
+        urls.append(
+            appSupport
+                .appendingPathComponent("OPL", isDirectory: true)
+                .appendingPathComponent("data", isDirectory: true)
+                .appendingPathComponent("opl-netfleet", isDirectory: true)
+        )
+        urls.append(appSupport.appendingPathComponent("OPL NetFleet", isDirectory: true))
+        return urls
+    }
+
+    public static func defaultLegacySupportDirectoryURL(
+        userHome: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        let candidates = candidateDesktopSupportDirectoryURLs(userHome: userHome, environment: environment)
+        let fm = FileManager.default
+        for url in candidates {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return url
+            }
+        }
+        return candidates.first ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
     }
 
     public static func inspectLegacyDesktopState(customDirectoryURL: URL? = nil) -> MacLegacyRuntimeInspection {

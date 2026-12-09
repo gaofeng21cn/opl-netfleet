@@ -154,7 +154,7 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 		return nil, errors.New("app_group_dir is required")
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.1.0-apple-tunnel"
+		cfg.Version = "1.1.1"
 	}
 	kind := runtimeprofile.Kind(strings.TrimSpace(cfg.ProfileKind))
 	if kind == "" {

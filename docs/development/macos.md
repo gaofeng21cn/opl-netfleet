@@ -140,7 +140,10 @@ AI 出口独立。完整机场配置作为恢复配置保留，节点列表生�
 显式代理核心由独立的父进程观察桌面所有权管道，桌面进程被强制结束时仍能收回核心。
 重启也检查持久 PID 与启动身份，不按进程名称批量终止代理。
 
-配置默认位于 `~/Library/Application Support/OPL NetFleet`，目录与文件分别限制为
+配置与持久数据默认按 OPL 家族四分存储规范落盘于 `~/Library/Application Support/OPL/data/opl-netfleet`
+（配置、运行态、缓存与日志分别位于 `~/Library/Application Support/OPL/{config,state}/opl-netfleet`、
+`~/Library/Caches/com.onepersonlab.opl-netfleet` 与 `~/Library/Logs/OPL/opl-netfleet`，首次启动自动无损收编旧版
+`~/Library/Application Support/OPL NetFleet` 并保留兼容软链），目录与文件分别限制为
 0700、0600。备份含订阅及节点凭据，应私下保存；应用不会上传这些数据。
 导入先完整校验，再通过带恢复日志的文件事务替换；失败或中断恢复原配置。
 

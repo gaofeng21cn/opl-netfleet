@@ -60,7 +60,12 @@ jobs:
               raise SystemExit(0)
 
           for path in changed:
-              if path.startswith(("core/", "scripts/macos/")) or path in (
+              if path.startswith(("core/", "apple/", "scripts/macos/", "scripts/apple/", "integrations/")) or path in (
+                  "product-version.json",
+                  "pyproject.toml",
+                  ".opl-release.json",
+                  "scripts/prepare-product-release.py",
+                  "scripts/check-fast.sh",
                   "scripts/check-platform.sh",
                   ".github/workflows/netfleet-check.yml",
               ):

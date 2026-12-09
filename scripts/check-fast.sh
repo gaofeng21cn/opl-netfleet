@@ -5,6 +5,7 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 git diff --check
+python3 scripts/prepare-product-release.py --check
 
 has_go=0
 if command -v go >/dev/null 2>&1; then
