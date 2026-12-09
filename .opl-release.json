@@ -33,7 +33,7 @@
     },
     {
       "path": "pyproject.toml",
-      "kind": "pyproject"
+      "kind": "toml_project"
     }
   ],
   "prepare": [
