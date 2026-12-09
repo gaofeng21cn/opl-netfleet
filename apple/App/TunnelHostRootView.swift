@@ -4,6 +4,7 @@ import SwiftUI
 public struct TunnelHostRootView: View {
     @ObservedObject var controller: TunnelManagerController
     @ObservedObject var webSession: NetFleetWebSession
+    @ObservedObject private var bridge: AppleDesktopAPIBridge
     @Binding var selectedSection: AppNavigationSection
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -16,6 +17,7 @@ public struct TunnelHostRootView: View {
     ) {
         self.controller = controller
         self.webSession = webSession
+        self.bridge = webSession.bridge
         self._selectedSection = selectedSection
     }
 
@@ -48,7 +50,7 @@ public struct TunnelHostRootView: View {
             webSession.updateSizeClass(isCompact: isCompactLayout)
         }
         #endif
-        .onReceive(webSession.bridge.$reportedView) { nextView in
+        .onReceive(bridge.$reportedView) { nextView in
             if let mapped = AppNavigationSection(rawValue: nextView), mapped != selectedSection {
                 selectedSection = mapped
             }
@@ -82,9 +84,9 @@ public struct TunnelHostRootView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(webSession.bridge.demoMode ? Color.green : NetFleetFormatters.vpnStatusColor(controller.connectionStatus))
+                                .fill(bridge.demoMode ? Color.green : NetFleetFormatters.vpnStatusColor(controller.connectionStatus))
                                 .frame(width: 8, height: 8)
-                            Text(webSession.bridge.demoMode ? "演示环境运行中" : NetFleetFormatters.vpnStatusTitle(controller.connectionStatus))
+                            Text(bridge.demoMode ? "演示环境运行中" : NetFleetFormatters.vpnStatusTitle(controller.connectionStatus))
                                 .font(.caption.weight(.semibold))
                         }
                         if controller.cloudStatus.connected {
@@ -110,7 +112,7 @@ public struct TunnelHostRootView: View {
             NavigationStack {
                 NetFleetWebViewContainer(session: webSession)
                     #if os(iOS)
-                    .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
                     .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                     #endif
                     .navigationTitle(selectedSection.title)
@@ -128,7 +130,7 @@ public struct TunnelHostRootView: View {
         NavigationStack {
             NetFleetWebViewContainer(session: webSession)
                 #if os(iOS)
-                .ignoresSafeArea(edges: .horizontal)
+                .ignoresSafeArea(.container, edges: .horizontal)
                 .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
                 #endif
                 .navigationTitle(selectedSection.title)
@@ -195,7 +197,7 @@ public struct TunnelHostRootView: View {
                 }
                 .disabled(controller.isBusy)
 
-                if webSession.bridge.demoMode {
+                if bridge.demoMode {
                     Button(role: .destructive) {
                         webSession.sendCommand("stop")
                     } label: {
