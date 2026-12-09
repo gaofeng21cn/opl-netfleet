@@ -43,10 +43,13 @@
   .login-heading {
     display: grid;
     gap: 3px;
+    min-width: 0;
+    flex: 1;
   }
 
   .login-heading h1 {
     font-size: 18px;
+    overflow-wrap: anywhere;
   }
 
   .login-eyebrow {
@@ -55,6 +58,7 @@
     letter-spacing: 0.05em;
     text-transform: uppercase;
     color: var(--accent);
+    overflow-wrap: anywhere;
   }
 
   .login-feature-strip {
@@ -102,6 +106,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
     padding: 0 2px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;

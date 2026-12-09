@@ -109,7 +109,7 @@
   .cloud-card-grid {
     padding: 14px 16px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(304px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 304px), 1fr));
     gap: 12px;
   }
 

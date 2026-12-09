@@ -447,27 +447,43 @@
     }
   }
 
-  /* Sidebar-aware Topbar Progressive Disclosure (721px–1180px) */
-  @media (max-width: 1180px) {
+  /* Sidebar-aware Topbar Progressive Disclosure (721px–1220px) */
+  @media (max-width: 1220px) {
     .app-shell:not(.is-sidebar-collapsed) .search-trigger-label {
       display: none;
     }
   }
 
-  @media (max-width: 1008px) {
-    .app-shell.is-sidebar-collapsed .search-trigger-label,
+  @media (max-width: 1120px) {
+    .app-shell.is-sidebar-collapsed .search-trigger-label {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1060px) {
     .app-shell:not(.is-sidebar-collapsed) .account-email,
     .app-shell:not(.is-sidebar-collapsed) .search-trigger .kbd-pill {
       display: none;
     }
   }
 
-  @media (max-width: 860px) {
+  @media (max-width: 960px) {
     .app-shell.is-sidebar-collapsed .account-email,
-    .app-shell.is-sidebar-collapsed .search-trigger .kbd-pill,
+    .app-shell.is-sidebar-collapsed .search-trigger .kbd-pill {
+      display: none;
+    }
+  }
+
+  @media (max-width: 900px) {
     .app-shell:not(.is-sidebar-collapsed) .sync-status-label,
     .app-shell:not(.is-sidebar-collapsed) .crumb-root,
     .app-shell:not(.is-sidebar-collapsed) .crumb-root + .icon {
+      display: none;
+    }
+  }
+
+  @media (max-width: 820px) {
+    .app-shell.is-sidebar-collapsed .sync-status-label {
       display: none;
     }
   }
