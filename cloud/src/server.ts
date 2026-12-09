@@ -16,10 +16,11 @@ import { OIDC_TX_COOKIE_NAME, OIDC_TX_MAX_AGE_SECONDS } from "./oidc.js";
 import { FirestoreStore, SqliteStore } from "./store.js";
 
 const STATIC_MIMES = {
-  js: "text/javascript",
-  css: "text/css",
-  html: "text/html",
-  svg: "image/svg+xml",
+  js: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  html: "text/html; charset=utf-8",
+  svg: "image/svg+xml; charset=utf-8",
+  webp: "image/webp",
 } as const;
 
 export type RouteErrorLogEntry = {
@@ -369,7 +370,10 @@ async function route(
     isGetOrHead &&
     (path === "/" ||
       path === "/favicon.svg" ||
-      /^\/assets\/[\w-]+\.(?:js|css|svg)$/.test(path))
+      path === "/opl-app-icon.webp" ||
+      path === "/opl-app-icon-dark.webp" ||
+      path === "/theme-boot.js" ||
+      /^\/assets\/[\w-]+\.(?:js|css|svg|webp)$/.test(path))
   ) {
     const asset = path === "/" ? "/index.html" : path;
     const full = fileURLToPath(new URL(`../web${asset}`, import.meta.url));
@@ -377,10 +381,12 @@ async function route(
       const ext = asset.split(".").at(-1) as keyof typeof STATIC_MIMES;
       const content = readFileSync(full);
       response.writeHead(200, {
-        "content-type": `${STATIC_MIMES[ext]}; charset=utf-8`,
+        "content-type": STATIC_MIMES[ext],
         "content-length": String(content.byteLength),
         "cache-control":
-          ext === "html" ? "no-cache" : "public, max-age=31536000, immutable",
+          ext === "html" || asset === "/theme-boot.js"
+            ? "no-cache"
+            : "public, max-age=31536000, immutable",
       });
       return isHead ? response.end() : response.end(content);
     }

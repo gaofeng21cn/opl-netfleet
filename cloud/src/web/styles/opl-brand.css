@@ -1,0 +1,397 @@
+/* ==========================================================================
+   Unified One Person Lab Brand Lockup & 9-Dot App Switcher (@layer shell)
+   Zero inline styles (strict CSP: style-src 'self').
+   ========================================================================== */
+
+@layer shell {
+  .login-page {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-canvas);
+  }
+
+  .login-page .login-shell {
+    min-height: 0;
+    flex: 1;
+  }
+
+  .login-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: var(--topbar-h);
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+  }
+
+  .login-topbar-inner {
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .login-topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .login-brand-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 9.5px;
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .opl-brand-anchor {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .opl-brand-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 5px 4px 4px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--ink-primary);
+    text-decoration: none;
+    min-width: 0;
+    font: inherit;
+    cursor: pointer;
+    transition: background-color 130ms ease;
+  }
+
+  .opl-brand-lockup.is-static {
+    cursor: default;
+  }
+
+  .opl-brand-lockup:not(.is-static):hover {
+    background: var(--bg-hover);
+  }
+
+  .opl-brand-lockup:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .opl-brand-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 6.5px;
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .opl-brand-icon--dark {
+    display: none;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .opl-brand-icon--light {
+      display: none;
+    }
+    :root:not([data-theme="light"]) .opl-brand-icon--dark {
+      display: block;
+    }
+  }
+
+  :root[data-theme="dark"] .opl-brand-icon--light {
+    display: none;
+  }
+
+  :root[data-theme="dark"] .opl-brand-icon--dark {
+    display: block;
+  }
+
+  .opl-brand-wordmark {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    white-space: nowrap;
+    line-height: 1.2;
+  }
+
+  .opl-brand-parent {
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.018em;
+    color: var(--ink-primary);
+  }
+
+  .opl-brand-sep {
+    font-size: 13.5px;
+    font-weight: 400;
+    color: var(--ink-muted);
+    opacity: 0.68;
+    user-select: none;
+  }
+
+  .opl-brand-product {
+    font-size: 14.5px;
+    font-weight: 560;
+    letter-spacing: -0.012em;
+    color: var(--ink-secondary);
+  }
+
+  .opl-switcher {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .opl-switcher__btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+  }
+
+  .opl-switcher__btn:hover,
+  .opl-switcher__btn[aria-expanded="true"] {
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--ink-primary);
+  }
+
+  .opl-switcher__btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .opl-switcher__panel {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 120;
+    width: min(312px, calc(100vw - 28px));
+    border-radius: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    box-shadow: var(--shadow-float);
+    padding: 10px;
+    display: grid;
+    gap: 8px;
+  }
+
+  .opl-switcher__caption {
+    padding: 2px 6px 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--ink-muted);
+  }
+
+  .opl-switcher__grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .opl-switcher__item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: var(--ink-primary);
+    text-decoration: none;
+    min-width: 0;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .opl-switcher__item:hover {
+    background: var(--bg-hover);
+  }
+
+  .opl-switcher__item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  .opl-switcher__item.is-current {
+    background: var(--accent-tint);
+    border-color: var(--accent-soft);
+  }
+
+  .opl-switcher__glyph {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .opl-switcher__item.is-current .opl-switcher__glyph {
+    background: var(--bg-surface);
+    border-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .opl-switcher__copy {
+    display: grid;
+    min-width: 0;
+    gap: 1px;
+  }
+
+  .opl-switcher__name {
+    font-size: 13.5px;
+    font-weight: 640;
+    letter-spacing: -0.01em;
+    color: var(--ink-primary);
+    line-height: 1.25;
+  }
+
+  .opl-switcher__item.is-current .opl-switcher__name {
+    color: var(--accent);
+  }
+
+  .opl-switcher__desc {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+  }
+
+  .opl-switcher__foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-top: 1px solid var(--border);
+    padding: 7px 6px 2px;
+    font-size: 12px;
+  }
+
+  .opl-switcher__foot-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    color: var(--ink-secondary);
+    text-decoration: none;
+    font-weight: 540;
+  }
+
+  .opl-switcher__foot-link:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .opl-switcher__status-dot {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: var(--ok-dot);
+    flex-shrink: 0;
+  }
+
+  .opl-theme-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    color: var(--ink-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+  }
+
+  .opl-theme-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .opl-theme-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .topbar-collapsed-brand {
+    display: none;
+    align-items: center;
+  }
+
+  @media (min-width: 721px) {
+    .app-shell.is-sidebar-collapsed .sidebar-head .opl-switcher,
+    .app-shell.is-sidebar-collapsed .sidebar-head .opl-brand-wordmark {
+      display: none;
+    }
+
+    .app-shell.is-sidebar-collapsed .topbar-collapsed-brand {
+      display: inline-flex;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .topbar-collapsed-brand {
+      display: inline-flex;
+    }
+    .topbar-collapsed-brand .opl-brand-wordmark {
+      display: none;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .opl-brand-anchor {
+      gap: 3px;
+    }
+    .opl-brand-lockup {
+      gap: 7px;
+      padding: 4px;
+    }
+    .opl-brand-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .opl-brand-wordmark {
+      gap: 5px;
+    }
+    .opl-brand-parent,
+    .opl-brand-product {
+      font-size: 13.5px;
+    }
+    .opl-brand-sep {
+      font-size: 12.5px;
+    }
+  }
+}
