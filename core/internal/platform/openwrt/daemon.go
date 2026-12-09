@@ -125,7 +125,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 			}
 		}
 		if opts.Version == "" {
-			opts.Version = "1.0.3"
+			opts.Version = "1.1.0"
 		}
 	}
 	if err := ensurePrivateDir(opts.StateDir); err != nil {
