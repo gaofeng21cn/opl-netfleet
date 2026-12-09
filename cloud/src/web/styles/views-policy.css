@@ -1,0 +1,186 @@
+/* ==========================================================================
+   Fleet Policy Trunks, Universal Service Cards & Probes (@layer views)
+   ========================================================================== */
+
+@layer views {
+  .fleet-sync-strip {
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .fleet-trunk-banner {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-subtle);
+    display: grid;
+    gap: 10px;
+  }
+
+  .fleet-trunk-banner-title {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .fleet-trunk-banner-title > .icon {
+    color: var(--accent);
+  }
+
+  .fleet-form-section {
+    padding: 14px 16px;
+    display: grid;
+    gap: 12px;
+  }
+
+  .fleet-toggle-row {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .fleet-inline-probes {
+    display: grid;
+    gap: 8px;
+  }
+
+  .fleet-custom-probes-block {
+    padding: 14px 16px;
+    border-top: 1px solid var(--border);
+    display: grid;
+    gap: 12px;
+  }
+
+  .fleet-inline-probe-row {
+    padding: 8px 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .fleet-inline-probe-meta {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .fleet-inline-probe-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .probe-create-card {
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-surface);
+    background: var(--bg-subtle);
+    display: grid;
+    gap: 12px;
+  }
+
+  .cloud-new-card-form {
+    margin: 14px 16px 0;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-surface);
+    background: var(--bg-subtle);
+    display: grid;
+    gap: 12px;
+  }
+
+  .cloud-card-grid {
+    padding: 14px 16px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(304px, 1fr));
+    gap: 12px;
+  }
+
+  .cloud-service-card {
+    padding: 13px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-surface);
+    background: var(--bg-surface);
+    display: grid;
+    gap: 10px;
+    align-content: start;
+  }
+
+  .cloud-service-card.is-independent,
+  .cloud-service-card.is-custom-trunk {
+    border-color: var(--accent-soft);
+  }
+
+  .cloud-service-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .cloud-service-card-head h3 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 2px;
+  }
+
+  .cloud-card-controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .cloud-card-rules-box {
+    display: grid;
+    gap: 8px;
+  }
+
+  .cloud-quick-choice-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+    gap: 8px;
+  }
+
+  .cloud-quick-choice {
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    font: inherit;
+    text-align: left;
+    display: grid;
+    gap: 3px;
+    cursor: pointer;
+  }
+
+  .cloud-quick-choice:hover {
+    background: var(--bg-hover);
+  }
+
+  .cloud-quick-choice.is-active {
+    border-color: var(--accent);
+    background: var(--bg-selected);
+  }
+}

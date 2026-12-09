@@ -77,16 +77,12 @@ it('mounts the packaged product page through its actual ESM and LuCI module adap
 });
 
 it('renders LuCI egress panel with clean baseline path, localized group, relation pill, and probe verdicts', () => {
-  const viewsUrl = new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/product-views.js', import.meta.url).href;
+  const appBaseUrl = new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/', import.meta.url).href;
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { readFile } from 'node:fs/promises';
     import vm from 'node:vm';
 
-    const source = await readFile(new URL(${JSON.stringify(viewsUrl)}), 'utf8');
-    const fnText = source
-      .replace(/^\\/\\*.*?\\*\\/\\s*/s, '')
-      .replace(/'use strict';\\s*'require baseclass';\\s*'require ui';\\s*'require netfleet\\.managed as managed';/, '');
     const E = (tag, attrs = {}, children = []) => ({
       tag, attrs, children: Array.isArray(children) ? children : [children],
       classList: { add() {}, remove() {} },
@@ -108,7 +104,18 @@ it('renders LuCI egress panel with clean baseline path, localized group, relatio
       managed: { displayVersion: v => v || '', quotaResetLabel: d => d ? ('每月 ' + d + ' 日重置') : '' },
       Set, Map, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON,
     };
-    const views = vm.runInNewContext('(function(){' + fnText + '})()', sandbox);
+    async function evalLuciModule(file) {
+      const raw = await readFile(new URL(file, ${JSON.stringify(appBaseUrl)}), 'utf8');
+      const fnText = raw
+        .replace(/^\\/\\*.*?\\*\\/\\s*/s, '')
+        .replace(/^(?:'use strict';|'require [^']+';)\\s*/gm, '');
+      return vm.runInNewContext('(function(){' + fnText + '})()', sandbox);
+    }
+    sandbox.viewsShared = await evalLuciModule('views-shared.js');
+    sandbox.viewsEvents = await evalLuciModule('views-events.js');
+    sandbox.viewsOverviewExits = await evalLuciModule('views-overview-exits.js');
+    sandbox.viewsProvidersRegions = await evalLuciModule('views-providers-regions.js');
+    const views = await evalLuciModule('product-views.js');
     const status = {
       active: true,
       selection: { region_switch_margin_ms: 150 },

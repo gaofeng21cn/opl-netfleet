@@ -1,4 +1,15 @@
-@import "./styles/tokens-base.css";
+@layer tokens, base, primitives, shell, views, dialogs;
+
+@import "./styles/tokens.css";
+@import "./styles/base.css";
+@import "./styles/primitives-layout.css";
+@import "./styles/primitives-controls.css";
+@import "./styles/primitives-forms-badges.css";
+@import "./styles/primitives-tables.css";
+@import "./styles/shell-sidebar.css";
+@import "./styles/shell-topbar.css";
 @import "./styles/shell-inspector.css";
-@import "./styles/controls-tables.css";
-@import "./styles/views-modals.css";
+@import "./styles/views-overview.css";
+@import "./styles/views-policy.css";
+@import "./styles/views-telemetry.css";
+@import "./styles/dialogs-overlays.css";

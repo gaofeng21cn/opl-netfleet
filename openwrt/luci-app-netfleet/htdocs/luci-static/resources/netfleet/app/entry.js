@@ -1,7 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 const reads = new Set(['status', 'events', 'connections', 'configGet', 'configValidate', 'networkGet', 'networkValidate', 'maintenanceGet', 'profileGet', 'backupExport', 'diagnosticsGet', 'dashboardGet', 'componentsGet', 'operationGet', 'nativeSetupGet', 'subscriptionsGet', 'migrationGet', 'onboardingGet']);
-const parameters = ['baseclass', 'ui', 'poll', 'rpc', 'fs', 'request', 'resourceUrl', 'netfleet', 'api', 'product', 'managed', 'management', 'netfleetConfig', 'advanced', 'productViews', 'loadModule'];
+const parameters = ['baseclass', 'ui', 'poll', 'rpc', 'fs', 'request', 'resourceUrl', 'netfleet', 'api', 'product', 'managed', 'management', 'netfleetConfig', 'advanced', 'viewsShared', 'viewsEvents', 'viewsOverviewExits', 'viewsProvidersRegions', 'productViews', 'loadModule'];
+const bindingNames = {
+  config: 'netfleetConfig',
+  'views-shared': 'viewsShared',
+  'views-events': 'viewsEvents',
+  'views-overview-exits': 'viewsOverviewExits',
+  'views-providers-regions': 'viewsProvidersRegions',
+  'product-views': 'productViews',
+};
 const factories = new Map();
 const assetSearch = (() => {
   try { return new URL(import.meta.url).search || ''; }
@@ -19,7 +27,12 @@ const dependencies = {
   api: [], product: [], advanced: [], managed: ['api'],
   components: ['managed'], subscriptions: ['managed'],
   management: ['api', 'product', 'advanced', 'managed'], config: ['management'],
-  'product-views': ['managed'], 'product-pages': ['api', 'product', 'managed', 'product-views']
+  'views-shared': ['managed'],
+  'views-events': ['managed', 'views-shared'],
+  'views-overview-exits': ['managed', 'views-shared', 'views-events'],
+  'views-providers-regions': ['managed', 'views-shared'],
+  'product-views': ['managed', 'views-shared', 'views-events', 'views-overview-exits', 'views-providers-regions'],
+  'product-pages': ['api', 'product', 'managed', 'product-views']
 };
 
 export async function mountPage(context, pageId) {
@@ -46,7 +59,7 @@ export async function mountPage(context, pageId) {
       const exported = factory(...parameters.map(key => bindings[key]));
       let value = typeof exported === 'function' ? new exported() : exported;
       if (name === 'api') { value = guard(value); bindings.netfleet = value; }
-      bindings[name === 'config' ? 'netfleetConfig' : name === 'product-views' ? 'productViews' : name] = value;
+      bindings[bindingNames[name] || name] = value;
       return value;
     }).catch(error => { instances.delete(name); throw error; }));
     return instances.get(name);

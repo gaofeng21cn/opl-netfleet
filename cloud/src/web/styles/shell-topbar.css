@@ -1,0 +1,495 @@
+/* ==========================================================================
+   Workspace, Topbar, Breadcrumbs, Statusbar & Apply Bar (@layer shell)
+   ========================================================================== */
+
+@layer shell {
+  .workspace {
+    min-width: 0;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 35;
+    height: var(--topbar-h);
+    padding: 0 20px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 0%;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+  }
+
+  .sidebar-toggle-btn {
+    flex: 0 0 30px;
+    position: relative;
+    z-index: 2;
+  }
+
+  /* Breadcrumbs + Quick Site Jumper */
+  .breadcrumbs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 0%;
+    min-width: 0;
+    font-size: 13px;
+  }
+
+  .breadcrumbs > .icon {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    color: var(--ink-muted);
+  }
+
+  .crumb-root {
+    flex: 0 2 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 500;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .crumb-btn {
+    flex: 0 2 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 0;
+    background: transparent;
+    padding: 3px 6px;
+    border-radius: var(--radius-control);
+    color: var(--ink-secondary);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .crumb-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .crumb-current {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: 600;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .crumb-site-menu {
+    position: relative;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    display: flex;
+  }
+
+  .crumb-site-menu > summary {
+    list-style: none;
+  }
+
+  .crumb-site-menu > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .crumb-site-trigger {
+    height: 30px;
+    padding: 0 9px;
+    max-width: 100%;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
+    font-weight: 600;
+    font-size: 13px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .crumb-site-trigger > .status-dot,
+  .crumb-site-trigger > .icon {
+    flex-shrink: 0;
+  }
+
+  .crumb-site-trigger:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .crumb-site-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    min-width: 224px;
+    max-width: 288px;
+    padding: 6px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-surface);
+    box-shadow: var(--shadow-float);
+    display: grid;
+    gap: 2px;
+    z-index: 45;
+  }
+
+  .crumb-site-popover-head {
+    padding: 4px 8px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--ink-muted);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 2px;
+  }
+
+  .crumb-site-option {
+    width: 100%;
+    height: 32px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .crumb-site-option:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .crumb-site-option.is-active {
+    background: var(--bg-selected);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .crumb-site-option-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Topbar right actions — Crisp 32px UniFi Controls */
+  .sync-status-btn {
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .sync-status-btn .icon {
+    width: 13.5px;
+    height: 13.5px;
+  }
+
+  .sync-status-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .sync-status-btn.is-burst {
+    background: var(--accent-tint);
+    border-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .sync-status-label {
+    white-space: nowrap;
+  }
+
+  .search-trigger {
+    height: 32px;
+    padding: 0 8px 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+  }
+
+  .search-trigger .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .search-trigger:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .search-trigger-label {
+    white-space: nowrap;
+  }
+
+  .kbd-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 19px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  /* Account Menu */
+  .account-menu {
+    position: relative;
+  }
+
+  .account-menu > summary {
+    list-style: none;
+  }
+
+  .account-menu > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .account-menu-trigger {
+    height: 32px;
+    padding: 0 9px 0 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    color: var(--ink-primary);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .account-menu-trigger:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .account-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent-tint);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .account-email {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .account-menu-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    width: 280px;
+    padding: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-surface);
+    box-shadow: var(--shadow-float);
+    display: grid;
+    gap: 12px;
+    z-index: 45;
+  }
+
+  .account-menu-head {
+    display: grid;
+    gap: 2px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    word-break: break-all;
+  }
+
+  .account-theme-block {
+    display: grid;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .account-theme-row {
+    width: 100%;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .account-logout-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  /* Statusbar & Apply Bar */
+  .statusbar {
+    min-height: 30px;
+    padding: 5px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .statusbar-left,
+  .statusbar-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .apply-bar {
+    position: fixed;
+    left: var(--sidebar-w);
+    right: 0;
+    bottom: 0;
+    z-index: 29;
+    padding: 10px 24px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--accent-soft);
+    box-shadow: var(--shadow-float);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .apply-bar-copy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  @media (min-width: 721px) {
+    .app-shell.is-sidebar-collapsed .apply-bar {
+      left: var(--sidebar-rail-w);
+    }
+  }
+
+  /* Sidebar-aware Topbar Progressive Disclosure (721px–1180px) */
+  @media (max-width: 1180px) {
+    .app-shell:not(.is-sidebar-collapsed) .search-trigger-label {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1008px) {
+    .app-shell.is-sidebar-collapsed .search-trigger-label,
+    .app-shell:not(.is-sidebar-collapsed) .account-email,
+    .app-shell:not(.is-sidebar-collapsed) .search-trigger .kbd-pill {
+      display: none;
+    }
+  }
+
+  @media (max-width: 860px) {
+    .app-shell.is-sidebar-collapsed .account-email,
+    .app-shell.is-sidebar-collapsed .search-trigger .kbd-pill,
+    .app-shell:not(.is-sidebar-collapsed) .sync-status-label,
+    .app-shell:not(.is-sidebar-collapsed) .crumb-root,
+    .app-shell:not(.is-sidebar-collapsed) .crumb-root + .icon {
+      display: none;
+    }
+  }
+
+  @media (max-width: 720px) {
+    .topbar {
+      padding: 0 12px;
+    }
+
+    .apply-bar {
+      left: 0;
+      padding: 10px 14px;
+    }
+
+    .hide-xs,
+    .search-trigger-label,
+    .search-trigger .kbd-pill,
+    .sync-status-label,
+    .account-email,
+    .crumb-root,
+    .crumb-root + .icon {
+      display: none;
+    }
+  }
+}

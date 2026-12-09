@@ -1,0 +1,342 @@
+/* ==========================================================================
+   Form Layouts, DurationField, RegionPicker & Semantic Badges (@layer primitives)
+   ========================================================================== */
+
+@layer primitives {
+  .form-stack {
+    display: grid;
+    gap: 14px;
+  }
+
+  .field-group {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .field-group > label,
+  .field-group > span {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  .field-hint {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    line-height: 1.45;
+  }
+
+  .field-split,
+  .form-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .form-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  @media (max-width: 680px) {
+    .field-split,
+    .form-grid-2,
+    .form-grid-3 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .input-with-action {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .duration-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  .duration-control-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .duration-composite {
+    width: 152px;
+    flex-shrink: 0;
+  }
+
+  .preset-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .preset-pill {
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .preset-pill:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+
+  .preset-pill.is-active {
+    background: var(--accent-tint);
+    border-color: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .region-exclusion-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-surface);
+    background: var(--bg-subtle);
+    padding: 9px 12px;
+    display: grid;
+    gap: 8px;
+  }
+
+  .region-exclusion-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .region-exclusion-copy {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    font-size: 12.5px;
+  }
+
+  .exclusion-tag-list {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .exclusion-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--radius-pill);
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .region-exclusion-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .exclusion-choice {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .exclusion-choice:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .exclusion-choice.is-excluded {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn);
+    font-weight: 600;
+  }
+
+  .exclusion-choice-mark {
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  /* Semantic Dots, Restrained Pills & Badges */
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-muted);
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .status-dot.is-online {
+    background: var(--ok-dot);
+  }
+
+  .status-dot.is-warn,
+  .status-dot.is-attention {
+    background: var(--warn-dot);
+  }
+
+  .status-dot.is-offline {
+    background: var(--danger-dot);
+  }
+
+  .status-dot.is-neutral {
+    background: var(--ink-muted);
+  }
+
+  .status-pill,
+  .rev-pill,
+  .poll-pill,
+  .rtt-pill,
+  .mono-pill,
+  .fleet-site-pill,
+  .quota-badge-warn,
+  .ttl-pill-badge,
+  .trunk-pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: var(--radius-pill);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    border: 1px solid transparent;
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+  }
+
+  .fleet-site-pill {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    border-color: var(--border);
+    background: var(--bg-subtle);
+    cursor: pointer;
+  }
+
+  .fleet-site-pill:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .status-pill.is-online,
+  .rev-pill.is-synced,
+  .fleet-site-pill.is-online,
+  .rtt-pill.is-low,
+  .rtt-pill.is-online {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+
+  .status-pill.is-warn,
+  .status-pill.is-attention,
+  .rev-pill.is-pending,
+  .fleet-site-pill.is-warn,
+  .quota-badge-warn,
+  .rtt-pill.is-mid {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn);
+  }
+
+  .status-pill.is-offline,
+  .fleet-site-pill.is-offline,
+  .quota-badge-warn.is-exhausted,
+  .rtt-pill.is-high {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger);
+  }
+
+  .status-pill.is-neutral,
+  .trunk-pill-badge.is-neutral,
+  .rtt-pill.is-none,
+  .rtt-pill.is-offline {
+    background: var(--bg-subtle);
+    border-color: var(--border);
+    color: var(--ink-muted);
+  }
+
+  .poll-pill.is-burst,
+  .ttl-pill-badge,
+  .trunk-pill-badge.is-accent {
+    background: var(--accent-tint);
+    border-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .mono-pill {
+    border-color: var(--border);
+    font-size: 11px;
+  }
+
+  /* Collapsible Advanced Disclosure */
+  .advanced-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-surface);
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+
+  .advanced-box > summary {
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .advanced-box > summary:hover {
+    color: var(--ink-primary);
+    background: var(--bg-hover);
+  }
+
+  .advanced-body {
+    padding: 12px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-surface);
+    display: grid;
+    gap: 12px;
+  }
+}

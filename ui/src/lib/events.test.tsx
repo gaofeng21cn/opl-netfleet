@@ -7,11 +7,28 @@ import { EventsView } from '../views/EventsView';
 import { eventDelay, eventReason, eventResult, latestDecision } from './format';
 import type { DecisionEvent, EventsSnapshot } from '../types';
 
-const nativeSource = readFileSync(new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/product-views.js', import.meta.url), 'utf8');
-const native = new Function('baseclass', 'E', nativeSource)(
-  { extend: (value: unknown) => value },
-  (tag: string, attrs: object, children: unknown) => ({ tag, attrs, children }),
-);
+const luciAppBase = new URL('../../../openwrt/luci-app-netfleet/htdocs/luci-static/resources/netfleet/app/', import.meta.url);
+const baseclassStub = { extend: (value: Record<string, unknown>) => value };
+const eStub = (tag: string, attrs: object, children: unknown) => ({ tag, attrs, children });
+function loadLuciModule(file: string, deps: Record<string, unknown> = {}) {
+  const src = readFileSync(new URL(file, luciAppBase), 'utf8');
+  const keys = Object.keys(deps);
+  return new Function('baseclass', 'E', ...keys, src)(
+    baseclassStub,
+    eStub,
+    ...keys.map((k) => deps[k]),
+  ) as Record<string, (...args: any[]) => any>;
+}
+const viewsShared = loadLuciModule('views-shared.js');
+const viewsEvents = loadLuciModule('views-events.js', { viewsShared });
+const viewsOverviewExits = loadLuciModule('views-overview-exits.js', { viewsShared, viewsEvents });
+const viewsProvidersRegions = loadLuciModule('views-providers-regions.js', { viewsShared });
+const native = loadLuciModule('product-views.js', {
+  viewsShared,
+  viewsEvents,
+  viewsOverviewExits,
+  viewsProvidersRegions,
+});
 const status = fixtureScenarios.healthy.status;
 const route: DecisionEvent = { at: 100, action: 'select', trigger: 'refresh', egress_id: 'overseas', region_id: 'japan', provider_id: 'alpha', delay_ms: 10, reason: 'current_region_fastest' };
 const refresh: DecisionEvent = { at: 101, action: 'refresh', reason: 'updated', changed_count: 3, failed_count: 0 };

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { CloudApp } from "../src/app.js";
 import { assertDevSeedAllowed, createDevSeededApp } from "../src/dev-seed.js";
 import {
@@ -427,4 +430,65 @@ test("assertDevSeedAllowed and createDevSeededApp enforce fail-closed non-produc
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;
     sqlite.close();
   }
+});
+
+test("web CSS @layer cascade architecture and modular controller boundaries stay enforced", () => {
+  const cloudRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const webRoot = path.join(cloudRoot, "src/web");
+  const stylesDir = path.join(webRoot, "styles");
+
+  const styleEntry = readFileSync(path.join(webRoot, "style.css"), "utf8");
+  assert.match(
+    styleEntry,
+    /^@layer tokens, base, primitives, shell, views, dialogs;/m,
+    "style.css must declare explicit @layer cascade order up front",
+  );
+
+  const importedFiles = [...styleEntry.matchAll(/@import\s+"\.\/styles\/([^"]+\.css)";/g)].map(
+    (m) => m[1],
+  );
+  assert.ok(importedFiles.length >= 9, "style.css must import modular CSS shards");
+
+  const diskFiles = readdirSync(stylesDir)
+    .filter((f) => f.endsWith(".css"))
+    .sort();
+  assert.deepEqual(
+    [...importedFiles].sort(),
+    diskFiles,
+    "every CSS shard in src/web/styles/ must be explicitly imported in style.css (no orphaned stylesheets)",
+  );
+
+  for (const file of diskFiles) {
+    const raw = readFileSync(path.join(stylesDir, file), "utf8");
+    const lineCount = raw.split("\n").length;
+    assert.ok(
+      lineCount <= 620,
+      `${file} grew to ${lineCount} lines (keep single-responsibility CSS shards <= 620 lines)`,
+    );
+    assert.match(
+      raw,
+      /@layer\s+(tokens|base|primitives|shell|views|dialogs)\s*\{/,
+      `${file} must wrap rules inside an explicit @layer block`,
+    );
+    const stripped = raw
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .trim();
+    assert.match(
+      stripped,
+      /^@layer\s+(tokens|base|primitives|shell|views|dialogs)\s*\{[\s\S]*\}$/,
+      `${file} must not leak unlayered top-level CSS rules`,
+    );
+  }
+
+  const appLines = readFileSync(path.join(webRoot, "App.tsx"), "utf8").split("\n").length;
+  assert.ok(
+    appLines <= 380,
+    `App.tsx grew to ${appLines} lines (keep controller shell thin via src/web/hooks/*)`,
+  );
+
+  const heartbeatLines = readFileSync(path.join(cloudRoot, "src/heartbeat.ts"), "utf8").split("\n").length;
+  assert.ok(
+    heartbeatLines <= 60,
+    `heartbeat.ts grew to ${heartbeatLines} lines (keep heartbeat.ts as a thin barrel over src/heartbeat/*)`,
+  );
 });
