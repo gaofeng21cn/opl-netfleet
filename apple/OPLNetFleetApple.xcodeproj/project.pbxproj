@@ -37,6 +37,7 @@
 		751BBAEBA8FFFB2A814C070F = {isa = PBXBuildFile; fileRef = D0F28544239410066129AE55; };
 		28828AEDD6B463D893D4B358 = {isa = PBXBuildFile; fileRef = A58FAAB03A016AD6B0A39614; };
 		7A87896CDD54F14C8AC69ED1 = {isa = PBXBuildFile; fileRef = 0DBD6F4246803476D5DEFF76; };
+		FB0EFC29687BC7F543071CCB = {isa = PBXBuildFile; fileRef = 60C6C9921343E881B3165DE5; };
 		C9B20FF562B18BE827071F6D = {isa = PBXBuildFile; fileRef = CE078019610548B5614E0700; };
 		4D251E55FE33029C170927F4 = {isa = PBXBuildFile; fileRef = CE078019610548B5614E0700; };
 		BB3622E1DF87F088A3EC7EAE = {isa = PBXBuildFile; fileRef = CBFB89602DF4AF1D822337CF; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -92,6 +93,7 @@
 		E1C899305C3C16562E6DE311 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetFleetConstants.swift; sourceTree = "<group>"; };
 		74C94D807464198E34496F6C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDemandRuleBuilder.swift; sourceTree = "<group>"; };
 		5DE2D5644066B66E5D747A00 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelManagerController.swift; sourceTree = "<group>"; };
+		60C6C9921343E881B3165DE5 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CE078019610548B5614E0700 = {isa = PBXFileReference; lastKnownFileType = folder; path = builtin; sourceTree = "<group>"; };
 		333D3EBBD75626B446117D1C = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NetFleetCore.xcframework; path = "../.build/apple/NetFleetCore.xcframework"; sourceTree = "<group>"; };
 		8E44D29C475A9F28979187EE = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
@@ -197,6 +199,7 @@
 		4948AEF8A320395B3B8FF541 = {
 			isa = PBXGroup;
 			children = (
+				60C6C9921343E881B3165DE5,
 				CE078019610548B5614E0700,
 			);
 			path = Resources;
@@ -287,7 +290,7 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		EBCB0E0D18888F9C08646F03 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (C9B20FF562B18BE827071F6D, ); runOnlyForDeploymentPostprocessing = 0; };
+		EBCB0E0D18888F9C08646F03 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (FB0EFC29687BC7F543071CCB, C9B20FF562B18BE827071F6D, ); runOnlyForDeploymentPostprocessing = 0; };
 		D1BE2C017FF3138E9A1AE501 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (4D251E55FE33029C170927F4, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
@@ -343,7 +346,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 77;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
@@ -366,7 +369,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 77;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
@@ -385,6 +388,7 @@
 		338DAB152CCB127081AD9AE7 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;
@@ -400,6 +404,7 @@
 		811957499B91540F528987B0 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;

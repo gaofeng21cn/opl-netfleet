@@ -10,4 +10,6 @@
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
+   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
 </Scheme>

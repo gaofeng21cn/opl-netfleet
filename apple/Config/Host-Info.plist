@@ -39,8 +39,12 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>仅在你连接局域网内的 OPL NetFleet 设备或控制面板时进行本地网络通信，不会扫描无关设备。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
