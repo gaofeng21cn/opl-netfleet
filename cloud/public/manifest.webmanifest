@@ -1,0 +1,22 @@
+{
+  "name": "NetFleet · One Person Lab",
+  "short_name": "NetFleet",
+  "description": "One Person Lab NetFleet — 智能组网、节点编排与连接控制平面。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0C0D10",
+  "theme_color": "#0C0D10",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/opl-app-icon.webp",
+      "sizes": "256x256",
+      "type": "image/webp"
+    }
+  ]
+}

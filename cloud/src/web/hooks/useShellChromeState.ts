@@ -8,18 +8,77 @@ import {
 
 const NARROW_MEDIA_QUERY = "(max-width: 720px)";
 const OPL_THEME_STORAGE_KEY = "opl-theme";
+const OPL_THEME_COOKIE_KEY = "opl_theme";
 const THEME_STORAGE_KEY = "opl-netfleet-cloud-theme";
 const SIDEBAR_STORAGE_KEY = "opl-netfleet-cloud-sidebar-collapsed";
+const SUITE_SUBDOMAINS = new Set([
+  "www", "cloud", "workspace", "gateway", "link", "remote", "mailx", "desk", "netfleet", "status",
+]);
+
+function resolveOplCookieDomain(): string {
+  if (typeof window === "undefined") return "";
+  const host = (window.location.hostname || "").trim().toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".github.io") ||
+    host.endsWith(".run.app") ||
+    host.endsWith(".workers.dev") ||
+    /^[0-9.]+$/.test(host) ||
+    host.includes(":")
+  ) {
+    return "";
+  }
+  const parts = host.split(".");
+  if (parts.length >= 3 && SUITE_SUBDOMAINS.has(parts[0]!)) {
+    return `.${parts.slice(1).join(".")}`;
+  }
+  if (parts.length === 2) {
+    return `.${host}`;
+  }
+  return "";
+}
+
+function readOplThemeCookie(): ThemeMode | null {
+  if (typeof document === "undefined") return null;
+  const raw = String(Reflect.get(document, "cookie") ?? "");
+  const match = raw.match(/(?:^|;\s*)opl_theme=(light|dark|system)(?:;|$)/);
+  return match ? (match[1] as ThemeMode) : null;
+}
+
+function writeOplThemeCookie(mode: ThemeMode): void {
+  if (typeof document === "undefined") return;
+  try {
+    const cookieDomain = resolveOplCookieDomain();
+    const isHttps = typeof window !== "undefined" && window.location?.protocol === "https:";
+    const domainPart = cookieDomain ? `; Domain=${cookieDomain}` : "";
+    const securePart = cookieDomain || isHttps ? "; Secure" : "";
+    Reflect.set(
+      document,
+      "cookie",
+      `${OPL_THEME_COOKIE_KEY}=${mode}${domainPart}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}`,
+    );
+  } catch {
+    // Ignore restricted cookie contexts.
+  }
+}
 
 function readInitialThemeMode(): ThemeMode {
+  const cookieMode = readOplThemeCookie();
+  if (cookieMode === "light" || cookieMode === "dark" || cookieMode === "system") {
+    return cookieMode;
+  }
   try {
     const oplSaved = window.localStorage.getItem(OPL_THEME_STORAGE_KEY);
     if (oplSaved === "light" || oplSaved === "dark") {
+      writeOplThemeCookie(oplSaved);
       return oplSaved;
     }
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (saved === "light" || saved === "dark") {
       window.localStorage.setItem(OPL_THEME_STORAGE_KEY, saved);
+      writeOplThemeCookie(saved);
       return saved;
     }
     if (saved === "system") {
@@ -168,6 +227,7 @@ export function useShellChromeState() {
     } catch {
       // Ignore storage errors.
     }
+    writeOplThemeCookie(theme);
     apply(theme);
 
     const onSystemChange = () => {
