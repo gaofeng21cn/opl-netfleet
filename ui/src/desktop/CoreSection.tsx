@@ -96,6 +96,8 @@ function TrustedWiFiSection({ snapshot, client, run, disabled }: {
   const [enabled, setEnabled] = useState(Boolean(apple?.onDemandEnabled));
   const [ssids, setSsids] = useState<string[]>(apple?.trustedSSIDs ?? []);
   const [newSSID, setNewSSID] = useState('');
+  const [detectingWifi, setDetectingWifi] = useState(false);
+  const [wifiHint, setWifiHint] = useState<string | null>(null);
 
   useEffect(() => {
     setEnabled(Boolean(apple?.onDemandEnabled));
@@ -109,11 +111,34 @@ function TrustedWiFiSection({ snapshot, client, run, disabled }: {
     setNewSSID('');
   };
 
+  const fillCurrentWiFi = async () => {
+    setDetectingWifi(true);
+    setWifiHint(null);
+    try {
+      const res = await client.currentWiFiSSID();
+      const clean = res?.ssid?.trim() ?? '';
+      if (clean) {
+        if (!ssids.includes(clean)) {
+          setSsids(prev => (prev.includes(clean) ? prev : [...prev, clean]));
+          setWifiHint(`已填入当前 Wi-Fi「${clean}」，点击下方「保存 Wi-Fi 策略」生效。`);
+        } else {
+          setWifiHint(`当前 Wi-Fi「${clean}」已在列表中。`);
+        }
+      } else {
+        setWifiHint(res?.message || '未能读取当前 Wi-Fi，请手动输入名称。');
+      }
+    } catch (err) {
+      setWifiHint(err instanceof Error ? err.message : '读取当前 Wi-Fi 失败，请手动输入名称。');
+    } finally {
+      setDetectingWifi(false);
+    }
+  };
+
   return (
     <section className="nf-config-section" aria-label="可信 Wi-Fi 自动旁路">
       <div className="nf-config-section-heading">
-        <h2>可信 Wi-Fi 自动旁路（NEOnDemandRule）</h2>
-        <p>连接信任的家庭或办公 Wi-Fi 时由系统原生自动断开 VPN 隧道直连放行；切回蜂窝网络或外部 Wi-Fi 时自动重连。</p>
+        <h2>可信 Wi-Fi 自动旁路</h2>
+        <p>连接指定家庭或办公 Wi-Fi 时由系统自动断开 VPN 隧道直连放行，离开后自动重连；手动停止隧道时会暂挂按需重连，下次启动后自动恢复。</p>
       </div>
       <div className="nf-form-rows">
         <div className="nf-form-row">
@@ -156,6 +181,17 @@ function TrustedWiFiSection({ snapshot, client, run, disabled }: {
                 添加
               </button>
             </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className="nf-button-secondary"
+                disabled={disabled || detectingWifi}
+                onClick={() => void fillCurrentWiFi()}
+              >
+                {detectingWifi ? '正在读取 Wi-Fi…' : '填入当前 Wi-Fi'}
+              </button>
+              {wifiHint && <span className="nf-management-note">{wifiHint}</span>}
+            </div>
             {ssids.length > 0 ? (
               <div className="nf-ssid-chips">
                 {ssids.map(item => (
@@ -183,7 +219,10 @@ function TrustedWiFiSection({ snapshot, client, run, disabled }: {
           type="button"
           className="nf-button-primary"
           disabled={disabled}
-          onClick={() => void run('保存可信 Wi-Fi 旁路策略', () => client.setOnDemand(enabled, ssids))}
+          onClick={() => {
+            setWifiHint(null);
+            void run('保存可信 Wi-Fi 旁路策略', () => client.setOnDemand(enabled, ssids));
+          }}
         >
           保存 Wi-Fi 策略
         </button>

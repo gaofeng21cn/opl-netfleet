@@ -126,7 +126,7 @@ public final class TunnelManagerController: ObservableObject {
         }
     }
 
-    public func installOrUpdateConfiguration() async {
+    public func installOrUpdateConfiguration(preservePausedOnDemand: Bool = false) async {
         isBusy = true
         defer { isBusy = false }
         do {
@@ -136,9 +136,19 @@ public final class TunnelManagerController: ObservableObject {
 
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             let targetBundleID = NetFleetAppleConstants.resolvedTunnelBundleIdentifier()
-            let target = managers.first { candidate in
+            let matched = managers.first { candidate in
                 (candidate.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == targetBundleID
-            } ?? NETunnelProviderManager()
+            }
+            let keepPaused: Bool
+            if preservePausedOnDemand,
+               let matched,
+               !matched.isOnDemandEnabled,
+               matched.connection.status == .disconnected {
+                keepPaused = true
+            } else {
+                keepPaused = false
+            }
+            let target = matched ?? NETunnelProviderManager()
 
             let proto = (target.protocolConfiguration as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
             proto.providerBundleIdentifier = targetBundleID
@@ -154,10 +164,10 @@ public final class TunnelManagerController: ObservableObject {
             target.onDemandRules = OnDemandRuleBuilder.buildRules(from: onDemandSpec)
             #if os(macOS)
             let allowNE = (macConvergence.backendMode == .networkExtension)
-            target.isOnDemandEnabled = allowNE && onDemandSpec.enabled
+            target.isOnDemandEnabled = allowNE && onDemandSpec.enabled && !keepPaused
             target.isEnabled = allowNE
             #else
-            target.isOnDemandEnabled = onDemandSpec.enabled
+            target.isOnDemandEnabled = onDemandSpec.enabled && !keepPaused
             target.isEnabled = true
             #endif
 
@@ -190,6 +200,22 @@ public final class TunnelManagerController: ObservableObject {
 
         if manager == nil {
             await installOrUpdateConfiguration()
+        } else if let manager {
+            manager.onDemandRules = OnDemandRuleBuilder.buildRules(from: onDemandSpec)
+            #if os(macOS)
+            let desiredOnDemand = (macConvergence.backendMode == .networkExtension) && onDemandSpec.enabled
+            #else
+            let desiredOnDemand = onDemandSpec.enabled
+            #endif
+            manager.isOnDemandEnabled = desiredOnDemand
+            manager.isEnabled = true
+            do {
+                try await manager.saveToPreferences()
+                try await manager.loadFromPreferences()
+            } catch {
+                lastError = error.localizedDescription
+                return
+            }
         }
         guard let manager else { return }
         do {
@@ -200,8 +226,26 @@ public final class TunnelManagerController: ObservableObject {
         }
     }
 
-    public func stopTunnel() {
+    public func stopTunnel() async {
+        if let manager, manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            try? await manager.saveToPreferences()
+            try? await manager.loadFromPreferences()
+        }
         (manager?.connection as? NETunnelProviderSession)?.stopTunnel()
+    }
+
+    public func fetchCurrentWiFiSSID() async -> String? {
+        #if os(iOS)
+        return await withCheckedContinuation { continuation in
+            NEHotspotNetwork.fetchCurrent { network in
+                let ssid = network?.ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+                continuation.resume(returning: (ssid?.isEmpty == false) ? ssid : nil)
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     public func refreshLiveStatus() async {
@@ -355,7 +399,7 @@ public final class TunnelManagerController: ObservableObject {
                     onDemandSpec.trustedWiFiSSIDs = merged
                     try? OnDemandRuleBuilder.saveSpec(onDemandSpec, to: appGroupPaths)
                     if isInstalled {
-                        await installOrUpdateConfiguration()
+                        await installOrUpdateConfiguration(preservePausedOnDemand: true)
                     }
                 }
             }
@@ -425,7 +469,7 @@ public final class TunnelManagerController: ObservableObject {
         )
         onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
         if isInstalled && !res.trustedSSIDs.isEmpty {
-            await installOrUpdateConfiguration()
+            await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
         if let session = activeConnectedSession {
             _ = try? await TunnelSessionIPCClient.send(
@@ -453,7 +497,7 @@ public final class TunnelManagerController: ObservableObject {
         )
         onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
         if isInstalled && !summary.trustedSSIDs.isEmpty {
-            await installOrUpdateConfiguration()
+            await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
         if let session = activeConnectedSession {
             _ = try? await TunnelSessionIPCClient.send(
@@ -475,7 +519,7 @@ public final class TunnelManagerController: ObservableObject {
         let summary = try await OPLCloudSyncClient.syncNow(paths: appGroupPaths, force: true)
         onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
         if isInstalled && !summary.trustedSSIDs.isEmpty {
-            await installOrUpdateConfiguration()
+            await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
         if let session = activeConnectedSession {
             _ = try? await TunnelSessionIPCClient.send(
@@ -628,7 +672,7 @@ public final class TunnelManagerController: ObservableObject {
             refreshMacLegacyInspection()
             if macConvergence.backendMode == .legacyHelperDaemon,
                connectionStatus == .connected || connectionStatus == .connecting {
-                stopTunnel()
+                await stopTunnel()
             }
             if isInstalled {
                 await installOrUpdateConfiguration()

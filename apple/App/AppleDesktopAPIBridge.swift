@@ -577,8 +577,8 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                     demoMode = false
                     return (200, okEnvelope(["ok": true, "message": "已退出离线演示模式。"]))
                 }
-                controller.stopTunnel()
-                return (200, okEnvelope(["ok": true, "message": "已请求停止网络隧道。"]))
+                await controller.stopTunnel()
+                return (200, okEnvelope(["ok": true, "message": controller.onDemandSpec.enabled ? "已停止网络隧道（已暂挂按需重连，下次启动时自动恢复）。" : "已请求停止网络隧道。"]))
 
             case "on-demand-set":
                 let enabled = (body["enabled"] as? Bool) ?? false
@@ -590,6 +590,15 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 }
                 try await controller.updateOnDemandPolicy(enabled: enabled, trustedSSIDs: ssids)
                 return (200, okEnvelope(["ok": true, "message": enabled ? "已保存可信 Wi-Fi 自动旁路策略。" : "已关闭可信 Wi-Fi 自动旁路。"]))
+
+            case "wifi-current":
+                if demoMode {
+                    return (200, okEnvelope(["ok": true, "detected": true, "ssid": "Home-WiFi-5G", "message": "演示环境已读取当前 Wi-Fi：Home-WiFi-5G"]))
+                }
+                if let ssid = await controller.fetchCurrentWiFiSSID(), !ssid.isEmpty {
+                    return (200, okEnvelope(["ok": true, "detected": true, "ssid": ssid, "message": "已读取当前 Wi-Fi：\(ssid)"]))
+                }
+                return (200, okEnvelope(["ok": true, "detected": false, "ssid": "", "message": "未能读取当前 Wi-Fi（请确认已连接 Wi-Fi 且隧道已启动，或直接手动输入名称）。"]))
 
             case "compact-memory":
                 if demoMode {

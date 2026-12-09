@@ -71,6 +71,7 @@ describe('本机核心与网络只读投影', () => {
   it('iOS 与 iPadOS 展示可信 Wi-Fi 自动旁路与 Jetsam 扩展内存监控，且不展示 macOS Sparkle 更新', () => {
     const client = {
       setOnDemand: async () => ({ ok: true }),
+      currentWiFiSSID: async () => ({ ok: true, detected: true, ssid: 'Office-WiFi' }),
       compactMemory: async () => ({ ok: true }),
     } as unknown as Parameters<typeof CoreSection>[0]['client'];
     const iosSnapshot: DesktopSnapshot = {
@@ -87,6 +88,7 @@ describe('本机核心与网络只读投影', () => {
     };
     const html = renderToStaticMarkup(<CoreSection snapshot={iosSnapshot} client={client} run={async () => true} disabled={false} />);
     expect(html).toContain('可信 Wi-Fi 自动旁路');
+    expect(html).toContain('填入当前 Wi-Fi');
     expect(html).toContain('Office-WiFi');
     expect(html).toContain('Jetsam 监控');
     expect(html).toContain('24.0 / 50 MB');

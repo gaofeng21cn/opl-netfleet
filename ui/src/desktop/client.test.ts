@@ -64,10 +64,12 @@ describe('desktop client trust and action boundaries', () => {
     expect(snap.apple?.trustedSSIDs).toEqual(['Home-WiFi']);
     await client.cloudEnroll({ email: 'a@example.com', password: 'pw', device_class: 'mobile' });
     await client.setOnDemand(true, ['Home-WiFi', 'Office-5G']);
+    await client.currentWiFiSSID();
     await client.setDemoMode(true);
     expect(calls).toEqual([
       { action: 'cloud-enroll', email: 'a@example.com', password: 'pw', device_class: 'mobile' },
       { action: 'on-demand-set', enabled: true, trusted_ssids: ['Home-WiFi', 'Office-5G'] },
+      { action: 'wifi-current' },
       { action: 'demo-mode', enabled: true },
     ]);
   });
