@@ -324,3 +324,12 @@ jobs:
           target: opl-netfleet
           release_tag: ${{ inputs.release_tag }}
           dispatch_token: ${{ secrets.OPL_HOMEBREW_TAP_TOKEN || secrets.HOMEBREW_TAP_DISPATCH_TOKEN }}
+
+      - name: Notify Edge Download Mirror Prewarm
+        if: success()
+        continue-on-error: true
+        uses: gaofeng21cn/opl-release/.github/actions/notify-dl-prewarm@v1
+        with:
+          prewarm_token: ${{ secrets.OPL_DL_PREWARM_TOKEN }}
+          source: opl-netfleet-macos
+          release_tag: ${{ inputs.release_tag }}

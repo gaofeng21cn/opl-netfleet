@@ -390,3 +390,11 @@ jobs:
           scripts/publish-netfleet-release.sh --tag "$RELEASE_TAG" "${args[@]}" \
             --candidate "$CAND_DIR" \
             --qualification "$RUNNER_TEMP/qualification/receipt.json"
+      - name: Notify Edge Download Mirror Prewarm
+        if: success()
+        continue-on-error: true
+        uses: gaofeng21cn/opl-release/.github/actions/notify-dl-prewarm@v1
+        with:
+          prewarm_token: ${{ secrets.OPL_DL_PREWARM_TOKEN }}
+          source: opl-netfleet
+          release_tag: ${{ needs.identity.outputs.tag }}
