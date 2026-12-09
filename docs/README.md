@@ -17,6 +17,9 @@
 - [`development/validation.md`](development/validation.md)：源码、UI、隔离 OpenWrt、发布验证，以及实体性能评估方法。
 - [`development/delivery.md`](development/delivery.md)：双平台共享检查、独立交付、版本身份与实际交付状态。
 - [`development/macos.md`](development/macos.md)：macOS 本机构建、启动、签名与 DMG 验证。
+- [`privacy-policy.md`](privacy-policy.md)：Apple iOS / iPadOS 客户端中英文隐私政策。
+- [`ios-support.md`](ios-support.md)：Apple iOS / iPadOS 客户端技术支持与排查指南。
+- [`app-store-submission.md`](app-store-submission.md)：App Store 上架元数据、审核指引与隐私问卷清单 SSOT。
 - [`OPL NetFleet Connector`](../integrations/opl-netfleet-connector/README.md)：独立桌面 App 的可选 OPL Mini App 连接入口。
 
 ## 目标与理由
