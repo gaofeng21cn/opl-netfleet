@@ -83,6 +83,8 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
             self.assertNotIn(forbidden, combined)
         for required in (
             "NEOnDemandRuleDisconnect",
+            "NEHotspotNetwork.fetchCurrent",
+            "isOnDemandEnabled = false",
             "!trustedSSIDs.isEmpty",
             "sendProviderMessage",
             "CFNotificationCenterGetDarwinNotifyCenter",

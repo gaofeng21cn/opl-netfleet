@@ -157,6 +157,9 @@ export class DesktopNetFleetClient implements BusinessClient {
   setOnDemand(enabled: boolean, trustedSSIDs: string[]) {
     return this.action<{ ok?: boolean; message?: string }>('on-demand-set', { enabled, trusted_ssids: trustedSSIDs });
   }
+  currentWiFiSSID() {
+    return this.action<{ ok?: boolean; detected?: boolean; ssid?: string; message?: string }>('wifi-current');
+  }
   compactMemory() { return this.action<{ ok?: boolean; message?: string }>('compact-memory'); }
   setDemoMode(enabled: boolean) { return this.action<{ ok?: boolean; message?: string }>('demo-mode', { enabled }); }
   importMobileBundle(url: string) { return this.action<{ ok?: boolean; message?: string }>('mobile-bundle-import', { url }); }

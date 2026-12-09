@@ -203,7 +203,7 @@ public struct TunnelHostRootView: View {
                     }
                 } else if controller.connectionStatus == .connected || controller.connectionStatus == .connecting {
                     Button(role: .destructive) {
-                        controller.stopTunnel()
+                        Task { await controller.stopTunnel() }
                     } label: {
                         Label("停止", systemImage: "stop.circle.fill")
                     }
