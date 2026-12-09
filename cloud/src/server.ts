@@ -21,6 +21,8 @@ const STATIC_MIMES = {
   html: "text/html; charset=utf-8",
   svg: "image/svg+xml; charset=utf-8",
   webp: "image/webp",
+  png: "image/png",
+  webmanifest: "application/manifest+json; charset=utf-8",
 } as const;
 
 export type RouteErrorLogEntry = {
@@ -372,8 +374,11 @@ async function route(
       path === "/favicon.svg" ||
       path === "/opl-app-icon.webp" ||
       path === "/opl-app-icon-dark.webp" ||
+      path === "/apple-touch-icon.png" ||
+      path === "/opl-og-card.png" ||
+      path === "/manifest.webmanifest" ||
       path === "/theme-boot.js" ||
-      /^\/assets\/[\w-]+\.(?:js|css|svg|webp)$/.test(path))
+      /^\/assets\/[\w-]+\.(?:js|css|svg|webp|png)$/.test(path))
   ) {
     const asset = path === "/" ? "/index.html" : path;
     const full = fileURLToPath(new URL(`../web${asset}`, import.meta.url));
