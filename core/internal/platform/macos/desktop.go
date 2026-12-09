@@ -15,6 +15,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/rulebundle"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 	"io"
 	"net"
@@ -42,9 +43,10 @@ type DesktopOptions struct {
 	HelperPath        string
 	HelperSocket      string
 	HelperJournal     string
-	DisablePrivilege  bool
-	DisableCore       bool
-	ParentPID         int
+	DisablePrivilege   bool
+	DisableCore        bool
+	AllowLoopbackCloud bool
+	ParentPID          int
 	HTTPAddr          string // optional override (e.g. ":0"); defaults to "127.0.0.1:0"
 	SocketPath        string // optional override for /v1 + /miniapp socket
 	HTTPClient        *http.Client
@@ -97,6 +99,7 @@ type DesktopApp struct {
 	panel            *PanelManager
 	panelState       *PanelState
 	apiSrv           *api.Server
+	siteSync         *sitesync.Manager
 	rec              *reconciler.Reconciler
 	subs             *subscriptions.Manager
 	health           *prober.HealthTable
@@ -288,6 +291,12 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 	_ = app.subs.Load()
 	app.syncSubsManagerLocked()
 
+	app.siteSync = sitesync.NewManager(sitesync.Options{
+		StateDir:          opts.StateDir,
+		HTTPClient:        opts.HTTPClient,
+		AllowLoopbackHTTP: opts.AllowLoopbackCloud,
+	})
+
 	app.rec = reconciler.New(&corePlatformAdapter{core: app.core}, nil, filepath.Join(opts.StateDir, "recovery.json"))
 	app.apiSrv, err = api.NewServer(api.Options{
 		StateDir:      opts.StateDir,
@@ -301,6 +310,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		DirectCDN:     app.directCDN,
 		Health:        app.health,
 		Ledger:        app.ledger,
+		Cloud:         app.siteSync,
 		Version:       opts.Version,
 		Mode:          "direct",
 		OnPolicyApply: func(ctx context.Context, p policy.PolicyDocumentV3) error {
@@ -316,6 +326,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		lf.Close()
 		return nil, err
 	}
+	app.siteSync.SetAdapter(&desktopCloudAdapter{app: app})
 	app.healthStreaks = map[string]int{}
 	app.healthFailoverAt = map[string]time.Time{}
 	app.logWatcher = reconciler.NewLogWatcher(reconciler.LogWatcherOptions{
@@ -422,6 +433,9 @@ func (a *DesktopApp) Serve(ctx context.Context) error {
 	bgCtx, cancelBg := context.WithCancel(ctx)
 	defer cancelBg()
 	go a.schedulerLoop(bgCtx)
+	if a.siteSync != nil {
+		go a.siteSync.Loop(bgCtx)
+	}
 	if a.logWatcher != nil {
 		go a.logWatcher.Run(bgCtx)
 	}

@@ -122,6 +122,7 @@ type EnrollRequest struct {
 	TOTPCode    string `json:"totp_code,omitempty"`
 	SiteID      string `json:"site_id,omitempty"`
 	Name        string `json:"name,omitempty"`
+	DeviceClass string `json:"device_class,omitempty"`
 }
 
 // BindRequest binds a pre-provisioned site device token without interactive credentials.
@@ -222,6 +223,12 @@ type RuleBundleAdapter interface {
 type SoftwareUpdateAdapter interface {
 	CheckSoftwareUpdate(ctx context.Context) (map[string]any, error)
 	ApplySoftwareUpdate(ctx context.Context, component, version string) (map[string]any, error)
+}
+
+// TrustedSSIDsAdapter is an optional extension implemented by hosts (such as Apple platforms)
+// that merge trusted Wi-Fi bypass SSIDs returned by /api/v1/agent/policy into local on-demand rules.
+type TrustedSSIDsAdapter interface {
+	ApplyTrustedSSIDs(ctx context.Context, ssids []string) error
 }
 
 // EventRecord is a minimal event summary consumed by heartbeat event mapping.
@@ -518,8 +525,9 @@ type agentRuleBundleResponse struct {
 }
 
 type agentPolicyResponse struct {
-	Revision int          `json:"revision"`
-	Policy   *FleetPolicy `json:"policy"`
+	Revision     int          `json:"revision"`
+	Policy       *FleetPolicy `json:"policy"`
+	TrustedSSIDs []string     `json:"trusted_ssids,omitempty"`
 }
 
 type agentSubscriptionsPayload struct {

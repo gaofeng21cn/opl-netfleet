@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import type { Identity } from "../contracts.js";
+import type { Catalog, Identity, Site } from "../contracts.js";
 import { randomToken, readKey, sha256 } from "../crypto.js";
 import {
   localSourceId,
@@ -31,6 +31,63 @@ import {
 } from "./app-context.js";
 import type { AuthService } from "./auth-service.js";
 
+const DEVICE_CLASSES = new Set(["router", "desktop", "mobile"]);
+
+function looksLikeScopedServiceGrant(token: string): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const claims = JSON.parse(
+      Buffer.from(parts[1]!, "base64url").toString("utf8"),
+    ) as { service?: unknown; scope?: unknown };
+    return (
+      claims?.service === "netfleet_cloud" ||
+      claims?.scope === "console:login" ||
+      claims?.scope === "device:enroll"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function applyAutoGrants(
+  catalog: Catalog,
+  owner: string,
+  site: Site,
+): { autoGrantedIds: string[]; skippedFullIds: string[] } {
+  const usage = computeSeatUsage(catalog, owner);
+  const subs = Object.values(catalog.subscriptions)
+    .filter((sub) => sub.owner === owner)
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const grantedIds: string[] = [];
+  const skippedFullIds: string[] = [];
+  for (const sub of subs) {
+    if (grantedIds.length >= 16) break;
+    const used = usage.get(sub.id)?.allocated_ips ?? 0;
+    if (
+      sub.max_concurrent_ips !== undefined &&
+      used + 1 > sub.max_concurrent_ips
+    ) {
+      skippedFullIds.push(sub.id);
+      continue;
+    }
+    grantedIds.push(sub.id);
+  }
+  if (grantedIds.length > 0) {
+    site.grants = grantedIds;
+    site.provider_roles = { ...(site.provider_roles ?? {}) };
+    for (const id of grantedIds) {
+      const sub = catalog.subscriptions[id];
+      if (!site.provider_roles[id]) {
+        site.provider_roles[id] =
+          sub?.billing === "buyout" ? "reserve" : "primary";
+      }
+    }
+    site.revision = Math.max(site.revision, 1);
+  }
+  return { autoGrantedIds: grantedIds, skippedFullIds };
+}
+
 export class AgentService {
   constructor(
     private readonly ctx: AppContext,
@@ -48,16 +105,55 @@ export class AgentService {
     if (authorization !== null) {
       const grantToken = bearerToken(authorization);
       if (!grantToken) return unauthorized;
-      if (!only(input, ["name", "site_id", "device_id"])) {
+      if (
+        !only(input, [
+          "name",
+          "site_id",
+          "device_id",
+          "device_class",
+          "auto_grant",
+        ])
+      ) {
         return { status: 400, body: { error: "invalid_enroll_request" } };
       }
       identity = this.ctx.identity.verifyGrant
         ? await this.ctx.identity.verifyGrant(grantToken, "device:enroll")
         : null;
+      if (!identity && !looksLikeScopedServiceGrant(grantToken)) {
+        const human = await this.auth.human(headers);
+        identity = human?.identity ?? null;
+      }
+      if (!identity) return unauthorized;
+    } else if (
+      headers.get("cookie") &&
+      !("email" in input) &&
+      !("password" in input)
+    ) {
+      if (
+        !only(input, [
+          "name",
+          "site_id",
+          "device_id",
+          "device_class",
+          "auto_grant",
+        ])
+      ) {
+        return { status: 400, body: { error: "invalid_enroll_request" } };
+      }
+      const human = await this.auth.human(headers);
+      identity = human?.identity ?? null;
       if (!identity) return unauthorized;
     } else {
       if (
-        !only(input, ["email", "password", "name", "site_id", "device_id"]) ||
+        !only(input, [
+          "email",
+          "password",
+          "name",
+          "site_id",
+          "device_id",
+          "device_class",
+          "auto_grant",
+        ]) ||
         typeof input.email !== "string" ||
         !input.email.trim() ||
         input.email.length > 254 ||
@@ -79,6 +175,21 @@ export class AgentService {
       );
       if (!identity) return unauthorized;
     }
+
+    if (
+      input.device_class !== undefined &&
+      (typeof input.device_class !== "string" ||
+        !DEVICE_CLASSES.has(input.device_class))
+    ) {
+      return { status: 400, body: { error: "invalid_enroll_request" } };
+    }
+    if (
+      input.auto_grant !== undefined &&
+      typeof input.auto_grant !== "boolean"
+    ) {
+      return { status: 400, body: { error: "invalid_enroll_request" } };
+    }
+    const autoGrantEnabled = input.auto_grant !== false;
 
     const hasName = input.name !== undefined && input.name !== "";
     if (hasName && !validName(input.name)) {
@@ -123,6 +234,13 @@ export class AgentService {
           existing.token_hash = tokenHash;
           if (customName) existing.name = customName;
           if (deviceId) existing.device_id = deviceId;
+          let autoGrantedIds: string[] = [];
+          let skippedFullIds: string[] = [];
+          if (autoGrantEnabled && existing.grants.length === 0) {
+            const granted = applyAutoGrants(catalog, owner, existing);
+            autoGrantedIds = granted.autoGrantedIds;
+            skippedFullIds = granted.skippedFullIds;
+          }
           return {
             result: {
               ok: true,
@@ -131,6 +249,12 @@ export class AgentService {
               revision: existing.revision,
               device_token: plain,
               enrolled: "repaired",
+              ...(autoGrantedIds.length > 0
+                ? { auto_granted_ids: autoGrantedIds }
+                : {}),
+              ...(skippedFullIds.length > 0
+                ? { skipped_full_ids: skippedFullIds }
+                : {}),
             },
             write: true,
           };
@@ -141,7 +265,7 @@ export class AgentService {
         const displayName = customName || requestedSiteId || "Managed Gateway";
         const id =
           requestedSiteId ?? deriveSiteId(displayName, deviceId, catalog.sites);
-        catalog.sites[id] = {
+        const createdSite: Site = {
           id,
           name: displayName,
           owner,
@@ -150,14 +274,28 @@ export class AgentService {
           token_hash: tokenHash,
           ...(deviceId ? { device_id: deviceId } : {}),
         };
+        let autoGrantedIds: string[] = [];
+        let skippedFullIds: string[] = [];
+        if (autoGrantEnabled) {
+          const granted = applyAutoGrants(catalog, owner, createdSite);
+          autoGrantedIds = granted.autoGrantedIds;
+          skippedFullIds = granted.skippedFullIds;
+        }
+        catalog.sites[id] = createdSite;
         return {
           result: {
             ok: true,
             site_id: id,
             name: displayName,
-            revision: 0,
+            revision: createdSite.revision,
             device_token: plain,
             enrolled: "created",
+            ...(autoGrantedIds.length > 0
+              ? { auto_granted_ids: autoGrantedIds }
+              : {}),
+            ...(skippedFullIds.length > 0
+              ? { skipped_full_ids: skippedFullIds }
+              : {}),
           },
           write: true,
         };

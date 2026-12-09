@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { EgressPanel, exitMeasurementState } from '../components/EgressPanel';
 import { OverviewDigest } from '../components/OverviewDigest';
@@ -63,6 +64,7 @@ export function DesktopOverview({
   snapshot,
   disabled,
   canSelect,
+  cloudOnboarding,
   onNavigate,
   onSelect,
   onSelectCard,
@@ -71,6 +73,7 @@ export function DesktopOverview({
   snapshot: DesktopSnapshot;
   disabled: boolean;
   canSelect: boolean;
+  cloudOnboarding?: ReactNode;
   onNavigate(view: ViewId): void;
   onSelect(egress: string): void;
   onSelectCard?(card: ServiceCardStatus): void;
@@ -98,7 +101,7 @@ export function DesktopOverview({
 
   return <div className="nf-desktop-overview">
     {attention.length > 0 && <section className="nf-desktop-attention" aria-label="需要处理"><div><strong>需要处理</strong><ul>{attention.map(item => <li key={item}>{item}</li>)}</ul></div><button type="button" className="nf-button-secondary" onClick={() => onNavigate('events')}>查看诊断</button></section>}
-    {!snapshot.runtime.configured ? <section className="nf-desktop-onboarding"><div><h2>添加订阅，即可开始</h2><p>订阅提供节点，NetFleet 内置策略按双主干底座与通用业务卡片自动选路。</p></div><button type="button" className="nf-button-primary" disabled={disabled} onClick={() => onNavigate('providers')}>添加订阅</button></section> : <>
+    {!snapshot.runtime.configured ? (cloudOnboarding ?? <section className="nf-desktop-onboarding"><div><h2>添加订阅，即可开始</h2><p>订阅提供节点，NetFleet 内置策略按双主干底座与通用业务卡片自动选路。</p></div><button type="button" className="nf-button-primary" disabled={disabled} onClick={() => onNavigate('providers')}>添加订阅</button></section>) : <>
       <section className="nf-desktop-exits" aria-labelledby="nf-desktop-exits-title">
         <div className="nf-desktop-section-title">
           <div><h2 id="nf-desktop-exits-title">出口态势</h2><p>固定直连与海外加速双主干；点击任意业务胶囊可临时切区或改底座</p></div>

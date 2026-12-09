@@ -4,6 +4,7 @@ import { DesktopApp } from './DesktopApp';
 import { applyHostAccent } from './hostTheme';
 import '../styles.css';
 import './desktop.css';
+import './mobile.css';
 
 applyHostAccent(window.__netfleetHostAccent);
 window.__netfleetApplyHostAccent = (accent?: string) => applyHostAccent(accent);

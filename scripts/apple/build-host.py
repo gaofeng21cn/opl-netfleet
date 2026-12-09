@@ -55,6 +55,17 @@ def stage_builtin_resources(repo_root: Path = ROOT, offline_json_only: bool = Fa
     return dest
 
 
+def stage_web_resources(repo_root: Path = ROOT, rebuild_ui: bool = False) -> Path:
+    dest = repo_root / "apple" / "Resources" / "web"
+    dist_dir = repo_root / "ui" / "dist-desktop"
+    if rebuild_ui or not (dist_dir / "desktop.html").is_file():
+        subprocess.run(["npm", "--prefix", "ui", "run", "build:desktop"], cwd=repo_root, check=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(dist_dir, dest)
+    return dest
+
+
 def sdk_destination_and_arch(sdk: str) -> tuple[str, str]:
     if sdk == "iphonesimulator":
         return "generic/platform=iOS Simulator", "arm64"
@@ -75,6 +86,7 @@ def build_host_targets(
 ) -> dict:
     gen = load_generator()
     stage_builtin_resources(ROOT, offline_json_only=offline_builtin)
+    stage_web_resources(ROOT, rebuild_ui=not offline_builtin)
     xcodeproj = gen.generate_project(ROOT, bundle_prefix=bundle_prefix)
 
     base_env = dict(os.environ)
@@ -152,6 +164,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.generate_only:
         stage_builtin_resources(ROOT, offline_json_only=True)
+        stage_web_resources(ROOT, rebuild_ui=False)
         load_generator().generate_project(ROOT, bundle_prefix=args.bundle_id_prefix)
         sys.exit(0)
     sdks = [s.strip() for s in args.sdks.split(",") if s.strip()]

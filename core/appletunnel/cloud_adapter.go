@@ -34,9 +34,10 @@ type appleCloudAdapter struct {
 }
 
 var (
-	_ sitesync.DeviceAdapter      = (*appleCloudAdapter)(nil)
-	_ sitesync.ServiceCardAdapter = (*appleCloudAdapter)(nil)
-	_ sitesync.RuleBundleAdapter  = (*appleCloudAdapter)(nil)
+	_ sitesync.DeviceAdapter       = (*appleCloudAdapter)(nil)
+	_ sitesync.ServiceCardAdapter  = (*appleCloudAdapter)(nil)
+	_ sitesync.RuleBundleAdapter   = (*appleCloudAdapter)(nil)
+	_ sitesync.TrustedSSIDsAdapter = (*appleCloudAdapter)(nil)
 )
 
 func (e *Engine) projectionOptions() api.ProjectionOptions {
@@ -656,6 +657,56 @@ func (a *appleCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundle
 		}
 	}
 	a.e.apiSrv.EmitEvent("cloud.rule_bundle_applied", "已热加载签名规则包 "+loaded.Version, map[string]any{"version": loaded.Version})
+	return nil
+}
+
+func (a *appleCloudAdapter) ApplyTrustedSSIDs(_ context.Context, incoming []string) error {
+	type onDemandDisk struct {
+		Enabled                        bool     `json:"enabled"`
+		TrustedWiFiSSIDs               []string `json:"trustedWiFiSSIDs"`
+		ConnectOnUntrustedWiFi         bool     `json:"connectOnUntrustedWiFi"`
+		ConnectOnCellular              bool     `json:"connectOnCellular"`
+		FallbackConnectOtherInterfaces bool     `json:"fallbackConnectOtherInterfaces"`
+	}
+	onDemandPath := filepath.Join(a.e.cfg.AppGroupDir, "on-demand.json")
+	spec := onDemandDisk{
+		Enabled:                        true,
+		ConnectOnUntrustedWiFi:         true,
+		ConnectOnCellular:              true,
+		FallbackConnectOtherInterfaces: true,
+	}
+	if raw, err := os.ReadFile(onDemandPath); err == nil {
+		_ = json.Unmarshal(raw, &spec)
+	}
+	seen := make(map[string]bool, len(spec.TrustedWiFiSSIDs)+len(incoming))
+	merged := make([]string, 0, len(spec.TrustedWiFiSSIDs)+len(incoming))
+	for _, raw := range spec.TrustedWiFiSSIDs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		merged = append(merged, clean)
+	}
+	prevCount := len(merged)
+	for _, raw := range incoming {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		merged = append(merged, clean)
+	}
+	if len(merged) == prevCount {
+		a.e.SetTrustedSSIDs(merged)
+		return nil
+	}
+	spec.TrustedWiFiSSIDs = merged
+	if err := policy.AtomicWriteJSON(onDemandPath, spec); err != nil {
+		return err
+	}
+	a.e.SetTrustedSSIDs(merged)
+	a.e.apiSrv.EmitEvent("cloud.trusted_ssids_synced", "已从 OPL Cloud 同步可信 Wi-Fi 旁路列表", map[string]any{"count": len(merged)})
 	return nil
 }
 

@@ -67,4 +67,30 @@ describe('本机核心与网络只读投影', () => {
     expect(html).toContain('随包版本');
     expect(render(snapshot({ identity: null }))).toContain('源码运行没有构建记录');
   });
+
+  it('iOS 与 iPadOS 展示可信 Wi-Fi 自动旁路与 Jetsam 扩展内存监控，且不展示 macOS Sparkle 更新', () => {
+    const client = {
+      setOnDemand: async () => ({ ok: true }),
+      compactMemory: async () => ({ ok: true }),
+    } as unknown as Parameters<typeof CoreSection>[0]['client'];
+    const iosSnapshot: DesktopSnapshot = {
+      ...snapshot({ rows: [] }),
+      runtime: { ...snapshot().runtime, platform: 'ios' },
+      apple: {
+        tunnelStatus: 'connected',
+        installed: true,
+        onDemandEnabled: true,
+        trustedSSIDs: ['Office-WiFi'],
+        demoMode: false,
+        jetsam: { physFootprintBytes: 24 * 1024 * 1024, hardLimitBytes: 50 * 1024 * 1024, pressureLevel: 'nominal', compactionCount: 2 },
+      },
+    };
+    const html = renderToStaticMarkup(<CoreSection snapshot={iosSnapshot} client={client} run={async () => true} disabled={false} />);
+    expect(html).toContain('可信 Wi-Fi 自动旁路');
+    expect(html).toContain('Office-WiFi');
+    expect(html).toContain('Jetsam 监控');
+    expect(html).toContain('24.0 / 50 MB');
+    expect(html).not.toContain('Sparkle 2');
+    expect(html).not.toContain('Mihomo 高级设置');
+  });
 });

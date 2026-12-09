@@ -839,3 +839,62 @@ func TestHeartbeatProjectsSoftwareVersionAndExecutesUpdateCommands(t *testing.T)
 		t.Fatalf("unexpected software update execution: receipt0=%+v applyCalls=%v", receipts[0], adapter.applyCalls)
 	}
 }
+
+type fakeTrustedAdapter struct {
+	fakeAdapter
+	ssids []string
+}
+
+func (f *fakeTrustedAdapter) ApplyTrustedSSIDs(_ context.Context, incoming []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ssids = append([]string(nil), incoming...)
+	return nil
+}
+
+func TestEnrollDeviceClassAndTrustedSSIDsSync(t *testing.T) {
+	devToken := strings.Repeat("Zy98Xw76", 5) + "ABC"
+	var seenClass string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/agent/enroll":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			seenClass, _ = body["device_class"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "site_id": "iphone-pro", "name": "iPhone Pro", "revision": 1, "device_token": devToken, "enrolled": "created",
+			})
+		case "/api/v1/agent/heartbeat":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "desired_revision": 1, "desired_policy_revision": 0, "poll_interval_seconds": 60, "pending_commands": []any{},
+			})
+		case "/api/v1/agent/subscriptions":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"revision": 1, "authoritative": true,
+				"subscriptions": []map[string]any{{"id": "sub-1", "name": "Sub One", "url": "https://sub.example.invalid/1"}},
+			})
+		case "/api/v1/agent/policy":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"revision": 0, "policy": nil, "trusted_ssids": []string{"Home-5G", "Office-WiFi"},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &fakeTrustedAdapter{fakeAdapter: fakeAdapter{mode: "netfleet"}}
+	mgr := NewManager(Options{StateDir: t.TempDir(), Adapter: adapter, AllowLoopbackHTTP: true})
+	if _, err := mgr.Enroll(context.Background(), EnrollRequest{
+		Origin: srv.URL, Email: "alice@example.invalid", Password: "pw", DeviceClass: "mobile",
+	}); err != nil {
+		t.Fatalf("Enroll failed: %v", err)
+	}
+	if seenClass != "mobile" {
+		t.Fatalf("expected device_class=mobile, got %q", seenClass)
+	}
+	if _, err := mgr.SyncOnce(context.Background()); err != nil {
+		t.Fatalf("SyncOnce failed: %v", err)
+	}
+	if !slices.Equal(adapter.ssids, []string{"Home-5G", "Office-WiFi"}) {
+		t.Fatalf("expected trusted SSIDs synced, got %v", adapter.ssids)
+	}
+}

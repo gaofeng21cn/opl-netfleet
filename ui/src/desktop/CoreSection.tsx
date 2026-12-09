@@ -89,14 +89,159 @@ function UpdateSection({ snapshot, client, run, disabled }: {
   </section>;
 }
 
+function TrustedWiFiSection({ snapshot, client, run, disabled }: {
+  snapshot: DesktopSnapshot; client: DesktopNetFleetClient; run: RunAction; disabled: boolean;
+}) {
+  const apple = snapshot.apple;
+  const [enabled, setEnabled] = useState(Boolean(apple?.onDemandEnabled));
+  const [ssids, setSsids] = useState<string[]>(apple?.trustedSSIDs ?? []);
+  const [newSSID, setNewSSID] = useState('');
+
+  useEffect(() => {
+    setEnabled(Boolean(apple?.onDemandEnabled));
+    setSsids(apple?.trustedSSIDs ?? []);
+  }, [apple?.onDemandEnabled, apple?.trustedSSIDs]);
+
+  const addSSID = () => {
+    const clean = newSSID.trim();
+    if (!clean) return;
+    if (!ssids.includes(clean)) setSsids([...ssids, clean]);
+    setNewSSID('');
+  };
+
+  return (
+    <section className="nf-config-section" aria-label="可信 Wi-Fi 自动旁路">
+      <div className="nf-config-section-heading">
+        <h2>可信 Wi-Fi 自动旁路（NEOnDemandRule）</h2>
+        <p>连接信任的家庭或办公 Wi-Fi 时由系统原生自动断开 VPN 隧道直连放行；切回蜂窝网络或外部 Wi-Fi 时自动重连。</p>
+      </div>
+      <div className="nf-form-rows">
+        <div className="nf-form-row">
+          <label htmlFor="nf-ondemand-toggle">
+            启用自动旁路
+            <p>需要至少添加一个可信 Wi-Fi 名称（SSID）才会下发系统级 On-Demand 断开规则。</p>
+          </label>
+          <label className="nf-checkbox">
+            <input
+              id="nf-ondemand-toggle"
+              type="checkbox"
+              checked={enabled}
+              disabled={disabled}
+              onChange={e => setEnabled(e.target.checked)}
+            />
+            <span>进入可信 Wi-Fi 自动旁路</span>
+          </label>
+        </div>
+
+        <div className="nf-form-row">
+          <label htmlFor="nf-ondemand-ssid">
+            可信 Wi-Fi 列表
+            <p>输入 Wi-Fi 名称后点“添加”；OPL Cloud 下发的团队可信 SSID 也会合并至此。</p>
+          </label>
+          <div style={{ display: 'grid', gap: 10 }}>
+            <div className="nf-desktop-inline">
+              <input
+                id="nf-ondemand-ssid"
+                type="text"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="例如 Office-WiFi 或 Home-5G"
+                value={newSSID}
+                disabled={disabled}
+                onChange={e => setNewSSID(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addSSID(); } }}
+              />
+              <button type="button" className="nf-button-secondary" disabled={disabled || !newSSID.trim()} onClick={addSSID}>
+                添加
+              </button>
+            </div>
+            {ssids.length > 0 ? (
+              <div className="nf-ssid-chips">
+                {ssids.map(item => (
+                  <span key={item} className="nf-ssid-chip">
+                    <span>{item}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除 ${item}`}
+                      disabled={disabled}
+                      onClick={() => setSsids(ssids.filter(v => v !== item))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="nf-management-note">暂未添加可信 SSID。</p>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="nf-desktop-actions">
+        <button
+          type="button"
+          className="nf-button-primary"
+          disabled={disabled}
+          onClick={() => void run('保存可信 Wi-Fi 旁路策略', () => client.setOnDemand(enabled, ssids))}
+        >
+          保存 Wi-Fi 策略
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function JetsamSection({ snapshot, client, run, disabled }: {
+  snapshot: DesktopSnapshot; client?: DesktopNetFleetClient; run?: RunAction; disabled: boolean;
+}) {
+  const jetsam = snapshot.apple?.jetsam;
+  if (!jetsam) return null;
+  const usedMB = jetsam.physFootprintBytes / (1024 * 1024);
+  const limitMB = Math.max(1, jetsam.hardLimitBytes / (1024 * 1024));
+  const pct = Math.min(100, Math.round((usedMB / limitMB) * 100));
+  const tone = pct >= 85 ? 'is-critical' : pct >= 65 ? 'is-warning' : '';
+  return (
+    <section className="nf-config-section" aria-label="扩展内存与 Jetsam 监控">
+      <div className="nf-config-section-heading">
+        <h2>PacketTunnel 扩展内存与 Jetsam 监控</h2>
+        <p>iOS Network Extension 硬内存上限为 {limitMB.toFixed(0)} MB；NetFleet 自动控制并发连接并按需触发内存压缩。</p>
+      </div>
+      <div className="nf-policy-grid">
+        <dl><dt>物理内存占用</dt><dd>{usedMB.toFixed(1)} / {limitMB.toFixed(0)} MB（{pct}%）</dd></dl>
+        <dl><dt>内存压力等级</dt><dd>{jetsam.pressureLevel}</dd></dl>
+        <dl><dt>累计自动回收</dt><dd>{jetsam.compactionCount} 次</dd></dl>
+      </div>
+      <div className="nf-jetsam-bar" aria-hidden="true">
+        <span className={tone} style={{ width: `${pct}%` }} />
+      </div>
+      {client && run && (
+        <div className="nf-desktop-actions" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            className="nf-button-secondary"
+            disabled={disabled || !snapshot.runtime.running}
+            onClick={() => void run('压缩扩展内存', () => client.compactMemory())}
+          >
+            释放扩展内存
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function CoreSection({ snapshot, client, run, disabled = false }: {
   snapshot: DesktopSnapshot; client?: DesktopNetFleetClient; run?: RunAction; disabled?: boolean;
 }) {
   const core = snapshot.core;
   const identity = core.identity;
   const groups = [...new Set(core.rows.map((row) => row.group))];
+  const isAppleMobile = snapshot.runtime.platform === 'ios' || snapshot.runtime.platform === 'ipados';
   return <div className="nf-view-stack">
-    {client && run && <UpdateSection snapshot={snapshot} client={client} run={run} disabled={disabled} />}
+    {!isAppleMobile && client && run && <UpdateSection snapshot={snapshot} client={client} run={run} disabled={disabled} />}
+    {isAppleMobile && client && run && <TrustedWiFiSection snapshot={snapshot} client={client} run={run} disabled={disabled} />}
+    {isAppleMobile && <JetsamSection snapshot={snapshot} client={client} run={run} disabled={disabled} />}
     <section className="nf-config-section">
       <div className="nf-config-section-heading">
         <h2>应用构建身份</h2>
@@ -124,28 +269,30 @@ export function CoreSection({ snapshot, client, run, disabled = false }: {
       </table></div>
     </section>
 
-    <section className="nf-config-section">
-      <div className="nf-config-section-heading">
-        <h2>Mihomo 高级设置</h2>
-        <p>本机平台交给代理核心的设置，只读呈现；接入方式在概览切换。Profile 声明值来自当前配置，平台接管值为本机强制或补齐的值。</p>
-      </div>
-      <div className="nf-table-wrap nf-config-table"><table>
-        <thead><tr><th>项目</th><th>来源</th><th>交给核心</th><th>运行回读</th></tr></thead>
-        <tbody>{groups.flatMap((group) => [
-          <tr className="nf-core-group" key={`group-${group}`}><td colSpan={4}>{group}</td></tr>,
-          ...core.rows.filter((row) => row.group === group).map((row) => <tr key={row.id}>
-            <td>{row.label}</td>
-            <td>{sourceLabels[row.source]}</td>
-            <td>{value(row.configured, '核心默认')}{row.declared !== null && row.declared !== row.configured && <small>Profile 声明：{row.declared}</small>}</td>
-            <td>{row.running !== null ? row.running : core.running ? '核心未提供读取' : '未运行'}</td>
-          </tr>),
-        ])}</tbody>
-      </table></div>
-      <p className="nf-management-note"><Info aria-hidden="true" />{core.overlay
-        ? 'TUN 特权会话正在接管：DNS 劫持、嗅探默认值和 TUN 会话参数由该会话写入，退出 TUN 后按剩余设置运行。'
-        : core.mode === 'tun'
-          ? 'TUN 接入方式已选择但当前没有特权会话；会话参数在接管成功后显示。'
-          : '显式代理与系统代理都由本应用的核心进程执行，上表即当前生效值。'}{core.profile ? ` 当前配置：${core.profile}。` : ''}</p>
-    </section>
+    {(!isAppleMobile || core.rows.length > 0) && (
+      <section className="nf-config-section">
+        <div className="nf-config-section-heading">
+          <h2>Mihomo 高级设置</h2>
+          <p>本机平台交给代理核心的设置，只读呈现；接入方式在概览切换。Profile 声明值来自当前配置，平台接管值为本机强制或补齐的值。</p>
+        </div>
+        <div className="nf-table-wrap nf-config-table"><table>
+          <thead><tr><th>项目</th><th>来源</th><th>交给核心</th><th>运行回读</th></tr></thead>
+          <tbody>{groups.flatMap((group) => [
+            <tr className="nf-core-group" key={`group-${group}`}><td colSpan={4}>{group}</td></tr>,
+            ...core.rows.filter((row) => row.group === group).map((row) => <tr key={row.id}>
+              <td>{row.label}</td>
+              <td>{sourceLabels[row.source]}</td>
+              <td>{value(row.configured, '核心默认')}{row.declared !== null && row.declared !== row.configured && <small>Profile 声明：{row.declared}</small>}</td>
+              <td>{row.running !== null ? row.running : core.running ? '核心未提供读取' : '未运行'}</td>
+            </tr>),
+          ])}</tbody>
+        </table></div>
+        <p className="nf-management-note"><Info aria-hidden="true" />{core.overlay
+          ? 'TUN 特权会话正在接管：DNS 劫持、嗅探默认值和 TUN 会话参数由该会话写入，退出 TUN 后按剩余设置运行。'
+          : core.mode === 'tun'
+            ? 'TUN 接入方式已选择但当前没有特权会话；会话参数在接管成功后显示。'
+            : '显式代理与系统代理都由本应用的核心进程执行，上表即当前生效值。'}{core.profile ? ` 当前配置：${core.profile}。` : ''}</p>
+      </section>
+    )}
   </div>;
 }

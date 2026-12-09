@@ -13,6 +13,10 @@ public extension AppGroupPaths {
     var subscriptionsStateURL: URL { subscriptionsDir.appendingPathComponent("subscriptions.json", isDirectory: false) }
     var siteSyncDir: URL { rootURL.appendingPathComponent("site-sync", isDirectory: true) }
     var siteSyncConfigURL: URL { siteSyncDir.appendingPathComponent("config.json", isDirectory: false) }
+    var siteSyncAppliedURL: URL { siteSyncDir.appendingPathComponent("applied.json", isDirectory: false) }
+    var siteSyncDeviceIDURL: URL { siteSyncDir.appendingPathComponent("device-id", isDirectory: false) }
+    var siteSyncRuntimeDir: URL { siteSyncDir.appendingPathComponent("runtime", isDirectory: true) }
+    var siteSyncReceiptURL: URL { siteSyncRuntimeDir.appendingPathComponent("receipt.json", isDirectory: false) }
 }
 
 public enum MacEngineBackendMode: String, Codable, CaseIterable, Identifiable, Sendable {

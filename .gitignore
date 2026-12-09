@@ -15,6 +15,7 @@ xcuserdata/
 /.playwright-cli/
 /ui/*.tsbuildinfo
 /apple/Resources/builtin/
+/apple/Resources/web/
 
 # Private target topology and device-operation context
 /AGENTS.local.md

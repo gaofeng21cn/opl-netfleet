@@ -16,6 +16,7 @@ import type { ServiceCardStatus, ViewId } from '../types';
 import type { DesktopNetFleetClient } from './client';
 import type { DesktopSnapshot } from './types';
 import { DesktopConfiguration } from './DesktopConfiguration';
+import { CloudSyncPanel } from './CloudSyncPanel';
 import { DesktopTools, RuntimeControls, SubscriptionManager, type RunAction } from './panels';
 import { hasNativeHostChrome, openDashboardThroughHost, reportHostState, triggerHostWindowDrag } from './hostBridge';
 import { hostState } from './hostState';
@@ -34,8 +35,18 @@ const dashboardReasons: Record<string, string> = {
 type Selection = { egress?: string; region?: string };
 // The host sends either a bare command name or a command with its arguments.
 type HostCommand = string | { command?: string; egress?: string; region?: string; mode?: string };
+const readNativeCompact = () => {
+  if (typeof document !== 'undefined') {
+    const attr = document.documentElement.dataset.nfSizeClass;
+    if (attr === 'compact') return true;
+    if (attr === 'regular') return false;
+  }
+  return typeof window !== 'undefined' && window.innerWidth <= 620;
+};
 export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const [view, setView] = useState<ViewId>(currentPage);
+  const [compact, setCompact] = useState<boolean>(readNativeCompact);
+  const [configSectionRequest, setConfigSectionRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -75,6 +86,16 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
     document.addEventListener('visibilitychange', visibleRead);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', visibleRead); };
   }, [refresh]);
+  useEffect(() => {
+    const syncCompact = () => setCompact(readNativeCompact());
+    syncCompact();
+    addEventListener('resize', syncCompact);
+    addEventListener('netfleet-size-class', syncCompact);
+    return () => {
+      removeEventListener('resize', syncCompact);
+      removeEventListener('netfleet-size-class', syncCompact);
+    };
+  }, []);
   useEffect(() => {
     const pop = () => setView(currentPage());
     addEventListener('popstate', pop); addEventListener('hashchange', pop);
@@ -133,6 +154,11 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       if (!next) return;
       if (next === 'refresh') { void refresh(); return; }
       if (next === 'open-dashboard') { void openDashboard(); return; }
+      if (next === 'open-on-demand') {
+        setConfigSectionRequest({ id: 'core', nonce: Date.now() });
+        navigate('config');
+        return;
+      }
       if (pages.includes(next as typeof pages[number])) { navigate(next as ViewId); return; }
       // Names the page already owned stay available to both forms, so a menu
       // entry and a keyboard shortcut always reach the same action.
@@ -174,19 +200,42 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
   const selectionBlocked = !connected || snapshot?.error ? '状态读取失败，请刷新后重试' : busy ? '已有操作正在执行' : !readyToSelect ? '启用 NetFleet 后可切换地区' : undefined;
   const automatic = automaticSelectionCopy(Boolean(status?.selection?.automation_paused));
   const sourceDialogOpen = showSubscriptions && view === 'providers';
+  const platformName = snapshot?.runtime.platform;
+  const isAppleMobile = platformName === 'ios' || platformName === 'ipados';
+  const shellClassName = isAppleMobile ? (compact ? 'nf-mobile nf-compact' : 'nf-mobile') : undefined;
   const readFailure = (readError || snapshot?.error) && <div className="nf-alert" role="alert"><AlertCircle aria-hidden="true" /><span>{readError || snapshot?.error}</span></div>;
   const feedback = <ActionFeedback progress={progress} elapsed={elapsed} result={result} inline={sourceDialogOpen} onDismiss={dismissResult} />;
-  return <Shell notice={!sourceDialogOpen && feedback} platform="desktop" nativeChrome={hasNativeHostChrome()} view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardUnavailableReason} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()} onWindowDrag={triggerHostWindowDrag}>
+  return <Shell className={shellClassName} notice={!sourceDialogOpen && feedback} platform="desktop" nativeChrome={hasNativeHostChrome()} view={view} onViewChange={navigate} busy={busy} healthy={connected && !snapshot?.error} readOnly={!connected} canSelect={Boolean(readyToSelect && automaticId)} automationPaused={status?.selection?.automation_paused} canDisable={Boolean(readyToSelect)} dashboardReady={Boolean(snapshot?.dashboard?.available)} dashboardUnavailableReason={dashboardUnavailableReason} onRefresh={() => void refresh()} onSelect={() => setConfirmAutomatic(true)} onDisable={() => void run('退出增强并保留原生代理', () => client.disable())} onOpenDashboard={() => void openDashboard()} onWindowDrag={triggerHostWindowDrag}>
 
     {!sourceDialogOpen && readFailure}
     {!snapshot && <p className="nf-empty">{busy ? '正在读取本机运行状态…' : '尚未取得本机状态。请使用“刷新”重新连接。'}</p>}
     {snapshot && <>
       {view === 'overview' && <>
-        <RuntimeControls snapshot={snapshot} client={client} run={run} disabled={blocked} networkRequest={networkRequest} nativeRequest={nativeRequest} />
+        <RuntimeControls
+          snapshot={snapshot}
+          client={client}
+          run={run}
+          disabled={blocked}
+          networkRequest={networkRequest}
+          nativeRequest={nativeRequest}
+          onOpenOnDemand={isAppleMobile ? () => { setConfigSectionRequest({ id: 'core', nonce: Date.now() }); navigate('config'); } : undefined}
+        />
         <DesktopOverview
           snapshot={snapshot}
           disabled={blocked}
           canSelect={Boolean(readyToSelect)}
+          cloudOnboarding={
+            <CloudSyncPanel
+              snapshot={snapshot}
+              client={client}
+              run={run}
+              disabled={blocked}
+              onManualSetup={() => {
+                navigate('providers');
+                setShowSubscriptions(true);
+              }}
+            />
+          }
           onSelect={egress => setSelection({ egress })}
           onSelectCard={card => setActiveCardModal(card)}
           onRestoreCard={cardId => void run('恢复默认底座', () => client.setServiceCard(cardId, { activation: 'follow_trunk', reconnect: true }))}
@@ -255,6 +304,17 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
         <PolicySummary snapshot={status} collapsible />
       </> : <p className="nf-empty">添加订阅并完成准备后，这里显示出口策略。</p>)}
       <div hidden={view !== 'providers'}>
+        <CloudSyncPanel
+          compact
+          snapshot={snapshot}
+          client={client}
+          run={run}
+          disabled={blocked}
+          onOpenSettings={() => {
+            setConfigSectionRequest({ id: 'profile', nonce: Date.now() });
+            navigate('config');
+          }}
+        />
         <div className="nf-desktop-page-actions"><span>{status?.providers.length ?? 0} 个机场 · {Object.keys(snapshot.subscriptions).length} 个来源</span><button type="button" className="nf-button-secondary" disabled={blocked || !Object.values(snapshot.subscriptions).some(item => item.enabled && item.hasUrl)} onClick={() => void run('更新订阅', () => client.refresh())}>更新订阅</button><button type="button" className="nf-button-primary" onClick={openSubscriptions}>管理订阅来源</button></div>
         {status && <ProviderTable snapshot={status} full subscriptionsManaged />}
         {!status && <p className="nf-empty">添加订阅后自动准备机场资源与业务策略。</p>}
@@ -262,7 +322,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
       </div>
       <SourceDialog open={sourceDialogOpen} onClose={() => setShowSubscriptions(false)}>{sourceDialogOpen && <>{readFailure}{feedback}</>}<SubscriptionManager snapshot={snapshot} disabled={blocked} client={client} run={run} /></SourceDialog>
       {view === 'regions' && (status ? <RegionTable snapshot={status} full onChooseRegion={region => setSelection({ region })} blockedReason={selectionBlocked} /> : <p className="nf-empty">添加订阅并完成准备后，这里显示已识别地区。</p>)}
-      <div hidden={view !== 'config'}><DesktopConfiguration snapshot={snapshot} disabled={blocked} client={client} run={run} onManageSubscriptions={() => { navigate('providers'); setShowSubscriptions(true); }} /></div>
+      <div hidden={view !== 'config'}><DesktopConfiguration snapshot={snapshot} disabled={blocked} client={client} run={run} requestedSection={configSectionRequest} onManageSubscriptions={() => { navigate('providers'); setShowSubscriptions(true); }} /></div>
       <div hidden={view !== 'events'}>
         <nav className="nf-subtabs" aria-label="诊断分类">{([['events', '操作与选路'], ['connections', '当前连接'], ['logs', '核心日志']] as const).map(([id, label]) => <button type="button" key={id} aria-current={diagnostic === id ? 'page' : undefined} onClick={() => setDiagnostic(id)}>{label}</button>)}</nav>
         <div hidden={diagnostic !== 'events'}>{status ? <EventsView sections={['events']} snapshot={snapshot.events || { events: [] }} status={status} connections={{ connections: [], count: 0, truncated: false }} connectionsLoading={false} stale={!connected} /> : <p className="nf-empty">暂无操作或选路记录。</p>}</div>

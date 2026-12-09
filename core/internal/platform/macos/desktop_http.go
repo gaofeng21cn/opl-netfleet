@@ -171,6 +171,10 @@ func (a *DesktopApp) dispatchAction(ctx context.Context, input map[string]any) (
 	if act == "" {
 		return nil, errors.New("invalid_action")
 	}
+	switch act {
+	case "cloud-enroll", "cloud-bind", "cloud-sync", "cloud-adopt", "cloud-disconnect":
+		return a.dispatchCloudAction(ctx, act, input)
+	}
 	authorize := boolVal(input["authorize"])
 	a.actionMu.Lock()
 	defer a.actionMu.Unlock()

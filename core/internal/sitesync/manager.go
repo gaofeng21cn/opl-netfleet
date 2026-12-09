@@ -448,6 +448,10 @@ func (m *Manager) Enroll(ctx context.Context, req EnrollRequest) (EnrollResult, 
 	totp := strings.TrimSpace(req.TOTPCode)
 	siteID := strings.TrimSpace(req.SiteID)
 	siteName := strings.TrimSpace(req.Name)
+	deviceClass := strings.TrimSpace(req.DeviceClass)
+	if deviceClass != "" && deviceClass != "router" && deviceClass != "desktop" && deviceClass != "mobile" {
+		return EnrollResult{}, errInvalid("invalid_device_class")
+	}
 	if siteName == "" {
 		siteName = m.hostname()
 	}
@@ -486,6 +490,9 @@ func (m *Manager) Enroll(ctx context.Context, req EnrollRequest) (EnrollResult, 
 		if siteID != "" {
 			body["site_id"] = siteID
 		}
+		if deviceClass != "" {
+			body["device_class"] = deviceClass
+		}
 		statusCode, rawResp, reqErr = m.httpJSON(ctx, http.MethodPost, origin, "/api/v1/agent/enroll", body, grantToken)
 	case directOrigin != "":
 		if email == "" || len(email) > 254 || password == "" || len(password) > 512 {
@@ -498,6 +505,9 @@ func (m *Manager) Enroll(ctx context.Context, req EnrollRequest) (EnrollResult, 
 		body := map[string]any{"email": email, "password": password, "name": siteName, "device_id": devID}
 		if siteID != "" {
 			body["site_id"] = siteID
+		}
+		if deviceClass != "" {
+			body["device_class"] = deviceClass
 		}
 		statusCode, rawResp, reqErr = m.httpJSON(ctx, http.MethodPost, origin, "/api/v1/agent/enroll", body, "")
 		password = ""
@@ -563,6 +573,9 @@ func (m *Manager) Enroll(ctx context.Context, req EnrollRequest) (EnrollResult, 
 		body := map[string]any{"name": siteName, "device_id": devID}
 		if siteID != "" {
 			body["site_id"] = siteID
+		}
+		if deviceClass != "" {
+			body["device_class"] = deviceClass
 		}
 		statusCode, rawResp, reqErr = m.httpJSON(ctx, http.MethodPost, origin, "/api/v1/agent/enroll", body, gd.GrantToken)
 	}
@@ -876,6 +889,7 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 	m.updatePollHint(hbResp.PollIntervalSeconds, nowEpoch)
 
 	desired := hbResp.DesiredRevision
+	subsChanged := false
 	if desired != applied.Revision {
 		subCode, subRaw, subErr := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/subscriptions", nil, cfg.Token)
 		if subErr != nil || subCode != http.StatusOK {
@@ -894,6 +908,7 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 			_ = policy.AtomicWriteJSON(m.runtimeReceipt, receiptDisk{OK: false, Error: res.Error, DesiredRevision: &desired, Traffic: &sample, AttemptedAt: nowEpoch})
 			return res, serr
 		}
+		subsChanged = true
 		applied.Revision = desired
 		if err := policy.AtomicWriteJSON(m.appliedPath, applied); err != nil {
 			return SyncResult{OK: false, Error: "applied_state_write_failed", DesiredRevision: &desired, AttemptedAt: nowEpoch}, err
@@ -934,6 +949,10 @@ func (m *Manager) syncLocked(ctx context.Context, executeCommands bool) (SyncRes
 			} else if executeCommands {
 				m.TriggerSync()
 			}
+		}
+	} else if subsChanged {
+		if tsa, ok := adapter.(TrustedSSIDsAdapter); ok {
+			_ = m.syncTrustedSSIDsOnly(ctx, cfg, tsa)
 		}
 	}
 
@@ -1005,6 +1024,15 @@ func (m *Manager) syncRuleBundle(ctx context.Context, cfg *Config, rbAdapter Rul
 	return policy.AtomicWriteJSON(m.appliedPath, *applied)
 }
 
+func (m *Manager) syncTrustedSSIDsOnly(ctx context.Context, cfg *Config, tsa TrustedSSIDsAdapter) error {
+	code, raw, err := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/policy", nil, cfg.Token)
+	var response agentPolicyResponse
+	if err != nil || code != http.StatusOK || json.Unmarshal(raw, &response) != nil || len(response.TrustedSSIDs) == 0 {
+		return err
+	}
+	return tsa.ApplyTrustedSSIDs(ctx, response.TrustedSSIDs)
+}
+
 func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter DeviceAdapter, applied *AppliedState, desired int) error {
 	code, raw, err := m.httpJSON(ctx, http.MethodGet, cfg.Origin, "/api/v1/agent/policy", nil, cfg.Token)
 	var response agentPolicyResponse
@@ -1014,6 +1042,11 @@ func (m *Manager) syncFleetPolicy(ctx context.Context, cfg *Config, adapter Devi
 	}
 	if err := adapter.ApplyFleetPolicy(ctx, *response.Policy); err != nil {
 		return err
+	}
+	if len(response.TrustedSSIDs) > 0 {
+		if tsa, ok := adapter.(TrustedSSIDsAdapter); ok {
+			_ = tsa.ApplyTrustedSSIDs(ctx, response.TrustedSSIDs)
+		}
 	}
 	applied.PolicyRevision = desired
 	return policy.AtomicWriteJSON(m.appliedPath, *applied)

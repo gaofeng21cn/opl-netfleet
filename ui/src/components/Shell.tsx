@@ -32,6 +32,7 @@ const nav = (surface: VocabularySurface): NavigationItem[] => pagesFor(surface).
 interface ShellProps {
   platform?: 'openwrt' | 'desktop';
   nativeChrome?: boolean;
+  className?: string;
   view: ViewId;
   onViewChange(view: ViewId): void;
   preview?: PreviewControls;
@@ -55,6 +56,7 @@ interface ShellProps {
 export function Shell({
   platform = 'openwrt',
   nativeChrome = false,
+  className = '',
   view,
   onViewChange,
   preview,
@@ -76,7 +78,7 @@ export function Shell({
 }: ShellProps) {
   if (platform === 'desktop' && nativeChrome) {
     return (
-      <div className="nf-app nf-desktop nf-native-chrome">
+      <div className={`nf-app nf-desktop nf-native-chrome${className ? ` ${className}` : ''}`}>
         <div className="nf-stage">
           <main className="nf-main">{children}</main>
           {notice}
@@ -98,7 +100,7 @@ export function Shell({
     },
   } : {};
   return (
-    <div className={`nf-app${platform === 'desktop' ? ' nf-desktop' : ''}`}>
+    <div className={`nf-app${platform === 'desktop' ? ' nf-desktop' : ''}${className ? ` ${className}` : ''}`}>
       <aside className="nf-sidebar">
         {platform !== 'desktop' ? (
           <div className="nf-brand">

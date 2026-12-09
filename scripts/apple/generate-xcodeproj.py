@@ -85,6 +85,7 @@ def render_pbxproj(
         "MacEngineConvergence.swift",
         "ControlPlaneModels.swift",
         "MobileBundleImporter.swift",
+        "OPLCloudSyncClient.swift",
         "TunnelManagerController.swift",
     ]
     tunnel_shared_files = [
@@ -96,12 +97,9 @@ def render_pbxproj(
     app_files = [
         "NetFleetTheme.swift",
         "OPLNetFleetAppleApp.swift",
+        "AppleDesktopAPIBridge.swift",
+        "NetFleetWebViewContainer.swift",
         "TunnelHostRootView.swift",
-        "OverviewTabView.swift",
-        "EgressRoutingTabView.swift",
-        "ServiceCardsTabView.swift",
-        "CloudSubscriptionsTabView.swift",
-        "NetworkSystemTabView.swift",
     ]
     ext_files = [
         "GeneratedCABIAdapter.swift",
@@ -131,8 +129,10 @@ def render_pbxproj(
 
     assets_ref_id = pbx_id("fileref:Resources/Assets.xcassets")
     builtin_ref_id = pbx_id("fileref:Resources/builtin")
+    web_ref_id = pbx_id("fileref:Resources/web")
     xcfw_ref_id = pbx_id("fileref:NetFleetCore.xcframework")
     ne_fw_ref_id = pbx_id("fileref:NetworkExtension.framework")
+    wk_fw_ref_id = pbx_id("fileref:WebKit.framework")
     sec_fw_ref_id = pbx_id("fileref:Security.framework")
     sc_fw_ref_id = pbx_id("fileref:SystemConfiguration.framework")
     resolv_ref_id = pbx_id("fileref:libresolv.tbd")
@@ -155,7 +155,9 @@ def render_pbxproj(
         tunnel_source_bf_ids.append(bf_id)
 
     host_ne_bf_id = pbx_id("buildfile:host:NetworkExtension.framework")
+    host_wk_bf_id = pbx_id("buildfile:host:WebKit.framework")
     build_files.append((host_ne_bf_id, ne_fw_ref_id, ""))
+    build_files.append((host_wk_bf_id, wk_fw_ref_id, ""))
 
     tunnel_fw_bfs = [
         (pbx_id("buildfile:tunnel:NetFleetCore.xcframework"), xcfw_ref_id),
@@ -170,9 +172,11 @@ def render_pbxproj(
 
     host_assets_bf_id = pbx_id("buildfile:host:Assets.xcassets")
     host_builtin_bf_id = pbx_id("buildfile:host:builtin")
+    host_web_bf_id = pbx_id("buildfile:host:web")
     tunnel_builtin_bf_id = pbx_id("buildfile:tunnel:builtin")
     build_files.append((host_assets_bf_id, assets_ref_id, ""))
     build_files.append((host_builtin_bf_id, builtin_ref_id, ""))
+    build_files.append((host_web_bf_id, web_ref_id, ""))
     build_files.append((tunnel_builtin_bf_id, builtin_ref_id, ""))
 
     embed_appex_bf_id = pbx_id("buildfile:host:embed:OPLNetFleetTunnel.appex")
@@ -264,8 +268,10 @@ def render_pbxproj(
     lines.extend([
         f'\t\t{assets_ref_id} = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};',
         f'\t\t{builtin_ref_id} = {{isa = PBXFileReference; lastKnownFileType = folder; path = builtin; sourceTree = "<group>"; }};',
+        f'\t\t{web_ref_id} = {{isa = PBXFileReference; lastKnownFileType = folder; path = web; sourceTree = "<group>"; }};',
         f'\t\t{xcfw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NetFleetCore.xcframework; path = "../.build/apple/NetFleetCore.xcframework"; sourceTree = "<group>"; }};',
         f"\t\t{ne_fw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; }};",
+        f"\t\t{wk_fw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; }};",
         f"\t\t{sec_fw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; }};",
         f"\t\t{sc_fw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; }};",
         f'\t\t{resolv_ref_id} = {{isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; }};',
@@ -280,6 +286,7 @@ def render_pbxproj(
         "\t\t\tbuildActionMask = 2147483647;",
         "\t\t\tfiles = (",
         f"\t\t\t\t{host_ne_bf_id},",
+        f"\t\t\t\t{host_wk_bf_id},",
         "\t\t\t);",
         "\t\t\trunOnlyForDeploymentPostprocessing = 0;",
         "\t\t};",
@@ -344,6 +351,7 @@ def render_pbxproj(
         "\t\t\tchildren = (",
         f"\t\t\t\t{assets_ref_id},",
         f"\t\t\t\t{builtin_ref_id},",
+        f"\t\t\t\t{web_ref_id},",
         "\t\t\t);",
         "\t\t\tpath = Resources;",
         '\t\t\tsourceTree = "<group>";',
@@ -353,6 +361,7 @@ def render_pbxproj(
         "\t\t\tchildren = (",
         f"\t\t\t\t{xcfw_ref_id},",
         f"\t\t\t\t{ne_fw_ref_id},",
+        f"\t\t\t\t{wk_fw_ref_id},",
         f"\t\t\t\t{sec_fw_ref_id},",
         f"\t\t\t\t{sc_fw_ref_id},",
         f"\t\t\t\t{resolv_ref_id},",
@@ -433,7 +442,7 @@ def render_pbxproj(
         "/* End PBXProject section */",
         "",
         "/* Begin PBXResourcesBuildPhase section */",
-        f"\t\t{host_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({host_assets_bf_id}, {host_builtin_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
+        f"\t\t{host_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({host_assets_bf_id}, {host_builtin_bf_id}, {host_web_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
         f"\t\t{tunnel_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({tunnel_builtin_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
         "/* End PBXResourcesBuildPhase section */",
         "",
@@ -593,6 +602,7 @@ def generate_project(repo_root: Path = ROOT, bundle_prefix: str = "com.oneperson
     scheme_dir.mkdir(parents=True, exist_ok=True)
     (scheme_dir / "OPLNetFleetHost.xcscheme").write_text(render_shared_scheme(), encoding="utf-8")
     (repo_root / "apple" / "Resources" / "builtin").mkdir(parents=True, exist_ok=True)
+    (repo_root / "apple" / "Resources" / "web").mkdir(parents=True, exist_ok=True)
     return xcodeproj_dir
 
 

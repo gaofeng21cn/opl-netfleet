@@ -2,6 +2,53 @@ import type { DeviceConfigSnapshot, EventsSnapshot, Quota, StatusSnapshot } from
 
 export type DesktopMode = 'direct' | 'mihomo' | 'netfleet';
 export type NetworkMode = 'explicit' | 'system' | 'tun';
+export type DesktopPlatform = 'macos' | 'ios' | 'ipados';
+
+export interface CloudCommandReceipt {
+  id: string;
+  kind: string;
+  ok: boolean;
+  error?: string;
+  detail?: Record<string, unknown>;
+  finished_at: string;
+}
+
+export interface CloudStatusSnapshot {
+  configured: boolean;
+  connected: boolean;
+  origin?: string;
+  site_id?: string;
+  name?: string;
+  device_id?: string;
+  hostname?: string;
+  auto_sections?: boolean;
+  applied_revision: number;
+  applied_policy_revision: number;
+  desired_policy_revision?: number | null;
+  desired_revision?: number | null;
+  managed_subscriptions_mode?: 'cloud' | 'local' | string;
+  local_subscription_count: number;
+  poll_interval_seconds: number;
+  recent_receipts?: CloudCommandReceipt[];
+  last_attempted_at?: number | null;
+  last_ok?: boolean | null;
+  last_error?: string | null;
+}
+
+export interface AppleRuntimeSnapshot {
+  tunnelStatus: string;
+  installed: boolean;
+  onDemandEnabled: boolean;
+  trustedSSIDs: string[];
+  demoMode: boolean;
+  mobileBundleTitle?: string | null;
+  jetsam?: {
+    physFootprintBytes: number;
+    hardLimitBytes: number;
+    pressureLevel: string;
+    compactionCount: number;
+  } | null;
+}
 export interface DesktopSubscription {
   name: string;
   alias?: string | null;
@@ -50,7 +97,7 @@ export interface UpdateStatus {
 }
 export interface DesktopSnapshot {
   runtime: {
-    platform: 'macos';
+    platform: DesktopPlatform;
     running: boolean;
     configured: boolean;
     mode: DesktopMode | 'unconfirmed';
@@ -69,6 +116,8 @@ export interface DesktopSnapshot {
   events: EventsSnapshot | null;
   config: DeviceConfigSnapshot | null;
   configError: string | null;
+  cloud?: CloudStatusSnapshot | null;
+  apple?: AppleRuntimeSnapshot | null;
   network: {
     helper?: string;
     ready?: boolean;

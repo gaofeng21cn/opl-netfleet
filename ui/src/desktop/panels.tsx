@@ -18,12 +18,13 @@ function DesktopFilePicker({ label, accept, disabled, onFile }: { label: string;
   return <div className="nf-desktop-file-picker"><input ref={input} type="file" hidden accept={accept} disabled={disabled} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) { setName(file.name); onFile(file); } }} /><button type="button" className="nf-button-secondary" disabled={disabled} onClick={() => input.current?.click()}>{label}</button><span title={name}>{name}</span></div>;
 }
 
-export function RuntimeControls({ snapshot, disabled, client, run, networkRequest, nativeRequest }: {
+export function RuntimeControls({ snapshot, disabled, client, run, networkRequest, nativeRequest, onOpenOnDemand }: {
   snapshot: DesktopSnapshot; disabled: boolean; client: DesktopNetFleetClient; run: RunAction;
   // Menu-bar choices arrive as requests so they land on the same confirmation
   // and apply path as the buttons below; the host never mutates the network.
   networkRequest?: { mode: 'explicit' | 'system' | 'tun'; nonce: number } | null;
   nativeRequest?: number | null;
+  onOpenOnDemand?: () => void;
 }) {
   const [network, setNetwork] = useState(snapshot.runtime.networkMode);
   const [confirmNetwork, setConfirmNetwork] = useState(false);
@@ -32,15 +33,163 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
   useEffect(() => { if (networkRequest) { setNetwork(networkRequest.mode); setConfirmNetwork(true); } }, [networkRequest]);
   useEffect(() => { if (nativeRequest) setShowNative(true); }, [nativeRequest]);
   const runtime = snapshot.runtime;
+  const isAppleMobile = runtime.platform === 'ios' || runtime.platform === 'ipados';
+  const apple = snapshot.apple;
+  const demoMode = Boolean(apple?.demoMode);
   const connected = runtime.running && runtime.mode === 'netfleet';
   const descriptions = { explicit: '仅供明确指定代理的应用使用，不修改系统网络。', system: '让浏览器等遵循 macOS 系统代理的应用使用 NetFleet。', tun: '通过虚拟网卡接入流量，适合不遵循系统代理的应用。' };
   const applyNetwork = () => run('应用网络接入', () => client.action('network', { mode: network, authorize: true }));
   const networkState = runtime.networkMode === 'explicit' ? '未接管系统流量' : snapshot.network.ready ? `${networkNames[runtime.networkMode]}已生效` : `${networkNames[runtime.networkMode]}尚未生效`;
   const health = (value?: boolean) => value === true ? '正常' : value === false ? '异常' : '状态未确认';
   const selection = snapshot.status?.selection;
-  const automatic = runtime.running && connected
+  const automatic = (runtime.running && connected) || demoMode
     ? selection?.automation_paused ? '手动暂停' : selection?.paused_egress_ids?.length ? '部分暂停' : '运行中'
     : '未运行';
+  if (isAppleMobile) {
+    if (!runtime.configured && !demoMode) {
+      return (
+        <section className="nf-desktop-connection" aria-label="连接控制">
+          <div className="nf-desktop-connection-main">
+            <div>
+              <h2>
+                <span className="nf-mac-status-dot is-stopped" aria-hidden="true" />
+                尚未配置订阅
+              </h2>
+              <p>登录 OPL Cloud 自动下发订阅，或开启离线演示模式体验功能。</p>
+            </div>
+            {onOpenOnDemand && (
+              <div className="nf-desktop-connection-actions">
+                <button type="button" className="nf-button-secondary" onClick={onOpenOnDemand}>
+                  可信 Wi-Fi 设置
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+      );
+    }
+    const mobileGroups = [
+      {
+        title: '运行概况',
+        items: [
+          ['运行模式', demoMode ? '离线演示' : runtime.running ? 'NetFleet 增强隧道' : '直连 / 待机'],
+          ['代理核心', runtime.running ? runtime.version || 'Mihomo 内核' : runtime.configured ? '已编译就绪' : '未配置'],
+          ...runtime.running && runtime.ports.mixed > 0 ? [['本地监听', `127.0.0.1:${runtime.ports.mixed}`]] : [],
+        ],
+      },
+      {
+        title: '可信 Wi-Fi 旁路',
+        items: [
+          ['自动旁路', apple?.onDemandEnabled ? '已启用' : '未启用'],
+          ['可信 SSID', apple?.trustedSSIDs?.length ? apple.trustedSSIDs.join('、') : '未配置'],
+          ['自动选优', demoMode || runtime.running ? automatic : '随隧道启动'],
+        ],
+      },
+      {
+        title: '云端同步',
+        items: [
+          ['OPL Cloud', snapshot.cloud?.connected ? snapshot.cloud.name || snapshot.cloud.site_id || '已连接' : '未连接'],
+          ['托管订阅', `${Object.keys(snapshot.subscriptions).length} 项`],
+          ...apple?.jetsam ? [['扩展内存', `${(apple.jetsam.physFootprintBytes / (1024 * 1024)).toFixed(1)} / ${Math.round(apple.jetsam.hardLimitBytes / (1024 * 1024))} MB`]] : [],
+        ],
+      },
+    ];
+    return (
+      <section className="nf-desktop-connection" aria-label="连接控制">
+        <div className="nf-desktop-connection-main">
+          <div>
+            <h2>
+              <span
+                className={`nf-mac-status-dot ${demoMode ? 'is-running' : runtime.mode === 'unconfirmed' ? 'is-warning' : runtime.running ? 'is-running' : 'is-stopped'}`}
+                aria-hidden="true"
+              />
+              {demoMode ? '离线演示环境' : runtime.mode === 'unconfirmed' ? '状态待确认' : runtime.running ? '增强隧道运行中' : '隧道已停止'}
+            </h2>
+            <p>
+              {demoMode
+                ? '演示模式 · 可离线浏览双主干分流、地区切换与云端下发界面'
+                : runtime.running
+                  ? `PacketTunnel 全设备接管已激活${runtime.ports.mixed > 0 ? ` · 127.0.0.1:${runtime.ports.mixed}` : ''}`
+                  : runtime.configured
+                    ? '配置已就绪，可一键启动网络隧道。'
+                    : '登录 OPL Cloud 或添加订阅后即可启动。'}
+            </p>
+          </div>
+          <div className="nf-desktop-connection-actions">
+            {demoMode ? (
+              <button
+                type="button"
+                className="nf-button-secondary"
+                disabled={disabled}
+                onClick={() => void run('退出演示模式', () => client.setDemoMode(false))}
+              >
+                退出演示
+              </button>
+            ) : runtime.running ? (
+              <button
+                type="button"
+                className="nf-button-secondary"
+                disabled={disabled}
+                onClick={() => void run('停止隧道', () => client.disable())}
+              >
+                停止隧道
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nf-button-primary"
+                disabled={disabled || !runtime.configured}
+                onClick={() => void run('启动隧道', () => client.enable())}
+              >
+                启动隧道
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="nf-status-strip nf-desktop-status" aria-label="运行状态">
+          {mobileGroups.map(group => (
+            <section className="nf-status-group" key={group.title} aria-label={group.title}>
+              <h3>{group.title}</h3>
+              <dl>{group.items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+            </section>
+          ))}
+        </div>
+        <fieldset className="nf-desktop-access" disabled={disabled}>
+          <legend className="nf-visually-hidden">可信 Wi-Fi 自动旁路</legend>
+          <div className="nf-desktop-access-row">
+            <span style={{ fontWeight: 550 }}>可信 Wi-Fi 旁路</span>
+            <span className="nf-desktop-access-state">
+              {apple?.onDemandEnabled
+                ? apple.trustedSSIDs.length
+                  ? `已对 ${apple.trustedSSIDs.length} 个 Wi-Fi 启用直连旁路`
+                  : '已开启（请添加 Wi-Fi SSID 生效）'
+                : '未开启 · 所有网络均走增强策略'}
+            </span>
+            <div className="nf-desktop-inline">
+              <button
+                type="button"
+                className="nf-button-secondary"
+                disabled={disabled}
+                onClick={() =>
+                  void run(
+                    apple?.onDemandEnabled ? '暂停可信 Wi-Fi 旁路' : '启用可信 Wi-Fi 旁路',
+                    () => client.setOnDemand(!apple?.onDemandEnabled, apple?.trustedSSIDs ?? []),
+                  )
+                }
+              >
+                {apple?.onDemandEnabled ? '暂停旁路' : '启用旁路'}
+              </button>
+              {onOpenOnDemand && (
+                <button type="button" className="nf-button-secondary" onClick={onOpenOnDemand}>
+                  配置 SSID
+                </button>
+              )}
+            </div>
+          </div>
+        </fieldset>
+      </section>
+    );
+  }
   // A stopped core has one runtime fact. Repeating "未运行" for every service
   // hides that fact behind noise, so the groups keep the configuration each
   // service will use and state the single runtime conclusion once.

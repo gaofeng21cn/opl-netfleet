@@ -181,6 +181,24 @@ func TestSynthesizeEndpointAndCloudAdapterWiring(t *testing.T) {
 	if !afterSync.ServiceOverrides["gemini-web"].Temporary {
 		t.Fatalf("expected temporary service card override preserved across sync: %+v", afterSync.ServiceOverrides)
 	}
+
+	if err := adapter.ApplyTrustedSSIDs(context.Background(), []string{"Home-5G", "Office-WiFi", "Home-5G"}); err != nil {
+		t.Fatalf("ApplyTrustedSSIDs: %v", err)
+	}
+	odRaw, err := os.ReadFile(filepath.Join(appGroup, "on-demand.json"))
+	if err != nil {
+		t.Fatalf("read on-demand.json: %v", err)
+	}
+	var od struct {
+		Enabled          bool     `json:"enabled"`
+		TrustedWiFiSSIDs []string `json:"trustedWiFiSSIDs"`
+	}
+	if err := json.Unmarshal(odRaw, &od); err != nil {
+		t.Fatalf("decode on-demand.json: %v", err)
+	}
+	if !od.Enabled || len(od.TrustedWiFiSSIDs) != 2 || od.TrustedWiFiSSIDs[0] != "Home-5G" || od.TrustedWiFiSSIDs[1] != "Office-WiFi" {
+		t.Fatalf("unexpected on-demand.json after ApplyTrustedSSIDs: %+v", od)
+	}
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)
