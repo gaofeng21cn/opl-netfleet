@@ -20,18 +20,45 @@ func truncateProbeCandidates(ordered []Candidate, currentLeaf string, limit int)
 		return ordered
 	}
 	head := append([]Candidate(nil), ordered[:limit]...)
-	if currentLeaf == "" {
-		return head
-	}
-	for _, c := range head {
-		if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
-			return head
+	hasCurrent := false
+	if currentLeaf != "" {
+		for _, c := range head {
+			if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
+				hasCurrent = true
+				break
+			}
+		}
+		if !hasCurrent {
+			for _, c := range ordered[limit:] {
+				if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
+					head[limit-1] = c
+					break
+				}
+			}
 		}
 	}
+
+	// Ensure every provider present in ordered gets at least one slot in head
+	// without evicting index 0 or currentLeaf, preventing faster multi-region
+	// providers from starving slower providers (e.g. Gmail SMTP on a reserve/buyout provider).
+	counts := make(map[string]int, len(head))
+	for _, c := range head {
+		counts[c.ProviderID]++
+	}
 	for _, c := range ordered[limit:] {
-		if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
-			head[limit-1] = c
-			break
+		if counts[c.ProviderID] > 0 {
+			continue
+		}
+		for i := limit - 1; i >= 1; i-- {
+			if currentLeaf != "" && compiler.NodeName(head[i].ProviderID, head[i].NodeName) == currentLeaf {
+				continue
+			}
+			if counts[head[i].ProviderID] >= 2 {
+				counts[head[i].ProviderID]--
+				head[i] = c
+				counts[c.ProviderID] = 1
+				break
+			}
 		}
 	}
 	return head
@@ -72,22 +99,33 @@ func diversifyCandidateTier(tier []Candidate) []Candidate {
 		}
 		pq.items = append(pq.items, c)
 	}
+	providerCount := make(map[string]int)
 	out := make([]Candidate, 0, len(tier))
 	for {
 		progressed := false
 		for _, rq := range regionOrder {
-			checked := 0
-			for checked < len(rq.providers) {
+			bestIdx := -1
+			bestCount := 0
+			for checked := 0; checked < len(rq.providers); checked++ {
 				idx := (rq.nextProv + checked) % len(rq.providers)
 				pq := rq.providers[idx]
-				checked++
-				if len(pq.items) > 0 {
-					out = append(out, pq.items[0])
-					pq.items = pq.items[1:]
-					rq.nextProv = (idx + 1) % len(rq.providers)
-					progressed = true
-					break
+				if len(pq.items) == 0 {
+					continue
 				}
+				cnt := providerCount[pq.provider]
+				if bestIdx < 0 || cnt < bestCount {
+					bestIdx = idx
+					bestCount = cnt
+				}
+			}
+			if bestIdx >= 0 {
+				pq := rq.providers[bestIdx]
+				chosen := pq.items[0]
+				out = append(out, chosen)
+				pq.items = pq.items[1:]
+				providerCount[chosen.ProviderID]++
+				rq.nextProv = (bestIdx + 1) % len(rq.providers)
+				progressed = true
 			}
 		}
 		if !progressed {

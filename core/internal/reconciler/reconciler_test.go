@@ -917,3 +917,85 @@ func TestRuntimeHealthMonitorEpisodes(t *testing.T) {
 		t.Fatal("expected clean episode after explicit Reset")
 	}
 }
+
+func TestOrderCandidatesForProbingCoversSlowerProviderInsideBudget(t *testing.T) {
+	regions := []string{"hk", "tw", "sg", "jp", "kr", "us", "de", "fr", "nl", "uk", "au"}
+	var cands []Candidate
+	for i, reg := range regions {
+		cands = append(cands, Candidate{
+			ProviderID: "kuromis", RegionID: reg, Billing: "subscription",
+			NodeUID: "k-" + reg, NodeName: "K-" + reg, Role: "primary",
+			DelayMS: 48 + i*3, EffectiveDelayMS: 48 + i*3, Available: true,
+		})
+	}
+	for i, reg := range []string{"sg", "jp", "us"} {
+		cands = append(cands, Candidate{
+			ProviderID: "mojie", RegionID: reg, Billing: "buyout",
+			NodeUID: "m-" + reg, NodeName: "M-" + reg, Role: "primary",
+			DelayMS: 193 + i*5, EffectiveDelayMS: 193 + i*5, Available: true,
+		})
+	}
+
+	ordered := orderCandidatesForProbingWithRegion(cands, "", "", "", "hk", 150, 150, 8)
+	budget := truncateProbeCandidates(ordered, "", 8)
+	if len(budget) != 8 {
+		t.Fatalf("expected 8 candidates in probe budget, got %d", len(budget))
+	}
+	if budget[0].ProviderID != "kuromis" || budget[0].NodeUID != "k-hk" {
+		t.Fatalf("expected fastest kuromis k-hk at index 0, got %+v", budget[0])
+	}
+	hasMojie := false
+	for _, c := range budget {
+		if c.ProviderID == "mojie" {
+			hasMojie = true
+			break
+		}
+	}
+	if !hasMojie {
+		t.Fatalf("expected slower mojie provider represented inside 8-slot budget, got %+v", budget)
+	}
+}
+
+func TestTruncateProbeCandidatesReservesSlotForUnrepresentedProvider(t *testing.T) {
+	var cands []Candidate
+	for i := 0; i < 9; i++ {
+		cands = append(cands, Candidate{
+			ProviderID: "p1", RegionID: "tw", NodeUID: fmt.Sprintf("p1-%d", i),
+			NodeName: fmt.Sprintf("P1-%d", i), Role: "primary",
+			DelayMS: 20 + i, EffectiveDelayMS: 20 + i, Available: true,
+		})
+	}
+	cands = append(cands, Candidate{
+		ProviderID: "p1", RegionID: "tw", NodeUID: "p1-9",
+		NodeName: "P1-9", Role: "primary",
+		DelayMS: 100, EffectiveDelayMS: 100, Available: true,
+	})
+	for i := 0; i < 2; i++ {
+		cands = append(cands, Candidate{
+			ProviderID: "p2", RegionID: "sg", NodeUID: fmt.Sprintf("p2-%d", i),
+			NodeName: fmt.Sprintf("P2-%d", i), Role: "reserve",
+			DelayMS: 120 + i, EffectiveDelayMS: 120 + i, Available: true,
+		})
+	}
+	currentLeaf := "[p1] P1-9"
+	ordered := orderCandidatesForProbingWithRegion(cands, currentLeaf, "", "", "tw", 150, 150, 8)
+	budget := truncateProbeCandidates(ordered, currentLeaf, 8)
+	if len(budget) != 8 {
+		t.Fatalf("expected 8 candidates, got %d", len(budget))
+	}
+	if budget[0].NodeName != "P1-0" {
+		t.Fatalf("expected fastest candidate P1-0 preserved at index 0, got %+v", budget[0])
+	}
+	seenCurrent, seenP2 := false, false
+	for _, c := range budget {
+		if compiler.NodeName(c.ProviderID, c.NodeName) == currentLeaf {
+			seenCurrent = true
+		}
+		if c.ProviderID == "p2" {
+			seenP2 = true
+		}
+	}
+	if !seenCurrent || !seenP2 {
+		t.Fatalf("expected both currentLeaf (%v) and p2 (%v) inside budget: %+v", seenCurrent, seenP2, budget)
+	}
+}
