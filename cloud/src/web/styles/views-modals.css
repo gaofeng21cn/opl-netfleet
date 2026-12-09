@@ -569,7 +569,7 @@ tr.egress-row-temporary > :first-child {
   box-shadow: var(--shadow-float);
   display: grid;
   gap: 8px;
-  z-index: 45;
+  z-index: 15;
 }
 
 .data-table tbody tr:last-child:not(:first-child) .rule-popover {

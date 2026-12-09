@@ -95,7 +95,7 @@
   gap: 12px;
   overflow-y: auto;
   overflow-x: hidden;
-  z-index: 30;
+  z-index: 36;
 }
 
 .sidebar-head {
@@ -135,8 +135,9 @@
 
 .brand-copy {
   display: grid;
+  gap: 2px;
   min-width: 0;
-  line-height: 1.22;
+  line-height: 1.15;
 }
 
 .brand-text {
@@ -328,6 +329,11 @@
 }
 
 @media (min-width: 721px) {
+  .app-shell:not(.is-sidebar-collapsed) .sidebar-head,
+  .app-shell:not(.is-sidebar-collapsed) .sidebar-nav {
+    min-width: calc(var(--sidebar-w) - 21px);
+  }
+
   .app-shell.is-sidebar-collapsed {
     grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
   }
@@ -413,7 +419,7 @@
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 25;
+  z-index: 35;
   height: var(--topbar-h);
   padding: 0 20px;
   background: var(--bg-surface);
@@ -429,18 +435,20 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 0%;
 }
 
 .topbar-right {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
 .sidebar-toggle-btn {
-  flex-shrink: 0;
+  flex: 0 0 30px;
+  position: relative;
+  z-index: 2;
 }
 
 /* Breadcrumbs + Quick Site Jumper */
@@ -448,6 +456,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  flex: 1 1 0%;
   min-width: 0;
   font-size: 13px;
 }
@@ -455,20 +464,28 @@
 .breadcrumbs > .icon {
   width: 13px;
   height: 13px;
+  flex: 0 0 13px;
   color: var(--ink-muted);
 }
 
 .crumb-root {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 500;
   color: var(--ink-muted);
   white-space: nowrap;
 }
 
 .crumb-btn {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 0;
   background: transparent;
-  padding: 3px 5px;
-  margin-left: -4px;
+  padding: 3px 6px;
   border-radius: var(--radius-control);
   color: var(--ink-secondary);
   font: inherit;
@@ -483,6 +500,8 @@
 }
 
 .crumb-current {
+  flex: 0 1 auto;
+  min-width: 0;
   font-weight: 600;
   color: var(--ink-primary);
   overflow: hidden;
@@ -492,6 +511,10 @@
 
 .crumb-site-menu {
   position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
 }
 
 .crumb-site-menu > summary {
@@ -505,6 +528,8 @@
 .crumb-site-trigger {
   height: 30px;
   padding: 0 9px;
+  max-width: 100%;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -516,6 +541,11 @@
   font-size: 13px;
   cursor: pointer;
   user-select: none;
+}
+
+.crumb-site-trigger > .status-dot,
+.crumb-site-trigger > .icon {
+  flex-shrink: 0;
 }
 
 .crumb-site-trigger:hover {
@@ -801,7 +831,7 @@
 .inspector-panel {
   position: sticky;
   top: var(--topbar-h);
-  height: calc(100dvh - var(--topbar-h));
+  height: calc(100dvh - var(--topbar-h) - var(--statusbar-h));
   overflow-y: auto;
   background: var(--bg-surface);
   border-left: 1px solid var(--border);
@@ -815,8 +845,16 @@
     bottom: 0;
     width: min(100vw, 384px);
     height: auto;
-    z-index: 38;
+    z-index: 28;
     box-shadow: var(--shadow-float);
+  }
+}
+
+@media (max-width: 560px) {
+  .inspector-panel {
+    left: 0;
+    width: 100vw;
+    border-left: 0;
   }
 }
 
@@ -982,12 +1020,37 @@
   gap: 8px;
 }
 
+/* Sidebar-aware Topbar Progressive Disclosure (721px–1180px) */
+@media (max-width: 1180px) {
+  .app-shell:not(.is-sidebar-collapsed) .search-trigger-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1008px) {
+  .app-shell.is-sidebar-collapsed .search-trigger-label,
+  .app-shell:not(.is-sidebar-collapsed) .account-email,
+  .app-shell:not(.is-sidebar-collapsed) .search-trigger .kbd-pill {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .app-shell.is-sidebar-collapsed .account-email,
+  .app-shell.is-sidebar-collapsed .search-trigger .kbd-pill,
+  .app-shell:not(.is-sidebar-collapsed) .sync-status-label,
+  .app-shell:not(.is-sidebar-collapsed) .crumb-root,
+  .app-shell:not(.is-sidebar-collapsed) .crumb-root + .icon {
+    display: none;
+  }
+}
+
 .apply-bar {
   position: fixed;
   left: var(--sidebar-w);
   right: 0;
   bottom: 0;
-  z-index: 35;
+  z-index: 29;
   padding: 10px 24px;
   background: var(--bg-surface);
   border-top: 1px solid var(--accent-soft);
