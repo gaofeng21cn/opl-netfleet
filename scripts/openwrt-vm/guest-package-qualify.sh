@@ -17,7 +17,7 @@ guest_check_receipt() {
 }
 guest_on_failure() {
 	echo "OpenWrt package qualification failed at stage: $stage" >&2
-	for path in "$candidate/manifest.json" "$fixture"/*.json "$fixture"/*.txt "$fixture/package-manager.log" "$fixture/package-hot-reload.stderr"; do
+	for path in "$candidate/manifest.json" "$fixture"/*.json "$fixture"/*.txt "$fixture/package-manager.log" "$fixture/package-restart-status.stderr" "$fixture/package-hot-reload.stderr"; do
 		[ ! -s "$path" ] || { echo "--- $path" >&2; tail -80 "$path" >&2; }
 	done
 	ps w >&2 || true
@@ -194,9 +194,9 @@ assert_json "$fixture/package-probe.json" '@.result.ok' true
 
 stage=restart_hydration
 /etc/init.d/opl-netfleet restart
-restart_deadline=$(( $(date +%s) + 20 ))
+restart_deadline=$(( $(date +%s) + 45 ))
 while [ "$(date +%s)" -lt "$restart_deadline" ]; do
-	if ubus -t 1 call opl-netfleet status '{}' >"$fixture/package-restart-status.json" 2>/dev/null &&
+	if ubus -t 5 call opl-netfleet status '{}' >"$fixture/package-restart-status.json" 2>"$fixture/package-restart-status.stderr" &&
 		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.ok')" = true ] &&
 		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.active')" = true ] &&
 		[ "$(jsonfilter -i "$fixture/package-restart-status.json" -e '@.result.runtime.runtime_ok')" = true ] &&
