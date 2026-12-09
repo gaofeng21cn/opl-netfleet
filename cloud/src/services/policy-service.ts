@@ -30,14 +30,28 @@ export class PolicyService {
   async agentPolicy(headers: Headers) {
     const auth = await this.auth.device(headers);
     if (!auth) return unauthorized;
+    const catalog = auth.policyLoaded
+      ? null
+      : await this.ctx.store.catalog(auth.owner);
     const policy = auth.policyLoaded
       ? (auth.fleet_policy ?? null)
-      : ((await this.ctx.store.catalog(auth.owner)).fleet_policy ?? null);
+      : (catalog?.fleet_policy ?? null);
+    const fullCatalog = catalog ?? (await this.ctx.store.catalog(auth.owner));
+    const ssidSet = new Set<string>();
+    for (const bundle of Object.values(fullCatalog.mobile_bundles ?? {})) {
+      if (bundle.owner !== auth.owner) continue;
+      for (const ssid of bundle.bypass_ssids ?? []) {
+        const clean = ssid.trim();
+        if (clean) ssidSet.add(clean);
+      }
+    }
+    const trustedSSIDs = [...ssidSet].sort();
     return {
       status: 200,
       body: {
         revision: policy?.revision ?? 0,
         policy,
+        ...(trustedSSIDs.length > 0 ? { trusted_ssids: trustedSSIDs } : {}),
       },
     };
   }

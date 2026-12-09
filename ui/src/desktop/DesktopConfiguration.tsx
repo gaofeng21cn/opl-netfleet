@@ -7,6 +7,7 @@ import type { DesktopSnapshot } from './types';
 import type { DesktopNetFleetClient } from './client';
 import { toDesktopDraft, desktopConfigRequest } from './policy';
 import { CoreSection } from './CoreSection';
+import { CloudSyncPanel } from './CloudSyncPanel';
 import type { DeviceConfigSnapshot } from '../types';
 import { Configuration, DesktopTools, type RunAction } from './panels';
 
@@ -18,8 +19,18 @@ const desktopIcons: Record<string, typeof Database> = { core: Database, advanced
 const desktopSections = configSectionsFor('desktop').map((section) => ({
   ...section, icon: sectionIcons[section.key] || desktopIcons[section.key] || FileInput,
 }));
-export function DesktopConfiguration({ snapshot, disabled, client, run, onManageSubscriptions }: { snapshot: DesktopSnapshot; disabled: boolean; client: DesktopNetFleetClient; run: RunAction; onManageSubscriptions(): void }) {
+export function DesktopConfiguration({ snapshot, disabled, client, run, onManageSubscriptions, requestedSection }: {
+  snapshot: DesktopSnapshot;
+  disabled: boolean;
+  client: DesktopNetFleetClient;
+  run: RunAction;
+  onManageSubscriptions(): void;
+  requestedSection?: { id: string; nonce: number } | null;
+}) {
   const [section, setSection] = useState('profile');
+  useEffect(() => {
+    if (requestedSection?.id) setSection(requestedSection.id);
+  }, [requestedSection]);
   const [draft, setDraft] = useState<ConfigDraft | null>(null);
   const [saved, setSaved] = useState<ConfigDraft | null>(null);
   const [original, setOriginal] = useState<DeviceConfigSnapshot | null>(null);
@@ -67,7 +78,10 @@ export function DesktopConfiguration({ snapshot, disabled, client, run, onManage
       </nav>
       <div className="nf-config-content">
         {snapshot.configError && <p className="nf-inline-warning" role="alert">{snapshot.configError}</p>}
-        <div hidden={section !== 'profile'}><Configuration section="profile" snapshot={snapshot} disabled={disabled || dirty || advancedDirty} client={client} run={run} /></div>
+        <div hidden={section !== 'profile'}>
+          <CloudSyncPanel snapshot={snapshot} client={client} run={run} disabled={disabled} onManualSetup={onManageSubscriptions} />
+          <Configuration section="profile" snapshot={snapshot} disabled={disabled || dirty || advancedDirty} client={client} run={run} />
+        </div>
         <div hidden={section !== 'advanced'}><Configuration section="advanced" snapshot={snapshot} disabled={disabled || dirty} client={client} run={run} onDirtyChange={setAdvancedDirty} /></div>
         <div hidden={section !== 'backup'}><DesktopTools section="backup" snapshot={snapshot} disabled={disabled || dirty || advancedDirty} client={client} run={run} /></div>
         <div hidden={section !== 'core'}><CoreSection snapshot={snapshot} client={client} run={run} disabled={disabled} /></div>

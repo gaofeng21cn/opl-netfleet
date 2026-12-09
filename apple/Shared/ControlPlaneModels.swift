@@ -698,7 +698,11 @@ public struct CloudStatusProjection: Codable, Equatable, Sendable {
     public var deviceID: String?
     public var appliedRevision: Int
     public var appliedPolicyRevision: Int
+    public var desiredRevision: Int?
+    public var desiredPolicyRevision: Int?
+    public var managedSubscriptionsMode: String?
     public var localSubscriptionCount: Int
+    public var pollIntervalSeconds: Int
     public var lastAttemptedAt: Int64?
     public var lastOK: Bool?
     public var lastError: String?
@@ -712,7 +716,11 @@ public struct CloudStatusProjection: Codable, Equatable, Sendable {
         case deviceID = "device_id"
         case appliedRevision = "applied_revision"
         case appliedPolicyRevision = "applied_policy_revision"
+        case desiredRevision = "desired_revision"
+        case desiredPolicyRevision = "desired_policy_revision"
+        case managedSubscriptionsMode = "managed_subscriptions_mode"
         case localSubscriptionCount = "local_subscription_count"
+        case pollIntervalSeconds = "poll_interval_seconds"
         case lastAttemptedAt = "last_attempted_at"
         case lastOK = "last_ok"
         case lastError = "last_error"
@@ -727,7 +735,11 @@ public struct CloudStatusProjection: Codable, Equatable, Sendable {
         deviceID: String? = nil,
         appliedRevision: Int = 0,
         appliedPolicyRevision: Int = 0,
+        desiredRevision: Int? = nil,
+        desiredPolicyRevision: Int? = nil,
+        managedSubscriptionsMode: String? = nil,
         localSubscriptionCount: Int = 0,
+        pollIntervalSeconds: Int = 60,
         lastAttemptedAt: Int64? = nil,
         lastOK: Bool? = nil,
         lastError: String? = nil
@@ -740,7 +752,11 @@ public struct CloudStatusProjection: Codable, Equatable, Sendable {
         self.deviceID = deviceID
         self.appliedRevision = appliedRevision
         self.appliedPolicyRevision = appliedPolicyRevision
+        self.desiredRevision = desiredRevision
+        self.desiredPolicyRevision = desiredPolicyRevision
+        self.managedSubscriptionsMode = managedSubscriptionsMode
         self.localSubscriptionCount = localSubscriptionCount
+        self.pollIntervalSeconds = pollIntervalSeconds
         self.lastAttemptedAt = lastAttemptedAt
         self.lastOK = lastOK
         self.lastError = lastError
@@ -756,7 +772,11 @@ public struct CloudStatusProjection: Codable, Equatable, Sendable {
         self.deviceID = try? c.decodeIfPresent(String.self, forKey: .deviceID)
         self.appliedRevision = (try? c.decode(Int.self, forKey: .appliedRevision)) ?? 0
         self.appliedPolicyRevision = (try? c.decode(Int.self, forKey: .appliedPolicyRevision)) ?? 0
+        self.desiredRevision = try? c.decodeIfPresent(Int.self, forKey: .desiredRevision)
+        self.desiredPolicyRevision = try? c.decodeIfPresent(Int.self, forKey: .desiredPolicyRevision)
+        self.managedSubscriptionsMode = try? c.decodeIfPresent(String.self, forKey: .managedSubscriptionsMode)
         self.localSubscriptionCount = (try? c.decode(Int.self, forKey: .localSubscriptionCount)) ?? 0
+        self.pollIntervalSeconds = (try? c.decode(Int.self, forKey: .pollIntervalSeconds)) ?? 60
         self.lastAttemptedAt = try? c.decodeIfPresent(Int64.self, forKey: .lastAttemptedAt)
         self.lastOK = try? c.decodeIfPresent(Bool.self, forKey: .lastOK)
         self.lastError = try? c.decodeIfPresent(String.self, forKey: .lastError)
@@ -1029,20 +1049,42 @@ public enum LocalAppGroupProjector {
     }
 
     public static func loadOfflineCloudStatus(from paths: AppGroupPaths) -> CloudStatusProjection {
+        let subsState = loadJSONDictionary(at: paths.subscriptionsStateURL)
+        let localSubCount = (subsState?["sources"] as? [Any])?.count ?? 0
         guard let cfg = loadJSONDictionary(at: paths.siteSyncConfigURL) else {
-            return CloudStatusProjection()
+            return CloudStatusProjection(localSubscriptionCount: localSubCount)
         }
         let enabled = (cfg["enabled"] as? Bool) ?? false
         let siteID = cfg["site_id"] as? String
         let token = cfg["token"] as? String
         let hasToken = (token != nil && !(token!.isEmpty))
+        let applied = loadJSONDictionary(at: paths.siteSyncAppliedURL)
+        let receipt = loadJSONDictionary(at: paths.siteSyncReceiptURL)
+        let appliedRev = (applied?["revision"] as? Int) ?? 0
+        let appliedPolicyRev = (applied?["policy_revision"] as? Int) ?? 0
+        let desiredRev = (receipt?["desired_revision"] as? Int) ?? appliedRev
+        let desiredPolicyRev = (receipt?["desired_policy_revision"] as? Int) ?? appliedPolicyRev
+        let lastAttemptedAt = (receipt?["attempted_at"] as? NSNumber)?.int64Value
+        let lastOK = receipt?["ok"] as? Bool
+        let lastErr = receipt?["error"] as? String
+        let managedMode = (cfg["managed_subscriptions_mode"] as? String) ?? (appliedRev > 0 ? "cloud" : "local")
         return CloudStatusProjection(
             configured: enabled || (siteID != nil && !(siteID!.isEmpty)),
             connected: enabled && hasToken,
             origin: cfg["origin"] as? String,
             siteID: siteID,
             name: cfg["name"] as? String,
-            deviceID: cfg["device_id"] as? String
+            deviceID: cfg["device_id"] as? String,
+            appliedRevision: appliedRev,
+            appliedPolicyRevision: appliedPolicyRev,
+            desiredRevision: desiredRev,
+            desiredPolicyRevision: desiredPolicyRev,
+            managedSubscriptionsMode: managedMode,
+            localSubscriptionCount: localSubCount,
+            pollIntervalSeconds: 60,
+            lastAttemptedAt: lastAttemptedAt,
+            lastOK: lastOK,
+            lastError: lastErr
         )
     }
 

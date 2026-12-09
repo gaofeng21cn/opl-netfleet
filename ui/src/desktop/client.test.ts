@@ -32,4 +32,43 @@ describe('desktop client trust and action boundaries', () => {
     } }));
     await expect(client.readSnapshot()).rejects.toThrow('本机状态格式无效');
   });
+  it('accepts ios/ipados snapshots and dispatches cloudEnroll, setOnDemand, and setDemoMode', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const client = new DesktopNetFleetClient('mobile-session', async (_url, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+      if (body) {
+        calls.push(body);
+        return Response.json({ ok: true, result: { ok: true, message: 'done' } });
+      }
+      return Response.json({
+        ok: true,
+        result: {
+          runtime: { platform: 'ios', running: false, configured: false, mode: 'direct', requestedMode: 'direct', networkMode: 'tun', ports: { mixed: 0, controller: 0, dns: 0 }, controllerReady: false, clean: true, pid: null, version: null, lastError: null },
+          subscriptions: {},
+          network: {},
+          core: { profile: null, mode: 'tun', running: false, overlay: false, rows: [], components: [], identity: null },
+          dashboard: { available: false, version: null, reason: 'core_not_running' },
+          cloud: { configured: false, connected: false, applied_revision: 0, applied_policy_revision: 0, local_subscription_count: 0, poll_interval_seconds: 60 },
+          apple: { tunnelStatus: 'disconnected', installed: false, onDemandEnabled: true, trustedSSIDs: ['Home-WiFi'], demoMode: false },
+          status: null,
+          events: null,
+          policy: null,
+          config: null,
+          configError: null,
+          error: null,
+        },
+      });
+    });
+    const snap = await client.readSnapshot();
+    expect(snap.runtime.platform).toBe('ios');
+    expect(snap.apple?.trustedSSIDs).toEqual(['Home-WiFi']);
+    await client.cloudEnroll({ email: 'a@example.com', password: 'pw', device_class: 'mobile' });
+    await client.setOnDemand(true, ['Home-WiFi', 'Office-5G']);
+    await client.setDemoMode(true);
+    expect(calls).toEqual([
+      { action: 'cloud-enroll', email: 'a@example.com', password: 'pw', device_class: 'mobile' },
+      { action: 'on-demand-set', enabled: true, trusted_ssids: ['Home-WiFi', 'Office-5G'] },
+      { action: 'demo-mode', enabled: true },
+    ]);
+  });
 });

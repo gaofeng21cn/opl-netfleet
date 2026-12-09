@@ -1,7 +1,7 @@
 import { exitMeasurementState } from '../components/EgressPanel';
 import { delay, regionName } from '../lib/format';
 import type { StatusSnapshot, ViewId } from '../types';
-import type { DesktopSnapshot, NetworkMode } from './types';
+import type { DesktopPlatform, DesktopSnapshot, NetworkMode } from './types';
 
 // The AppKit host renders its native toolbar, sidebar selection, and status menu
 // from this projection and sends every choice back through the page's own
@@ -40,6 +40,9 @@ export interface HostState {
   canSelect?: boolean;
   dashboardReady?: boolean;
   dashboardReason?: string;
+  platform?: DesktopPlatform;
+  cloudConnected?: boolean;
+  demoMode?: boolean;
 }
 
 const currentPath = (status: StatusSnapshot, egress: StatusSnapshot['egresses'][number], attached: boolean, measured: boolean) => {
@@ -95,6 +98,9 @@ export function hostState(snapshot: DesktopSnapshot | null, busy: boolean): Host
     summary: !running ? '代理已停止' : primary ? `${primary.name} ${primary.current}` : '增强代理运行中',
     exits,
     automationPaused: Boolean(status?.selection?.automation_paused),
+    platform: runtime?.platform,
+    cloudConnected: Boolean(snapshot?.cloud?.connected),
+    demoMode: Boolean(snapshot?.apple?.demoMode),
   };
 }
 

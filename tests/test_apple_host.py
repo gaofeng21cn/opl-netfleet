@@ -44,11 +44,12 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
             "ControlPlaneModels.swift",
             "MobileBundleImporter.swift",
             "MacEngineConvergence.swift",
-            "OverviewTabView.swift",
-            "EgressRoutingTabView.swift",
-            "ServiceCardsTabView.swift",
-            "CloudSubscriptionsTabView.swift",
-            "NetworkSystemTabView.swift",
+            "OPLCloudSyncClient.swift",
+            "AppleDesktopAPIBridge.swift",
+            "NetFleetWebViewContainer.swift",
+            "TunnelHostRootView.swift",
+            "WebKit.framework",
+            "path = web;",
         ):
             self.assertIn(expected_file, first)
 

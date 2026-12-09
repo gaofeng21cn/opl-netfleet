@@ -678,6 +678,10 @@ async function main() {
     if (!fs.existsSync(path.join(root, '.build', 'apple', 'NetFleetCore.xcframework', 'ios-arm64'))) {
       runCmd('python3', ['scripts/apple/build-xcframework.py', '--platforms', 'ios'], xcodeEnv);
     }
+    runCmd('npm', ['--prefix', 'ui', 'run', 'build:desktop'], xcodeEnv);
+    const webDest = path.join(root, 'apple', 'Resources', 'web');
+    fs.rmSync(webDest, { recursive: true, force: true });
+    fs.cpSync(path.join(root, 'ui', 'dist-desktop'), webDest, { recursive: true });
     runCmd('python3', ['scripts/apple/generate-xcodeproj.py', '--bundle-id-prefix', ascCfg.bundleId], xcodeEnv);
     runCmd(
       'xcodebuild',

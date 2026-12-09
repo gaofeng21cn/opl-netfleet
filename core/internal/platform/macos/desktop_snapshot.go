@@ -161,6 +161,11 @@ func (a *DesktopApp) buildDesktopSnapshot(ctx context.Context) map[string]any {
 		cfgErrVal = cfgErr
 	}
 
+	var cloudSnap any
+	if a.siteSync != nil {
+		cloudSnap = a.siteSync.Status(ctx)
+	}
+
 	return map[string]any{
 		"runtime": map[string]any{
 			"platform":        "macos",
@@ -182,6 +187,7 @@ func (a *DesktopApp) buildDesktopSnapshot(ctx context.Context) map[string]any {
 		"events":        a.apiSrv.EventsSnapshotData(),
 		"config":        configSnap,
 		"configError":   cfgErrVal,
+		"cloud":         cloudSnap,
 		"network":       ns,
 		"core": map[string]any{
 			"profile":         st.Profile,
@@ -268,17 +274,41 @@ func (a *DesktopApp) syncSubsManagerLocked() {
 		return
 	}
 	st := a.snapshotState()
+	existing := map[string]subscriptions.Source{}
+	for _, s := range a.subs.List() {
+		existing[s.ID] = s
+	}
 	for id, rec := range st.Subscriptions {
+		q := existing[id].Quota
+		if rec.Userinfo != "" {
+			parsedQ := subscriptions.ParseSubscriptionUserinfo(rec.Userinfo)
+			if q.ResetDay != nil {
+				parsedQ.ResetDay = q.ResetDay
+				parsedQ.ResetDaySource = q.ResetDaySource
+			}
+			q = parsedQ
+		}
+		if rec.QuotaResetDay != nil {
+			rd := *rec.QuotaResetDay
+			q.ResetDay = &rd
+			q.ResetDaySource = "manual"
+		}
+		var al string
+		if rec.Alias != nil {
+			al = *rec.Alias
+		}
 		_ = a.subs.Upsert(subscriptions.Source{
 			ID:        id,
 			Section:   id,
 			Name:      rec.Name,
+			Alias:     al,
 			URL:       rec.URL,
 			UserAgent: rec.UserAgent,
 			InfoURL:   rec.InfoURL,
 			Enabled:   rec.Enabled,
 			Imported:  rec.Imported,
 			NodeCount: rec.NodeCount,
+			Quota:     q,
 			CachePath: filepath.Join(a.opts.StateDir, "backend", "subscriptions", id+".yaml"),
 		})
 	}

@@ -58,6 +58,49 @@ public final class TunnelManagerController: ObservableObject {
         lastError = nil
     }
 
+    public func refreshFromAppGroup() {
+        onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
+        hydrateCachedSnapshotsFromAppGroup()
+    }
+
+    public func updateOnDemandPolicy(enabled: Bool, trustedSSIDs: [String]) async throws {
+        isBusy = true
+        defer { isBusy = false }
+        var seen = Set<String>()
+        var cleaned: [String] = []
+        for raw in trustedSSIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !seen.contains(trimmed) {
+                seen.insert(trimmed)
+                cleaned.append(trimmed)
+            }
+        }
+        onDemandSpec.enabled = enabled
+        onDemandSpec.trustedWiFiSSIDs = cleaned
+        try OnDemandRuleBuilder.saveSpec(onDemandSpec, to: appGroupPaths)
+        if isInstalled {
+            await installOrUpdateConfiguration()
+        } else {
+            DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
+            hydrateCachedSnapshotsFromAppGroup()
+        }
+        if let err = lastError, !err.isEmpty {
+            throw NSError(domain: "OPLNetFleet", code: 1, userInfo: [NSLocalizedDescriptionKey: err])
+        }
+    }
+
+    public func dispatchTunnelAPI(method: String, path: String, body: Data? = nil) async throws -> Data {
+        guard let session = activeConnectedSession else {
+            throw AppGroupIPCError.tunnelNotConnected
+        }
+        let reply = try await TunnelSessionIPCClient.send(
+            IPCRequestEnvelope(command: .dispatchAPI, method: method, path: path, body: body),
+            via: session
+        )
+        if let jetsam = reply.jetsam { latestJetsam = jetsam }
+        return reply.decodedPayload
+    }
+
     public func reloadFromPreferences() async {
         isBusy = true
         defer { isBusy = false }
@@ -356,75 +399,143 @@ public final class TunnelManagerController: ObservableObject {
         await importMobileBundle(urlString: url.absoluteString)
     }
 
-    public func enrollCloudWithGrantToken(origin: String, grantToken: String, siteID: String, deviceName: String) async {
-        guard let session = activeConnectedSession else {
-            lastError = "请先启动单进程隧道扩展，再执行 OPL Cloud 站点双向注册。"
-            return
-        }
+    @discardableResult
+    public func performCloudEnroll(
+        origin: String? = nil,
+        cloudOrigin: String? = nil,
+        email: String? = nil,
+        password: String? = nil,
+        totpCode: String? = nil,
+        grantToken: String? = nil,
+        siteID: String? = nil,
+        deviceName: String? = nil
+    ) async throws -> OPLCloudEnrollResponse {
         isBusy = true
         defer { isBusy = false }
-        do {
-            var payload: [String: Any] = [
-                "origin": origin.trimmingCharacters(in: .whitespacesAndNewlines),
-                "grant_token": grantToken.trimmingCharacters(in: .whitespacesAndNewlines),
-            ]
-            let cleanSite = siteID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanSite.isEmpty { payload["site_id"] = cleanSite }
-            if !cleanName.isEmpty { payload["name"] = cleanName }
-
-            let body = try JSONSerialization.data(withJSONObject: payload)
-            _ = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/enroll", body: body),
+        let res = try await OPLCloudSyncClient.enroll(
+            origin: origin,
+            cloudOrigin: cloudOrigin,
+            email: email,
+            password: password,
+            totpCode: totpCode,
+            grantToken: grantToken,
+            siteID: siteID,
+            deviceName: deviceName,
+            paths: appGroupPaths
+        )
+        onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
+        if isInstalled && !res.trustedSSIDs.isEmpty {
+            await installOrUpdateConfiguration()
+        }
+        if let session = activeConnectedSession {
+            _ = try? await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .reconcile),
                 via: session
             )
-            bannerNotice = "已完成 OPL Cloud 站点注册并建立双向同步。"
             await refreshLiveStatus()
+        } else {
+            hydrateCachedSnapshotsFromAppGroup()
+        }
+        lastError = nil
+        bannerNotice = "已接入 OPL Cloud（\(res.name)），同步 \(res.subscriptionCount) 份订阅。"
+        return res
+    }
+
+    public func performCloudBind(origin: String, siteID: String, deviceName: String?, deviceToken: String) async throws -> OPLCloudSyncSummary {
+        isBusy = true
+        defer { isBusy = false }
+        let summary = try await OPLCloudSyncClient.bind(
+            origin: origin,
+            siteID: siteID,
+            name: deviceName,
+            deviceToken: deviceToken,
+            paths: appGroupPaths
+        )
+        onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
+        if isInstalled && !summary.trustedSSIDs.isEmpty {
+            await installOrUpdateConfiguration()
+        }
+        if let session = activeConnectedSession {
+            _ = try? await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .reconcile),
+                via: session
+            )
+            await refreshLiveStatus()
+        } else {
+            hydrateCachedSnapshotsFromAppGroup()
+        }
+        lastError = nil
+        bannerNotice = "已绑定 OPL Cloud 站点设备令牌。"
+        return summary
+    }
+
+    public func performCloudSync() async throws -> OPLCloudSyncSummary {
+        isBusy = true
+        defer { isBusy = false }
+        let summary = try await OPLCloudSyncClient.syncNow(paths: appGroupPaths, force: true)
+        onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
+        if isInstalled && !summary.trustedSSIDs.isEmpty {
+            await installOrUpdateConfiguration()
+        }
+        if let session = activeConnectedSession {
+            _ = try? await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .reconcile),
+                via: session
+            )
+            await refreshLiveStatus()
+        } else {
+            hydrateCachedSnapshotsFromAppGroup()
+        }
+        lastError = nil
+        bannerNotice = "已完成 OPL Cloud 同步（\(summary.subscriptionCount) 份订阅）。"
+        return summary
+    }
+
+    public func enrollCloudWithGrantToken(origin: String, grantToken: String, siteID: String, deviceName: String) async {
+        do {
+            _ = try await performCloudEnroll(
+                origin: origin,
+                grantToken: grantToken,
+                siteID: siteID,
+                deviceName: deviceName
+            )
         } catch {
             lastError = error.localizedDescription
         }
     }
 
     public func bindCloudDeviceToken(origin: String, siteID: String, deviceName: String, deviceToken: String) async {
-        guard let session = activeConnectedSession else {
-            lastError = "请先启动单进程隧道扩展，再绑定 OPL Cloud 设备令牌。"
-            return
-        }
-        isBusy = true
-        defer { isBusy = false }
         do {
-            let payload: [String: Any] = [
-                "origin": origin.trimmingCharacters(in: .whitespacesAndNewlines),
-                "site_id": siteID.trimmingCharacters(in: .whitespacesAndNewlines),
-                "name": deviceName.trimmingCharacters(in: .whitespacesAndNewlines),
-                "device_token": deviceToken.trimmingCharacters(in: .whitespacesAndNewlines),
-            ]
-            let body = try JSONSerialization.data(withJSONObject: payload)
-            _ = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/bind", body: body),
-                via: session
+            _ = try await performCloudBind(
+                origin: origin,
+                siteID: siteID,
+                deviceName: deviceName,
+                deviceToken: deviceToken
             )
-            bannerNotice = "已绑定 OPL Cloud 站点设备令牌。"
-            await refreshLiveStatus()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
     public func syncCloudNow() async {
-        guard let session = activeConnectedSession else {
-            lastError = "隧道扩展未激活；若使用移动合成订阅，可直接点击上方「立即增量同步」。"
-            return
+        if let session = activeConnectedSession {
+            isBusy = true
+            defer { isBusy = false }
+            do {
+                _ = try await TunnelSessionIPCClient.send(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
+                    via: session
+                )
+                bannerNotice = "已完成 OPL Cloud 心跳与策略双向同步。"
+                await refreshLiveStatus()
+                return
+            } catch {
+                lastError = error.localizedDescription
+                return
+            }
         }
-        isBusy = true
-        defer { isBusy = false }
         do {
-            _ = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
-                via: session
-            )
-            bannerNotice = "已完成 OPL Cloud 心跳与策略双向同步。"
-            await refreshLiveStatus()
+            _ = try await performCloudSync()
         } catch {
             lastError = error.localizedDescription
         }
@@ -450,9 +561,9 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func disconnectCloud() async {
+        isBusy = true
+        defer { isBusy = false }
         if let session = activeConnectedSession {
-            isBusy = true
-            defer { isBusy = false }
             do {
                 _ = try await TunnelSessionIPCClient.send(
                     IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/disconnect"),
@@ -466,8 +577,9 @@ public final class TunnelManagerController: ObservableObject {
                 return
             }
         }
-        try? FileManager.default.removeItem(at: appGroupPaths.siteSyncConfigURL)
+        await OPLCloudSyncClient.disconnect(paths: appGroupPaths)
         hydrateCachedSnapshotsFromAppGroup()
+        lastError = nil
         bannerNotice = "已清除本地 OPL Cloud 站点绑定凭证。"
     }
 

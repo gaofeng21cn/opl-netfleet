@@ -392,7 +392,7 @@ public enum MobileBundleImporter {
         )
     }
 
-    private static func synthesizeOfflinePolicyJSON(
+    internal static func synthesizeOfflinePolicyJSON(
         providers: [(id: String, role: String, billing: String, quota: [String: Any], nodeNames: [String])],
         into paths: AppGroupPaths
     ) throws {
@@ -514,7 +514,7 @@ public enum MobileBundleImporter {
         try AppGroupPaths.writeAtomically(raw, to: paths.policyURL)
     }
 
-    private static func extractProxyNodeNames(from yamlText: String) -> [String] {
+    internal static func extractProxyNodeNames(from yamlText: String) -> [String] {
         var names: [String] = []
         var inProxies = false
         for rawLine in yamlText.components(separatedBy: .newlines) {
@@ -547,7 +547,7 @@ public enum MobileBundleImporter {
         return names
     }
 
-    private static func parseSubscriptionUserinfo(_ header: String?) -> (quota: [String: Any], isBuyout: Bool) {
+    internal static func parseSubscriptionUserinfo(_ header: String?) -> (quota: [String: Any], isBuyout: Bool) {
         guard let header, !header.isEmpty else {
             return (["state": "unknown"], false)
         }
@@ -598,7 +598,7 @@ public enum MobileBundleImporter {
         return (quota, isBuyout)
     }
 
-    private static func inferRole(id: String, nodeNames: [String]) -> String {
+    internal static func inferRole(id: String, nodeNames: [String]) -> String {
         let lower = id.lowercased()
         if lower.contains("mojie") || lower.contains("reserve") || lower.contains("backup") {
             return "reserve"
@@ -635,7 +635,7 @@ public enum MobileBundleImporter {
         return (data, http)
     }
 
-    private static func headerValue(_ name: String, in response: HTTPURLResponse) -> String? {
+    internal static func headerValue(_ name: String, in response: HTTPURLResponse) -> String? {
         for (k, v) in response.allHeaderFields {
             if String(describing: k).caseInsensitiveCompare(name) == .orderedSame {
                 return String(describing: v).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -644,7 +644,7 @@ public enum MobileBundleImporter {
         return nil
     }
 
-    private static func sanitizeIdentifier(_ raw: String) -> String {
+    internal static func sanitizeIdentifier(_ raw: String) -> String {
         let allowed = raw.lowercased().map { ch -> Character in
             if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
                 return ch
@@ -655,7 +655,7 @@ public enum MobileBundleImporter {
         return collapsed.isEmpty ? "provider" : collapsed
     }
 
-    private static func sha256Hex(_ data: Data) -> String {
+    internal static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

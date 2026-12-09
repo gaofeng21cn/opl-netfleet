@@ -1,0 +1,688 @@
+/* Responsive adaptation for iOS, iPadOS, and foldable iPhone Duo screens inside WKWebView.
+   Scoped strictly under .nf-app.nf-mobile so macOS desktop layout stability guarantees stay intact. */
+
+.nf-app.nf-mobile {
+  --nf-control-height: 40px;
+  --nf-radius-control: 10px;
+  --nf-mac-radius-card: 14px;
+  background: var(--nf-mac-stage-bg);
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.nf-app.nf-mobile .nf-stage {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  background: var(--nf-mac-stage-bg);
+}
+
+.nf-app.nf-mobile .nf-main {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 14px max(16px, env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  container-type: inline-size;
+  overflow-wrap: break-word;
+}
+
+.nf-app.nf-mobile :is(h1, h2, h3) {
+  text-wrap: balance;
+}
+
+.nf-app.nf-mobile p {
+  text-wrap: pretty;
+}
+
+/* Keep inputs >= 16px so iOS WKWebView never zooms on focus, and meet 44px touch target sizing. */
+.nf-app.nf-mobile :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  font-size: max(1rem, 16px);
+  min-block-size: 44px;
+}
+
+@media (pointer: coarse) {
+  .nf-app.nf-mobile :is(button, select, .nf-card-capsule, .nf-desktop-digest-row) {
+    min-block-size: 44px;
+  }
+}
+
+.nf-app.nf-mobile .nf-button-primary:disabled {
+  background: var(--nf-surface);
+  border-color: var(--nf-border);
+  color: var(--nf-muted);
+  opacity: 0.78;
+}
+
+.nf-app.nf-mobile .nf-config-content,
+.nf-app.nf-mobile .nf-config-content .nf-form-rows {
+  max-width: 100%;
+}
+
+/* Cloud onboarding & connection panels */
+.nf-cloud-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--nf-hairline);
+  border-radius: var(--nf-mac-radius-card);
+  background: var(--nf-surface);
+  box-shadow: var(--nf-mac-card-shadow);
+}
+
+.nf-cloud-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.nf-cloud-banner-main strong,
+.nf-cloud-banner-main small {
+  display: block;
+}
+
+.nf-cloud-banner-main small {
+  margin-top: 2px;
+  color: var(--nf-muted);
+  font-size: 12px;
+}
+
+.nf-cloud-card,
+.nf-app.nf-mobile .nf-cloud-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nf-cloud-head,
+.nf-app.nf-mobile .nf-cloud-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  height: auto;
+  min-height: 0;
+  padding-bottom: 12px;
+}
+
+@container (max-inline-size: 620px) {
+  .nf-app.nf-mobile .nf-cloud-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+}
+
+.nf-password-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.nf-password-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.nf-cloud-advanced {
+  border-radius: var(--nf-mac-radius-card);
+  border: 1px solid var(--nf-hairline);
+  overflow: hidden;
+}
+
+.nf-ssid-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nf-ssid-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--nf-radius-pill);
+  border: 1px solid var(--nf-accent-border);
+  background: var(--nf-accent-soft);
+  color: var(--nf-text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.nf-ssid-chip button {
+  border: 0;
+  background: transparent;
+  color: var(--nf-muted);
+  padding: 0 2px;
+  min-block-size: auto !important;
+  min-inline-size: auto !important;
+  cursor: pointer;
+}
+
+.nf-jetsam-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--nf-radius-pill);
+  background: var(--nf-mac-track);
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.nf-jetsam-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--nf-green);
+  border-radius: inherit;
+  transition: width 180ms ease;
+}
+
+.nf-jetsam-bar > span.is-warning {
+  background: var(--nf-amber);
+}
+
+.nf-jetsam-bar > span.is-critical {
+  background: var(--nf-red);
+}
+
+/* Unified section title links & EgressPanel responsive cards across phone, Duo, and iPad */
+.nf-app.nf-mobile .nf-desktop-section-title button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nf-app.nf-mobile .nf-exit-list-head {
+  display: none;
+}
+
+.nf-app.nf-mobile .nf-egress-list {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.nf-app.nf-mobile .nf-egress-panel {
+  padding: 14px 16px;
+  border: 1px solid var(--nf-hairline);
+  border-radius: var(--nf-mac-radius-card);
+  background: var(--nf-surface);
+  box-shadow: var(--nf-mac-card-shadow);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.nf-app.nf-mobile .nf-egress-row {
+  padding: 13px 15px;
+  border-bottom: 1px solid var(--nf-hairline);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.nf-app.nf-mobile .nf-egress-row:last-child {
+  border-bottom: 0;
+}
+
+.nf-app.nf-mobile .nf-egress-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.nf-app.nf-mobile .nf-egress-heading h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nf-app.nf-mobile .nf-egress-heading p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--nf-muted);
+}
+
+.nf-app.nf-mobile .nf-egress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nf-app.nf-mobile .nf-egress-actions button {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: var(--nf-radius-control);
+}
+
+.nf-app.nf-mobile .nf-egress-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--nf-radius-control);
+  background: var(--nf-mac-group-head);
+}
+
+.nf-app.nf-mobile .nf-egress-facts > div {
+  min-width: 0;
+}
+
+.nf-app.nf-mobile .nf-egress-facts dt {
+  color: var(--nf-muted);
+  font-size: 11px;
+  font-weight: 550;
+  margin-bottom: 2px;
+}
+
+.nf-app.nf-mobile .nf-egress-facts dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nf-app.nf-mobile .nf-egress-facts dd small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--nf-muted);
+}
+
+.nf-app.nf-mobile .nf-egress-details {
+  border-top: 1px solid var(--nf-hairline);
+  padding-top: 9px;
+  font-size: 12px;
+}
+
+.nf-app.nf-mobile .nf-egress-details summary {
+  color: var(--nf-accent);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.nf-app.nf-mobile .nf-egress-services {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.nf-app.nf-mobile .nf-egress-services li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border-radius: var(--nf-radius-control);
+  background: var(--nf-mac-group-head);
+}
+
+/* Providers summary grid & tables across phone, Duo, and iPad */
+.nf-app.nf-mobile .nf-policy-summary {
+  display: block;
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+
+.nf-app.nf-mobile .nf-policy-summary .nf-section-heading {
+  display: none;
+}
+
+.nf-app.nf-mobile .nf-policy-summary .nf-policy-grid,
+.nf-app.nf-mobile .nf-policy-summary .nf-policy-grid.is-five {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0;
+  border: 1px solid var(--nf-hairline);
+  border-radius: var(--nf-mac-radius-card);
+  background: var(--nf-surface);
+  box-shadow: var(--nf-mac-card-shadow);
+  overflow: hidden;
+}
+
+.nf-app.nf-mobile .nf-policy-summary .nf-policy-grid dl {
+  margin: 0;
+  padding: 10px 12px;
+  border-right: 1px solid var(--nf-hairline);
+  border-bottom: 1px solid var(--nf-hairline);
+  min-width: 0;
+}
+
+.nf-app.nf-mobile .nf-table-section {
+  background: transparent;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nf-app.nf-mobile .nf-table-wrap,
+.nf-app.nf-mobile .nf-master-detail .nf-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--nf-hairline);
+  border-radius: var(--nf-mac-radius-card);
+  background: var(--nf-surface);
+  box-shadow: var(--nf-mac-card-shadow);
+}
+
+.nf-app.nf-mobile .nf-region-table table,
+.nf-app.nf-mobile .nf-provider-table,
+.nf-app.nf-mobile .nf-master-detail.has-detail .nf-provider-table {
+  table-layout: auto;
+  width: max-content;
+  min-width: 100%;
+}
+
+.nf-app.nf-mobile .nf-region-table :is(th, td),
+.nf-app.nf-mobile .nf-provider-table :is(th, td),
+.nf-app.nf-mobile .nf-config-table :is(th, td) {
+  white-space: nowrap;
+  padding-inline: 12px;
+}
+
+.nf-app.nf-mobile .nf-region-table .nf-col-measurement,
+.nf-app.nf-mobile .nf-region-table .nf-col-history,
+.nf-app.nf-mobile .nf-region-table .nf-region-action {
+  width: auto;
+}
+
+.nf-app.nf-mobile .nf-region-action {
+  position: static;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* Regular widths (>= 621px: iPad Pro 13" portrait/landscape, iPhone Duo unfolded inner screen):
+   expand grids edge-to-edge cleanly without leaving dead right-hand whitespace. */
+@container (min-inline-size: 621px) {
+  .nf-app.nf-mobile .nf-main {
+    padding: 18px max(24px, env(safe-area-inset-right, 0px)) calc(32px + env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px));
+  }
+
+  .nf-app.nf-mobile .nf-policy-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  }
+
+  .nf-app.nf-mobile .nf-policy-grid.is-five {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
+}
+
+/* Compact widths (<= 620px: iPhone 375–430pt portrait & iPhone Duo folded cover 466pt) */
+@container (max-inline-size: 620px) {
+  .nf-app.nf-mobile .nf-main {
+    padding: 12px max(14px, env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
+  }
+
+  .nf-app.nf-mobile .nf-desktop-connection-main {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-connection-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-connection-actions button {
+    flex: 1 1 140px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status {
+    grid-template-columns: 1fr;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group {
+    border-right: 0;
+    border-bottom: 1px solid var(--nf-hairline);
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group:last-child {
+    border-bottom: 0;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-access-row {
+    flex-wrap: wrap;
+  }
+
+  .nf-app.nf-mobile .nf-form-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 12px 14px;
+    align-items: stretch;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-actions {
+    padding: 12px 14px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-actions > button {
+    flex: 1 1 auto;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-page-actions {
+    flex-wrap: wrap;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-page-actions > span {
+    flex-basis: 100%;
+    margin-bottom: 2px;
+  }
+
+  /* Transform fixed multi-column exit table rows into compact stacked cards */
+  .nf-app.nf-mobile .nf-exit-list-head {
+    display: none;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 8px;
+    column-gap: 10px;
+    padding: 12px 14px;
+    min-height: 0;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row h3 {
+    grid-column: 1;
+    grid-row: 1;
+    white-space: normal;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-actions {
+    grid-column: 2;
+    grid-row: 1;
+    justify-content: flex-end;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current > div {
+    min-width: 0;
+    flex: 1 1 120px;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current dt {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    color: var(--nf-muted);
+    font-size: 11px;
+    margin-bottom: 2px;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current dd {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-digest-row {
+    grid-template-columns: 76px minmax(0, 1fr) 14px;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  /* Config layout: turn left 152px sidebar into top horizontal pill strip */
+  .nf-app.nf-mobile .nf-config-layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .nf-app.nf-mobile .nf-config-nav-label {
+    display: none;
+  }
+
+  .nf-app.nf-mobile .nf-config-tabs {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 6px;
+    padding: 4px 0 6px;
+  }
+
+  .nf-app.nf-mobile .nf-config-tabs button {
+    width: auto;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid var(--nf-hairline);
+    background: var(--nf-surface);
+    border-radius: var(--nf-radius-pill);
+  }
+
+  .nf-app.nf-mobile .nf-config-tabs button.is-active {
+    border-color: var(--nf-accent-border);
+    background: var(--nf-accent-soft);
+  }
+
+  .nf-app.nf-mobile .nf-config-exit-body,
+  .nf-app.nf-mobile .nf-desktop-policy-exits {
+    grid-template-columns: 1fr;
+  }
+
+  .nf-app.nf-mobile .nf-policy-grid,
+  .nf-app.nf-mobile .nf-policy-grid.is-five {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .nf-app.nf-mobile .nf-master-detail.has-detail {
+    grid-template-columns: 1fr;
+  }
+
+  .nf-app.nf-mobile .nf-inspector {
+    margin: 14px 0 0;
+    padding: 14px 0 6px;
+    border-left: 0;
+    border-top: 1px solid var(--nf-hairline);
+  }
+
+  /* Tables on compact phones: maintain scrollable card integrity without column squish */
+  .nf-app.nf-mobile .nf-provider-table td small,
+  .nf-app.nf-mobile .nf-region-table td small {
+    white-space: normal;
+    min-width: 110px;
+  }
+
+  /* Transform Events table rows into vertical readable cards on phones */
+  .nf-app.nf-mobile .nf-event-table table,
+  .nf-app.nf-mobile .nf-event-table thead,
+  .nf-app.nf-mobile .nf-event-table tbody,
+  .nf-app.nf-mobile .nf-event-table tr,
+  .nf-app.nf-mobile .nf-event-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .nf-app.nf-mobile .nf-event-table thead {
+    display: none;
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody tr {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--nf-hairline);
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td {
+    height: auto;
+    padding: 2px 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td:first-child {
+    font-size: 11.5px;
+    color: var(--nf-muted);
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td:nth-child(2) {
+    font-weight: 600;
+  }
+
+  .nf-app.nf-mobile .nf-config-actions {
+    position: static;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nf-app.nf-mobile .nf-config-actions > div {
+    width: 100%;
+    margin-left: 0;
+    justify-content: stretch;
+  }
+
+  .nf-app.nf-mobile .nf-config-actions > div button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Explicit compact fallback synchronized from native UITraitCollection horizontalSizeClass */
+.nf-app.nf-mobile.nf-compact .nf-form-row {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.nf-app.nf-mobile.nf-compact .nf-desktop-status {
+  grid-template-columns: 1fr;
+}
+
+.nf-app.nf-mobile.nf-compact .nf-config-layout {
+  grid-template-columns: 1fr;
+}

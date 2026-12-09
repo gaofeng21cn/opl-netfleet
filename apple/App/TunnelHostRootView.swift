@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct TunnelHostRootView: View {
     @ObservedObject var controller: TunnelManagerController
+    @ObservedObject var webSession: NetFleetWebSession
     @Binding var selectedSection: AppNavigationSection
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -10,27 +11,47 @@ public struct TunnelHostRootView: View {
 
     public init(
         controller: TunnelManagerController,
+        webSession: NetFleetWebSession,
         selectedSection: Binding<AppNavigationSection> = .constant(.overview)
     ) {
         self.controller = controller
+        self.webSession = webSession
         self._selectedSection = selectedSection
+    }
+
+    private var isCompactLayout: Bool {
+        #if os(iOS)
+        return horizontalSizeClass != .regular
+        #else
+        return false
+        #endif
     }
 
     public var body: some View {
         Group {
             #if os(macOS)
             splitNavigationBody
-                .frame(minWidth: 920, minHeight: 620)
+                .frame(minWidth: 960, minHeight: 640)
             #else
-            if horizontalSizeClass == .regular {
+            if !isCompactLayout {
                 splitNavigationBody
             } else {
-                compactTabNavigationBody
+                compactNavigationBody
             }
             #endif
         }
-        .safeAreaInset(edge: .top) {
-            feedbackBannerOverlay
+        .onAppear {
+            webSession.updateSizeClass(isCompact: isCompactLayout)
+        }
+        #if os(iOS)
+        .onChange(of: horizontalSizeClass) { _ in
+            webSession.updateSizeClass(isCompact: isCompactLayout)
+        }
+        #endif
+        .onReceive(webSession.bridge.$reportedView) { nextView in
+            if let mapped = AppNavigationSection(rawValue: nextView), mapped != selectedSection {
+                selectedSection = mapped
+            }
         }
     }
 
@@ -38,25 +59,40 @@ public struct TunnelHostRootView: View {
         NavigationSplitView {
             List(selection: Binding<AppNavigationSection?>(
                 get: { selectedSection },
-                set: { if let next = $0 { selectedSection = next } }
+                set: { next in
+                    guard let next else { return }
+                    selectSection(next)
+                }
             )) {
-                Section("OPL NetFleet") {
-                    ForEach(AppNavigationSection.allCases) { section in
+                Section("策略与路由") {
+                    ForEach(AppNavigationSection.primarySections) { section in
                         Label(section.title, systemImage: section.systemImage)
                             .tag(section)
                     }
                 }
 
-                Section("隧道状态") {
+                Section("配置与诊断") {
+                    ForEach(AppNavigationSection.secondarySections) { section in
+                        Label(section.title, systemImage: section.systemImage)
+                            .tag(section)
+                    }
+                }
+
+                Section("运行状态") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(NetFleetFormatters.vpnStatusColor(controller.connectionStatus))
+                                .fill(webSession.bridge.demoMode ? Color.green : NetFleetFormatters.vpnStatusColor(controller.connectionStatus))
                                 .frame(width: 8, height: 8)
-                            Text(NetFleetFormatters.vpnStatusTitle(controller.connectionStatus))
+                            Text(webSession.bridge.demoMode ? "演示环境运行中" : NetFleetFormatters.vpnStatusTitle(controller.connectionStatus))
                                 .font(.caption.weight(.semibold))
                         }
-                        if let receipt = controller.mobileBundleReceipt {
+                        if controller.cloudStatus.connected {
+                            Text("OPL Cloud · \(controller.cloudStatus.name ?? controller.cloudStatus.siteID ?? "已连接")")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if let receipt = controller.mobileBundleReceipt {
                             Text(receipt.profileTitle)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -72,7 +108,15 @@ public struct TunnelHostRootView: View {
             #endif
         } detail: {
             NavigationStack {
-                detailContent(for: selectedSection)
+                NetFleetWebViewContainer(session: webSession)
+                    #if os(iOS)
+                    .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                    #endif
+                    .navigationTitle(selectedSection.title)
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
                     .toolbar {
                         sharedToolbarItems
                     }
@@ -80,57 +124,90 @@ public struct TunnelHostRootView: View {
         }
     }
 
-    private var compactTabNavigationBody: some View {
-        TabView(selection: $selectedSection) {
-            ForEach(AppNavigationSection.allCases) { section in
-                NavigationStack {
-                    detailContent(for: section)
-                        .toolbar {
-                            sharedToolbarItems
+    private var compactNavigationBody: some View {
+        NavigationStack {
+            NetFleetWebViewContainer(session: webSession)
+                #if os(iOS)
+                .ignoresSafeArea(edges: .horizontal)
+                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                #endif
+                .navigationTitle(selectedSection.title)
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    #if os(iOS)
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            selectSection(selectedSection == .regions ? .overview : .regions)
+                        } label: {
+                            Label(selectedSection == .regions ? "返回概览" : "地区", systemImage: selectedSection == .regions ? "chevron.left" : "globe")
                         }
+                    }
+                    #endif
+                    sharedToolbarItems
                 }
-                .tabItem {
-                    Label(section.title, systemImage: section.systemImage)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    compactBottomTabBar
                 }
-                .tag(section)
-            }
         }
     }
 
-    @ViewBuilder
-    private func detailContent(for section: AppNavigationSection) -> some View {
-        switch section {
-        case .overview:
-            OverviewTabView(controller: controller, selectedSection: $selectedSection)
-        case .egressRouting:
-            EgressRoutingTabView(controller: controller)
-        case .serviceCards:
-            ServiceCardsTabView(controller: controller)
-        case .cloudSubscriptions:
-            CloudSubscriptionsTabView(controller: controller)
-        case .networkSystem:
-            NetworkSystemTabView(controller: controller)
+    private var compactBottomTabBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 0) {
+                ForEach(AppNavigationSection.compactPrimaryTabs) { tab in
+                    let active = selectedSection == tab
+                    Button {
+                        selectSection(tab)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: tab.systemImage)
+                                .font(.system(size: 18, weight: active ? .semibold : .regular))
+                            Text(tab.title)
+                                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tab.title)
+                    .accessibilityAddTraits(active ? [.isSelected] : [])
+                }
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 2)
+            .background(.ultraThinMaterial)
         }
     }
 
     @ToolbarContentBuilder
     private var sharedToolbarItems: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Button {
+                    webSession.sendCommand("refresh")
                     Task { await controller.refreshLiveStatus() }
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
                 .disabled(controller.isBusy)
 
-                if controller.connectionStatus == .connected || controller.connectionStatus == .connecting {
+                if webSession.bridge.demoMode {
+                    Button(role: .destructive) {
+                        webSession.sendCommand("stop")
+                    } label: {
+                        Label("退出演示", systemImage: "xmark.circle")
+                    }
+                } else if controller.connectionStatus == .connected || controller.connectionStatus == .connecting {
                     Button(role: .destructive) {
                         controller.stopTunnel()
                     } label: {
                         Label("停止", systemImage: "stop.circle.fill")
                     }
-                } else {
+                } else if !controller.statusProjection.providers.isEmpty || controller.isInstalled {
                     Button {
                         Task { await controller.startTunnel() }
                     } label: {
@@ -141,46 +218,8 @@ public struct TunnelHostRootView: View {
         }
     }
 
-    @ViewBuilder
-    private var feedbackBannerOverlay: some View {
-        if let err = controller.lastError, !err.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-                Text(err)
-                    .font(.footnote)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    controller.clearNotice()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial)
-        } else if let notice = controller.bannerNotice, !notice.isEmpty {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark.seal.fill")
-                    .foregroundStyle(.green)
-                Text(notice)
-                    .font(.footnote)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    controller.clearNotice()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial)
-        }
+    private func selectSection(_ section: AppNavigationSection) {
+        selectedSection = section
+        webSession.sendCommand(section.rawValue)
     }
 }

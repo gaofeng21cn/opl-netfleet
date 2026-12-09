@@ -40,6 +40,34 @@ const messages: Record<string, string> = {
   config_apply_rollback_failed: '新配置应用失败，旧运行状态也未能完全恢复，请立即检查诊断信息。',
   config_invalid: '配置校验失败，请检查机场、地区、出口绑定与探针设置。',
   'not-authorized': '系统授权未完成，网络接管未启用。',
+  requires_2fa: '该账号已开启两步验证，请输入 6 位动态验证码。',
+  totp_required: '该账号已开启两步验证，请输入 6 位动态验证码。',
+  enroll_unauthorized: '邮箱、密码或授权令牌无效，请检查后重试。',
+  invalid_credentials: '邮箱或密码错误，请检查后重试。',
+  service_not_entitled: '当前 OPL Cloud 账号尚未开通 NetFleet Cloud 服务权限。',
+  site_limit: '当前账号接入站点数量已达上限，请在控制台清理旧站点后重试。',
+  site_exists: '该站点 ID 已被其他账户占用，请更换或留空自动分配。',
+  site_conflict: '站点标识冲突，请更换站点 ID 后重试。',
+  invalid_grant: '授权令牌无效或已过期，请重新生成后重试。',
+  invalid_grant_token: '授权令牌格式无效或已过期。',
+  invalid_device_token: '设备令牌格式无效，请检查为 43 位完整令牌。',
+  invalid_enroll_request: '登录或注册请求参数无效，请检查必填项。',
+  invalid_site_id: '站点 ID 仅支持小写字母、数字和连字符。',
+  invalid_site_name: '站点名称过长或包含非法字符。',
+  invalid_totp_code: '两步验证码格式无效，请输入 6–8 位数字。',
+  invalid_cloud_origin: 'Cloud 服务地址必须是有效的 HTTPS 地址。',
+  credentials_required: '请填写完整的邮箱与密码。',
+  rate_limited: '尝试过于频繁，请稍后再试。',
+  unsafe_sync_storage: '本机同步状态目录权限异常，请重启应用后重试。',
+  cloud_unreachable: '无法连接到 NetFleet Cloud 服务，请检查网络后重试。',
+  cloud_discovery_unreachable: '无法连接到 OPL Cloud 认证中心（cloud.medopl.com），请检查网络后重试。',
+  cloud_sync_unavailable: '本机云端同步模块尚未就绪。',
+  no_adoptable_subscriptions: '当前没有符合上传条件的 HTTPS 机场订阅。',
+  adopt_failed: '上传本地订阅到 OPL Cloud 失败，请稍后重试。',
+  demo_mode_readonly: '当前处于离线演示模式，登录账号或退出后可执行实际保存。',
+  tunnel_not_connected: '请先启动网络隧道，或确认当前未处于可信 Wi-Fi 自动旁路状态。',
+  no_valid_subscription_nodes: '订阅尚未包含可用节点，请检查来源后重试。',
+  mobile_bundle_invalid: '移动合成订阅链接无效，请复制完整的 opl-netfleet:// 或 HTTPS 链接。',
 };
 function message(error: unknown): string {
   if (typeof error === 'string') return messages[error] ?? error;
@@ -68,7 +96,7 @@ export class DesktopNetFleetClient implements BusinessClient {
 
   async readSnapshot(): Promise<DesktopSnapshot> {
     const value = await this.request<DesktopSnapshot>('/api/state');
-    if (value?.runtime?.platform !== 'macos' || typeof value.runtime.running !== 'boolean'
+    if (!value?.runtime || !['macos', 'ios', 'ipados'].includes(value.runtime.platform) || typeof value.runtime.running !== 'boolean'
       || typeof value.runtime.configured !== 'boolean' || !value.subscriptions || !value.network
       || !value.core || !Array.isArray(value.core.rows) || !Array.isArray(value.core.components)
       || !value.dashboard || typeof value.dashboard.available !== 'boolean'
@@ -107,4 +135,29 @@ export class DesktopNetFleetClient implements BusinessClient {
   // 更新检查只报告候选；面板安装是独立确认后的动作。
   updateCheck(force = false) { return this.action<UpdateStatus>('update-check', { force }); }
   updateDashboard() { return this.action<{ ok: boolean; version: string; previous: string | null }>('dashboard-update'); }
+  cloudEnroll(input: {
+    origin?: string;
+    cloud_origin?: string;
+    email?: string;
+    password?: string;
+    totp_code?: string;
+    grant_token?: string;
+    site_id?: string;
+    name?: string;
+    device_class?: 'router' | 'desktop' | 'mobile';
+  }) {
+    return this.action<{ ok?: boolean; ready?: boolean; message?: string }>('cloud-enroll', input);
+  }
+  cloudBind(input: { origin: string; site_id: string; name?: string; device_token: string }) {
+    return this.action<{ ok?: boolean; ready?: boolean; message?: string }>('cloud-bind', input);
+  }
+  cloudSync() { return this.action<{ ok?: boolean; message?: string }>('cloud-sync'); }
+  cloudAdopt() { return this.action<{ ok?: boolean; adopted_ids?: string[]; message?: string }>('cloud-adopt'); }
+  cloudDisconnect() { return this.action<{ ok?: boolean; message?: string }>('cloud-disconnect'); }
+  setOnDemand(enabled: boolean, trustedSSIDs: string[]) {
+    return this.action<{ ok?: boolean; message?: string }>('on-demand-set', { enabled, trusted_ssids: trustedSSIDs });
+  }
+  compactMemory() { return this.action<{ ok?: boolean; message?: string }>('compact-memory'); }
+  setDemoMode(enabled: boolean) { return this.action<{ ok?: boolean; message?: string }>('demo-mode', { enabled }); }
+  importMobileBundle(url: string) { return this.action<{ ok?: boolean; message?: string }>('mobile-bundle-import', { url }); }
 }
