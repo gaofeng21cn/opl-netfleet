@@ -104,6 +104,24 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         ):
             self.assertIn(required, combined)
 
+    def test_webview_lifecycle_and_command_serialization_regression_guards(self) -> None:
+        app_entry = (APPLE / "App" / "OPLNetFleetAppleApp.swift").read_text(encoding="utf-8")
+        self.assertIn("@StateObject private var store = AppSessionStore()", app_entry)
+        self.assertNotIn("struct OPLNetFleetAppleApp: App {\n    @StateObject private var controller:", app_entry)
+
+        container = (APPLE / "App" / "NetFleetWebViewContainer.swift").read_text(encoding="utf-8")
+        self.assertIn("func ensureWebView() -> WKWebView", container)
+        self.assertIn("JSONSerialization.data(withJSONObject: [command]", container)
+        self.assertNotIn("JSONEncoder().encode(command)", container)
+
+        bridge = (APPLE / "App" / "AppleDesktopAPIBridge.swift").read_text(encoding="utf-8")
+        self.assertIn("taskRegistry.markStopped(urlSchemeTask)", bridge)
+        self.assertNotIn("self.markTaskStopped(urlSchemeTask)", bridge)
+
+        root_view = (APPLE / "App" / "TunnelHostRootView.swift").read_text(encoding="utf-8")
+        self.assertIn(".ignoresSafeArea(.container, edges: [.bottom, .horizontal])", root_view)
+        self.assertIn(".ignoresSafeArea(.container, edges: .horizontal)", root_view)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,11 +3,10 @@ import UIKit
 #endif
 import SwiftUI
 
-@main
-struct OPLNetFleetAppleApp: App {
-    @StateObject private var controller: TunnelManagerController
-    @StateObject private var webSession: NetFleetWebSession
-    @State private var selectedSection: AppNavigationSection
+@MainActor
+private final class AppSessionStore: ObservableObject {
+    let controller: TunnelManagerController
+    let webSession: NetFleetWebSession
 
     init() {
         let controller = TunnelManagerController()
@@ -16,30 +15,36 @@ struct OPLNetFleetAppleApp: App {
         #else
         let initialCompact = false
         #endif
-        let session = NetFleetWebSession(controller: controller, initialCompact: initialCompact)
-        _controller = StateObject(wrappedValue: controller)
-        _webSession = StateObject(wrappedValue: session)
-        let rawInitial = ProcessInfo.processInfo.environment["OPL_NETFLEET_INITIAL_VIEW"] ?? "overview"
-        _selectedSection = State(initialValue: AppNavigationSection(rawValue: rawInitial) ?? .overview)
+        self.controller = controller
+        self.webSession = NetFleetWebSession(controller: controller, initialCompact: initialCompact)
     }
+}
+
+@main
+struct OPLNetFleetAppleApp: App {
+    @StateObject private var store = AppSessionStore()
+    @State private var selectedSection: AppNavigationSection = {
+        let rawInitial = ProcessInfo.processInfo.environment["OPL_NETFLEET_INITIAL_VIEW"] ?? "overview"
+        return AppNavigationSection(rawValue: rawInitial) ?? .overview
+    }()
 
     var body: some Scene {
         WindowGroup {
             TunnelHostRootView(
-                controller: controller,
-                webSession: webSession,
+                controller: store.controller,
+                webSession: store.webSession,
                 selectedSection: $selectedSection
             )
             .task {
-                await controller.reloadFromPreferences()
-                webSession.sendCommand("refresh")
+                await store.controller.reloadFromPreferences()
+                store.webSession.sendCommand("refresh")
             }
             .onOpenURL { incomingURL in
                 selectedSection = .providers
-                webSession.sendCommand("providers")
+                store.webSession.sendCommand("providers")
                 Task {
-                    await controller.handleIncomingURL(incomingURL)
-                    webSession.sendCommand("refresh")
+                    await store.controller.handleIncomingURL(incomingURL)
+                    store.webSession.sendCommand("refresh")
                 }
             }
         }

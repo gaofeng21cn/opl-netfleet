@@ -7,6 +7,39 @@ import WebKit
 import UIKit
 #endif
 
+private final class SchemeTaskRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelledTasks = Set<ObjectIdentifier>()
+
+    nonisolated func register(_ task: WKURLSchemeTask) -> ObjectIdentifier {
+        let oid = ObjectIdentifier(task)
+        lock.lock()
+        cancelledTasks.remove(oid)
+        lock.unlock()
+        return oid
+    }
+
+    nonisolated func markStopped(_ task: WKURLSchemeTask) {
+        let oid = ObjectIdentifier(task)
+        lock.lock()
+        cancelledTasks.insert(oid)
+        lock.unlock()
+    }
+
+    nonisolated func isStopped(_ oid: ObjectIdentifier) -> Bool {
+        lock.lock()
+        let stopped = cancelledTasks.contains(oid)
+        lock.unlock()
+        return stopped
+    }
+
+    nonisolated func clear(_ oid: ObjectIdentifier) {
+        lock.lock()
+        cancelledTasks.remove(oid)
+        lock.unlock()
+    }
+}
+
 @MainActor
 public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
     public static let appScheme = "netfleet-app"
@@ -20,8 +53,7 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
     @Published public private(set) var reportedSummary: String = "隧道已停止"
 
     private var demoState: DemoSandboxState
-    private let taskLock = NSLock()
-    private var cancelledTasks = Set<ObjectIdentifier>()
+    private nonisolated let taskRegistry = SchemeTaskRegistry()
 
     public init(controller: TunnelManagerController) {
         self.controller = controller
@@ -44,34 +76,6 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
 
     // MARK: - Task Tracking
 
-    private func registerTask(_ task: WKURLSchemeTask) -> ObjectIdentifier {
-        let oid = ObjectIdentifier(task)
-        taskLock.lock()
-        cancelledTasks.remove(oid)
-        taskLock.unlock()
-        return oid
-    }
-
-    private func markTaskStopped(_ task: WKURLSchemeTask) {
-        let oid = ObjectIdentifier(task)
-        taskLock.lock()
-        cancelledTasks.insert(oid)
-        taskLock.unlock()
-    }
-
-    private func isTaskCancelled(_ oid: ObjectIdentifier) -> Bool {
-        taskLock.lock()
-        let stopped = cancelledTasks.contains(oid)
-        taskLock.unlock()
-        return stopped
-    }
-
-    private func clearTask(_ oid: ObjectIdentifier) {
-        taskLock.lock()
-        cancelledTasks.remove(oid)
-        taskLock.unlock()
-    }
-
     private func finishTask(
         _ task: WKURLSchemeTask,
         oid: ObjectIdentifier,
@@ -79,8 +83,8 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
         headers: [String: String],
         body: Data
     ) {
-        guard !isTaskCancelled(oid) else {
-            clearTask(oid)
+        guard !taskRegistry.isStopped(oid) else {
+            taskRegistry.clear(oid)
             return
         }
         guard let url = task.request.url,
@@ -91,17 +95,17 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                   headerFields: headers
               )
         else {
-            clearTask(oid)
+            taskRegistry.clear(oid)
             return
         }
         task.didReceive(response)
-        if !isTaskCancelled(oid) {
+        if !taskRegistry.isStopped(oid) {
             task.didReceive(body)
         }
-        if !isTaskCancelled(oid) {
+        if !taskRegistry.isStopped(oid) {
             task.didFinish()
         }
-        clearTask(oid)
+        taskRegistry.clear(oid)
     }
 
     // MARK: - Request Dispatch
@@ -757,16 +761,14 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
 
 extension AppleDesktopAPIBridge: WKURLSchemeHandler {
     public nonisolated func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let oid = taskRegistry.register(urlSchemeTask)
         Task { @MainActor in
-            let oid = self.registerTask(urlSchemeTask)
             await self.handleRequest(task: urlSchemeTask, oid: oid)
         }
     }
 
     public nonisolated func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-        Task { @MainActor in
-            self.markTaskStopped(urlSchemeTask)
-        }
+        taskRegistry.markStopped(urlSchemeTask)
     }
 }
 

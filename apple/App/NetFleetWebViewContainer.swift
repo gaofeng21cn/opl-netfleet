@@ -11,13 +11,29 @@ import AppKit
 @MainActor
 public final class NetFleetWebSession: ObservableObject {
     public let bridge: AppleDesktopAPIBridge
-    public let webView: WKWebView
+    private var _webView: WKWebView?
     private var lastIsCompact: Bool = false
+    private var pendingCommands: [String] = []
+    private var hasStartedInitialLoad: Bool = false
+
+    public var existingWebView: WKWebView? {
+        _webView
+    }
+
+    public var webView: WKWebView {
+        ensureWebView()
+    }
 
     public init(controller: TunnelManagerController, initialCompact: Bool = false) {
-        let bridge = AppleDesktopAPIBridge(controller: controller)
-        self.bridge = bridge
+        self.bridge = AppleDesktopAPIBridge(controller: controller)
         self.lastIsCompact = initialCompact
+    }
+
+    @discardableResult
+    public func ensureWebView() -> WKWebView {
+        if let existing = _webView {
+            return existing
+        }
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -29,7 +45,7 @@ public final class NetFleetWebSession: ObservableObject {
         let validViews = ["overview", "exits", "providers", "regions", "config", "events"]
         var bootstrapLines = [
             "window.__netfleetNativeChrome = true;",
-            "document.documentElement.dataset.nfSizeClass = '\(initialCompact ? "compact" : "regular")';",
+            "document.documentElement.dataset.nfSizeClass = '\(lastIsCompact ? "compact" : "regular")';",
         ]
         if validViews.contains(initialView) {
             bootstrapLines.append("if (!location.hash) { location.hash = '#\(initialView)'; }")
@@ -47,16 +63,40 @@ public final class NetFleetWebSession: ObservableObject {
         webView.scrollView.backgroundColor = .systemGroupedBackground
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         #endif
-        self.webView = webView
-        webView.load(URLRequest(url: bridge.launchURL))
+        self._webView = webView
+
+        if !hasStartedInitialLoad {
+            hasStartedInitialLoad = true
+            webView.load(URLRequest(url: bridge.launchURL))
+        }
+
+        if !pendingCommands.isEmpty {
+            let queued = pendingCommands
+            pendingCommands.removeAll()
+            for cmd in queued {
+                dispatchCommand(cmd, to: webView)
+            }
+        }
+
+        return webView
     }
 
     public func sendCommand(_ command: String) {
-        guard let encoded = try? JSONEncoder().encode(command),
-              let literal = String(data: encoded, encoding: .utf8)
+        guard let webView = _webView else {
+            if pendingCommands.count < 16 {
+                pendingCommands.append(command)
+            }
+            return
+        }
+        dispatchCommand(command, to: webView)
+    }
+
+    private func dispatchCommand(_ command: String, to webView: WKWebView) {
+        guard let encoded = try? JSONSerialization.data(withJSONObject: [command], options: []),
+              let arrayLiteral = String(data: encoded, encoding: .utf8)
         else { return }
         webView.evaluateJavaScript(
-            "window.dispatchEvent(new CustomEvent('netfleet-command', { detail: \(literal) }));",
+            "window.dispatchEvent(new CustomEvent('netfleet-command', { detail: (\(arrayLiteral))[0] }));",
             completionHandler: nil
         )
     }
@@ -64,6 +104,7 @@ public final class NetFleetWebSession: ObservableObject {
     public func updateSizeClass(isCompact: Bool) {
         guard isCompact != lastIsCompact else { return }
         lastIsCompact = isCompact
+        guard let webView = _webView else { return }
         let label = isCompact ? "compact" : "regular"
         webView.evaluateJavaScript(
             "document.documentElement.dataset.nfSizeClass = '\(label)'; window.dispatchEvent(new Event('netfleet-size-class'));",
@@ -73,6 +114,7 @@ public final class NetFleetWebSession: ObservableObject {
 
     public func syncAccentIfNeeded() {
         #if os(iOS)
+        guard let webView = _webView else { return }
         let trait = webView.traitCollection
         if let resolved = UIColor.tintColor.resolvedColor(with: trait).cgColor.components, resolved.count >= 3 {
             let r = Int((resolved[0] * 255).rounded())
@@ -86,68 +128,102 @@ public final class NetFleetWebSession: ObservableObject {
 }
 
 #if os(iOS)
+private final class WebViewHostContainer: UIView {
+    weak var session: NetFleetWebSession?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, let session else { return }
+        attach(session.ensureWebView())
+    }
+
+    func attach(_ wv: WKWebView) {
+        guard wv.superview !== self else { return }
+        wv.removeFromSuperview()
+        wv.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(wv)
+        NSLayoutConstraint.activate([
+            wv.leadingAnchor.constraint(equalTo: leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: trailingAnchor),
+            wv.topAnchor.constraint(equalTo: topAnchor),
+            wv.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+}
+
 public struct NetFleetWebViewContainer: UIViewRepresentable {
-    @ObservedObject var session: NetFleetWebSession
+    let session: NetFleetWebSession
 
     public init(session: NetFleetWebSession) {
         self.session = session
     }
 
     public func makeUIView(context: Context) -> UIView {
-        let host = UIView(frame: .zero)
+        let host = WebViewHostContainer(frame: .zero)
         host.backgroundColor = .clear
-        attachWebView(to: host)
+        host.session = session
+        let wv = session.ensureWebView()
+        if wv.superview == nil {
+            host.attach(wv)
+        }
         return host
     }
 
     public func updateUIView(_ uiView: UIView, context: Context) {
-        attachWebView(to: uiView)
-    }
-
-    private func attachWebView(to container: UIView) {
-        let wv = session.webView
-        guard wv.superview !== container else { return }
-        wv.removeFromSuperview()
-        wv.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(wv)
-        NSLayoutConstraint.activate([
-            wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            wv.topAnchor.constraint(equalTo: container.topAnchor),
-            wv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+        guard let host = uiView as? WebViewHostContainer else { return }
+        host.session = session
+        if host.window != nil || session.existingWebView?.superview == nil {
+            host.attach(session.ensureWebView())
+        }
     }
 }
 #elseif os(macOS)
+private final class WebViewHostNSContainer: NSView {
+    weak var session: NetFleetWebSession?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let session else { return }
+        attach(session.ensureWebView())
+    }
+
+    func attach(_ wv: WKWebView) {
+        guard wv.superview !== self else { return }
+        wv.removeFromSuperview()
+        wv.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(wv)
+        NSLayoutConstraint.activate([
+            wv.leadingAnchor.constraint(equalTo: leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: trailingAnchor),
+            wv.topAnchor.constraint(equalTo: topAnchor),
+            wv.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+}
+
 public struct NetFleetWebViewContainer: NSViewRepresentable {
-    @ObservedObject var session: NetFleetWebSession
+    let session: NetFleetWebSession
 
     public init(session: NetFleetWebSession) {
         self.session = session
     }
 
     public func makeNSView(context: Context) -> NSView {
-        let host = NSView(frame: .zero)
-        attachWebView(to: host)
+        let host = WebViewHostNSContainer(frame: .zero)
+        host.session = session
+        let wv = session.ensureWebView()
+        if wv.superview == nil {
+            host.attach(wv)
+        }
         return host
     }
 
     public func updateNSView(_ nsView: NSView, context: Context) {
-        attachWebView(to: nsView)
-    }
-
-    private func attachWebView(to container: NSView) {
-        let wv = session.webView
-        guard wv.superview !== container else { return }
-        wv.removeFromSuperview()
-        wv.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(wv)
-        NSLayoutConstraint.activate([
-            wv.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            wv.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            wv.topAnchor.constraint(equalTo: container.topAnchor),
-            wv.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+        guard let host = nsView as? WebViewHostNSContainer else { return }
+        host.session = session
+        if host.window != nil || session.existingWebView?.superview == nil {
+            host.attach(session.ensureWebView())
+        }
     }
 }
 #endif
