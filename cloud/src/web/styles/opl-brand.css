@@ -57,7 +57,8 @@
     align-items: center;
     gap: 5px;
     min-width: 0;
-    flex-shrink: 0;
+    max-width: 100%;
+    flex-shrink: 1;
   }
 
   .opl-brand-lockup {
@@ -71,6 +72,7 @@
     color: var(--ink-primary);
     text-decoration: none;
     min-width: 0;
+    max-width: 100%;
     font: inherit;
     cursor: pointer;
     transition: background-color 130ms ease;
@@ -122,6 +124,7 @@
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
+    min-width: 0;
     white-space: nowrap;
     line-height: 1.2;
   }
@@ -146,6 +149,50 @@
     font-weight: 560;
     letter-spacing: -0.012em;
     color: var(--ink-secondary);
+  }
+
+  /* Compact two-line brand lockup inside the fixed-width sidebar & mobile drawer */
+  .sidebar-head .opl-brand-anchor {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .sidebar-head .opl-brand-lockup {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    padding: 4px 6px 4px 4px;
+    text-align: left;
+  }
+
+  .sidebar-head .opl-brand-wordmark {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    line-height: 1.15;
+  }
+
+  .sidebar-head .opl-brand-sep {
+    display: none;
+  }
+
+  .sidebar-head .opl-brand-parent {
+    font-size: 10.5px;
+    font-weight: 560;
+    letter-spacing: 0.01em;
+    color: var(--ink-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .sidebar-head .opl-brand-product {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--ink-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .opl-switcher {
@@ -187,7 +234,7 @@
     top: calc(100% + 8px);
     left: 0;
     z-index: 120;
-    width: min(312px, calc(100vw - 28px));
+    width: min(312px, calc(100vw - 24px));
     border-radius: 12px;
     border: 1px solid var(--border-strong);
     background: var(--bg-surface);
@@ -348,9 +395,21 @@
   .topbar-collapsed-brand {
     display: none;
     align-items: center;
+    flex-shrink: 0;
   }
 
   @media (min-width: 721px) {
+    .app-shell.is-sidebar-collapsed .sidebar-head .opl-brand-anchor {
+      flex: 0 0 auto;
+      justify-content: center;
+    }
+
+    .app-shell.is-sidebar-collapsed .sidebar-head .opl-brand-lockup {
+      flex: 0 0 auto;
+      padding: 4px;
+      gap: 0;
+    }
+
     .app-shell.is-sidebar-collapsed .sidebar-head .opl-switcher,
     .app-shell.is-sidebar-collapsed .sidebar-head .opl-brand-wordmark {
       display: none;
@@ -361,37 +420,84 @@
     }
   }
 
-  @media (max-width: 720px) {
-    .topbar-collapsed-brand {
-      display: inline-flex;
+  @media (min-width: 721px) and (max-width: 1080px) {
+    .app-shell.is-sidebar-collapsed .topbar-collapsed-brand .opl-brand-parent,
+    .app-shell.is-sidebar-collapsed .topbar-collapsed-brand .opl-brand-sep {
+      display: none;
     }
-    .topbar-collapsed-brand .opl-brand-wordmark {
+
+    .app-shell.is-sidebar-collapsed .topbar-collapsed-brand .opl-brand-product {
+      font-weight: 640;
+      color: var(--ink-primary);
+    }
+  }
+
+  @media (min-width: 721px) and (max-width: 820px) {
+    .app-shell.is-sidebar-collapsed .topbar-collapsed-brand .opl-brand-wordmark {
       display: none;
     }
   }
 
+  @media (max-width: 720px) {
+    .topbar-collapsed-brand {
+      display: inline-flex;
+    }
+
+    .topbar-collapsed-brand .opl-brand-wordmark {
+      display: none;
+    }
+
+    .topbar-collapsed-brand .opl-switcher__panel {
+      position: fixed;
+      top: calc(var(--topbar-h) + 6px);
+      left: 12px;
+      width: min(312px, calc(100vw - 24px));
+    }
+  }
+
   @media (max-width: 520px) {
+    .login-topbar-inner {
+      padding: 0 12px;
+    }
+
+    .login-card {
+      padding: 22px 18px;
+    }
+
     .opl-brand-anchor {
       gap: 3px;
     }
+
     .opl-brand-lockup {
       gap: 7px;
       padding: 4px;
     }
+
     .opl-brand-icon {
       width: 24px;
       height: 24px;
       border-radius: 6px;
     }
+
     .opl-brand-wordmark {
       gap: 5px;
     }
+
     .opl-brand-parent,
     .opl-brand-product {
       font-size: 13.5px;
     }
+
     .opl-brand-sep {
       font-size: 12.5px;
+    }
+
+    .sidebar-head .opl-brand-parent {
+      font-size: 10.5px;
+    }
+
+    .sidebar-head .opl-brand-product {
+      font-size: 13.5px;
     }
   }
 }
