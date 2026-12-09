@@ -4,6 +4,15 @@ USE_PROCD=1
 START=95
 STOP=05
 
+# OpenWrt apk post-upgrade runs default_postinst ("$i" start) before our
+# postinst body checks core_preserved. Short-circuit here (before rc.common
+# enters USE_PROCD's start() -> rc_procd/procd_close_service), otherwise
+# start_service() returning early submits an empty instance set to procd and
+# terminates the live mihomo core.
+if [ "${action:-}" = start ] && [ -e /tmp/opl-netfleet-package-upgrade-state ] && [ "${NETFLEET_PACKAGE_RESTORE:-0}" != 1 ]; then
+	exit 0
+fi
+
 extra_command update_subscription 'Refresh one configured native subscription'
 extra_command reconcile 'Reconcile native core lifecycle events'
 
