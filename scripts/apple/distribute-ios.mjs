@@ -306,7 +306,7 @@ async function ensureBundleIdsAndCapabilities(asc, hostBundleId) {
       created = true;
     }
 
-    const capsResp = await asc.get(`/v1/bundleIds/${encodeURIComponent(bundle.id)}/bundleIdCapabilities?limit=50`);
+    const capsResp = await asc.get(`/v1/bundleIds/${encodeURIComponent(bundle.id)}/bundleIdCapabilities`);
     const existingCaps = new Set((capsResp?.data ?? []).map((c) => c.attributes?.capabilityType));
     const addedCaps = [];
     for (const capType of requiredCaps) {
