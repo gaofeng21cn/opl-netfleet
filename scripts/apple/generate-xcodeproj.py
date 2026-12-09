@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +46,16 @@ def read_product_version(repo_root: Path = ROOT) -> str:
     return ver
 
 
+def read_build_number(repo_root: Path = ROOT) -> str:
+    plist_path = repo_root / "desktop" / "app" / "Info.plist"
+    if plist_path.is_file():
+        info = plistlib.loads(plist_path.read_bytes())
+        val = str(info.get("CFBundleVersion", "")).strip()
+        if re.fullmatch(r"[1-9][0-9]*", val):
+            return val
+    return "1"
+
+
 def verify_cabi_alignment(repo_root: Path = ROOT) -> None:
     header = repo_root / "apple" / "corebind" / "include" / "NetFleetCoreC.h"
     if not header.is_file():
@@ -62,7 +73,11 @@ def verify_cabi_alignment(repo_root: Path = ROOT) -> None:
             raise RuntimeError(f"GeneratedCABIAdapter.swift does not reference {sym}")
 
 
-def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet.apple") -> str:
+def render_pbxproj(
+    version: str,
+    build_number: str = "1",
+    bundle_prefix: str = "com.onepersonlab.netfleet.apple",
+) -> str:
     shared_files = [
         "NetFleetConstants.swift",
         "OnDemandRuleBuilder.swift",
@@ -114,6 +129,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
         ftype = "text.plist.entitlements" if f.endswith(".entitlements") else "text.plist.xml"
         file_refs[f"Config/{f}"] = (pbx_id(f"fileref:Config/{f}"), ftype, f, "<group>")
 
+    assets_ref_id = pbx_id("fileref:Resources/Assets.xcassets")
     builtin_ref_id = pbx_id("fileref:Resources/builtin")
     xcfw_ref_id = pbx_id("fileref:NetFleetCore.xcframework")
     ne_fw_ref_id = pbx_id("fileref:NetworkExtension.framework")
@@ -152,8 +168,10 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
     for bf_id, ref_id in tunnel_fw_bfs:
         build_files.append((bf_id, ref_id, ""))
 
+    host_assets_bf_id = pbx_id("buildfile:host:Assets.xcassets")
     host_builtin_bf_id = pbx_id("buildfile:host:builtin")
     tunnel_builtin_bf_id = pbx_id("buildfile:tunnel:builtin")
+    build_files.append((host_assets_bf_id, assets_ref_id, ""))
     build_files.append((host_builtin_bf_id, builtin_ref_id, ""))
     build_files.append((tunnel_builtin_bf_id, builtin_ref_id, ""))
 
@@ -244,6 +262,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
             f"path = {pbx_str(fname)}; sourceTree = {pbx_str(stree)}; }};"
         )
     lines.extend([
+        f'\t\t{assets_ref_id} = {{isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; }};',
         f'\t\t{builtin_ref_id} = {{isa = PBXFileReference; lastKnownFileType = folder; path = builtin; sourceTree = "<group>"; }};',
         f'\t\t{xcfw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = NetFleetCore.xcframework; path = "../.build/apple/NetFleetCore.xcframework"; sourceTree = "<group>"; }};',
         f"\t\t{ne_fw_ref_id} = {{isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; }};",
@@ -323,6 +342,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
         f"\t\t{res_group_id} = {{",
         "\t\t\tisa = PBXGroup;",
         "\t\t\tchildren = (",
+        f"\t\t\t\t{assets_ref_id},",
         f"\t\t\t\t{builtin_ref_id},",
         "\t\t\t);",
         "\t\t\tpath = Resources;",
@@ -413,7 +433,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
         "/* End PBXProject section */",
         "",
         "/* Begin PBXResourcesBuildPhase section */",
-        f"\t\t{host_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({host_builtin_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
+        f"\t\t{host_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({host_assets_bf_id}, {host_builtin_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
         f"\t\t{tunnel_res_phase_id} = {{isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = ({tunnel_builtin_bf_id}, ); runOnlyForDeploymentPostprocessing = 0; }};",
         "/* End PBXResourcesBuildPhase section */",
         "",
@@ -455,7 +475,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
             "\t\t\t\tCLANG_ENABLE_MODULES = YES;",
             "\t\t\t\tCLANG_ENABLE_OBJC_ARC = YES;",
             "\t\t\t\tCODE_SIGN_STYLE = Automatic;",
-            "\t\t\t\tCURRENT_PROJECT_VERSION = 1;",
+            f"\t\t\t\tCURRENT_PROJECT_VERSION = {pbx_str(build_number)};",
             "\t\t\t\tENABLE_USER_SCRIPT_SANDBOXING = NO;",
             "\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 16.0;",
             "\t\t\t\tMACOSX_DEPLOYMENT_TARGET = 13.0;",
@@ -478,6 +498,7 @@ def render_pbxproj(version: str, bundle_prefix: str = "com.onepersonlab.netfleet
             f"\t\t{cfg_id} = {{",
             "\t\t\tisa = XCBuildConfiguration;",
             "\t\t\tbuildSettings = {",
+            "\t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;",
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;',
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;',
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;',
@@ -552,17 +573,21 @@ def render_shared_scheme() -> str:
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
+   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
 </Scheme>
 """
 
 
 def generate_project(repo_root: Path = ROOT, bundle_prefix: str = "com.onepersonlab.netfleet.apple") -> Path:
     version = read_product_version(repo_root)
+    build_number = read_build_number(repo_root)
     verify_cabi_alignment(repo_root)
     xcodeproj_dir = repo_root / "apple" / "OPLNetFleetApple.xcodeproj"
     xcodeproj_dir.mkdir(parents=True, exist_ok=True)
     (xcodeproj_dir / "project.pbxproj").write_text(
-        render_pbxproj(version=version, bundle_prefix=bundle_prefix), encoding="utf-8"
+        render_pbxproj(version=version, build_number=build_number, bundle_prefix=bundle_prefix),
+        encoding="utf-8",
     )
     scheme_dir = xcodeproj_dir / "xcshareddata" / "xcschemes"
     scheme_dir.mkdir(parents=True, exist_ok=True)

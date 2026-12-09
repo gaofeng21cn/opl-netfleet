@@ -34,6 +34,12 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         self.assertIn('SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";', first)
         self.assertIn('path = "../.build/apple/NetFleetCore.xcframework";', first)
         self.assertIn("dstSubfolderSpec = 13;", first)
+        self.assertIn("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;", first)
+        self.assertIn("Assets.xcassets", first)
+        scheme = (self.xcodeproj / "xcshareddata" / "xcschemes" / "OPLNetFleetHost.xcscheme").read_text(encoding="utf-8")
+        self.assertIn("<ArchiveAction", scheme)
+        icon_png = APPLE / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
+        self.assertTrue(icon_png.is_file())
         for expected_file in (
             "ControlPlaneModels.swift",
             "MobileBundleImporter.swift",
@@ -51,6 +57,8 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         tunnel_plist = plistlib.loads((APPLE / "Config" / "Tunnel-Info.plist").read_bytes())
         self.assertEqual("APPL", host_plist["CFBundlePackageType"])
         self.assertEqual("XPC!", tunnel_plist["CFBundlePackageType"])
+        self.assertFalse(host_plist["ITSAppUsesNonExemptEncryption"])
+        self.assertTrue(host_plist.get("NSLocalNetworkUsageDescription"))
         url_types = host_plist.get("CFBundleURLTypes", [])
         self.assertTrue(any("opl-netfleet" in item.get("CFBundleURLSchemes", []) for item in url_types))
         ext = tunnel_plist["NSExtension"]
