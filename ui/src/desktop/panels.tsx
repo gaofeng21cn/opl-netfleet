@@ -68,31 +68,16 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
         </section>
       );
     }
-    const mobileGroups = [
-      {
-        title: '运行概况',
-        items: [
-          ['运行模式', demoMode ? '离线演示' : runtime.running ? 'NetFleet 增强隧道' : '直连 / 待机'],
-          ['代理核心', runtime.running ? runtime.version || 'Mihomo 内核' : runtime.configured ? '已编译就绪' : '未配置'],
-          ...runtime.running && runtime.ports.mixed > 0 ? [['本地监听', `127.0.0.1:${runtime.ports.mixed}`]] : [],
-        ],
-      },
-      {
-        title: '可信 Wi-Fi 旁路',
-        items: [
-          ['自动旁路', apple?.onDemandEnabled ? '已启用' : '未启用'],
-          ['可信 SSID', apple?.trustedSSIDs?.length ? apple.trustedSSIDs.join('、') : '未配置'],
-          ['自动选优', demoMode || runtime.running ? automatic : '随隧道启动'],
-        ],
-      },
-      {
-        title: '云端同步',
-        items: [
-          ['OPL Cloud', snapshot.cloud?.connected ? snapshot.cloud.name || snapshot.cloud.site_id || '已连接' : '未连接'],
-          ['托管订阅', `${Object.keys(snapshot.subscriptions).length} 项`],
-          ...apple?.jetsam ? [['扩展内存', `${(apple.jetsam.physFootprintBytes / (1024 * 1024)).toFixed(1)} / ${Math.round(apple.jetsam.hardLimitBytes / (1024 * 1024))} MB`]] : [],
-        ],
-      },
+    const mobileMetrics = [
+      ['运行核心', demoMode ? '离线演示' : runtime.running ? runtime.version || 'Mihomo 内核' : '已编译就绪'],
+      ['自动选优', demoMode || runtime.running ? automatic : '随隧道启动'],
+      ['OPL Cloud', snapshot.cloud?.connected ? snapshot.cloud.name || snapshot.cloud.site_id || '已连接' : '未连接'],
+      [
+        apple?.jetsam ? '订阅与内存' : '托管订阅',
+        apple?.jetsam
+          ? `${Object.keys(snapshot.subscriptions).length} 项 · ${(apple.jetsam.physFootprintBytes / (1024 * 1024)).toFixed(1)} MB`
+          : `${Object.keys(snapshot.subscriptions).length} 项`,
+      ],
     ];
     return (
       <section className="nf-desktop-connection" aria-label="连接控制">
@@ -107,7 +92,7 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
             </h2>
             <p>
               {demoMode
-                ? '演示模式 · 可离线浏览双主干分流、地区切换与云端下发界面'
+                ? '演示模式 · 双主干智能分流与自动选优已就绪'
                 : runtime.running
                   ? `PacketTunnel 全设备接管已激活${runtime.ports.mixed > 0 ? ` · 127.0.0.1:${runtime.ports.mixed}` : ''}`
                   : runtime.configured
@@ -126,14 +111,24 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
                 退出演示
               </button>
             ) : runtime.running ? (
-              <button
-                type="button"
-                className="nf-button-secondary"
-                disabled={disabled}
-                onClick={() => void run('停止隧道', () => client.disable())}
-              >
-                停止隧道
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="nf-button-primary"
+                  disabled={disabled}
+                  onClick={() => void run('节点实测与选优', () => client.serviceProbe())}
+                >
+                  立即测速
+                </button>
+                <button
+                  type="button"
+                  className="nf-button-secondary"
+                  disabled={disabled}
+                  onClick={() => void run('停止隧道', () => client.disable())}
+                >
+                  停止隧道
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -146,12 +141,12 @@ export function RuntimeControls({ snapshot, disabled, client, run, networkReques
             )}
           </div>
         </div>
-        <div className="nf-status-strip nf-desktop-status" aria-label="运行状态">
-          {mobileGroups.map(group => (
-            <section className="nf-status-group" key={group.title} aria-label={group.title}>
-              <h3>{group.title}</h3>
-              <dl>{group.items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-            </section>
+        <div className="nf-mobile-metrics" aria-label="运行状态">
+          {mobileMetrics.map(([label, value]) => (
+            <dl key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </dl>
           ))}
         </div>
         <fieldset className="nf-desktop-access" disabled={disabled}>
@@ -300,7 +295,7 @@ export function DesktopTools({ snapshot, disabled, client, run, section }: { sna
     if (!saveBackupThroughHost(contents)) { const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'netfleet-backup.json'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
   };
   return <>
-    {section === 'connections' && <section className="nf-table-section"><div className="nf-section-heading"><h2>当前连接</h2><button className="nf-button-secondary" disabled={disabled} onClick={() => void run('读取当前连接', async () => { setConnections(await client.connections()); })}>读取连接</button></div>{connections ? <><p className="nf-management-note">{connections.truncated ? '结果已截断，只显示本次返回的连接。' : `本次读取 ${connections.connections.length} 条活动连接。`}</p><div className="nf-table-wrap"><table><thead><tr><th>目标</th><th>网络</th><th>命中规则</th><th>实际链路</th></tr></thead><tbody>{connections.connections.map((item, index) => <tr key={index}><td>{item.destination}{item.destination_port ? `:${item.destination_port}` : ''}</td><td>{item.network || '未提供'}</td><td>{item.rule || '未提供'}</td><td>{item.chains.join(' → ') || '未提供'}</td></tr>)}{connections.connections.length === 0 && <tr><td colSpan={4}>当前没有活动连接。</td></tr>}</tbody></table></div></> : <p className="nf-empty">尚未读取当前连接。</p>}</section>}
+    {section === 'connections' && <section className="nf-table-section"><div className="nf-section-heading"><h2>当前连接</h2><button className="nf-button-secondary" disabled={disabled} onClick={() => void run('读取当前连接', async () => { setConnections(await client.connections()); })}>读取连接</button></div>{connections ? <><p className="nf-management-note">{connections.truncated ? '结果已截断，只显示本次返回的连接。' : `本次读取 ${connections.connections.length} 条活动连接。`}</p><div className="nf-table-wrap nf-connections-table"><table><thead><tr><th>目标</th><th>网络</th><th>命中规则</th><th>实际链路</th></tr></thead><tbody>{connections.connections.map((item, index) => <tr key={index}><td className="nf-col-name" data-label="目标">{item.destination}{item.destination_port ? `:${item.destination_port}` : ''}</td><td data-label="网络">{item.network || '未提供'}</td><td data-label="命中规则">{item.rule || '未提供'}</td><td data-label="实际链路">{item.chains.join(' → ') || '未提供'}</td></tr>)}{connections.connections.length === 0 && <tr><td colSpan={4}>当前没有活动连接。</td></tr>}</tbody></table></div></> : <p className="nf-empty">尚未读取当前连接。</p>}</section>}
     {section === 'logs' && <section className="nf-log-section"><div className="nf-section-heading"><h2>Mihomo 日志</h2><button className="nf-button-secondary" disabled={disabled} onClick={() => void run('读取日志', async () => { setLogs((await client.logs()).text); })}>读取日志</button></div><pre>{logs === null ? '尚未读取日志。' : logs || '当前没有日志。'}</pre></section>}
     {section === 'backup' && <section className="nf-config-section"><div className="nf-config-section-heading"><h2>配置备份</h2><p>包含私有配置与订阅，请保存到可信位置。恢复前必须停止当前代理。</p></div>{error && <p className="nf-inline-warning" role="alert">{error}</p>}<fieldset disabled={disabled} className="nf-desktop-fieldset"><div className="nf-desktop-actions"><button className="nf-button-secondary" disabled={!snapshot.runtime.configured} onClick={() => void run('导出备份', exportBackup)}>导出备份</button><DesktopFilePicker label="选择备份…" accept=".json,application/json" disabled={disabled || snapshot.runtime.running} onFile={file => { void file.text().then(text => { setRestore(parseObject(text)); setError(null); }).catch(reason => setError(failure(reason))); }} /></div></fieldset></section>}
     {restore && <ConfirmDialog title="恢复本机备份" description="将替换当前本机基础配置、业务策略与机场订阅。" confirmLabel="恢复备份" busy={disabled} onCancel={() => setRestore(null)} onConfirm={() => { void run('恢复备份', () => client.action('backup-restore', { backup: restore })).then(() => setRestore(null)); }} />}

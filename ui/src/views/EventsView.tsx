@@ -55,10 +55,13 @@ export function EventsView({ snapshot, status, connections, connectionsLoading, 
           <thead><tr><th>时间</th><th>操作</th><th>来源</th><th>出口</th><th className="nf-col-wide">结果</th><th>延迟</th><th className="nf-col-wide">原因</th></tr></thead>
           <tbody>{visibleRows.map((event, index) => (
             <tr key={`${event.at}-${index}`}>
-              <td>{new Date(event.at * 1000).toLocaleString()}</td><td>{actionName(event)}</td>
-              <td>{initiatorName(event.initiator)}</td><td>{displayEventName(snapshot, 'egresses', event.egress_id || event.selected_egress_id)}</td>
-              <td className="nf-col-wide">{eventResult(snapshot, event)}</td>
-              <td>{eventDelay(event)}</td><td className="nf-col-wide">{eventReason(status, event)}</td>
+              <td className="nf-event-time">{new Date(event.at * 1000).toLocaleString()}</td>
+              <td className="nf-event-title">{actionName(event)}</td>
+              <td data-label="来源">{initiatorName(event.initiator)}</td>
+              <td data-label="出口">{displayEventName(snapshot, 'egresses', event.egress_id || event.selected_egress_id)}</td>
+              <td className="nf-col-wide" data-label="结果">{eventResult(snapshot, event)}</td>
+              <td data-label="延迟">{eventDelay(event)}</td>
+              <td className="nf-col-wide" data-label="原因">{eventReason(status, event)}</td>
             </tr>
           ))}{!rows.length && <tr><td colSpan={7}>暂无操作或选路事件</td></tr>}</tbody>
         </table></div>
@@ -74,14 +77,15 @@ export function EventsView({ snapshot, status, connections, connectionsLoading, 
         <details className="nf-connection-details">
           <summary>{connectionsLoading ? '正在读取当前活动连接…' : '展开当前活动连接快照'}</summary>
           <p className="nf-management-note">{connectionsError || (connections.truncated ? '仅显示前 50 条活动连接。' : '由 Mihomo 返回当前活动连接的实际命中结果。')} 详细连接流量和实时代理组请使用 Zashboard。</p>
-        <div className="nf-table-wrap"><table>
+        <div className="nf-table-wrap nf-connections-table"><table>
           <thead><tr><th>目标</th><th>端口</th><th>网络</th><th className="nf-col-wide">命中规则 / 规则集</th><th className="nf-col-wide">实际链路</th></tr></thead>
           <tbody>{connections.connections.map((connection, index) => (
             <tr key={`${connection.destination}-${connection.destination_port || ''}-${index}`}>
-              <td>{connection.destination}</td><td>{connection.destination_port ?? '未提供'}</td>
-              <td>{connection.network?.toUpperCase() || '未提供'}</td>
-              <td className="nf-col-wide">{[connection.rule, connection.rule_payload].filter(Boolean).join(' / ') || '未提供'}</td>
-              <td className="nf-col-wide">{connection.chains.map(item => item === 'DIRECT' ? '直连' : item).join(' → ') || '未记录链路'}</td>
+              <td className="nf-col-name" data-label="目标">{connection.destination}</td>
+              <td data-label="端口">{connection.destination_port ?? '未提供'}</td>
+              <td data-label="网络">{connection.network?.toUpperCase() || '未提供'}</td>
+              <td className="nf-col-wide" data-label="命中规则">{[connection.rule, connection.rule_payload].filter(Boolean).join(' / ') || '未提供'}</td>
+              <td className="nf-col-wide" data-label="实际链路">{connection.chains.map(item => item === 'DIRECT' ? '直连' : item).join(' → ') || '未记录链路'}</td>
             </tr>
           ))}{!connections.connections.length && <tr><td colSpan={5}>{connectionsLoading ? '正在读取当前活动连接…' : '当前没有活动连接'}</td></tr>}</tbody>
         </table></div>

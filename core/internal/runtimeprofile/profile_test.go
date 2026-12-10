@@ -26,7 +26,7 @@ func TestBudgetsEnforcePlatformInvariantsWithoutForkingMargins(t *testing.T) {
 		LeafSwitchMarginMS:          120,
 		MaxProbeCandidatesPerUnit:   12,
 		MaxProbeConcurrency:         16,
-		PerProviderProbeConcurrency: 4,
+		PerProviderProbeConcurrency: 6,
 		ProbeSlotCount:              4,
 		UnknownGraceRounds:          2,
 	}
@@ -35,7 +35,7 @@ func TestBudgetsEnforcePlatformInvariantsWithoutForkingMargins(t *testing.T) {
 	if clampedMob.RegionSwitchMarginMS != 180 || clampedMob.LeafSwitchMarginMS != 120 || clampedMob.UnknownGraceRounds != 2 {
 		t.Fatalf("ClampSelection altered routing stability margins: %+v", clampedMob)
 	}
-	if clampedMob.ProbeSlotCount != 1 || clampedMob.MaxProbeConcurrency != 3 || clampedMob.PerProviderProbeConcurrency != 1 || clampedMob.MaxProbeCandidatesPerUnit != 4 {
+	if clampedMob.ProbeSlotCount != 1 || clampedMob.MaxProbeConcurrency != 8 || clampedMob.PerProviderProbeConcurrency != 4 || clampedMob.MaxProbeCandidatesPerUnit != 4 {
 		t.Fatalf("mobile ClampSelection did not cap concurrency/slots: %+v", clampedMob)
 	}
 

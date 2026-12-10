@@ -274,6 +274,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
                   key={egress.id}
                   snapshot={status}
                   egress={egress}
+                  defaultDetailsOpen={!(compact && isAppleMobile)}
                   active={snapshot.runtime.running && snapshot.runtime.mode === 'netfleet' && status.active}
                   disabled={!readyToSelect}
                   onChooseRegion={() => setSelection({ egress: egress.id })}
@@ -316,7 +317,7 @@ export function DesktopApp({ client }: { client: DesktopNetFleetClient }) {
           }}
         />
         <div className="nf-desktop-page-actions"><span>{status?.providers.length ?? 0} 个机场 · {Object.keys(snapshot.subscriptions).length} 个来源</span><button type="button" className="nf-button-secondary" disabled={blocked || !Object.values(snapshot.subscriptions).some(item => item.enabled && item.hasUrl)} onClick={() => void run('更新订阅', () => client.refresh())}>更新订阅</button><button type="button" className="nf-button-primary" onClick={openSubscriptions}>管理订阅来源</button></div>
-        {status && <ProviderTable snapshot={status} full subscriptionsManaged />}
+        {status && <ProviderTable snapshot={status} full compact={compact && isAppleMobile} subscriptionsManaged />}
         {!status && <p className="nf-empty">添加订阅后自动准备机场资源与业务策略。</p>}
         {Object.keys(snapshot.subscriptions).some(id => !status?.providers.some(item => (item.subscription_section || item.id) === id)) && <p className="nf-management-note">部分来源尚未纳入机场列表，可在“管理订阅来源”中查看准备状态。</p>}
       </div>

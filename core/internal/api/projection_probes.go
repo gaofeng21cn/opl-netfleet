@@ -126,17 +126,25 @@ func (s *Server) ExecuteProbes(ctx context.Context, service string, probeIDs []s
 
 func (s *Server) ConnectionsSnapshotData(ctx context.Context, filter map[string]string) (ConnectionsSnapshot, error) {
 	conns := []reconciler.ConnectionInfo{}
-	if s.mihomo != nil {
-		live, err := s.mihomo.GetConnections(ctx)
-		if err != nil {
-			return ConnectionsSnapshot{}, err
-		}
-		for _, c := range live {
-			if matchConnectionFilter(c, filter) {
-				conns = append(conns, c)
-				if len(conns) >= 50 {
-					break
-				}
+	s.mu.RLock()
+	mihomo := s.mihomo
+	connFn := s.connectionsProvider
+	s.mu.RUnlock()
+	var live []reconciler.ConnectionInfo
+	var err error
+	if mihomo != nil {
+		live, err = mihomo.GetConnections(ctx)
+	} else if connFn != nil {
+		live, err = connFn(ctx)
+	}
+	if err != nil {
+		return ConnectionsSnapshot{}, err
+	}
+	for _, c := range live {
+		if matchConnectionFilter(c, filter) {
+			conns = append(conns, c)
+			if len(conns) >= 50 {
+				break
 			}
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -87,6 +88,44 @@ type Shutdowner interface {
 	Shutdown() error
 }
 
+// ConnectionInfo mirrors live tracked flow fields across the appletunnel module boundary.
+type ConnectionInfo struct {
+	ID              string         `json:"id"`
+	Destination     string         `json:"destination"`
+	DestinationPort string         `json:"destination_port"`
+	Network         string         `json:"network"`
+	Chains          []string       `json:"chains"`
+	Rule            string         `json:"rule"`
+	RulePayload     string         `json:"rulePayload"`
+	Upload          int64          `json:"upload"`
+	Download        int64          `json:"download"`
+	Metadata        map[string]any `json:"metadata"`
+}
+
+// ConnectionsReader is an optional capability allowing embedded dataplanes to expose active connections.
+type ConnectionsReader interface {
+	ReadConnections(ctx context.Context) ([]ConnectionInfo, error)
+}
+
+// LogReader is an optional capability allowing embedded dataplanes to expose recent core logs.
+type LogReader interface {
+	ReadLogs(limit int) []string
+}
+
+// TUNStatus reports the runtime attachment state of the embedded packet-tunnel interface.
+type TUNStatus struct {
+	Active         bool   `json:"active"`
+	Mode           string `json:"mode,omitempty"`
+	Device         string `json:"device,omitempty"`
+	FileDescriptor int    `json:"file_descriptor,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// TUNStatusProvider is an optional capability implemented by embedded dataplanes.
+type TUNStatusProvider interface {
+	TUNStatus() TUNStatus
+}
+
 // RuntimeMetrics exposes Go heap, goroutine, tunnel bypass, and dataplane counters
 // so NEPacketTunnelProvider can monitor proximity to iOS's 50 MB Jetsam ceiling.
 type RuntimeMetrics struct {
@@ -100,6 +139,7 @@ type RuntimeMetrics struct {
 	NetworkType        string          `json:"network_type,omitempty"`
 	SSID               string          `json:"ssid,omitempty"`
 	Traffic            TrafficSnapshot `json:"traffic"`
+	TUN                TUNStatus       `json:"tun"`
 }
 
 // Config configures the unified Apple NEPacketTunnelProvider control-plane engine.
@@ -246,21 +286,54 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 		trustedSSIDs: normalizeSSIDSet(cfg.TrustedSSIDs),
 	}
 
+	var connProvider func(context.Context) ([]reconciler.ConnectionInfo, error)
+	if cr, ok := dp.(ConnectionsReader); ok && cr != nil {
+		connProvider = func(ctx context.Context) ([]reconciler.ConnectionInfo, error) {
+			rawConns, err := cr.ReadConnections(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]reconciler.ConnectionInfo, 0, len(rawConns))
+			for _, c := range rawConns {
+				out = append(out, reconciler.ConnectionInfo{
+					ID:              c.ID,
+					Destination:     c.Destination,
+					DestinationPort: c.DestinationPort,
+					Network:         c.Network,
+					Chains:          c.Chains,
+					Rule:            c.Rule,
+					RulePayload:     c.RulePayload,
+					Upload:          c.Upload,
+					Download:        c.Download,
+					Metadata:        c.Metadata,
+				})
+			}
+			return out, nil
+		}
+	}
+	var logProvider func(int) []string
+	if lr, ok := dp.(LogReader); ok && lr != nil {
+		logProvider = lr.ReadLogs
+	}
+
 	srv, err := api.NewServer(api.Options{
-		StateDir:      cfg.AppGroupDir,
-		PolicyPath:    filepath.Join(cfg.AppGroupDir, "policy.json"),
-		EventsPath:    filepath.Join(cfg.AppGroupDir, "events.json"),
-		EventCapacity: budget.EventCapacity,
-		Reconciler:    rec,
-		Subscriptions: subs,
-		BaseBundle:    basePtr,
-		Probes:        probesPtr,
-		Health:        health,
-		Ledger:        ledger,
-		RuleBundle:    rb,
-		Cloud:         siteMgr,
-		Version:       cfg.Version,
-		Mode:          "netfleet",
+		StateDir:            cfg.AppGroupDir,
+		PolicyPath:          filepath.Join(cfg.AppGroupDir, "policy.json"),
+		EventsPath:          filepath.Join(cfg.AppGroupDir, "events.json"),
+		EventCapacity:       budget.EventCapacity,
+		Reconciler:          rec,
+		Subscriptions:       subs,
+		BaseBundle:          basePtr,
+		Probes:              probesPtr,
+		Health:              health,
+		Ledger:              ledger,
+		RuleBundle:          rb,
+		Cloud:               siteMgr,
+		Version:             cfg.Version,
+		Mode:                "netfleet",
+		StatusOptions:       eng.projectionOptions,
+		ConnectionsProvider: connProvider,
+		CoreLogsProvider:    logProvider,
 		OnPolicyApply: func(ctx context.Context, p policy.PolicyDocumentV3) error {
 			_, err := eng.compileAndApply(ctx, p)
 			return err
@@ -395,6 +468,11 @@ func (e *Engine) projectAppleTunnelConfig(cfg map[string]any) {
 	if !e.budget.EnableExternalUI {
 		delete(cfg, "external-ui")
 	}
+	cfg["ipv6"] = false
+	cfg["profile"] = map[string]any{
+		"store-selected": false,
+		"store-fake-ip":  false,
+	}
 	if rpMap, ok := cfg["rule-providers"].(map[string]any); ok {
 		for k, v := range rpMap {
 			if m, ok := v.(map[string]any); ok {
@@ -414,6 +492,7 @@ func (e *Engine) projectAppleTunnelConfig(cfg map[string]any) {
 		}
 	}
 	if e.budget.PreferFakeIPDNS {
+		fallbackDNS := []string{"223.5.5.5", "119.29.29.29"}
 		dnsMap, _ := cfg["dns"].(map[string]any)
 		if dnsMap == nil {
 			dnsMap = map[string]any{}
@@ -422,16 +501,135 @@ func (e *Engine) projectAppleTunnelConfig(cfg map[string]any) {
 		dnsMap["ipv6"] = false
 		dnsMap["enhanced-mode"] = "fake-ip"
 		dnsMap["fake-ip-range"] = "198.18.0.1/16"
-		if _, hasNS := dnsMap["nameserver"]; !hasNS {
-			dnsMap["nameserver"] = []string{"223.5.5.5", "119.29.29.29"}
-		}
-		if directMeta, ok := cfg["netfleet-direct-dns"].(map[string]any); ok {
-			if filters, ok := directMeta["fake_ip_filter"].([]string); ok && len(filters) > 0 {
-				dnsMap["fake-ip-filter"] = filters
+		// iOS has no /etc/resolv.conf, so strip "system"/"dhcp://" resolvers everywhere.
+		dnsMap["default-nameserver"] = sanitizeIOSDNSList(dnsMap["default-nameserver"], fallbackDNS)
+		dnsMap["nameserver"] = sanitizeIOSDNSList(dnsMap["nameserver"], fallbackDNS)
+		dnsMap["direct-nameserver"] = sanitizeIOSDNSList(dnsMap["direct-nameserver"], fallbackDNS)
+		dnsMap["proxy-server-nameserver"] = sanitizeIOSDNSList(dnsMap["proxy-server-nameserver"], fallbackDNS)
+		for _, policyKey := range []string{"proxy-server-nameserver-policy", "nameserver-policy"} {
+			if rawPol, ok := dnsMap[policyKey].(map[string]any); ok {
+				dnsMap[policyKey] = sanitizeIOSDNSPolicyMap(rawPol, fallbackDNS)
 			}
 		}
+
+		essentialFilters := []string{
+			"*.lan",
+			"*.local",
+			"localhost.ptlogin2.qq.com",
+			"time.*.com",
+			"time.*.gov",
+			"time.*.edu.cn",
+			"time.*.apple.com",
+			"time-ios.apple.com",
+			"ntp.*.com",
+			"*.ntp.org.cn",
+			"captive.apple.com",
+			"connectivitycheck.gstatic.com",
+			"+.stun.*.*",
+			"+.stun.*.*.*",
+			"*.msftconnecttest.com",
+			"*.msftncsi.com",
+			"mesu.apple.com",
+			"swscan.apple.com",
+		}
+		mergedFilters := append([]string(nil), essentialFilters...)
+		mergedFilters = append(mergedFilters, stringSliceFromAny(dnsMap["fake-ip-filter"])...)
+		if directMeta, ok := cfg["netfleet-direct-dns"].(map[string]any); ok {
+			mergedFilters = append(mergedFilters, stringSliceFromAny(directMeta["fake_ip_filter"])...)
+		}
+		dnsMap["fake-ip-filter"] = dedupeNonEmptyStrings(mergedFilters)
 		cfg["dns"] = dnsMap
+
+		cfg["sniffer"] = map[string]any{
+			"enable":               true,
+			"force-dns-mapping":    true,
+			"parse-pure-ip":        true,
+			"override-destination": true,
+			"sniff": map[string]any{
+				"HTTP": map[string]any{"ports": []any{80, "8080-8880"}, "override-destination": true},
+				"TLS":  map[string]any{"ports": []any{443, 8443}},
+				"QUIC": map[string]any{"ports": []any{443, 8443}},
+			},
+			"skip-domain": []string{"Mijia Cloud", "+.push.apple.com"},
+		}
 	}
+}
+
+func stringSliceFromAny(raw any) []string {
+	switch xs := raw.(type) {
+	case []string:
+		return xs
+	case []any:
+		out := make([]string, 0, len(xs))
+		for _, item := range xs {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		if strings.TrimSpace(xs) != "" {
+			return []string{xs}
+		}
+	}
+	return nil
+}
+
+func dedupeNonEmptyStrings(xs []string) []string {
+	seen := make(map[string]bool, len(xs))
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		clean := strings.TrimSpace(x)
+		if clean == "" || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		out = append(out, clean)
+	}
+	return out
+}
+
+func sanitizeIOSDNSList(raw any, fallback []string) []string {
+	cleaned := make([]string, 0, len(fallback))
+	seen := map[string]bool{}
+	for _, entry := range stringSliceFromAny(raw) {
+		trimmed := strings.TrimSpace(entry)
+		lower := strings.ToLower(trimmed)
+		if trimmed == "" || lower == "system" || strings.HasPrefix(lower, "dhcp://") {
+			continue
+		}
+		if !seen[trimmed] {
+			seen[trimmed] = true
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	if len(cleaned) == 0 {
+		return append([]string(nil), fallback...)
+	}
+	return cleaned
+}
+
+func sanitizeIOSDNSPolicyMap(raw map[string]any, fallback []string) map[string]any {
+	out := make(map[string]any, len(raw))
+	for host, val := range raw {
+		switch v := val.(type) {
+		case string:
+			sanitized := sanitizeIOSDNSList(v, fallback)
+			if len(sanitized) == 1 {
+				out[host] = sanitized[0]
+			} else {
+				out[host] = sanitized
+			}
+		default:
+			sanitized := sanitizeIOSDNSList(v, fallback)
+			if len(sanitized) == 1 {
+				out[host] = sanitized[0]
+			} else {
+				out[host] = sanitized
+			}
+		}
+	}
+	return out
 }
 
 func (e *Engine) loadSubscriptionSources(pol policy.PolicyDocumentV3) []compiler.Source {
@@ -495,8 +693,11 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 	sel := budget.ClampSelection(pol.EffectiveSelection())
 	latURL := "https://www.gstatic.com/generate_204"
 	if l, ok := pol.Checks["latency"].(map[string]any); ok {
-		if u, ok := l["url"].(string); ok && strings.TrimSpace(u) != "" {
-			latURL = strings.TrimSpace(u)
+		if u, ok := l["url"].(string); ok {
+			trimmed := strings.TrimSpace(u)
+			if trimmed != "" && !strings.Contains(trimmed, "127.0.0.1:1/") && !strings.HasSuffix(trimmed, "127.0.0.1:1") {
+				latURL = trimmed
+			}
 		}
 	}
 
@@ -560,7 +761,7 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 				case <-ctx.Done():
 					return
 				}
-				delayMS, derr := measurer.MeasureNodeDelay(ctx, fullLeaf, latURL, 2000)
+				delayMS, derr := measurer.MeasureNodeDelay(ctx, fullLeaf, latURL, 2500)
 				pNode := prober.Node{
 					ProviderID: node.ProviderID,
 					Name:       node.Name,
@@ -582,6 +783,27 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 			}(full, mn)
 		}
 		wg.Wait()
+
+		quotaByProv := make(map[string]string, len(pol.Providers))
+		for pid, pr := range pol.Providers {
+			if pr.Quota != nil && pr.Quota.State != "" {
+				quotaByProv[pid] = pr.Quota.State
+			}
+		}
+		allNodes := make([]prober.Node, 0, len(man.Nodes))
+		for _, node := range man.Nodes {
+			allNodes = append(allNodes, prober.Node{
+				ProviderID: node.ProviderID,
+				Name:       node.Name,
+				UID:        node.UID,
+				Server:     node.Server,
+				RegionID:   node.RegionID,
+				Role:       node.Role,
+				Billing:    node.Billing,
+				QuotaState: quotaByProv[node.ProviderID],
+			})
+		}
+		e.health.RecordLayer1Round(allNodes, quotaByProv, nowAt)
 	}
 
 	existingByID := map[string]reconciler.RouteState{}
@@ -724,6 +946,56 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 		}
 	}
 	_ = e.rec.SetRoutes(ctx, orderedRoutes)
+	normalCount := 0
+	var primaryLeaf string
+	var primaryDelay int
+	var primaryEgress, primaryRegion, primaryProv string
+	for _, rs := range orderedRoutes {
+		if rs.State == "normal" {
+			normalCount++
+			if primaryLeaf == "" || rs.EgressID == "overseas" {
+				primaryLeaf = rs.SelectedLeaf
+				primaryDelay = rs.DelayMS
+				primaryEgress = rs.EgressID
+				primaryRegion = rs.RegionID
+				primaryProv = rs.ProviderID
+			}
+		}
+	}
+	if len(wantedFull) > 0 {
+		detail := map[string]any{
+			"probed_nodes":  len(wantedFull),
+			"normal_routes": normalCount,
+		}
+		if primaryEgress != "" {
+			detail["egress_id"] = primaryEgress
+		}
+		if primaryRegion != "" {
+			detail["region_id"] = primaryRegion
+		}
+		if primaryProv != "" {
+			detail["provider_id"] = primaryProv
+		}
+		if primaryLeaf != "" {
+			detail["leaf"] = primaryLeaf
+		}
+		if primaryDelay > 0 {
+			d := primaryDelay
+			e.apiSrv.EmitDecisionEvent(api.Event{
+				Action:     "route.selected",
+				Kind:       "route.selected",
+				Message:    fmt.Sprintf("节点实测完成（%d 节点，%d 出口正常）", len(wantedFull), normalCount),
+				EgressID:   primaryEgress,
+				ProviderID: primaryProv,
+				RegionID:   primaryRegion,
+				Leaf:       primaryLeaf,
+				DelayMS:    &d,
+				Detail:     detail,
+			})
+		} else {
+			e.apiSrv.EmitEvent("route.selected", fmt.Sprintf("节点实测完成（%d 节点，%d 出口正常）", len(wantedFull), normalCount), detail)
+		}
+	}
 	return orderedRoutes, nil
 }
 
@@ -815,6 +1087,10 @@ func (e *Engine) RuntimeMetrics() RuntimeMetrics {
 	if tp, ok := dp.(TrafficProvider); ok && tp != nil {
 		traffic = tp.ReadTraffic()
 	}
+	var tunStatus TUNStatus
+	if tsp, ok := dp.(TUNStatusProvider); ok && tsp != nil {
+		tunStatus = tsp.TUNStatus()
+	}
 
 	return RuntimeMetrics{
 		ProfileKind:        kind,
@@ -827,6 +1103,7 @@ func (e *Engine) RuntimeMetrics() RuntimeMetrics {
 		NetworkType:        netType,
 		SSID:               ssid,
 		Traffic:            traffic,
+		TUN:                tunStatus,
 	}
 }
 
