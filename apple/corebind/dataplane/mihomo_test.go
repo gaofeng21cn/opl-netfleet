@@ -748,3 +748,50 @@ func TestTUNPacketFlowFakeIPDNSAndYouTubeProxyRouting(t *testing.T) {
 		t.Fatalf("GET /v1/logs failed: code=%d body=%s", logCode, string(logBytes))
 	}
 }
+
+func TestMeasureNodeDelayRejectsCaptive200OnGenerate204(t *testing.T) {
+	captiveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("captive portal login"))
+	}))
+	defer captiveSrv.Close()
+
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer okSrv.Close()
+
+	proxyHost, proxyPort := startLocalHTTPForwardProxy(t, 0)
+	dp, err := NewMihomoDataplane(Options{
+		HomeDir:            t.TempDir(),
+		DisableProcessScan: true,
+	})
+	if err != nil {
+		t.Fatalf("NewMihomoDataplane: %v", err)
+	}
+	defer dp.CloseAll()
+
+	rawCfg, err := json.Marshal(map[string]any{
+		"proxies": []map[string]any{
+			{"name": "test-node", "type": "http", "server": proxyHost, "port": proxyPort},
+		},
+		"proxy-groups": []map[string]any{
+			{"name": "GLOBAL", "type": "select", "proxies": []string{"test-node", "DIRECT"}},
+		},
+		"rules": []string{"MATCH,DIRECT"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dp.ApplyConfig(rawCfg); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
+	}
+
+	if d, err := dp.MeasureNodeDelay(context.Background(), "test-node", captiveSrv.URL+"/generate_204", 2500); err == nil {
+		t.Fatalf("expected HTTP 200 captive response on /generate_204 to fail URLTest, got delay=%d", d)
+	}
+	delay, err := dp.MeasureNodeDelay(context.Background(), "test-node", okSrv.URL+"/generate_204", 2500)
+	if err != nil || delay <= 0 {
+		t.Fatalf("expected HTTP 204 response on /generate_204 to succeed with positive delay, got delay=%d err=%v", delay, err)
+	}
+}

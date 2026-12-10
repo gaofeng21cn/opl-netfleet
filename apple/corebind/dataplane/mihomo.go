@@ -340,10 +340,17 @@ func (m *MihomoDataplane) MeasureNodeDelay(ctx context.Context, nodeName, target
 	tctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
 
-	expected, _ := utils.NewUnsignedRanges[uint16]("200-299")
+	expectedSpec := "200-299"
+	if strings.Contains(strings.ToLower(targetURL), "generate_204") {
+		expectedSpec = "204"
+	}
+	expected, _ := utils.NewUnsignedRanges[uint16](expectedSpec)
 	delay, err := p.URLTest(tctx, targetURL, expected)
 	if err != nil {
 		return 0, err
+	}
+	if !p.AliveForTestUrl(targetURL) {
+		return 0, fmt.Errorf("delay probe status mismatch for %s (expected %s)", targetURL, expectedSpec)
 	}
 	if delay == 0 {
 		return 1, nil

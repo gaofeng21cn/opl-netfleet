@@ -22,6 +22,7 @@ private final class AppSessionStore: ObservableObject {
 
 @main
 struct OPLNetFleetAppleApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = AppSessionStore()
     @State private var selectedSection: AppNavigationSection = {
         let rawInitial = ProcessInfo.processInfo.environment["OPL_NETFLEET_INITIAL_VIEW"] ?? "overview"
@@ -37,7 +38,16 @@ struct OPLNetFleetAppleApp: App {
             )
             .task {
                 await store.controller.reloadFromPreferences()
+                await store.controller.syncCloudHeartbeatIfDisconnected(minInterval: 50.0)
                 store.webSession.sendCommand("refresh")
+            }
+            .onChange(of: scenePhase) { newPhase in
+                guard newPhase == .active else { return }
+                Task {
+                    await store.controller.reloadFromPreferences()
+                    await store.controller.syncCloudHeartbeatIfDisconnected(minInterval: 50.0)
+                    store.webSession.sendCommand("refresh")
+                }
             }
             .onOpenURL { incomingURL in
                 selectedSection = .providers

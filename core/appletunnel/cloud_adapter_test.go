@@ -12,6 +12,7 @@ import (
 
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/api"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 )
 
@@ -204,3 +205,105 @@ func TestSynthesizeEndpointAndCloudAdapterWiring(t *testing.T) {
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSyncSubscriptionsRetainsZeroValidNodePrimaryAndAllowsPartialFailure(t *testing.T) {
+	appGroup := t.TempDir()
+	seedMinimalBaseBundle(t, appGroup)
+
+	dp := &recordingDataplane{
+		delays: map[string]int{
+			"[mojie] 🇭🇰 香港 01": 35,
+			"[mojie] 🇯🇵 日本 01": 55,
+		},
+	}
+	eng, err := NewEngine(Config{
+		ProfileKind: string(runtimeprofile.KindMobileExtension),
+		AppGroupDir: appGroup,
+	}, dp)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	doggoOnlyAntiLostYAML := `proxies:
+  - { name: "防失联专用(仅能访问官网)(hy2)", type: hysteria2, server: dg6.invalid, port: 42532, password: p }
+  - { name: "❗请续费使用❗", type: ss, server: 127.0.0.1, port: 1080, cipher: aes-128-gcm, password: p }
+`
+	mojieValidYAML := `proxies:
+  - { name: "🇭🇰 香港 01", type: ss, server: hk1.mojie.invalid, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "🇯🇵 日本 01", type: ss, server: jp1.mojie.invalid, port: 443, cipher: aes-128-gcm, password: p }
+`
+
+	eng.subs.Client = &http.Client{
+		Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			hdr := make(http.Header)
+			switch req.URL.String() {
+			case "https://sub.invalid/doggo.yaml":
+				hdr.Set("Subscription-Userinfo", "upload=500; download=500; total=1000")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     hdr,
+					Body:       io.NopCloser(bytes.NewReader([]byte(doggoOnlyAntiLostYAML))),
+					Request:    req,
+				}, nil
+			case "https://sub.invalid/mojie.yaml":
+				hdr.Set("Subscription-Userinfo", "upload=0; download=0; total=10737418240")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     hdr,
+					Body:       io.NopCloser(bytes.NewReader([]byte(mojieValidYAML))),
+					Request:    req,
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Status:     "502 Bad Gateway",
+					Header:     hdr,
+					Body:       io.NopCloser(bytes.NewReader([]byte("bad gateway"))),
+					Request:    req,
+				}, nil
+			}
+		}),
+	}
+
+	adapter := &appleCloudAdapter{e: eng}
+	err = adapter.SyncSubscriptions(context.Background(), []sitesync.CloudSubscription{
+		{ID: "doggo", Section: "doggo", Name: "Doggo", URL: "https://sub.invalid/doggo.yaml", Role: "primary"},
+		{ID: "mojie", Section: "mojie", Name: "Mojie", URL: "https://sub.invalid/mojie.yaml", Role: "reserve"},
+		{ID: "broken", Section: "broken", Name: "Broken", URL: "https://sub.invalid/broken.yaml", Role: "reserve"},
+	}, true)
+	if err != nil {
+		t.Fatalf("expected SyncSubscriptions partial-failure success, got %v", err)
+	}
+
+	pol, _, err := eng.store.Read()
+	if err != nil {
+		t.Fatalf("store.Read: %v", err)
+	}
+	if !pol.Providers["doggo"].Enabled || len(pol.ProviderRegions["doggo"]) != 0 {
+		t.Fatalf("expected doggo enabled with 0 provider regions, got prov=%+v regions=%+v", pol.Providers["doggo"], pol.ProviderRegions["doggo"])
+	}
+	if len(pol.ProviderRegions["mojie"]) == 0 {
+		t.Fatalf("expected mojie populated with region mappings: %+v", pol.ProviderRegions)
+	}
+	if err := pol.ValidateWithServices(eng.base.Services); err != nil {
+		t.Fatalf("ValidateWithServices: %v", err)
+	}
+	doggoNodeCount := -1
+	for _, s := range eng.subs.List() {
+		if s.ID == "doggo" {
+			doggoNodeCount = s.NodeCount
+		}
+	}
+	if doggoNodeCount != 0 {
+		t.Fatalf("expected doggo subscription NodeCount == 0, got %d", doggoNodeCount)
+	}
+	dp.mu.Lock()
+	sel := dp.selections["海外加速"]
+	dp.mu.Unlock()
+	if sel != "[mojie] 🇭🇰 香港 01" {
+		t.Fatalf("expected overseas egress to select [mojie] 🇭🇰 香港 01, got %q", sel)
+	}
+}

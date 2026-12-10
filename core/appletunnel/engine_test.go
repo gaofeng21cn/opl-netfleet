@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/runtimeprofile"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/sitesync"
 )
 
 type recordingDataplane struct {
@@ -21,6 +25,7 @@ type recordingDataplane struct {
 	appliedJSON []byte
 	selections  map[string]string
 	delays      map[string]int
+	probed      []string
 	tunOpts     TUNOptions
 	closeAllCnt int
 	shutdownCnt int
@@ -46,6 +51,7 @@ func (r *recordingDataplane) SelectGroup(group, target string) error {
 func (r *recordingDataplane) MeasureNodeDelay(_ context.Context, nodeName, _ string, _ int) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.probed = append(r.probed, nodeName)
 	if len(r.delays) == 0 {
 		return 35, nil
 	}
@@ -301,5 +307,199 @@ func TestMobileAndDesktopIsomorphicEngineProfiles(t *testing.T) {
 	}
 	if listeners, _ := macCfg["listeners"].([]any); len(listeners) != 4 {
 		t.Fatalf("expected macOS config to retain 4 probe listeners, got %d", len(listeners))
+	}
+}
+
+func TestProbeAndSelectSkipsExhaustedPrimaryAndFailsOverToReserve(t *testing.T) {
+	dir := seedTestAppGroup(t)
+	subsDir := filepath.Join(dir, "subscriptions")
+	doggoDoc := map[string]any{
+		"proxies": []map[string]any{
+			{"name": "HK-AntiLost", "type": "http", "server": "dg.invalid", "port": 443},
+			{"name": "JP-AntiLost", "type": "http", "server": "dg2.invalid", "port": 443},
+		},
+	}
+	mojieDoc := map[string]any{
+		"proxies": []map[string]any{
+			{"name": "HK-01", "type": "http", "server": "mj1.invalid", "port": 443},
+			{"name": "JP-01", "type": "http", "server": "mj2.invalid", "port": 443},
+		},
+	}
+	if err := policy.AtomicWriteJSON(filepath.Join(subsDir, "doggo.yaml"), doggoDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.AtomicWriteJSON(filepath.Join(subsDir, "mojie.yaml"), mojieDoc); err != nil {
+		t.Fatal(err)
+	}
+
+	remZero := int64(0)
+	remAvail := int64(10 * 1024 * 1024)
+	pol, _, err := policy.NewStore(filepath.Join(dir, "policy.json")).Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Providers = map[string]policy.Provider{
+		"doggo": {
+			Section: "doggo", Enabled: true, Role: "primary", Billing: "subscription",
+			Quota: &policy.Quota{State: "available", RemainingBytes: &remZero},
+		},
+		"mojie": {
+			Section: "mojie", Enabled: true, Role: "reserve", Billing: "buyout",
+			Quota: &policy.Quota{State: "available", RemainingBytes: &remAvail},
+		},
+	}
+	pol.Regions["hk"] = policy.Region{DisplayName: "Hong Kong", Mode: "automatic"}
+	pol.ProviderRegions = map[string][]policy.ProviderRegion{
+		"doggo": {{Region: "hk", Filter: "HK"}, {Region: "jp", Filter: "JP"}},
+		"mojie": {{Region: "hk", Filter: "HK"}, {Region: "jp", Filter: "JP"}},
+	}
+	if err := policy.AtomicWriteJSON(filepath.Join(dir, "policy.json"), pol); err != nil {
+		t.Fatal(err)
+	}
+
+	dp := &recordingDataplane{
+		delays: map[string]int{
+			"[doggo] HK-AntiLost": 5,
+			"[doggo] JP-AntiLost": 8,
+			"[mojie] HK-01":       42,
+			"[mojie] JP-01":       68,
+		},
+	}
+	eng, err := NewEngine(Config{ProfileKind: KindMobileExtension, AppGroupDir: dir}, dp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.CompileAndStart(context.Background()); err != nil {
+		t.Fatalf("CompileAndStart: %v", err)
+	}
+	routes, err := eng.ProbeAndSelect(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ProbeAndSelect: %v", err)
+	}
+	dp.mu.Lock()
+	probedCopy := append([]string(nil), dp.probed...)
+	overseasSel := dp.selections["海外加速"]
+	dp.mu.Unlock()
+
+	for _, p := range probedCopy {
+		if strings.HasPrefix(p, "[doggo]") {
+			t.Fatalf("exhausted provider doggo should not be probed, probed=%v", probedCopy)
+		}
+	}
+	if overseasSel != "[mojie] HK-01" {
+		t.Fatalf("expected failover to [mojie] HK-01, got %q (routes=%+v)", overseasSel, routes)
+	}
+
+	snapBytes, err := os.ReadFile(filepath.Join(dir, "telemetry", "latest-status.json"))
+	if err != nil || !strings.Contains(string(snapBytes), `"mojie"`) || !strings.Contains(string(snapBytes), `"HK-01"`) {
+		t.Fatalf("expected persisted telemetry/latest-status.json containing mojie/HK-01, err=%v body=%s", err, string(snapBytes))
+	}
+
+	// Verify expired expires_at on remaining_bytes > 0 is also skipped via /v1/egresses/overseas/auto.
+	remPositive := int64(5 * 1024 * 1024)
+	pastExp := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	pol.Providers["doggo"] = policy.Provider{
+		Section: "doggo", Enabled: true, Role: "primary", Billing: "subscription",
+		Quota: &policy.Quota{State: "available", RemainingBytes: &remPositive, ExpiresAt: &pastExp},
+	}
+	if err := policy.AtomicWriteJSON(filepath.Join(dir, "policy.json"), pol); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = eng.CompileAndStart(context.Background())
+
+	dp.mu.Lock()
+	dp.probed = nil
+	dp.mu.Unlock()
+	code, body := eng.DispatchAPI(http.MethodPost, "/v1/egresses/overseas/auto", []byte(`{"reconnect":true}`))
+	if code != http.StatusOK {
+		t.Fatalf("POST /v1/egresses/overseas/auto failed: %d %s", code, string(body))
+	}
+	dp.mu.Lock()
+	defer dp.mu.Unlock()
+	for _, p := range dp.probed {
+		if strings.HasPrefix(p, "[doggo]") {
+			t.Fatalf("expired provider doggo should not be probed on auto select, probed=%v", dp.probed)
+		}
+	}
+	if dp.selections["海外加速"] != "[mojie] HK-01" || dp.selections["OpenAI"] == "" {
+		t.Fatalf("expected all automatic egresses refreshed after auto select, got %+v", dp.selections)
+	}
+}
+
+func TestEngineCloudHeartbeatLoopAutoBeatsAndStopsOnClose(t *testing.T) {
+	dir := seedTestAppGroup(t)
+	tok := strings.Repeat("a", 43)
+	hbCh := make(chan map[string]any, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/agent/heartbeat" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+tok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		select {
+		case hbCh <- payload:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"desired_revision":0,"poll_interval_seconds":60}`))
+	}))
+	defer srv.Close()
+
+	cfgDir := filepath.Join(dir, "site-sync")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.AtomicWriteJSON(filepath.Join(cfgDir, "config.json"), sitesync.Config{
+		Enabled:  true,
+		Origin:   srv.URL,
+		SiteID:   "ios-test",
+		DeviceID: "dev-ios-test1234",
+		Token:    tok,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := NewEngine(Config{
+		ProfileKind:        KindMobileExtension,
+		AppGroupDir:        dir,
+		AllowLoopbackCloud: true,
+	}, &recordingDataplane{})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	if _, err := eng.CompileAndStart(context.Background()); err != nil {
+		t.Fatalf("CompileAndStart: %v", err)
+	}
+
+	select {
+	case hb := <-hbCh:
+		if hb["egresses"] == nil || hb["policy_summary"] == nil || hb["site_id"] != "ios-test" {
+			t.Fatalf("expected non-empty telemetry in automatic heartbeat, got %+v", hb)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for automatic Cloud heartbeat from Engine loop")
+	}
+
+	closedCh := make(chan error, 1)
+	go func() {
+		closedCh <- eng.Close()
+	}()
+	select {
+	case err := <-closedCh:
+		if err != nil {
+			t.Fatalf("Engine.Close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Engine.Close did not terminate background heartbeat loop promptly")
 	}
 }

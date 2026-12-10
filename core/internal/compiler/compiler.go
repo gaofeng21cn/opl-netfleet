@@ -177,6 +177,7 @@ func ParseSubscription(data []byte, providerID, section string) (Subscription, e
 			continue
 		}
 		node := ProxyNode{Raw: pm, ProviderID: providerID, Role: "primary"}
+		hasPortRange := false
 		for k, v := range pm {
 			switch strings.ToLower(k) {
 			case "name":
@@ -187,9 +188,13 @@ func ParseSubscription(data []byte, providerID, section string) (Subscription, e
 				node.Server = fmt.Sprint(v)
 			case "port":
 				node.Port = toInt(v)
+			case "ports", "mport":
+				if v != nil && strings.TrimSpace(fmt.Sprint(v)) != "" {
+					hasPortRange = true
+				}
 			}
 		}
-		if node.Name == "" || node.Server == "" || isPseudo(node.Name, node.Type) {
+		if strings.TrimSpace(node.Name) == "" || strings.TrimSpace(node.Server) == "" || isInfoOrPseudoProxy(node.Name, node.Type, node.Server, node.Port, hasPortRange) {
 			continue
 		}
 		node.UID = StableNodeUID(providerID, node.Name, node.Server, node.Port)
@@ -273,6 +278,25 @@ func toInt(v any) int {
 		return i
 	}
 	return 0
+}
+
+const infoNodePattern = `剩余流量|距离下次重置|套餐到期|过期时间|到期时间|官网|群组|频道|客服|公告|说明|网址|地址|更新订阅|防失联|防迷路|仅能访问|仅访问官网|仅限官网|已到期|流量用完|请续费|续费后|续费使用|流量重置|重置剩余|过滤掉\s*\d+\s*条|traffic\s*reset|expire\s*date|days?\s*left|\b\d+(?:\.\d+)?\s*[KMGT]?B\s*\|`
+
+var infoNodeRegexp, _ = regexp2.Compile(infoNodePattern, regexp2.IgnoreCase)
+
+func isInfoOrPseudoProxy(name, typ, server string, port int, hasPortRange bool) bool {
+	if isPseudo(name, typ) {
+		return true
+	}
+	if !hasPortRange && (port <= 1 || port > 65535) {
+		return true
+	}
+	if infoNodeRegexp != nil {
+		if m, _ := infoNodeRegexp.FindStringMatch(name); m != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func isPseudo(name, typ string) bool {

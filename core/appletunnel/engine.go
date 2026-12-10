@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -146,12 +147,13 @@ type RuntimeMetrics struct {
 // Pass ProfileKind="mobile_extension" on iOS (50 MB Jetsam envelope) or
 // ProfileKind="desktop" on macOS (64 MiB soft heap + local mixed-port listener).
 type Config struct {
-	ProfileKind  string   `json:"profile_kind"`
-	AppGroupDir  string   `json:"app_group_dir"`
-	BuiltinDir   string   `json:"builtin_dir,omitempty"`
-	Version      string   `json:"version,omitempty"`
-	MixedPort    int      `json:"mixed_port,omitempty"`
-	TrustedSSIDs []string `json:"trusted_ssids,omitempty"`
+	ProfileKind        string   `json:"profile_kind"`
+	AppGroupDir        string   `json:"app_group_dir"`
+	BuiltinDir         string   `json:"builtin_dir,omitempty"`
+	Version            string   `json:"version,omitempty"`
+	MixedPort          int      `json:"mixed_port,omitempty"`
+	TrustedSSIDs       []string `json:"trusted_ssids,omitempty"`
+	AllowLoopbackCloud bool     `json:"allow_loopback_cloud,omitempty"`
 }
 
 // NetworkTransition summarizes how the engine reacted to an NWPathMonitor update.
@@ -184,6 +186,9 @@ type Engine struct {
 	bypassed     bool
 	activeNet    string
 	activeSSID   string
+	bgCtx        context.Context
+	bgCancel     context.CancelFunc
+	bgWG         sync.WaitGroup
 	closed       bool
 }
 
@@ -204,7 +209,7 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 	budget.EmbeddedSingleProcess = true
 	budget.ApplyProcessMemoryLimit(os.Getenv("GOMEMLIMIT") != "")
 
-	for _, rel := range []string{"", "subscriptions", "providers", "rulesets"} {
+	for _, rel := range []string{"", "subscriptions", "providers", "rulesets", "telemetry"} {
 		dir := cfg.AppGroupDir
 		if rel != "" {
 			dir = filepath.Join(cfg.AppGroupDir, rel)
@@ -267,8 +272,12 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 	health := prober.NewHealthTable()
 	ledger := evidence.NewLedger(filepath.Join(cfg.AppGroupDir, "evidence.json"))
 	health.HydrateNodeMaxBandwidth(ledger.NodeMaxBandwidths())
-	siteMgr := sitesync.NewManager(sitesync.Options{StateDir: cfg.AppGroupDir})
+	siteMgr := sitesync.NewManager(sitesync.Options{
+		StateDir:          cfg.AppGroupDir,
+		AllowLoopbackHTTP: cfg.AllowLoopbackCloud,
+	})
 	rec := reconciler.New(reconciler.NoopPlatform{}, nil, filepath.Join(cfg.AppGroupDir, "recovery.json"))
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 
 	eng := &Engine{
 		cfg:          cfg,
@@ -284,6 +293,8 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 		base:         basePtr,
 		probes:       probesPtr,
 		trustedSSIDs: normalizeSSIDSet(cfg.TrustedSSIDs),
+		bgCtx:        bgCtx,
+		bgCancel:     bgCancel,
 	}
 
 	var connProvider func(context.Context) ([]reconciler.ConnectionInfo, error)
@@ -343,11 +354,17 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 		},
 	})
 	if err != nil {
+		bgCancel()
 		rec.Close()
 		return nil, err
 	}
 	eng.apiSrv = srv
 	siteMgr.SetAdapter(&appleCloudAdapter{e: eng})
+	eng.bgWG.Add(1)
+	go func() {
+		defer eng.bgWG.Done()
+		siteMgr.Loop(eng.bgCtx)
+	}()
 	return eng, nil
 }
 
@@ -395,11 +412,23 @@ func (e *Engine) DispatchAPI(method, path string, body []byte) (int, []byte) {
 // RuntimeProfile budget, projects the Apple tunnel DNS/ruleset overlay, and pushes
 // the resulting config into the embedded Dataplane.
 func (e *Engine) CompileAndStart(ctx context.Context) (*compiler.Manifest, error) {
-	pol, _, err := e.store.Read()
+	if e.subs != nil {
+		_ = e.subs.Load()
+	}
+	pol, rev, err := e.store.Read()
 	if err != nil {
 		return nil, err
 	}
-	return e.compileAndApply(ctx, pol)
+	if e.apiSrv != nil {
+		e.apiSrv.SetPolicyState(pol, rev)
+	}
+	man, err := e.compileAndApply(ctx, pol)
+	if err != nil {
+		return nil, err
+	}
+	e.persistStatusSnapshot()
+	e.triggerCloudSync()
+	return man, nil
 }
 
 func (e *Engine) compileAndApply(ctx context.Context, pol policy.PolicyDocumentV3) (*compiler.Manifest, error) {
@@ -691,6 +720,9 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 	e.mu.Unlock()
 
 	sel := budget.ClampSelection(pol.EffectiveSelection())
+	nowAt := time.Now()
+	exhaustedProvs, quotaByProv := e.effectiveQuotaStates(pol, nowAt)
+
 	latURL := "https://www.gstatic.com/generate_204"
 	if l, ok := pol.Checks["latency"].(map[string]any); ok {
 		if u, ok := l["url"].(string); ok {
@@ -716,6 +748,9 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 		mr := pol.Egresses[ru.EgressID].ManualRegion
 		for _, member := range ru.Members {
 			if mn, ok := nodeByFull[member]; ok {
+				if exhaustedProvs[mn.ProviderID] {
+					continue
+				}
 				if mr != "" && mn.RegionID != mr {
 					continue
 				}
@@ -724,14 +759,21 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 		}
 	}
 
-	nowAt := time.Now()
 	if measurer, ok := dp.(DelayMeasurer); ok && measurer != nil && len(wantedFull) > 0 {
 		globalCap := sel.MaxProbeConcurrency
-		if globalCap <= 0 {
+		if budget.Kind == runtimeprofile.KindMobileExtension {
+			if globalCap < 8 {
+				globalCap = 8
+			}
+		} else if globalCap <= 0 {
 			globalCap = 3
 		}
 		perProvCap := sel.PerProviderProbeConcurrency
-		if perProvCap <= 0 {
+		if budget.Kind == runtimeprofile.KindMobileExtension {
+			if perProvCap < 4 {
+				perProvCap = 4
+			}
+		} else if perProvCap <= 0 {
 			perProvCap = 1
 		}
 		globalSem := make(chan struct{}, globalCap)
@@ -742,8 +784,14 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 			}
 		}
 
-		var wg sync.WaitGroup
+		probeList := make([]string, 0, len(wantedFull))
 		for full := range wantedFull {
+			probeList = append(probeList, full)
+		}
+		sort.Strings(probeList)
+
+		var wg sync.WaitGroup
+		for _, full := range probeList {
 			mn := nodeByFull[full]
 			wg.Add(1)
 			go func(fullLeaf string, node compiler.ManifestNode) {
@@ -761,7 +809,7 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 				case <-ctx.Done():
 					return
 				}
-				delayMS, derr := measurer.MeasureNodeDelay(ctx, fullLeaf, latURL, 2500)
+				delayMS, derr := measurer.MeasureNodeDelay(ctx, fullLeaf, latURL, 3000)
 				pNode := prober.Node{
 					ProviderID: node.ProviderID,
 					Name:       node.Name,
@@ -784,12 +832,6 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 		}
 		wg.Wait()
 
-		quotaByProv := make(map[string]string, len(pol.Providers))
-		for pid, pr := range pol.Providers {
-			if pr.Quota != nil && pr.Quota.State != "" {
-				quotaByProv[pid] = pr.Quota.State
-			}
-		}
 		allNodes := make([]prober.Node, 0, len(man.Nodes))
 		for _, node := range man.Nodes {
 			allNodes = append(allNodes, prober.Node{
@@ -838,6 +880,9 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 			if !ok {
 				continue
 			}
+			if exhaustedProvs[mn.ProviderID] {
+				continue
+			}
 			if manualRegion == "" {
 				if reg, rok := pol.Regions[mn.RegionID]; rok && reg.Mode == "manual_only" {
 					continue
@@ -864,7 +909,7 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 		prev := existingByID[ru.ID]
 		var curCand *reconciler.Candidate
 		if prev.SelectedLeaf != "" {
-			if mn, ok := nodeByFull[prev.SelectedLeaf]; ok {
+			if mn, ok := nodeByFull[prev.SelectedLeaf]; ok && !exhaustedProvs[mn.ProviderID] {
 				smp, hasSmp := e.health.Get(mn.UID)
 				avail := hasSmp && smp.State == prober.Available
 				effDelay, degraded, _, _, _, _ := e.health.EffectiveDelayWithProvider(mn.UID, mn.ProviderID, smp.DelayMS, nowAt)
@@ -996,15 +1041,21 @@ func (e *Engine) ProbeAndSelect(ctx context.Context, targetEgressID string) ([]r
 			e.apiSrv.EmitEvent("route.selected", fmt.Sprintf("节点实测完成（%d 节点，%d 出口正常）", len(wantedFull), normalCount), detail)
 		}
 	}
+	e.persistStatusSnapshot()
+	e.triggerCloudSync()
 	return orderedRoutes, nil
 }
 
 func (e *Engine) handleSelect(ctx context.Context, egressID, region string, reconnect bool) error {
+	target := egressID
+	if region == "" || egressID == "auto" {
+		target = ""
+	}
 	e.mu.Lock()
 	_, hasMeasurer := e.dp.(DelayMeasurer)
 	e.mu.Unlock()
 	if hasMeasurer {
-		routes, err := e.ProbeAndSelect(ctx, egressID)
+		routes, err := e.ProbeAndSelect(ctx, target)
 		if err != nil {
 			return err
 		}
@@ -1014,7 +1065,7 @@ func (e *Engine) handleSelect(ctx context.Context, egressID, region string, reco
 			e.mu.Unlock()
 			if dp != nil {
 				for _, rs := range routes {
-					if rs.EgressID == egressID && rs.SelectedGroup != "" {
+					if (target == "" || rs.EgressID == target) && rs.SelectedGroup != "" {
 						_, _ = dp.CloseGroupConnections(rs.SelectedGroup, rs.SelectedLeaf)
 					}
 				}
@@ -1192,10 +1243,16 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.closed = true
+	bgCancel := e.bgCancel
 	dp := e.dp
 	ledger := e.ledger
 	rec := e.rec
 	e.mu.Unlock()
+
+	if bgCancel != nil {
+		bgCancel()
+	}
+	e.bgWG.Wait()
 
 	if sh, ok := dp.(Shutdowner); ok && sh != nil {
 		_ = sh.Shutdown()
@@ -1209,6 +1266,109 @@ func (e *Engine) Close() error {
 		rec.Close()
 	}
 	return nil
+}
+
+func (e *Engine) isBypassed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.bypassed
+}
+
+func (e *Engine) triggerCloudSync() {
+	e.mu.Lock()
+	closed := e.closed
+	siteSync := e.siteSync
+	e.mu.Unlock()
+	if closed || siteSync == nil {
+		return
+	}
+	siteSync.TriggerSync()
+}
+
+func (e *Engine) persistStatusSnapshot() {
+	e.mu.Lock()
+	closed := e.closed
+	apiSrv := e.apiSrv
+	appGroupDir := e.cfg.AppGroupDir
+	e.mu.Unlock()
+	if closed || apiSrv == nil || strings.TrimSpace(appGroupDir) == "" {
+		return
+	}
+	snap := apiSrv.BuildStatusSnapshot(e.projectionOptions())
+	target := filepath.Join(appGroupDir, "telemetry", "latest-status.json")
+	_ = policy.AtomicWriteJSON(target, snap)
+}
+
+func (e *Engine) effectiveQuotaStates(pol policy.PolicyDocumentV3, now time.Time) (map[string]bool, map[string]string) {
+	exhausted := make(map[string]bool, len(pol.Providers))
+	states := make(map[string]string, len(pol.Providers))
+	bySec := map[string]subscriptions.Source{}
+	if e.subs != nil {
+		_ = e.subs.Load()
+		for _, s := range e.subs.List() {
+			if s.ID != "" {
+				bySec[s.ID] = s
+			}
+			if s.Section != "" {
+				bySec[s.Section] = s
+			}
+		}
+	}
+	for pid, pr := range pol.Providers {
+		if pr.Quota != nil && pr.Quota.State != "" {
+			states[pid] = pr.Quota.State
+		}
+		if isQuotaExhausted(pr.Quota, now) {
+			exhausted[pid] = true
+			states[pid] = "exhausted"
+		}
+		sec := pr.Section
+		if sec == "" {
+			sec = pid
+		}
+		if src, ok := bySec[pid]; ok || bySec[sec].ID != "" {
+			if !ok {
+				src = bySec[sec]
+			}
+			cq := convertSubscriptionQuota(src.Quota)
+			if states[pid] == "" && cq.State != "" {
+				states[pid] = cq.State
+			}
+			if isQuotaExhausted(&cq, now) {
+				exhausted[pid] = true
+				states[pid] = "exhausted"
+			}
+		}
+	}
+	return exhausted, states
+}
+
+func isQuotaExhausted(q *policy.Quota, now time.Time) bool {
+	if q == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(q.State), "exhausted") {
+		return true
+	}
+	if q.RemainingBytes != nil && *q.RemainingBytes <= 0 {
+		return true
+	}
+	if q.TotalBytes != nil && *q.TotalBytes == 0 {
+		return true
+	}
+	if q.ExpiresAt != nil {
+		raw := strings.TrimSpace(*q.ExpiresAt)
+		if raw != "" {
+			exp, err := time.Parse(time.RFC3339Nano, raw)
+			if err != nil {
+				exp, err = time.Parse(time.RFC3339, raw)
+			}
+			if err == nil && !exp.IsZero() && !exp.After(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func normalizeSSIDSet(ssids []string) map[string]bool {

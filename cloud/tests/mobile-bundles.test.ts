@@ -8,6 +8,7 @@ import { CloudApp } from "../src/app.js";
 import type { Subscription } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import { ProviderProxyCache, parseClashYaml } from "../src/mobile-compiler.js";
+import { sanitizeUpstreamProviderPayload } from "../src/mobile/provider-sanitizer.js";
 import { RuleBundleRegistry } from "../src/rule-bundle.js";
 import { createCloudServer } from "../src/server.js";
 import { FirestoreStore, SqliteStore } from "../src/store.js";
@@ -644,5 +645,52 @@ test("ProviderProxyCache deduplicates concurrent upstream fetches via Singleflig
     assert.ok(oversizedChunksPulled >= 7 && oversizedChunksPulled <= 9);
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test("sanitizeUpstreamProviderPayload strips anti-lost, expired, reset, filtered-count, and quota info nodes", () => {
+  const rawYaml = [
+    "proxies:",
+    '  - { name: "防失联专用(仅能访问官网)(hy2)", type: hysteria2, server: dg6.invalid, port: 42532, password: p }',
+    '  - { name: "防失联专用(仅能访问官网)(AnyTLS)", type: anytls, server: dg6.invalid, port: 4430, password: p }',
+    '  - { name: "❗您已到期或流量用完❗", type: ss, server: 1.1.1.1, port: 1080, cipher: aes-128-gcm, password: p }',
+    '  - { name: "❗请续费使用❗", type: ss, server: 1.1.1.1, port: 1080, cipher: aes-128-gcm, password: p }',
+    '  - { name: "❗续费后更新订阅❗", type: ss, server: 1.1.1.1, port: 1080, cipher: aes-128-gcm, password: p }',
+    '  - { name: "❗官网 https://go.dg6.me❗", type: ss, server: 1.1.1.1, port: 1080, cipher: aes-128-gcm, password: p }',
+    '  - { name: "Traffic Reset：3 Days Left", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "Expire Date：2027/03/13", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "533.28 GB | 1000 GB", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "剩余流量：7985.85 GB", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "套餐到期：长期有效", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "过滤掉10条线路", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "🇭🇰 HK 01", type: ss, server: hk1.valid.example, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "🇯🇵 JP 01", type: ss, server: jp1.valid.example, port: 443, cipher: aes-128-gcm, password: p }',
+    '  - { name: "🇸🇬 SG 01", type: ss, server: sg1.valid.example, port: 443, cipher: aes-128-gcm, password: p }',
+  ].join("\n");
+
+  const sanitized = sanitizeUpstreamProviderPayload(rawYaml, {
+    id: "sub-test",
+    name: "Test Provider",
+    alias: "测试",
+  });
+
+  assert.equal(sanitized.nodeCount, 3);
+  for (const dropped of [
+    "防失联",
+    "您已到期",
+    "请续费",
+    "续费后",
+    "go.dg6.me",
+    "Traffic Reset",
+    "Expire Date",
+    "533.28 GB | 1000 GB",
+    "剩余流量",
+    "套餐到期",
+    "过滤掉10条",
+  ]) {
+    assert.ok(!sanitized.body.includes(dropped), `expected ${dropped} stripped from body`);
+  }
+  for (const kept of ["🇭🇰 HK 01", "🇯🇵 JP 01", "🇸🇬 SG 01"]) {
+    assert.ok(sanitized.body.includes(kept), `expected ${kept} retained in body`);
   }
 });

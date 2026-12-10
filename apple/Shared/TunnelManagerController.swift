@@ -27,6 +27,7 @@ public final class TunnelManagerController: ObservableObject {
     private var vpnStatusObserver: NSObjectProtocol?
     private var darwinTelemetryToken: UUID?
     private var lastLiveRefreshAt: Date?
+    private var lastForegroundCloudSyncAt: Date?
 
     public init(appGroupPaths: AppGroupPaths = AppGroupPaths()) {
         self.appGroupPaths = appGroupPaths
@@ -489,6 +490,10 @@ public final class TunnelManagerController: ObservableObject {
                 IPCRequestEnvelope(command: .reconcile),
                 via: session
             )
+            _ = try? await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
+                via: session
+            )
             await refreshLiveStatus()
         } else {
             hydrateCachedSnapshotsFromAppGroup()
@@ -515,6 +520,10 @@ public final class TunnelManagerController: ObservableObject {
         if let session = activeConnectedSession {
             _ = try? await TunnelSessionIPCClient.send(
                 IPCRequestEnvelope(command: .reconcile),
+                via: session
+            )
+            _ = try? await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
                 via: session
             )
             await refreshLiveStatus()
@@ -574,15 +583,103 @@ public final class TunnelManagerController: ObservableObject {
         }
     }
 
+    public func syncCloudHeartbeatIfDisconnected(minInterval: TimeInterval = 50.0) async {
+        guard activeConnectedSession == nil else { return }
+        refreshFromAppGroup()
+        guard cloudStatus.connected else { return }
+        let now = Date()
+        if let lastForegroundCloudSyncAt, now.timeIntervalSince(lastForegroundCloudSyncAt) < minInterval {
+            return
+        }
+        lastForegroundCloudSyncAt = now
+        _ = try? await OPLCloudSyncClient.syncNow(paths: appGroupPaths, force: false)
+        hydrateCachedSnapshotsFromAppGroup()
+    }
+
+    public func refreshSubscriptionsLive() async throws -> String {
+        if let session = activeConnectedSession {
+            isBusy = true
+            defer { isBusy = false }
+            if cloudStatus.connected {
+                let beforeAppliedRev = cloudStatus.appliedRevision
+                let reply = try await TunnelSessionIPCClient.send(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
+                    via: session
+                )
+                try validateDispatchEnvelope(reply.decodedPayload)
+                lastForegroundCloudSyncAt = Date()
+                await refreshLiveStatus()
+                if cloudStatus.appliedRevision == beforeAppliedRev {
+                    let forceBody = try JSONSerialization.data(withJSONObject: ["force": true])
+                    let refreshReply = try await TunnelSessionIPCClient.send(
+                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody),
+                        via: session
+                    )
+                    try validateDispatchEnvelope(refreshReply.decodedPayload)
+                    let synthReply = try await TunnelSessionIPCClient.send(
+                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize"),
+                        via: session
+                    )
+                    try validateDispatchEnvelope(synthReply.decodedPayload)
+                    await refreshLiveStatus()
+                }
+                lastError = nil
+                let msg = "已通过运行中隧道同步 OPL Cloud 订阅与策略。"
+                bannerNotice = msg
+                return msg
+            }
+            let forceBody = try JSONSerialization.data(withJSONObject: ["force": true])
+            let refreshReply = try await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody),
+                via: session
+            )
+            try validateDispatchEnvelope(refreshReply.decodedPayload)
+            let synthReply = try await TunnelSessionIPCClient.send(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize"),
+                via: session
+            )
+            try validateDispatchEnvelope(synthReply.decodedPayload)
+            await refreshLiveStatus()
+            lastError = nil
+            let msg = "已更新订阅并重新探测优选节点。"
+            bannerNotice = msg
+            return msg
+        }
+        if cloudStatus.connected {
+            let summary = try await performCloudSync()
+            return "已从 OPL Cloud 更新订阅与策略（\(summary.subscriptionCount) 份订阅）。"
+        }
+        try await OPLCloudSyncClient.refreshLocalSubscriptions(paths: appGroupPaths)
+        refreshFromAppGroup()
+        return "已更新本地订阅来源并刷新策略。"
+    }
+
+    private func validateDispatchEnvelope(_ data: Data) throws {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if let ok = obj["ok"] as? Bool, !ok {
+            let errMsg = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw NSError(
+                domain: "OPLNetFleet",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: (errMsg?.isEmpty == false) ? errMsg! : "ipc_command_failed"]
+            )
+        }
+    }
+
     public func syncCloudNow() async {
         if let session = activeConnectedSession {
             isBusy = true
             defer { isBusy = false }
             do {
-                _ = try await TunnelSessionIPCClient.send(
+                let reply = try await TunnelSessionIPCClient.send(
                     IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
                     via: session
                 )
+                try validateDispatchEnvelope(reply.decodedPayload)
+                lastForegroundCloudSyncAt = Date()
+                lastError = nil
                 bannerNotice = "已完成 OPL Cloud 心跳与策略双向同步。"
                 await refreshLiveStatus()
                 return
@@ -593,6 +690,7 @@ public final class TunnelManagerController: ObservableObject {
         }
         do {
             _ = try await performCloudSync()
+            lastForegroundCloudSyncAt = Date()
         } catch {
             lastError = error.localizedDescription
         }

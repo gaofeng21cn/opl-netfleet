@@ -147,7 +147,37 @@ func SynthesizePolicy(target, recoveryRef string, inputs []DiscoverInput, existi
 		flag := "🌐"
 		regions["global"] = Region{Flag: &flag, DisplayName: "通用节点", Mode: "automatic", DisplayOrder: 90}
 		for _, in := range sorted {
-			providerRegions[in.ID] = []ProviderRegion{{Region: "global", Filter: ".*"}}
+			if len(in.NodeNames) > 0 {
+				providerRegions[in.ID] = []ProviderRegion{{Region: "global", Filter: ".*"}}
+			}
+		}
+	}
+
+	hasPrimary := false
+	for _, pr := range providers {
+		if pr.Enabled && pr.Role == "primary" {
+			hasPrimary = true
+			break
+		}
+	}
+	if !hasPrimary {
+		promoted := ""
+		for _, in := range sorted {
+			if pr, ok := providers[in.ID]; ok && pr.Enabled && len(in.NodeNames) > 0 {
+				pr.Role = "primary"
+				providers[in.ID] = pr
+				promoted = in.ID
+				break
+			}
+		}
+		if promoted == "" {
+			for _, in := range sorted {
+				if pr, ok := providers[in.ID]; ok && pr.Enabled {
+					pr.Role = "primary"
+					providers[in.ID] = pr
+					break
+				}
+			}
 		}
 	}
 

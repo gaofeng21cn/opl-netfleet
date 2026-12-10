@@ -3,7 +3,7 @@ import type { Subscription } from "../contracts.js";
 import { parseClashYaml, stringifyYaml } from "./yaml-codec.js";
 
 export const INFO_NODE_PATTERN =
-  "剩余流量|距离下次重置|套餐到期|过期时间|到期时间|官网|群组|频道|客服|公告|说明|网址|地址|更新订阅|防失联|流量重置|重置剩余";
+  "剩余流量|距离下次重置|套餐到期|过期时间|到期时间|官网|群组|频道|客服|公告|说明|网址|地址|更新订阅|防失联|防迷路|仅能访问|仅访问官网|仅限官网|已到期|流量用完|请续费|续费后|续费使用|流量重置|重置剩余|过滤掉\\s*\\d+\\s*条|traffic\\s*reset|expire\\s*date|days?\\s*left|\\b\\d+(?:\\.\\d+)?\\s*[KMGT]?B\\s*\\|";
 const INFO_NODE_RE = new RegExp(INFO_NODE_PATTERN, "i");
 
 const STRING_PROXY_FIELDS = new Set([
