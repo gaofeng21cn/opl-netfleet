@@ -1090,3 +1090,43 @@ func TestCompileExcludeProtocolsFiltersNodesAndEmptyProviders(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSubscriptionFiltersInfoAntiLostAndExpiredNodes(t *testing.T) {
+	yamlData := []byte(`proxies:
+  - { name: "防失联专用(仅能访问官网)(hy2)", type: hysteria2, server: dg6.invalid, port: 42532, password: p }
+  - { name: "防失联专用(仅能访问官网)(AnyTLS)", type: anytls, server: dg6.invalid, port: 4430, password: p }
+  - { name: "❗您已到期或流量用完❗", type: ss, server: 127.0.0.1, port: 1080, cipher: aes-128-gcm, password: p }
+  - { name: "❗请续费使用❗", type: ss, server: 127.0.0.1, port: 1080, cipher: aes-128-gcm, password: p }
+  - { name: "❗续费后更新订阅❗", type: ss, server: 127.0.0.1, port: 1080, cipher: aes-128-gcm, password: p }
+  - { name: "❗官网 https://go.dg6.me❗", type: ss, server: 127.0.0.1, port: 1080, cipher: aes-128-gcm, password: p }
+  - { name: "Traffic Reset：3 Days Left", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "Expire Date：2027/03/13", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "533.28 GB | 1000 GB", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "剩余流量：7985.85 GB", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "套餐到期：长期有效", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "过滤掉10条线路", type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "InvalidPortOne", type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: p }
+  - { name: "InvalidPortHigh", type: ss, server: 1.1.1.1, port: 70000, cipher: aes-128-gcm, password: p }
+  - { name: "TestLocalProxy", type: http, server: 127.0.0.1, port: 41080 }
+  - { name: "🇯🇵 JP-HY2-Range", type: hysteria2, server: jp-hy2.example.net, port: 0, ports: "443-8443", password: p }
+  - { name: "🇭🇰 HK 01", type: ss, server: hk1.example.net, port: 443, cipher: aes-128-gcm, password: p }
+  - { name: "🇯🇵 JP 01", type: ss, server: jp1.example.net, port: 8443, cipher: aes-128-gcm, password: p }
+`)
+	sub, err := ParseSubscription(yamlData, "mixed", "mixed")
+	if err != nil {
+		t.Fatalf("ParseSubscription: %v", err)
+	}
+	got := make([]string, 0, len(sub.Nodes))
+	for _, n := range sub.Nodes {
+		got = append(got, n.Name)
+	}
+	want := []string{"TestLocalProxy", "🇯🇵 JP-HY2-Range", "🇭🇰 HK 01", "🇯🇵 JP 01"}
+	if len(got) != len(want) {
+		t.Fatalf("expected %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("expected node[%d]=%q, got %q (all=%v)", i, want[i], got[i], got)
+		}
+	}
+}

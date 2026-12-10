@@ -433,7 +433,7 @@ public enum MobileBundleImporter {
                     mappings.append(["region": tpl.id, "filter": tpl.pattern])
                 }
             }
-            if mappings.isEmpty {
+            if mappings.isEmpty && !item.nodeNames.isEmpty {
                 regionsMap["global"] = [
                     "flag": "🌐",
                     "display_name": "通用节点",
@@ -443,6 +443,21 @@ public enum MobileBundleImporter {
                 mappings.append(["region": "global", "filter": ".*"])
             }
             providerRegionsMap[item.id] = mappings
+        }
+        if !providersMap.values.contains(where: { ($0["role"] as? String) == "primary" && ($0["enabled"] as? Bool) == true }) {
+            let preferredID = providers.first(where: { !$0.nodeNames.isEmpty })?.id ?? providers.first?.id
+            if let preferredID, var pr = providersMap[preferredID] {
+                pr["role"] = "primary"
+                providersMap[preferredID] = pr
+            }
+        }
+        if regionsMap.isEmpty {
+            regionsMap["global"] = [
+                "flag": "🌐",
+                "display_name": "通用节点",
+                "mode": "automatic",
+                "display_order": 90,
+            ]
         }
 
         let aiExcluded = ["hong_kong", "macau", "russia"].filter { regionsMap[$0] != nil && regionsMap.count > 1 }
@@ -481,7 +496,8 @@ public enum MobileBundleImporter {
             "selection": [
                 "region_switch_margin_ms": 150,
                 "leaf_switch_margin_ms": 150,
-                "max_probe_concurrency": 4,
+                "max_probe_concurrency": 8,
+                "per_provider_probe_concurrency": 4,
                 "unknown_grace_rounds": 1,
                 "probe_slot_count": 2,
             ],
@@ -514,6 +530,19 @@ public enum MobileBundleImporter {
         try AppGroupPaths.writeAtomically(raw, to: paths.policyURL)
     }
 
+    private static let pseudoOrInfoNodeRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"^(?:direct|reject|pass|block|global|compatible|自动选择|故障转移|负载均衡)$|剩余流量|距离下次重置|套餐到期|过期时间|到期时间|官网|群组|频道|客服|公告|说明|网址|地址|更新订阅|防失联|防迷路|仅能访问|仅访问官网|仅限官网|已到期|流量用完|请续费|续费后|续费使用|流量重置|重置剩余|过滤掉\s*\d+\s*条|traffic\s*reset|expire\s*date|days?\s*left|\b\d+(?:\.\d+)?\s*[KMGT]?B\s*\|"#,
+        options: [.caseInsensitive]
+    )
+
+    internal static func isInfoOrPseudoNodeName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        guard let regex = pseudoOrInfoNodeRegex else { return false }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        return regex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
+
     internal static func extractProxyNodeNames(from yamlText: String) -> [String] {
         var names: [String] = []
         var inProxies = false
@@ -521,26 +550,34 @@ public enum MobileBundleImporter {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
             if !rawLine.hasPrefix(" ") && !rawLine.hasPrefix("\t") {
-                inProxies = (trimmed == "proxies:")
-                continue
+                if trimmed == "proxies:" {
+                    inProxies = true
+                    continue
+                }
+                if !trimmed.hasPrefix("-") {
+                    inProxies = false
+                    continue
+                }
             }
             guard inProxies else { continue }
-            if let nameRange = trimmed.range(of: "name:") {
+            if let nameRange = trimmed.range(of: #"(?:^|[\{,\s]|-\s+)name\s*:"#, options: .regularExpression) {
                 var after = String(trimmed[nameRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+                let extracted: String?
                 if after.hasPrefix("\"") {
                     after.removeFirst()
-                    if let endQuote = after.firstIndex(of: "\"") {
-                        names.append(String(after[..<endQuote]))
-                    }
+                    extracted = after.firstIndex(of: "\"").map { String(after[..<$0]) }
                 } else if after.hasPrefix("'") {
                     after.removeFirst()
-                    if let endQuote = after.firstIndex(of: "'") {
-                        names.append(String(after[..<endQuote]))
-                    }
+                    extracted = after.firstIndex(of: "'").map { String(after[..<$0]) }
                 } else {
                     let token = after.split(whereSeparator: { $0 == "," || $0 == "}" }).first.map(String.init) ?? after
                     let clean = token.trimmingCharacters(in: .whitespaces)
-                    if !clean.isEmpty { names.append(clean) }
+                    extracted = clean.isEmpty ? nil : clean
+                }
+                if let clean = extracted?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !clean.isEmpty,
+                   !isInfoOrPseudoNodeName(clean) {
+                    names.append(clean)
                 }
             }
         }
@@ -585,7 +622,18 @@ public enum MobileBundleImporter {
             quota["expires_at"] = iso
         }
 
-        if let remaining, remaining == 0 {
+        var isExpired = false
+        if let expiresAtStr = quota["expires_at"] as? String {
+            let isoFractional = ISO8601DateFormatter()
+            isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let parsedDate = isoFractional.date(from: expiresAtStr) ?? ISO8601DateFormatter().date(from: expiresAtStr)
+            if let parsedDate, parsedDate <= Date() {
+                isExpired = true
+            }
+        }
+        if isExpired {
+            quota["state"] = "exhausted"
+        } else if let remaining, remaining == 0 {
             quota["state"] = "exhausted"
         } else if total != nil || remaining != nil {
             quota["state"] = "available"

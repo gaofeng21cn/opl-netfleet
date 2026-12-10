@@ -101,6 +101,10 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
             "MacEngineBackendMode",
             "MobileBundleImporter",
             "LocalAppGroupProjector",
+            "isInfoOrPseudoNodeName",
+            "refreshSubscriptionsLive",
+            "syncCloudHeartbeatIfDisconnected",
+            "scenePhase",
         ):
             self.assertIn(required, combined)
 

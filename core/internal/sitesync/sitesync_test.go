@@ -898,3 +898,59 @@ func TestEnrollDeviceClassAndTrustedSSIDsSync(t *testing.T) {
 		t.Fatalf("expected trusted SSIDs synced, got %v", adapter.ssids)
 	}
 }
+
+func TestHeartbeatProjectsStructAndMapProviderQuotas(t *testing.T) {
+	zero := int64(0)
+	totDoggo := int64(536870912000)
+	availMojie := int64(8573839291854)
+	totMojie := int64(10995116277760)
+	hb := ProjectHeartbeat(
+		"sim-ios-verify",
+		1,
+		map[string]any{
+			"operating_mode": "netfleet",
+			"providers": []map[string]any{
+				{
+					"id":           "doggo",
+					"display_name": "狗狗加速",
+					"quota": subscriptions.Quota{
+						State:          "exhausted",
+						RemainingBytes: &zero,
+						TotalBytes:     &totDoggo,
+					},
+				},
+				{
+					"id":           "mojie",
+					"display_name": "魔戒.net",
+					"quota": &policy.Quota{
+						State:          "available",
+						RemainingBytes: &availMojie,
+						TotalBytes:     &totMojie,
+					},
+				},
+			},
+			"route_units":     []any{},
+			"services":        []any{},
+			"egresses":        []any{},
+			"business_groups": []any{},
+		},
+		map[string]any{},
+		nil,
+		nil,
+		nil,
+		time.Unix(1700000000, 0),
+		"",
+		"",
+		nil,
+		"cloud",
+	)
+	if len(hb.Quotas) != 2 {
+		t.Fatalf("expected 2 projected quotas, got %+v", hb.Quotas)
+	}
+	if hb.Quotas[0].Provider != "doggo" || hb.Quotas[0].RemainingBytes == nil || *hb.Quotas[0].RemainingBytes != 0 || hb.Quotas[0].TotalBytes == nil || *hb.Quotas[0].TotalBytes != totDoggo {
+		t.Fatalf("unexpected doggo quota projection: %+v", hb.Quotas[0])
+	}
+	if hb.Quotas[1].Provider != "mojie" || hb.Quotas[1].RemainingBytes == nil || *hb.Quotas[1].RemainingBytes != availMojie || hb.Quotas[1].TotalBytes == nil || *hb.Quotas[1].TotalBytes != totMojie {
+		t.Fatalf("unexpected mojie quota projection: %+v", hb.Quotas[1])
+	}
+}

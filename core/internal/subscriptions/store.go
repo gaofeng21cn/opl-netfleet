@@ -278,7 +278,7 @@ func (m *Manager) Refresh(ctx context.Context, ids []string, force bool) ([]Refr
 				}
 			}
 		}
-		quota := parseUserinfo(infoHeader)
+		quota := parseUserinfoAt(infoHeader, m.Clock())
 		if s.Quota.ResetDay != nil {
 			quota.ResetDay = s.Quota.ResetDay
 			quota.ResetDaySource = s.Quota.ResetDaySource
@@ -401,6 +401,20 @@ func parseUserinfo(v string) Quota {
 		q.State = "exhausted"
 	} else if q.TotalBytes != nil || q.RemainingBytes != nil {
 		q.State = "available"
+	}
+	return q
+}
+
+func parseUserinfoAt(v string, now time.Time) Quota {
+	q := parseUserinfo(v)
+	if raw := strings.TrimSpace(q.ExpiresAt); raw != "" {
+		exp, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			exp, err = time.Parse(time.RFC3339, raw)
+		}
+		if err == nil && !exp.IsZero() && !exp.After(now) {
+			q.State = "exhausted"
+		}
 	}
 	return q
 }

@@ -561,6 +561,14 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 if demoMode {
                     return (200, okEnvelope(["ok": true, "message": "演示环境已刷新 OPL Cloud 同步快照。"]))
                 }
+                if controller.isTunnelConnected {
+                    await controller.syncCloudNow()
+                    if let err = controller.lastError, !err.isEmpty {
+                        return (400, errorJSON(err))
+                    }
+                    let rev = controller.cloudStatus.desiredRevision ?? controller.cloudStatus.appliedRevision
+                    return (200, okEnvelope(["ok": true, "message": "已完成 OPL Cloud 心跳与策略双向同步，rev \(rev)。"]))
+                }
                 let summary = try await controller.performCloudSync()
                 return (200, okEnvelope(["ok": true, "message": "同步完成：\(summary.subscriptionCount) 份订阅，rev \(summary.desiredRevision)。"]))
 
@@ -723,13 +731,8 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 if demoMode {
                     return (200, okEnvelope(["ok": true, "message": "演示订阅与策略已刷新。"]))
                 }
-                if controller.cloudStatus.connected {
-                    _ = try await controller.performCloudSync()
-                    return (200, okEnvelope(["ok": true, "message": "已从 OPL Cloud 更新订阅与策略。"]))
-                }
-                try await OPLCloudSyncClient.refreshLocalSubscriptions(paths: controller.appGroupPaths)
-                controller.refreshFromAppGroup()
-                return (200, okEnvelope(["ok": true, "message": "已更新本地订阅来源并刷新策略。"]))
+                let message = try await controller.refreshSubscriptionsLive()
+                return (200, okEnvelope(["ok": true, "message": message]))
 
             case "connections":
                 if demoMode {

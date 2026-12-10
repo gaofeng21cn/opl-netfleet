@@ -169,6 +169,7 @@ func (e *Engine) SynthesizeFromSubscriptions(ctx context.Context, req Synthesize
 	sort.Strings(candidateIDs)
 
 	inputs := make([]policy.DiscoverInput, 0, len(candidateIDs))
+	totalValidNodes := 0
 	for _, id := range candidateIDs {
 		src, hasSrc := subByID[id]
 		subPath := filepath.Join(subsDir, id+".yaml")
@@ -178,13 +179,14 @@ func (e *Engine) SynthesizeFromSubscriptions(ctx context.Context, req Synthesize
 			}
 		}
 		parsed, err := compiler.ParseSubscriptionFile(subPath, id, id)
-		if err != nil || len(parsed.Nodes) == 0 {
+		if err != nil {
 			continue
 		}
 		names := make([]string, 0, len(parsed.Nodes))
 		for _, n := range parsed.Nodes {
 			names = append(names, n.Name)
 		}
+		totalValidNodes += len(names)
 		if hasSrc && src.NodeCount != len(parsed.Nodes) {
 			src.NodeCount = len(parsed.Nodes)
 			if src.CachePath == "" {
@@ -218,7 +220,7 @@ func (e *Engine) SynthesizeFromSubscriptions(ctx context.Context, req Synthesize
 		})
 	}
 
-	if len(inputs) == 0 {
+	if len(inputs) == 0 || totalValidNodes == 0 {
 		return policy.PolicyDocumentV3{}, "", errors.New("no_valid_subscription_nodes")
 	}
 
@@ -241,6 +243,40 @@ func (e *Engine) SynthesizeFromSubscriptions(ctx context.Context, req Synthesize
 		if pr, ok := doc.Providers[id]; ok && (billing == "subscription" || billing == "buyout") {
 			pr.Billing = billing
 			doc.Providers[id] = pr
+		}
+	}
+
+	hasPrimary := false
+	for _, pr := range doc.Providers {
+		if pr.Enabled && pr.Role == "primary" {
+			hasPrimary = true
+			break
+		}
+	}
+	if !hasPrimary {
+		inputNodes := make(map[string]int, len(inputs))
+		for _, in := range inputs {
+			inputNodes[in.ID] = len(in.NodeNames)
+		}
+		promoted := ""
+		for _, pid := range policy.SortedIDs(doc.Providers) {
+			pr := doc.Providers[pid]
+			if pr.Enabled && inputNodes[pid] > 0 {
+				pr.Role = "primary"
+				doc.Providers[pid] = pr
+				promoted = pid
+				break
+			}
+		}
+		if promoted == "" {
+			for _, pid := range policy.SortedIDs(doc.Providers) {
+				pr := doc.Providers[pid]
+				if pr.Enabled {
+					pr.Role = "primary"
+					doc.Providers[pid] = pr
+					break
+				}
+			}
 		}
 	}
 
@@ -278,6 +314,10 @@ func (e *Engine) SynthesizeFromSubscriptions(ctx context.Context, req Synthesize
 		if _, cerr := e.compileAndApply(ctx, doc); cerr != nil {
 			return policy.PolicyDocumentV3{}, "", cerr
 		}
+		if !e.isBypassed() {
+			_, _ = e.ProbeAndSelect(ctx, "")
+		}
+		e.persistStatusSnapshot()
 	}
 	e.apiSrv.EmitEvent("policy.synthesized", "已根据订阅节点自动合成策略与地区分流拓扑", map[string]any{
 		"providers": len(doc.Providers),
@@ -390,21 +430,36 @@ func (a *appleCloudAdapter) SyncSubscriptions(ctx context.Context, sources []sit
 		}
 	}
 
+	synthAllowedIDs := append([]string(nil), allowedIDs...)
 	if len(refreshIDs) > 0 {
 		results, rerr := a.e.subs.Refresh(ctx, refreshIDs, true)
 		if rerr != nil {
 			rollback()
 			return rerr
 		}
+		var firstErr string
 		for _, res := range results {
-			if res.Error != "" {
-				cachePath := filepath.Join(subsDir, res.ID+".yaml")
-				if _, statErr := os.Stat(cachePath); statErr != nil {
-					rollback()
-					return errors.New("subscription_refresh_failed: " + res.Error)
-				}
+			if res.Error != "" && firstErr == "" {
+				firstErr = res.Error
 			}
 		}
+		usable := 0
+		usableIDs := make([]string, 0, len(allowedIDs))
+		for _, sec := range allowedIDs {
+			cachePath := filepath.Join(subsDir, sec+".yaml")
+			if _, statErr := os.Stat(cachePath); statErr == nil {
+				usable++
+				usableIDs = append(usableIDs, sec)
+			}
+		}
+		if usable == 0 && len(allowedIDs) > 0 {
+			rollback()
+			return errors.New("subscription_refresh_failed: " + firstNonEmpty(firstErr, "no_usable_subscription_cache"))
+		}
+		if usable < len(allowedIDs) && firstErr != "" {
+			a.e.apiSrv.EmitEvent("cloud.subscription_partial_refresh_failed", "部分订阅刷新失败，已继续使用可用订阅", map[string]any{"error": firstErr})
+		}
+		synthAllowedIDs = usableIDs
 	}
 
 	if authoritative {
@@ -421,13 +476,13 @@ func (a *appleCloudAdapter) SyncSubscriptions(ctx context.Context, sources []sit
 		}
 	}
 
-	if len(allowedIDs) > 0 {
+	if len(synthAllowedIDs) > 0 {
 		synthReq := SynthesizeRequest{
 			ProviderRoles: roleMap,
 			Authoritative: authoritative,
 		}
 		if authoritative {
-			synthReq.AllowedIDs = allowedIDs
+			synthReq.AllowedIDs = synthAllowedIDs
 		}
 		if _, _, serr := a.e.SynthesizeFromSubscriptions(ctx, synthReq); serr != nil {
 			rollback()
@@ -769,6 +824,10 @@ func (a *appleCloudAdapter) validateAndApplyPolicy(ctx context.Context, backup p
 			}
 			return cerr
 		}
+		if !a.e.isBypassed() {
+			_, _ = a.e.ProbeAndSelect(ctx, "")
+		}
+		a.e.persistStatusSnapshot()
 	}
 	return nil
 }

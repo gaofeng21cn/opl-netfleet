@@ -611,6 +611,13 @@ public enum OPLCloudSyncClient {
         let nowSec = Int64(Date().timeIntervalSince1970)
         var sourcesJSON: [[String: Any]] = []
         var synthProviders: [(id: String, role: String, billing: String, quota: [String: Any], nodeNames: [String])] = []
+        let existingList = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
+        var existingBySection: [String: [String: Any]] = [:]
+        for old in existingList {
+            if let sec = (old["section"] as? String) ?? (old["id"] as? String), !sec.isEmpty {
+                existingBySection[sec] = old
+            }
+        }
 
         for item in cloudSubs {
             guard let rawID = item["id"] as? String,
@@ -625,23 +632,48 @@ public enum OPLCloudSyncClient {
             let resetDay = item["quota_reset_day"] as? Int
             let explicitRole = item["role"] as? String
 
-            let (yamlData, response) = try await downloadSubscription(url: subURL, userAgent: userAgent)
+            let yamlData: Data
+            let response: HTTPURLResponse
+            var usedFallbackCache = false
+            do {
+                (yamlData, response) = try await downloadSubscription(url: subURL, userAgent: userAgent)
+            } catch {
+                let fallbackURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
+                guard let cachedData = try? Data(contentsOf: fallbackURL), !cachedData.isEmpty,
+                      let fallbackResp = HTTPURLResponse(url: subURL, statusCode: 200, httpVersion: nil, headerFields: nil)
+                else {
+                    continue
+                }
+                yamlData = cachedData
+                response = fallbackResp
+                usedFallbackCache = true
+            }
             let yamlText = String(decoding: yamlData, as: UTF8.self)
             let nodes = MobileBundleImporter.extractProxyNodeNames(from: yamlText)
-            guard !nodes.isEmpty else { continue }
 
-            let userinfo = MobileBundleImporter.headerValue("Subscription-Userinfo", in: response)
-            var (quota, isBuyout) = MobileBundleImporter.parseSubscriptionUserinfo(userinfo)
+            let prevEntry = existingBySection[section]
+            var quota: [String: Any]
+            let billing: String
+            if usedFallbackCache {
+                quota = (prevEntry?["quota"] as? [String: Any]) ?? ["state": "unknown"]
+                billing = (prevEntry?["billing"] as? String) ?? "subscription"
+            } else {
+                let userinfo = MobileBundleImporter.headerValue("Subscription-Userinfo", in: response)
+                let (parsedQuota, isBuyout) = MobileBundleImporter.parseSubscriptionUserinfo(userinfo)
+                quota = parsedQuota
+                billing = isBuyout ? "buyout" : "subscription"
+            }
             if let resetDay, resetDay >= 1, resetDay <= 31 {
                 quota["reset_day"] = resetDay
             }
             let role = (explicitRole == "primary" || explicitRole == "reserve")
                 ? explicitRole!
                 : MobileBundleImporter.inferRole(id: section, nodeNames: nodes)
-            let billing = isBuyout ? "buyout" : "subscription"
 
             let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
-            try AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
+            if !usedFallbackCache {
+                try AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
+            }
 
             var entry: [String: Any] = [
                 "id": section,
@@ -658,9 +690,15 @@ public enum OPLCloudSyncClient {
                 "role": role,
                 "billing": billing,
                 "last_attempt": nowSec,
-                "last_success": nowSec,
-                "last_result": "updated",
+                "last_result": usedFallbackCache ? "update_failed" : "updated",
             ]
+            if usedFallbackCache {
+                if let prevSuccess = prevEntry?["last_success"] {
+                    entry["last_success"] = prevSuccess
+                }
+            } else {
+                entry["last_success"] = nowSec
+            }
             if let alias, !alias.isEmpty { entry["alias"] = alias }
             if let infoURL = item["info_url"] as? String, !infoURL.isEmpty { entry["info_url"] = infoURL }
             if let resetDay, resetDay >= 1, resetDay <= 31 { entry["quota_reset_day"] = resetDay }
@@ -668,7 +706,7 @@ public enum OPLCloudSyncClient {
             synthProviders.append((section, role, billing, quota, nodes))
         }
 
-        if !cloudSubs.isEmpty && synthProviders.isEmpty {
+        if !cloudSubs.isEmpty && !synthProviders.contains(where: { !$0.4.isEmpty }) {
             throw OPLCloudSyncError("no_valid_subscription_nodes")
         }
 

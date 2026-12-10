@@ -20,6 +20,9 @@
 		6319C947A6E9D98DB726E8B4 = {isa = PBXBuildFile; fileRef = EEC4EE38A82E0987DF6CC986; };
 		A900C7E506F33CE253522526 = {isa = PBXBuildFile; fileRef = 14895F7495F519C2B4681E29; };
 		1C76B4B86C775523DA52223C = {isa = PBXBuildFile; fileRef = 80AC46A85780A8FE02ABE465; };
+		D029FDF9511511E3CD33419A = {isa = PBXBuildFile; fileRef = 4CD16DA00B52E890CCAC61A5; };
+		882A259780AE1BCC0443D3C0 = {isa = PBXBuildFile; fileRef = 660C8091C671C79EE46B00AC; };
+		AC7AF09F9301BC73AD9AE79B = {isa = PBXBuildFile; fileRef = 5CFB73A346D28DD1444597F6; };
 		F0FCE8AAF21C83D8E70B84F0 = {isa = PBXBuildFile; fileRef = E1C899305C3C16562E6DE311; };
 		096ED0A4CE7D2763BB6E6C66 = {isa = PBXBuildFile; fileRef = 74C94D807464198E34496F6C; };
 		E9436237874A652D18A0946C = {isa = PBXBuildFile; fileRef = 262483B3A80724C7FB3F0512; };
@@ -313,6 +316,9 @@
 				6319C947A6E9D98DB726E8B4,
 				A900C7E506F33CE253522526,
 				1C76B4B86C775523DA52223C,
+				D029FDF9511511E3CD33419A,
+				882A259780AE1BCC0443D3C0,
+				AC7AF09F9301BC73AD9AE79B,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -345,7 +351,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
@@ -368,7 +374,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
@@ -391,9 +397,13 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");
 				INFOPLIST_FILE = Config/Host-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = ("$(inherited)", "$(PROJECT_DIR)/../.build/apple/NetFleetCore.xcframework/ios-arm64_x86_64-simulator");
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = ("$(inherited)", "-lNetFleetCore", "-lresolv", "-lc++", "-framework", "Security", "-framework", "SystemConfiguration");
 				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;
@@ -407,9 +417,13 @@
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");
+				"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");
 				INFOPLIST_FILE = Config/Host-Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = ("$(inherited)", "$(PROJECT_DIR)/../.build/apple/NetFleetCore.xcframework/ios-arm64_x86_64-simulator");
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = ("$(inherited)", "-lNetFleetCore", "-lresolv", "-lc++", "-framework", "Security", "-framework", "SystemConfiguration");
 				PRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = auto;

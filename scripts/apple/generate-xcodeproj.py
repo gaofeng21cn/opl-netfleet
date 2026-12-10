@@ -143,7 +143,13 @@ def render_pbxproj(
 
     build_files: list[tuple[str, str, str]] = []
     host_source_bf_ids: list[str] = []
-    for rel in [*(f"Shared/{f}" for f in shared_files), *(f"App/{f}" for f in app_files)]:
+    for rel in [
+        *(f"Shared/{f}" for f in shared_files),
+        *(f"App/{f}" for f in app_files),
+        "Extension/GeneratedCABIAdapter.swift",
+        "Extension/NetFleetCoreBridge.swift",
+        "Extension/JetsamMemoryMonitor.swift",
+    ]:
         bf_id = pbx_id(f"buildfile:host:{rel}")
         build_files.append((bf_id, file_refs[rel][0], ""))
         host_source_bf_ids.append(bf_id)
@@ -511,9 +517,13 @@ def render_pbxproj(
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = Config/OPLNetFleetHost.ios.entitlements;',
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = Config/OPLNetFleetHost.ios.entitlements;',
             '\t\t\t\t"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = Config/OPLNetFleetHost.macos.entitlements;',
+            '\t\t\t\t"EXCLUDED_SOURCE_FILE_NAMES[sdk=iphoneos*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");',
+            '\t\t\t\t"EXCLUDED_SOURCE_FILE_NAMES[sdk=macosx*]" = ("GeneratedCABIAdapter.swift", "NetFleetCoreBridge.swift", "JetsamMemoryMonitor.swift");',
             "\t\t\t\tINFOPLIST_FILE = Config/Host-Info.plist;",
             '\t\t\t\tLD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";',
             '\t\t\t\t"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) @executable_path/../Frameworks";',
+            '\t\t\t\t"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = ("$(inherited)", "$(PROJECT_DIR)/../.build/apple/NetFleetCore.xcframework/ios-arm64_x86_64-simulator");',
+            '\t\t\t\t"OTHER_LDFLAGS[sdk=iphonesimulator*]" = ("$(inherited)", "-lNetFleetCore", "-lresolv", "-lc++", "-framework", "Security", "-framework", "SystemConfiguration");',
             '\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = "$(NETFLEET_BUNDLE_ID_PREFIX)";',
             '\t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";',
             "\t\t\t\tSDKROOT = auto;",
