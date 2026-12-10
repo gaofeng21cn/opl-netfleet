@@ -112,9 +112,12 @@ type Server struct {
 	manifest    *compiler.Manifest
 	ruleBundle  *rulebundle.Manager
 	directCDN   *directcdn.Manager
-	onApply     func(context.Context, policy.PolicyDocumentV3) error
-	onSelect    func(context.Context, string, string, bool) error
-	version     string
+	onApply             func(context.Context, policy.PolicyDocumentV3) error
+	onSelect            func(context.Context, string, string, bool) error
+	statusOptions       func() ProjectionOptions
+	connectionsProvider func(context.Context) ([]reconciler.ConnectionInfo, error)
+	coreLogsProvider    func(int) []string
+	version             string
 	token       string
 	events      []Event
 	nextEvent   uint64
@@ -144,9 +147,12 @@ type Options struct {
 	Manifest      *compiler.Manifest
 	RuleBundle    *rulebundle.Manager
 	DirectCDN     *directcdn.Manager
-	OnPolicyApply func(context.Context, policy.PolicyDocumentV3) error
-	OnSelect      func(context.Context, string, string, bool) error
-	Version       string
+	OnPolicyApply       func(context.Context, policy.PolicyDocumentV3) error
+	OnSelect            func(context.Context, string, string, bool) error
+	StatusOptions       func() ProjectionOptions
+	ConnectionsProvider func(context.Context) ([]reconciler.ConnectionInfo, error)
+	CoreLogsProvider    func(int) []string
+	Version             string
 	Mode          string
 	Cloud         *sitesync.Manager
 }
@@ -197,9 +203,12 @@ func NewServer(opts Options) (*Server, error) {
 		manifest:   opts.Manifest,
 		ruleBundle: opts.RuleBundle,
 		directCDN:  opts.DirectCDN,
-		onApply:    opts.OnPolicyApply,
-		onSelect:   opts.OnSelect,
-		version:    opts.Version,
+		onApply:             opts.OnPolicyApply,
+		onSelect:            opts.OnSelect,
+		statusOptions:       opts.StatusOptions,
+		connectionsProvider: opts.ConnectionsProvider,
+		coreLogsProvider:    opts.CoreLogsProvider,
+		version:             opts.Version,
 		token:      opts.BearerToken,
 		eventCap:   opts.EventCapacity,
 		eventsPath: eventsPath,
@@ -275,6 +284,8 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.getEvents(w)
 	case r.Method == http.MethodGet && path == "connections":
 		s.getConnections(w, r)
+	case r.Method == http.MethodGet && path == "logs":
+		s.getLogs(w, r)
 	case r.Method == http.MethodGet && path == "mode":
 		s.getMode(w)
 	case r.Method == http.MethodPost && path == "mode":
@@ -380,9 +391,44 @@ func (s *Server) mutatePolicy(w http.ResponseWriter, r *http.Request, validateOn
 func (s *Server) getStatus(w http.ResponseWriter) {
 	s.mu.RLock()
 	rev := s.revision
+	optFn := s.statusOptions
 	s.mu.RUnlock()
-	result := s.BuildStatusSnapshot(ProjectionOptions{})
+	var opts ProjectionOptions
+	if optFn != nil {
+		opts = optFn()
+	}
+	result := s.BuildStatusSnapshot(opts)
 	write(w, http.StatusOK, Envelope{OK: true, Revision: &rev, Result: result})
+}
+
+func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
+	limit := 120
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+			if limit > 400 {
+				limit = 400
+			}
+		}
+	}
+	s.mu.RLock()
+	logFn := s.coreLogsProvider
+	s.mu.RUnlock()
+	var lines []string
+	if logFn != nil {
+		lines = logFn(limit)
+	}
+	if lines == nil {
+		lines = []string{}
+	}
+	write(w, http.StatusOK, Envelope{
+		OK: true,
+		Result: map[string]any{
+			"lines": lines,
+			"count": len(lines),
+			"text":  strings.Join(lines, "\n"),
+		},
+	})
 }
 
 func (s *Server) getEvents(w http.ResponseWriter) {

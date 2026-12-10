@@ -16,6 +16,7 @@ public final class TunnelManagerController: ObservableObject {
     @Published public private(set) var recentEvents: [DecisionEventItem] = []
     @Published public private(set) var latestJetsam: JetsamSnapshot?
     @Published public private(set) var mobileBundleReceipt: MobileBundleReceipt?
+    @Published public private(set) var telemetryRevision: UInt64 = 0
 
     @Published public var onDemandSpec: OnDemandPolicySpec
     @Published public var macConvergence: MacConvergenceConfig
@@ -25,6 +26,7 @@ public final class TunnelManagerController: ObservableObject {
     private var manager: NETunnelProviderManager?
     private var vpnStatusObserver: NSObjectProtocol?
     private var darwinTelemetryToken: UUID?
+    private var lastLiveRefreshAt: Date?
 
     public init(appGroupPaths: AppGroupPaths = AppGroupPaths()) {
         self.appGroupPaths = appGroupPaths
@@ -248,6 +250,14 @@ public final class TunnelManagerController: ObservableObject {
         #endif
     }
 
+    public func refreshLiveStatusIfStale(maxAge: TimeInterval = 3.0) async {
+        guard connectionStatus == .connected else { return }
+        if let lastLiveRefreshAt, Date().timeIntervalSince(lastLiveRefreshAt) < maxAge {
+            return
+        }
+        await refreshLiveStatus()
+    }
+
     public func refreshLiveStatus() async {
         mobileBundleReceipt = MobileBundleImporter.loadReceipt(from: appGroupPaths)
         guard let session = activeConnectedSession else {
@@ -287,6 +297,9 @@ public final class TunnelManagerController: ObservableObject {
                 recentEvents = Array(evSnap.events.suffix(40).reversed())
             }
             lastError = nil
+            lastLiveRefreshAt = Date()
+            try? FileManager.default.removeItem(at: appGroupPaths.lastTunnelErrorURL)
+            telemetryRevision &+= 1
         } catch {
             lastError = error.localizedDescription
             hydrateCachedSnapshotsFromAppGroup()
@@ -741,6 +754,20 @@ public final class TunnelManagerController: ObservableObject {
            let snapshot = try? JSONDecoder().decode(JetsamSnapshot.self, from: jetsamData) {
             latestJetsam = snapshot
         }
+
+        if connectionStatus != .connected,
+           let errData = try? AppGroupPaths.readCoordinated(from: appGroupPaths.lastTunnelErrorURL),
+           let errObj = try? JSONSerialization.jsonObject(with: errData) as? [String: Any],
+           let errMsg = errObj["error"] as? String,
+           !errMsg.isEmpty {
+            let at = (errObj["at"] as? NSNumber)?.doubleValue ?? 0
+            if at <= 0 || Date().timeIntervalSince1970 - at < 600 {
+                if lastError == nil || lastError?.isEmpty == true {
+                    lastError = "隧道扩展启动异常：\(errMsg)"
+                }
+            }
+        }
+        telemetryRevision &+= 1
     }
 
     private func installObservers() {

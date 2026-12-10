@@ -16,15 +16,86 @@
   max-width: 100%;
   min-width: 0;
   background: var(--nf-mac-stage-bg);
+  container-type: inline-size;
 }
 
-.nf-app.nf-mobile .nf-main {
+.nf-app.nf-mobile .nf-main,
+.nf-app.nf-desktop.nf-native-chrome.nf-mobile .nf-main {
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 14px max(16px, env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-  container-type: inline-size;
+  padding: 14px calc(16px + env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+  overflow-x: hidden;
+  overflow-y: auto;
   overflow-wrap: break-word;
+}
+
+.nf-app.nf-mobile .nf-exit-row .nf-exit-actions button {
+  white-space: nowrap;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid var(--nf-hairline);
+  margin: 0;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics dl {
+  margin: 0;
+  padding: 9px 14px;
+  border-right: 1px solid var(--nf-hairline);
+  border-bottom: 1px solid var(--nf-hairline);
+  min-width: 0;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics dl:nth-child(2n) {
+  border-right: 0;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics dl:nth-last-child(-n+2) {
+  border-bottom: 0;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics dt {
+  font-size: 11px;
+  color: var(--nf-muted);
+  margin: 0 0 2px;
+}
+
+.nf-app.nf-mobile .nf-mobile-metrics dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+@container (min-inline-size: 621px) {
+  .nf-app.nf-mobile .nf-mobile-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .nf-app.nf-mobile .nf-mobile-metrics dl {
+    border-bottom: 0;
+    border-right: 1px solid var(--nf-hairline) !important;
+  }
+
+  .nf-app.nf-mobile .nf-mobile-metrics dl:last-child {
+    border-right: 0 !important;
+  }
+}
+
+.nf-app.nf-mobile .nf-desktop-page-actions {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-inline: 2px;
+}
+
+.nf-app.nf-mobile .nf-policy-grid dd,
+.nf-app.nf-mobile .nf-cloud-card dd {
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .nf-app.nf-mobile :is(h1, h2, h3) {
@@ -35,15 +106,15 @@
   text-wrap: pretty;
 }
 
-/* Keep inputs >= 16px so iOS WKWebView never zooms on focus, and meet 44px touch target sizing. */
+/* Keep inputs >= 16px so iOS WKWebView never zooms on focus, and meet 44px touch target sizing for primary controls. */
 .nf-app.nf-mobile :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   font-size: max(1rem, 16px);
   min-block-size: 44px;
 }
 
 @media (pointer: coarse) {
-  .nf-app.nf-mobile :is(button, select, .nf-card-capsule, .nf-desktop-digest-row) {
-    min-block-size: 44px;
+  .nf-app.nf-mobile :is(button:not(.nf-card-capsule):not(.nf-name-link), select, .nf-desktop-digest-row) {
+    min-block-size: 42px;
   }
 }
 
@@ -59,6 +130,33 @@
   max-width: 100%;
 }
 
+/* Sleek service capsules with comfortable tap area without inflating into huge boxes */
+.nf-app.nf-mobile .nf-trunk-capsule-bar {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.nf-app.nf-mobile .nf-trunk-capsule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.nf-app.nf-mobile .nf-trunk-capsule-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.nf-app.nf-mobile .nf-card-capsule {
+  min-height: 32px;
+  padding: 4px 11px;
+  font-size: 12.5px;
+  line-height: 1.3;
+  border-radius: var(--nf-radius-pill);
+}
+
 /* Cloud onboarding & connection panels */
 .nf-cloud-banner {
   display: flex;
@@ -71,7 +169,6 @@
   border: 1px solid var(--nf-hairline);
   border-radius: var(--nf-mac-radius-card);
   background: var(--nf-surface);
-  box-shadow: var(--nf-mac-card-shadow);
 }
 
 .nf-cloud-banner-main {
@@ -209,40 +306,29 @@
   margin-bottom: 18px;
 }
 
-.nf-app.nf-mobile .nf-egress-panel {
-  padding: 14px 16px;
+.nf-app.nf-mobile .nf-exit-panel {
+  padding: 14px 15px;
   border: 1px solid var(--nf-hairline);
   border-radius: var(--nf-mac-radius-card);
   background: var(--nf-surface);
-  box-shadow: var(--nf-mac-card-shadow);
+  box-shadow: none;
   display: grid;
   gap: 12px;
   min-width: 0;
 }
 
-.nf-app.nf-mobile .nf-egress-row {
-  padding: 13px 15px;
-  border-bottom: 1px solid var(--nf-hairline);
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.nf-app.nf-mobile .nf-egress-row:last-child {
-  border-bottom: 0;
-}
-
-.nf-app.nf-mobile .nf-egress-heading {
+.nf-app.nf-mobile .nf-exit-panel-heading {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
+  gap: 8px 10px;
+  margin: 0;
 }
 
-.nf-app.nf-mobile .nf-egress-heading h2 {
+.nf-app.nf-mobile .nf-exit-panel-heading h2 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -250,29 +336,23 @@
   gap: 6px;
 }
 
-.nf-app.nf-mobile .nf-egress-heading p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--nf-muted);
-}
-
-.nf-app.nf-mobile .nf-egress-actions {
+.nf-app.nf-mobile .nf-exit-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.nf-app.nf-mobile .nf-egress-actions button {
-  min-height: 32px;
-  padding: 0 11px;
+.nf-app.nf-mobile .nf-exit-actions button {
+  min-height: 36px;
+  padding: 0 12px;
   font-size: 12.5px;
   border-radius: var(--nf-radius-control);
 }
 
-.nf-app.nf-mobile .nf-egress-facts {
+.nf-app.nf-mobile .nf-exit-panel .nf-exit-current {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 10px 14px;
   margin: 0;
   padding: 10px 12px;
@@ -280,25 +360,25 @@
   background: var(--nf-mac-group-head);
 }
 
-.nf-app.nf-mobile .nf-egress-facts > div {
+.nf-app.nf-mobile .nf-exit-panel .nf-exit-current > div {
   min-width: 0;
 }
 
-.nf-app.nf-mobile .nf-egress-facts dt {
+.nf-app.nf-mobile .nf-exit-panel .nf-exit-current dt {
   color: var(--nf-muted);
   font-size: 11px;
   font-weight: 550;
   margin-bottom: 2px;
 }
 
-.nf-app.nf-mobile .nf-egress-facts dd {
+.nf-app.nf-mobile .nf-exit-panel .nf-exit-current dd {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.nf-app.nf-mobile .nf-egress-facts dd small {
+.nf-app.nf-mobile .nf-exit-panel .nf-exit-current dd small {
   display: block;
   margin-top: 2px;
   font-size: 11px;
@@ -306,13 +386,13 @@
   color: var(--nf-muted);
 }
 
-.nf-app.nf-mobile .nf-egress-details {
+.nf-app.nf-mobile .nf-exit-details {
   border-top: 1px solid var(--nf-hairline);
   padding-top: 9px;
   font-size: 12px;
 }
 
-.nf-app.nf-mobile .nf-egress-details summary {
+.nf-app.nf-mobile .nf-exit-details summary {
   color: var(--nf-accent);
   font-weight: 550;
   cursor: pointer;
@@ -337,10 +417,10 @@
   background: var(--nf-mac-group-head);
 }
 
-/* Providers summary grid & tables across phone, Duo, and iPad */
+/* Providers summary grid & tables */
 .nf-app.nf-mobile .nf-policy-summary {
   display: block;
-  margin: 0 0 16px;
+  margin: 0 0 14px;
   padding: 0;
   border: 0;
 }
@@ -349,21 +429,53 @@
   display: none;
 }
 
+.nf-app.nf-mobile .nf-policy-summary-details {
+  border: 1px solid var(--nf-hairline);
+  border-radius: var(--nf-mac-radius-card);
+  background: var(--nf-surface);
+  overflow: hidden;
+}
+
+.nf-app.nf-mobile .nf-policy-summary-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 14px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--nf-text);
+  cursor: pointer;
+  list-style: none;
+}
+
+.nf-app.nf-mobile .nf-policy-summary-toggle::-webkit-details-marker {
+  display: none;
+}
+
+.nf-app.nf-mobile .nf-policy-summary-toggle::after {
+  content: '展开详情';
+  font-size: 11.5px;
+  color: var(--nf-accent);
+  flex-shrink: 0;
+}
+
+.nf-app.nf-mobile .nf-policy-summary-details[open] > .nf-policy-summary-toggle::after {
+  content: '收起';
+}
+
 .nf-app.nf-mobile .nf-policy-summary .nf-policy-grid,
 .nf-app.nf-mobile .nf-policy-summary .nf-policy-grid.is-five {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
   gap: 0;
-  border: 1px solid var(--nf-hairline);
-  border-radius: var(--nf-mac-radius-card);
+  border-top: 1px solid var(--nf-hairline);
   background: var(--nf-surface);
-  box-shadow: var(--nf-mac-card-shadow);
-  overflow: hidden;
 }
 
 .nf-app.nf-mobile .nf-policy-summary .nf-policy-grid dl {
   margin: 0;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-right: 1px solid var(--nf-hairline);
   border-bottom: 1px solid var(--nf-hairline);
   min-width: 0;
@@ -384,41 +496,15 @@
   border: 1px solid var(--nf-hairline);
   border-radius: var(--nf-mac-radius-card);
   background: var(--nf-surface);
-  box-shadow: var(--nf-mac-card-shadow);
-}
-
-.nf-app.nf-mobile .nf-region-table table,
-.nf-app.nf-mobile .nf-provider-table,
-.nf-app.nf-mobile .nf-master-detail.has-detail .nf-provider-table {
-  table-layout: auto;
-  width: max-content;
-  min-width: 100%;
-}
-
-.nf-app.nf-mobile .nf-region-table :is(th, td),
-.nf-app.nf-mobile .nf-provider-table :is(th, td),
-.nf-app.nf-mobile .nf-config-table :is(th, td) {
-  white-space: nowrap;
-  padding-inline: 12px;
-}
-
-.nf-app.nf-mobile .nf-region-table .nf-col-measurement,
-.nf-app.nf-mobile .nf-region-table .nf-col-history,
-.nf-app.nf-mobile .nf-region-table .nf-region-action {
-  width: auto;
-}
-
-.nf-app.nf-mobile .nf-region-action {
-  position: static;
   box-shadow: none;
-  background: transparent;
 }
 
 /* Regular widths (>= 621px: iPad Pro 13" portrait/landscape, iPhone Duo unfolded inner screen):
-   expand grids edge-to-edge cleanly without leaving dead right-hand whitespace. */
+   keep multi-column table layout spacious and clean. */
 @container (min-inline-size: 621px) {
-  .nf-app.nf-mobile .nf-main {
-    padding: 18px max(24px, env(safe-area-inset-right, 0px)) calc(32px + env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px));
+  .nf-app.nf-mobile .nf-main,
+  .nf-app.nf-desktop.nf-native-chrome.nf-mobile .nf-main {
+    padding: 18px calc(28px + env(safe-area-inset-right, 0px)) calc(32px + env(safe-area-inset-bottom, 0px)) calc(28px + env(safe-area-inset-left, 0px));
   }
 
   .nf-app.nf-mobile .nf-policy-grid {
@@ -429,26 +515,57 @@
   .nf-app.nf-mobile .nf-policy-grid.is-five {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   }
+
+  .nf-app.nf-mobile .nf-region-table table,
+  .nf-app.nf-mobile .nf-provider-table,
+  .nf-app.nf-mobile .nf-master-detail.has-detail .nf-provider-table {
+    table-layout: auto;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .nf-app.nf-mobile .nf-region-table :is(th, td),
+  .nf-app.nf-mobile .nf-provider-table :is(th, td),
+  .nf-app.nf-mobile .nf-config-table :is(th, td) {
+    white-space: nowrap;
+    padding-inline: 12px;
+  }
+
+  .nf-app.nf-mobile .nf-region-action {
+    position: static;
+    box-shadow: none;
+    background: transparent;
+  }
 }
 
 /* Compact widths (<= 620px: iPhone 375–430pt portrait & iPhone Duo folded cover 466pt) */
 @container (max-inline-size: 620px) {
-  .nf-app.nf-mobile .nf-main {
-    padding: 12px max(14px, env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
+  .nf-app.nf-mobile .nf-main,
+  .nf-app.nf-desktop.nf-native-chrome.nf-mobile .nf-main {
+    padding: 10px calc(16px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+  }
+
+  /* Overview Hero & compact 2-column metrics */
+  .nf-app.nf-mobile .nf-desktop-connection {
+    margin-bottom: 14px;
   }
 
   .nf-app.nf-mobile .nf-desktop-connection-main {
     flex-direction: column;
     align-items: stretch;
+    gap: 10px;
+    padding: 13px 14px 11px;
   }
 
   .nf-app.nf-mobile .nf-desktop-connection-actions {
     width: 100%;
+    display: flex;
     flex-wrap: wrap;
+    gap: 8px;
   }
 
   .nf-app.nf-mobile .nf-desktop-connection-actions button {
-    flex: 1 1 140px;
+    flex: 1 1 130px;
   }
 
   .nf-app.nf-mobile .nf-desktop-status {
@@ -458,14 +575,58 @@
   .nf-app.nf-mobile .nf-desktop-status .nf-status-group {
     border-right: 0;
     border-bottom: 1px solid var(--nf-hairline);
+    padding: 9px 14px;
   }
 
   .nf-app.nf-mobile .nf-desktop-status .nf-status-group:last-child {
     border-bottom: 0;
   }
 
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group h3 {
+    margin-bottom: 6px;
+    font-size: 11px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group dl > div {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group dt {
+    font-size: 11px;
+    color: var(--nf-muted);
+  }
+
+  .nf-app.nf-mobile .nf-desktop-status .nf-status-group dd {
+    font-size: 12.5px;
+    font-weight: 550;
+    overflow-wrap: anywhere;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-access {
+    padding: 10px 14px;
+  }
+
   .nf-app.nf-mobile .nf-desktop-access-row {
     flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-access-row .nf-desktop-inline {
+    width: 100%;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-access-row .nf-desktop-inline button {
+    flex: 1 1 auto;
   }
 
   .nf-app.nf-mobile .nf-form-row {
@@ -485,16 +646,26 @@
 
   .nf-app.nf-mobile .nf-desktop-page-actions {
     flex-wrap: wrap;
+    gap: 8px;
   }
 
   .nf-app.nf-mobile .nf-desktop-page-actions > span {
     flex-basis: 100%;
-    margin-bottom: 2px;
+    margin-bottom: 0;
   }
 
-  /* Transform fixed multi-column exit table rows into compact stacked cards */
-  .nf-app.nf-mobile .nf-exit-list-head {
-    display: none;
+  .nf-app.nf-mobile .nf-desktop-page-actions > button {
+    flex: 1 1 120px;
+  }
+
+  /* Compact Overview Egress cards & Exits view panels */
+  .nf-app.nf-mobile .nf-exit-panel .nf-exit-current {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .nf-app.nf-mobile .nf-exit-panel .nf-exit-current .nf-exit-path,
+  .nf-app.nf-mobile .nf-exit-panel .nf-exit-current .nf-exit-measure {
+    grid-column: 1 / -1;
   }
 
   .nf-app.nf-mobile .nf-exit-row {
@@ -520,14 +691,18 @@
   .nf-app.nf-mobile .nf-exit-row .nf-exit-current {
     grid-column: 1 / -1;
     grid-row: 2;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 14px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
   }
 
   .nf-app.nf-mobile .nf-exit-row .nf-exit-current > div {
     min-width: 0;
-    flex: 1 1 120px;
+  }
+
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current .nf-exit-path,
+  .nf-app.nf-mobile .nf-exit-row .nf-exit-current .nf-exit-measure {
+    grid-column: 1 / -1;
   }
 
   .nf-app.nf-mobile .nf-exit-row .nf-exit-current dt {
@@ -547,13 +722,54 @@
     text-overflow: clip;
   }
 
+  /* OverviewDigest rows stacked cleanly for narrow portrait */
   .nf-app.nf-mobile .nf-desktop-digest-row {
-    grid-template-columns: 76px minmax(0, 1fr) 14px;
-    gap: 8px;
-    padding: 10px 12px;
+    grid-template-columns: minmax(0, 1fr) 16px;
+    gap: 6px 8px;
+    padding: 11px 14px;
+    align-items: start;
   }
 
-  /* Config layout: turn left 152px sidebar into top horizontal pill strip */
+  .nf-app.nf-mobile .nf-desktop-digest-label {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-digest-row > svg:last-child {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    margin-top: 2px;
+  }
+
+  .nf-app.nf-mobile .nf-desktop-digest-facts {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+
+  /* Table tools: search on top row, sort + checkbox on row 2 */
+  .nf-app.nf-mobile .nf-table-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .nf-app.nf-mobile .nf-table-tools .nf-search {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .nf-app.nf-mobile .nf-table-tools select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  /* Config layout: turn left 152px sidebar into sleek single-row scrollable pill bar */
   .nf-app.nf-mobile .nf-config-layout {
     grid-template-columns: 1fr;
     gap: 12px;
@@ -566,10 +782,17 @@
   .nf-app.nf-mobile .nf-config-tabs {
     display: flex;
     flex-direction: row;
-    flex-wrap: wrap;
-    overflow-x: visible;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
     gap: 6px;
-    padding: 4px 0 6px;
+    padding: 2px 0 6px;
+  }
+
+  .nf-app.nf-mobile .nf-config-tabs::-webkit-scrollbar {
+    display: none;
   }
 
   .nf-app.nf-mobile .nf-config-tabs button {
@@ -581,11 +804,13 @@
     border: 1px solid var(--nf-hairline);
     background: var(--nf-surface);
     border-radius: var(--nf-radius-pill);
+    scroll-snap-align: start;
   }
 
   .nf-app.nf-mobile .nf-config-tabs button.is-active {
     border-color: var(--nf-accent-border);
     background: var(--nf-accent-soft);
+    color: var(--nf-accent-strong);
   }
 
   .nf-app.nf-mobile .nf-config-exit-body,
@@ -596,6 +821,15 @@
   .nf-app.nf-mobile .nf-policy-grid,
   .nf-app.nf-mobile .nf-policy-grid.is-five {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .nf-app.nf-mobile .nf-cloud-card .nf-policy-grid dl.nf-cloud-span-full {
+    grid-column: 1 / -1;
+    border-right: 0;
+  }
+
+  .nf-app.nf-mobile .nf-cloud-card .nf-policy-grid dl:last-child {
+    border-bottom: 0;
   }
 
   .nf-app.nf-mobile .nf-master-detail.has-detail {
@@ -609,51 +843,159 @@
     border-top: 1px solid var(--nf-hairline);
   }
 
-  /* Tables on compact phones: maintain scrollable card integrity without column squish */
-  .nf-app.nf-mobile .nf-provider-table td small,
-  .nf-app.nf-mobile .nf-region-table td small {
-    white-space: normal;
-    min-width: 110px;
+  /* Modern Web Guidance responsive-table: transform Providers, Regions, and Connections tables into stacked vertical cards on phones */
+  .nf-app.nf-mobile :is(.nf-provider-table, .nf-region-table .nf-table-wrap, .nf-connections-table),
+  .nf-app.nf-mobile .nf-table-section .nf-table-wrap {
+    overflow-x: visible;
+    border: 0;
+    background: transparent;
+    border-radius: 0;
   }
 
-  /* Transform Events table rows into vertical readable cards on phones */
-  .nf-app.nf-mobile .nf-event-table table,
-  .nf-app.nf-mobile .nf-event-table thead,
-  .nf-app.nf-mobile .nf-event-table tbody,
-  .nf-app.nf-mobile .nf-event-table tr,
-  .nf-app.nf-mobile .nf-event-table td {
+  .nf-app.nf-mobile .nf-table-wrap :is(table, tbody) {
     display: block;
     width: 100%;
+    min-width: 0;
+    background: transparent;
   }
 
-  .nf-app.nf-mobile .nf-event-table thead {
+  .nf-app.nf-mobile .nf-table-wrap thead {
     display: none;
   }
 
-  .nf-app.nf-mobile .nf-event-table tbody tr {
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--nf-hairline);
+  .nf-app.nf-mobile .nf-table-wrap tbody tr {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--nf-hairline);
+    border-radius: var(--nf-mac-radius-card);
+    background: var(--nf-surface);
   }
 
-  .nf-app.nf-mobile .nf-event-table tbody tr:last-child {
-    border-bottom: 0;
+  .nf-app.nf-mobile .nf-table-wrap tbody tr:last-child {
+    margin-bottom: 0;
   }
 
-  .nf-app.nf-mobile .nf-event-table tbody td {
+  .nf-app.nf-mobile .nf-table-wrap tbody tr.is-selected,
+  .nf-app.nf-mobile .nf-table-wrap tbody tr.is-inspected {
+    border-color: var(--nf-accent-border);
+    background: var(--nf-surface);
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    max-width: none;
     height: auto;
-    padding: 2px 0;
+    padding: 7px 0;
     border: 0;
+    border-bottom: 1px solid var(--nf-hairline);
     white-space: normal;
-    overflow-wrap: break-word;
+    text-align: right;
+    overflow-wrap: anywhere;
   }
 
-  .nf-app.nf-mobile .nf-event-table tbody td:first-child {
+  .nf-app.nf-mobile .nf-table-wrap tbody td[data-label]::before {
+    content: attr(data-label);
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--nf-muted);
+    text-align: left;
+    flex: 0 0 auto;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-col-name {
+    padding-top: 0;
+    padding-bottom: 9px;
+    margin-bottom: 2px;
+    align-items: center;
+    text-align: left;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-col-name::before,
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-region-action::before,
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-col-history::before {
+    content: none;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td .nf-cell-value {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: right;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td .nf-cell-value small {
+    margin: 0;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-col-stability,
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-measurement,
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-col-history {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: left;
+    gap: 6px;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-region-action {
+    padding-top: 10px;
+    justify-content: stretch;
+    background: transparent !important;
+  }
+
+  .nf-app.nf-mobile .nf-table-wrap tbody td.nf-region-action button {
+    width: 100%;
+    min-height: 40px;
+  }
+
+  /* Event table vertical cards keep chronological timestamp + title at top, labeled facts below */
+  .nf-app.nf-mobile .nf-event-table tbody tr {
+    padding: 12px 14px;
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td.nf-event-time {
+    display: block;
+    text-align: left;
+    padding: 0 0 2px;
+    border-bottom: 0;
     font-size: 11.5px;
     color: var(--nf-muted);
   }
 
-  .nf-app.nf-mobile .nf-event-table tbody td:nth-child(2) {
+  .nf-app.nf-mobile .nf-event-table tbody td.nf-event-title {
+    display: block;
+    text-align: left;
+    padding: 0 0 8px;
+    margin-bottom: 2px;
     font-weight: 600;
+    border-bottom: 1px solid var(--nf-hairline);
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td[data-label] {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    text-align: right;
+    border-bottom: 1px solid var(--nf-hairline);
+  }
+
+  .nf-app.nf-mobile .nf-event-table tbody td[data-label]:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
   }
 
   .nf-app.nf-mobile .nf-config-actions {

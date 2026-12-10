@@ -92,8 +92,8 @@ func MobileExtension() Budget {
 		EventCapacity:                64,
 		MaxLogFileBytes:              256 << 10, // 256 KiB rotating ring on flash
 		MaxProbeSlots:                1,
-		MaxProbeConcurrency:          3,
-		MaxPerProviderConcurrency:    1,
+		MaxProbeConcurrency:          8,
+		MaxPerProviderConcurrency:    4,
 		MaxProbeCandidatesPerUnit:    4,
 		QualificationCacheMaxEntries: 192,
 		PruneUnusedRuleProviders:     true,

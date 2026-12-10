@@ -15,6 +15,7 @@ public final class NetFleetWebSession: ObservableObject {
     private var lastIsCompact: Bool = false
     private var pendingCommands: [String] = []
     private var hasStartedInitialLoad: Bool = false
+    private var cancellables = Set<AnyCancellable>()
 
     public var existingWebView: WKWebView? {
         _webView
@@ -27,6 +28,17 @@ public final class NetFleetWebSession: ObservableObject {
     public init(controller: TunnelManagerController, initialCompact: Bool = false) {
         self.bridge = AppleDesktopAPIBridge(controller: controller)
         self.lastIsCompact = initialCompact
+        controller.$connectionStatus
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .merge(with: controller.$telemetryRevision.dropFirst().map { _ in () })
+            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.sendCommand("refresh")
+            }
+            .store(in: &cancellables)
     }
 
     @discardableResult

@@ -42,7 +42,11 @@ var (
 
 func (e *Engine) projectionOptions() api.ProjectionOptions {
 	metrics := e.RuntimeMetrics()
+	e.mu.Lock()
+	hasManifest := e.manifest != nil
+	e.mu.Unlock()
 	active := !metrics.Bypassed
+	running := !metrics.Bypassed && hasManifest
 	return api.ProjectionOptions{
 		BackendID:     "apple-packet-tunnel",
 		BackendName:   "Apple PacketTunnel Embedded Mihomo",
@@ -50,6 +54,14 @@ func (e *Engine) projectionOptions() api.ProjectionOptions {
 		Active:        &active,
 		RuleRefresh:   true,
 		RuntimeExtras: map[string]any{
+			"controller_available":  true,
+			"netfleet_present":      true,
+			"mihomo_running":        running,
+			"runtime_ok":            running,
+			"tun_active":            metrics.TUN.Active,
+			"tun_mode":              metrics.TUN.Mode,
+			"tun_device":            metrics.TUN.Device,
+			"tun_error":             metrics.TUN.Error,
 			"profile_kind":          metrics.ProfileKind,
 			"soft_heap_limit_bytes": metrics.SoftHeapLimitBytes,
 			"bypassed":              metrics.Bypassed,

@@ -129,7 +129,7 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 return
             }
             if path == "/api/state" {
-                let data = buildStateJSON()
+                let data = await buildStateJSON()
                 finishTask(task, oid: oid, statusCode: 200, headers: corsHeaders(mime: "application/json; charset=utf-8"), body: data)
                 return
             }
@@ -244,9 +244,13 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
         return (short, build)
     }
 
-    private func buildStateJSON() -> Data {
+    private func buildStateJSON() async -> Data {
         if !demoMode {
-            controller.refreshFromAppGroup()
+            if controller.connectionStatus == .connected {
+                await controller.refreshLiveStatusIfStale(maxAge: 3.0)
+            } else {
+                controller.refreshFromAppGroup()
+            }
         }
 
         let versions = appVersionTuple()
@@ -353,7 +357,7 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 "requestedMode": isRunning ? "netfleet" : "direct",
                 "networkMode": "tun",
                 "ports": [
-                    "mixed": isRunning ? 7890 : 0,
+                    "mixed": isRunning ? MacEngineConvergenceManager.effectiveDesktopMixedPort(from: controller.appGroupPaths) : 0,
                     "controller": 0,
                     "dns": 0,
                 ],
@@ -457,7 +461,17 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
         if out["business_groups"] == nil { out["business_groups"] = [Any]() }
         if out["providers"] == nil { out["providers"] = [Any]() }
         if out["regions"] == nil { out["regions"] = [Any]() }
-        if out["runtime"] == nil { out["runtime"] = ["controller_available": active, "running": active] }
+        var runtimeDict = (out["runtime"] as? [String: Any]) ?? [:]
+        runtimeDict["controller_available"] = true
+        runtimeDict["netfleet_present"] = true
+        if active {
+            runtimeDict["mihomo_running"] = true
+            runtimeDict["runtime_ok"] = true
+        } else {
+            if runtimeDict["mihomo_running"] == nil { runtimeDict["mihomo_running"] = false }
+            if runtimeDict["runtime_ok"] == nil { runtimeDict["runtime_ok"] = false }
+        }
+        out["runtime"] = runtimeDict
         if out["selection"] == nil {
             out["selection"] = [
                 "automation_paused": false,
@@ -485,7 +499,10 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
             ] as [String: Any]
         }
         dict["runtime"] = [
-            "controller_available": false,
+            "controller_available": true,
+            "netfleet_present": true,
+            "mihomo_running": false,
+            "runtime_ok": false,
             "running": false,
         ]
         dict["selection"] = [
@@ -715,10 +732,62 @@ public final class AppleDesktopAPIBridge: NSObject, ObservableObject {
                 return (200, okEnvelope(["ok": true, "message": "已更新本地订阅来源并刷新策略。"]))
 
             case "connections":
+                if demoMode {
+                    return (200, okEnvelope([
+                        "connections": [
+                            [
+                                "id": "demo-conn-yt",
+                                "destination": "www.youtube.com",
+                                "destination_port": "443",
+                                "network": "tcp",
+                                "chains": ["海外加速", "[cloud_primary] HK-IPLC-01"],
+                                "rule": "RuleSet",
+                                "rulePayload": "youtube-domain",
+                                "upload": 4820,
+                                "download": 124580,
+                            ],
+                            [
+                                "id": "demo-conn-openai",
+                                "destination": "api.openai.com",
+                                "destination_port": "443",
+                                "network": "tcp",
+                                "chains": ["OpenAI", "[cloud_primary] US-SanJose-03"],
+                                "rule": "RuleSet",
+                                "rulePayload": "openai-domain",
+                                "upload": 1920,
+                                "download": 16480,
+                            ],
+                        ],
+                        "count": 2,
+                        "truncated": false,
+                    ]))
+                }
+                guard controller.connectionStatus == .connected else {
+                    return (200, okEnvelope(["connections": [Any](), "count": 0, "truncated": false]))
+                }
+                let rawConn = try await controller.dispatchTunnelAPI(method: "GET", path: "/v1/connections")
+                if let env = try? JSONSerialization.jsonObject(with: rawConn) as? [String: Any],
+                   let res = env["result"] as? [String: Any] {
+                    return (200, okEnvelope(res))
+                }
                 return (200, okEnvelope(["connections": [Any](), "count": 0, "truncated": false]))
 
             case "logs":
-                return (200, okEnvelope(["text": demoMode ? "[demo] PacketTunnel NEPacketTunnelProvider ready\n[demo] Dual-trunk split routing active (Direct + Overseas)" : (controller.connectionStatus == .connected ? "PacketTunnel 运行日志由独立扩展进程实时采集。" : "隧道未启动。")]))
+                if demoMode {
+                    return (200, okEnvelope([
+                        "text": "[INFO] PacketTunnel NEPacketTunnelProvider ready (gVisor stack)\n[INFO] Sniffer loaded: HTTP/TLS/QUIC\n[INFO] Auto ProbeAndSelect completed (海外加速 -> HK-IPLC-01 38ms)",
+                    ]))
+                }
+                guard controller.connectionStatus == .connected else {
+                    return (200, okEnvelope(["text": "隧道未启动。开启隧道后将实时显示 Embedded Mihomo 内核日志。"]))
+                }
+                let rawLogs = try await controller.dispatchTunnelAPI(method: "GET", path: "/v1/logs?limit=120")
+                if let env = try? JSONSerialization.jsonObject(with: rawLogs) as? [String: Any],
+                   let res = env["result"] as? [String: Any],
+                   let text = res["text"] as? String {
+                    return (200, okEnvelope(["text": text.isEmpty ? "内核暂无新日志输出。" : text]))
+                }
+                return (200, okEnvelope(["text": "暂未读取到扩展内核日志。"]))
 
             default:
                 return (400, errorJSON("unsupported_action"))
@@ -904,11 +973,42 @@ private struct DemoSandboxState {
     }
 
     func statusObject() -> [String: Any] {
+        let services: [[String: Any]] = [
+            ["id": "cn_services", "display_name": "国内常见站点", "business_group": "media", "egress_id": "direct", "state": "normal", "data_path": "direct", "qualification": ["state": "not_required", "probe_ids": [String](), "results": [Any]()]],
+            ["id": "apple_cn", "display_name": "Apple 中国服务", "business_group": "media", "egress_id": "direct", "state": "normal", "data_path": "direct", "qualification": ["state": "not_required", "probe_ids": [String](), "results": [Any]()]],
+            ["id": "gemini", "display_name": "Gemini", "business_group": "ai", "egress_id": "gemini", "state": "normal", "data_path": "preferred", "region_id": "japan", "provider_id": "cloud_primary", "selected_leaf": "JP-Tokyo-02", "qualification": ["state": "passed", "probe_ids": ["gemini_web"], "sampled_at": Int64(Date().timeIntervalSince1970) - 45, "results": [["id": "gemini_web", "label": "Gemini Web", "service": "gemini", "mode": "required", "kind": "http", "ok": true, "delay_ms": 62, "eligibility": "supported", "country": "JP"]]]],
+            ["id": "openai", "display_name": "OpenAI", "business_group": "ai", "egress_id": "openai", "state": "normal", "data_path": "preferred", "region_id": "usa", "provider_id": "cloud_primary", "selected_leaf": "US-SanJose-03", "qualification": ["state": "passed", "probe_ids": ["openai_web"], "sampled_at": Int64(Date().timeIntervalSince1970) - 45, "results": [["id": "openai_web", "label": "ChatGPT / API", "service": "openai", "mode": "required", "kind": "http", "ok": true, "delay_ms": 148, "eligibility": "supported", "country": "US"]]]],
+            ["id": "gmail", "display_name": "Gmail", "business_group": "media", "egress_id": "gmail", "state": "normal", "data_path": "preferred", "region_id": "singapore", "provider_id": "cloud_primary", "selected_leaf": "SG-Equinix-01", "qualification": ["state": "not_required", "probe_ids": [String](), "results": [Any]()]],
+            ["id": "disney-plus", "display_name": "Disney+", "business_group": "media", "egress_id": "disney", "state": "normal", "data_path": "preferred", "region_id": "singapore", "provider_id": "cloud_primary", "selected_leaf": "SG-Equinix-01", "qualification": ["state": "passed", "probe_ids": ["disney_web"], "sampled_at": Int64(Date().timeIntervalSince1970) - 45, "results": [["id": "disney_web", "label": "Disney+ 解锁", "service": "disney-plus", "mode": "required", "kind": "http", "ok": true, "delay_ms": 54, "eligibility": "supported", "country": "SG"]]]],
+            ["id": "github", "display_name": "GitHub", "business_group": "ai", "egress_id": "overseas", "state": "normal", "data_path": "preferred", "region_id": "hong_kong", "provider_id": "cloud_primary", "selected_leaf": "HK-IPLC-01", "qualification": ["state": "not_required", "probe_ids": [String](), "results": [Any]()]],
+        ]
+
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        func demoMeasurement(bestDelay: Int, entries: [(String, String, Int)]) -> [String: Any] {
+            [
+                "sampled_at": nowSec - 35,
+                "best_delay_ms": bestDelay,
+                "measured_count": entries.count,
+                "exclusions": [String: Int](),
+                "entries": entries.map { (prov, reg, ms) in
+                    [
+                        "provider_id": prov,
+                        "region_id": reg,
+                        "ok": true,
+                        "delay_ms": ms,
+                        "quota_state": "available",
+                        "reason": NSNull(),
+                        "measurement_reason": NSNull(),
+                    ] as [String: Any]
+                },
+            ]
+        }
+
         let regions: [[String: Any]] = [
-            ["id": "hong_kong", "flag": "🇭🇰", "display_name": "香港", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 18, "available_node_count": 18, "available_count": 18, "candidate_count": 18, "node_count_known": true, "last_best_delay_ms": 38],
-            ["id": "japan", "flag": "🇯🇵", "display_name": "日本", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 14, "available_node_count": 14, "available_count": 14, "candidate_count": 14, "node_count_known": true, "last_best_delay_ms": 62],
-            ["id": "singapore", "flag": "🇸🇬", "display_name": "新加坡", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 12, "available_node_count": 12, "available_count": 12, "candidate_count": 12, "node_count_known": true, "last_best_delay_ms": 54],
-            ["id": "usa", "flag": "🇺🇸", "display_name": "美国", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 16, "available_node_count": 16, "available_count": 16, "candidate_count": 16, "node_count_known": true, "last_best_delay_ms": 148],
+            ["id": "hong_kong", "flag": "🇭🇰", "display_name": "香港", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 18, "available_node_count": 18, "available_count": 18, "candidate_count": 18, "node_count_known": true, "last_best_delay_ms": 38, "delay_sample_count": 4, "average_best_delay_ms": 41, "delay_sampled_at": nowSec - 35, "measurement": demoMeasurement(bestDelay: 38, entries: [("cloud_primary", "hong_kong", 38), ("cloud_reserve", "hong_kong", 64)])],
+            ["id": "japan", "flag": "🇯🇵", "display_name": "日本", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 14, "available_node_count": 14, "available_count": 14, "candidate_count": 14, "node_count_known": true, "last_best_delay_ms": 62, "delay_sample_count": 4, "average_best_delay_ms": 65, "delay_sampled_at": nowSec - 35, "measurement": demoMeasurement(bestDelay: 62, entries: [("cloud_primary", "japan", 62), ("cloud_reserve", "japan", 79)])],
+            ["id": "singapore", "flag": "🇸🇬", "display_name": "新加坡", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 12, "available_node_count": 12, "available_count": 12, "candidate_count": 12, "node_count_known": true, "last_best_delay_ms": 54, "delay_sample_count": 4, "average_best_delay_ms": 57, "delay_sampled_at": nowSec - 35, "measurement": demoMeasurement(bestDelay: 54, entries: [("cloud_primary", "singapore", 54), ("cloud_reserve", "singapore", 72)])],
+            ["id": "usa", "flag": "🇺🇸", "display_name": "美国", "mode": "automatic", "selected": true, "provider_count": 2, "available_provider_count": 2, "node_count": 16, "available_node_count": 16, "available_count": 16, "candidate_count": 16, "node_count_known": true, "last_best_delay_ms": 148, "delay_sample_count": 4, "average_best_delay_ms": 152, "delay_sampled_at": nowSec - 35, "measurement": demoMeasurement(bestDelay: 148, entries: [("cloud_primary", "usa", 148), ("cloud_reserve", "usa", 164)])],
         ]
 
         func egressItem(id: String, name: String, order: Int, defaultReg: String, leaf: String, delay: Int, fallback: String?) -> [String: Any] {
@@ -995,8 +1095,15 @@ private struct DemoSandboxState {
                 "available_region_count": 4,
                 "node_count": 42,
                 "available_node_count": 40,
+                "candidate_count": 42,
+                "available_count": 40,
                 "node_count_known": true,
                 "best_delay_ms": 38,
+                "last_best_delay_ms": 38,
+                "delay_sample_count": 4,
+                "average_best_delay_ms": 41,
+                "delay_sampled_at": nowSec - 35,
+                "measurement": demoMeasurement(bestDelay: 38, entries: [("cloud_primary", "hong_kong", 38), ("cloud_primary", "singapore", 54), ("cloud_primary", "japan", 62), ("cloud_primary", "usa", 148)]),
                 "quota": subscriptionsMap["cloud_primary"].flatMap { ($0 as? [String: Any])?["quota"] } ?? ["state": "available"],
             ],
             [
@@ -1010,8 +1117,15 @@ private struct DemoSandboxState {
                 "available_region_count": 4,
                 "node_count": 18,
                 "available_node_count": 17,
+                "candidate_count": 18,
+                "available_count": 17,
                 "node_count_known": true,
                 "best_delay_ms": 64,
+                "last_best_delay_ms": 64,
+                "delay_sample_count": 4,
+                "average_best_delay_ms": 68,
+                "delay_sampled_at": nowSec - 35,
+                "measurement": demoMeasurement(bestDelay: 64, entries: [("cloud_reserve", "hong_kong", 64), ("cloud_reserve", "singapore", 72), ("cloud_reserve", "japan", 79), ("cloud_reserve", "usa", 164)]),
                 "quota": subscriptionsMap["cloud_reserve"].flatMap { ($0 as? [String: Any])?["quota"] } ?? ["state": "available"],
             ],
         ]
@@ -1022,7 +1136,7 @@ private struct DemoSandboxState {
             "active": true,
             "egresses": egresses,
             "route_units": [Any](),
-            "services": [Any](),
+            "services": services,
             "service_cards": serviceCards,
             "business_groups": [
                 ["id": "ai", "display_name": "AI 与开发", "display_order": 10, "service_ids": ["gemini", "openai", "github"]],
@@ -1046,7 +1160,13 @@ private struct DemoSandboxState {
                     "last_result": "updated",
                 ],
             ],
-            "runtime": ["controller_available": true, "running": true],
+            "runtime": [
+                "controller_available": true,
+                "netfleet_present": true,
+                "mihomo_running": true,
+                "runtime_ok": true,
+                "running": true,
+            ],
             "selection": [
                 "automation_paused": false,
                 "automatic_egress_ids": ["overseas"],

@@ -100,7 +100,7 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
             "main": ["target": "apple", "enabled": true],
             "policy_source": ["kind": "bundle", "ref": "bundle:base-v2"],
             "recovery_profile": ["ref": "file:Original.json"],
-            "checks": ["latency": ["url": "http://127.0.0.1:1/generate_204"]],
+            "checks": ["latency": ["url": "https://www.gstatic.com/generate_204"]],
             "providers": [
                 "bootstrap": ["section": "bootstrap", "enabled": true, "role": "primary", "billing": "subscription"],
             ],
@@ -115,7 +115,15 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
     }
 
     @discardableResult
-    public func start(appGroup: AppGroupPaths, builtinDir: URL?, trustedSSIDs: [String]) throws -> String {
+    public func start(
+        appGroup: AppGroupPaths,
+        builtinDir: URL?,
+        trustedSSIDs: [String],
+        tunFD: Int32? = nil,
+        stack: String = "gvisor",
+        mtu: Int = 1500,
+        dnsHijack: [String] = ["any:53", "tcp://any:53"]
+    ) throws -> String {
         try queue.sync {
             if handle > 0 {
                 _ = NetFleetCABI.closeEngine(handle: handle)
@@ -136,9 +144,20 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
             let cfgData = try JSONSerialization.data(withJSONObject: cfg)
             let created = try NetFleetCABI.createEngine(configJSON: String(decoding: cfgData, as: UTF8.self))
             do {
+                if let tunFD, tunFD >= 0 {
+                    let tunOpts: [String: Any] = [
+                        "enable": true,
+                        "file_descriptor": Int(tunFD),
+                        "stack": stack,
+                        "mtu": mtu,
+                        "dns_hijack": dnsHijack,
+                    ]
+                    let tunData = try JSONSerialization.data(withJSONObject: tunOpts)
+                    try NetFleetCABI.configureTUN(handle: created, tunJSON: String(decoding: tunData, as: UTF8.self))
+                }
                 let manifest = try NetFleetCABI.startOrReconcileEngine(handle: created)
                 self.handle = created
-                Self.logger.info("NetFleetCore engine started (handle=\(created), profile=\(NetFleetAppleConstants.runtimeProfileKind), mixedPort=\(mixedPort))")
+                Self.logger.info("NetFleetCore engine started (handle=\(created), profile=\(NetFleetAppleConstants.runtimeProfileKind), mixedPort=\(mixedPort), tunFD=\(tunFD ?? -1))")
                 return manifest
             } catch {
                 _ = NetFleetCABI.closeEngine(handle: created)
@@ -147,19 +166,29 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
         }
     }
 
-    public func attachUTun(stack: String = "gvisor", mtu: Int = 1500, dnsHijack: [String] = ["any:53"]) throws {
+    public func attachUTun(
+        fileDescriptor: Int32? = nil,
+        stack: String = "gvisor",
+        mtu: Int = 1500,
+        dnsHijack: [String] = ["any:53", "tcp://any:53"]
+    ) throws {
         try queue.sync {
             guard handle > 0 else { return }
-            let fd = NetFleetCABI.discoverUtunFD()
-            var opts: [String: Any] = [
+            let fd = fileDescriptor ?? NetFleetCABI.discoverUtunFD()
+            guard fd >= 0 else {
+                throw NSError(
+                    domain: "NetFleetCoreC",
+                    code: -4,
+                    userInfo: [NSLocalizedDescriptionKey: "no active utun or packetFlow file descriptor available"]
+                )
+            }
+            let opts: [String: Any] = [
                 "enable": true,
+                "file_descriptor": Int(fd),
                 "stack": stack,
                 "mtu": mtu,
                 "dns_hijack": dnsHijack,
             ]
-            if fd >= 0 {
-                opts["file_descriptor"] = Int(fd)
-            }
             let data = try JSONSerialization.data(withJSONObject: opts)
             try NetFleetCABI.configureTUN(handle: handle, tunJSON: String(decoding: data, as: UTF8.self))
         }

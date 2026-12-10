@@ -160,11 +160,11 @@ export function CloudSyncPanel({
         </div>
 
         <div className="nf-policy-grid">
-          <dl><dt>设备 / 站点</dt><dd>{cloud.name || cloud.site_id || '已绑定'}{cloud.site_id && cloud.name !== cloud.site_id ? ` · ${cloud.site_id}` : ''}</dd></dl>
-          <dl><dt>服务地址</dt><dd>{cloud.origin || 'https://netfleet.medopl.com'}</dd></dl>
+          <dl className="nf-cloud-span-full"><dt>设备 / 站点</dt><dd>{cloud.name || cloud.site_id || '已绑定'}{cloud.site_id && cloud.name !== cloud.site_id ? ` · ${cloud.site_id}` : ''}</dd></dl>
+          <dl className="nf-cloud-span-full"><dt>服务地址</dt><dd>{cloud.origin || 'https://netfleet.medopl.com'}</dd></dl>
           <dl><dt>托管模式</dt><dd>{cloud.managed_subscriptions_mode === 'cloud' ? '云端自动下发' : `本地管理（${cloud.local_subscription_count} 项）`}</dd></dl>
           <dl><dt>策略版本</dt><dd>订阅 rev {cloud.applied_revision} · 策略 rev {cloud.applied_policy_revision}</dd></dl>
-          <dl><dt>最近同步</dt><dd>{formatSyncTime(cloud.last_attempted_at)}</dd></dl>
+          <dl className="nf-cloud-span-full"><dt>最近同步</dt><dd>{formatSyncTime(cloud.last_attempted_at)}</dd></dl>
         </div>
 
         {cloud.last_error && (

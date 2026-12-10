@@ -66,6 +66,10 @@ public struct AppGroupPaths: Sendable {
         telemetryDir.appendingPathComponent("jetsam-ledger.json", isDirectory: false)
     }
 
+    public var lastTunnelErrorURL: URL {
+        telemetryDir.appendingPathComponent("last-tunnel-error.json", isDirectory: false)
+    }
+
     public init(groupIdentifier: String = NetFleetAppleConstants.appGroupIdentifier, customRootURL: URL? = nil) {
         if let customRootURL {
             self.rootURL = customRootURL

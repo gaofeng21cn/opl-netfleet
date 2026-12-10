@@ -145,7 +145,14 @@ func (s *Server) EmitEvent(kind, msg string, detail any) {
 }
 
 func (s *Server) EventsSnapshotData() EventsSnapshot {
-	return s.EventsPayload(nil)
+	s.mu.RLock()
+	logFn := s.coreLogsProvider
+	s.mu.RUnlock()
+	var coreLines []string
+	if logFn != nil {
+		coreLines = logFn(80)
+	}
+	return s.EventsPayload(coreLines)
 }
 
 func (s *Server) EventsPayload(coreLines []string) EventsSnapshot {

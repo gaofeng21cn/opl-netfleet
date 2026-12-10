@@ -98,6 +98,7 @@ export function EgressPanel({
   snapshot,
   egress,
   compact = false,
+  defaultDetailsOpen,
   onChooseRegion,
   onSelectAuto,
   onConfigureCard,
@@ -109,6 +110,7 @@ export function EgressPanel({
   snapshot: StatusSnapshot;
   egress: EgressStatus;
   compact?: boolean;
+  defaultDetailsOpen?: boolean;
   disabled?: boolean;
   active?: boolean;
   onChooseRegion?(): void;
@@ -154,7 +156,7 @@ export function EgressPanel({
       <div><dt>健康状态</dt><dd>{state}{qual && <small>{qualificationName(qual.state)}</small>}</dd></div>
     </> : <div className="nf-exit-measure"><dt>本轮测量</dt><dd>{state}<small>未测量</small></dd></div>}
   </dl>;
-  const details = <details className="nf-exit-details" open={!compact}>
+  const details = <details className="nf-exit-details" open={defaultDetailsOpen ?? (!compact && services.length > 0)}>
     <summary>{detailSummary}</summary>
     <dl className="nf-exit-detail-fields"><div><dt>回退链路</dt><dd>{fallback}</dd></div></dl>
     <ServiceRows services={services} snapshot={snapshot} />
