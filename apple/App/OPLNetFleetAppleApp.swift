@@ -38,6 +38,9 @@ struct OPLNetFleetAppleApp: App {
             )
             .task {
                 await store.controller.reloadFromPreferences()
+                #if targetEnvironment(simulator)
+                await store.controller.runSimulatorBootstrapIfConfigured()
+                #endif
                 await store.controller.syncCloudHeartbeatIfDisconnected(minInterval: 50.0)
                 store.webSession.sendCommand("refresh")
             }

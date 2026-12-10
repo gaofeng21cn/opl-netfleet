@@ -147,13 +147,14 @@ type RuntimeMetrics struct {
 // Pass ProfileKind="mobile_extension" on iOS (50 MB Jetsam envelope) or
 // ProfileKind="desktop" on macOS (64 MiB soft heap + local mixed-port listener).
 type Config struct {
-	ProfileKind        string   `json:"profile_kind"`
-	AppGroupDir        string   `json:"app_group_dir"`
-	BuiltinDir         string   `json:"builtin_dir,omitempty"`
-	Version            string   `json:"version,omitempty"`
-	MixedPort          int      `json:"mixed_port,omitempty"`
-	TrustedSSIDs       []string `json:"trusted_ssids,omitempty"`
-	AllowLoopbackCloud bool     `json:"allow_loopback_cloud,omitempty"`
+	ProfileKind             string   `json:"profile_kind"`
+	AppGroupDir             string   `json:"app_group_dir"`
+	BuiltinDir              string   `json:"builtin_dir,omitempty"`
+	Version                 string   `json:"version,omitempty"`
+	MixedPort               int      `json:"mixed_port,omitempty"`
+	AllowSimulatorMixedPort bool     `json:"allow_simulator_mixed_port,omitempty"`
+	TrustedSSIDs            []string `json:"trusted_ssids,omitempty"`
+	AllowLoopbackCloud      bool     `json:"allow_loopback_cloud,omitempty"`
 }
 
 // NetworkTransition summarizes how the engine reacted to an NWPathMonitor update.
@@ -445,7 +446,7 @@ func (e *Engine) compileAndApply(ctx context.Context, pol policy.PolicyDocumentV
 
 	sources := e.loadSubscriptionSources(pol)
 	mixedPort := 0
-	if e.budget.Kind == runtimeprofile.KindDesktop && e.cfg.MixedPort > 0 {
+	if (e.budget.Kind == runtimeprofile.KindDesktop || e.cfg.AllowSimulatorMixedPort) && e.cfg.MixedPort > 0 {
 		mixedPort = e.cfg.MixedPort
 	}
 

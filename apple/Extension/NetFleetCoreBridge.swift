@@ -122,21 +122,27 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
         tunFD: Int32? = nil,
         stack: String = "gvisor",
         mtu: Int = 1500,
-        dnsHijack: [String] = ["any:53", "tcp://any:53"]
+        dnsHijack: [String] = ["any:53", "tcp://any:53"],
+        simulatorMixedPort: Int = 0
     ) throws -> String {
         try queue.sync {
             if handle > 0 {
                 _ = NetFleetCABI.closeEngine(handle: handle)
                 handle = 0
             }
-            let mixedPort = MacEngineConvergenceManager.effectiveDesktopMixedPort(from: appGroup)
+            let resolvedMixedPort = simulatorMixedPort > 0
+                ? simulatorMixedPort
+                : MacEngineConvergenceManager.effectiveDesktopMixedPort(from: appGroup)
             var cfg: [String: Any] = [
                 "profile_kind": NetFleetAppleConstants.runtimeProfileKind,
                 "app_group_dir": appGroup.rootURL.path,
                 "trusted_ssids": trustedSSIDs,
             ]
-            if mixedPort > 0 {
-                cfg["mixed_port"] = mixedPort
+            if resolvedMixedPort > 0 {
+                cfg["mixed_port"] = resolvedMixedPort
+                if simulatorMixedPort > 0 {
+                    cfg["allow_simulator_mixed_port"] = true
+                }
             }
             if let builtinDir, FileManager.default.fileExists(atPath: builtinDir.path) {
                 cfg["builtin_dir"] = builtinDir.path
@@ -157,7 +163,7 @@ public final class NetFleetCoreBridge: @unchecked Sendable {
                 }
                 let manifest = try NetFleetCABI.startOrReconcileEngine(handle: created)
                 self.handle = created
-                Self.logger.info("NetFleetCore engine started (handle=\(created), profile=\(NetFleetAppleConstants.runtimeProfileKind), mixedPort=\(mixedPort), tunFD=\(tunFD ?? -1))")
+                Self.logger.info("NetFleetCore engine started (handle=\(created), profile=\(NetFleetAppleConstants.runtimeProfileKind), mixedPort=\(resolvedMixedPort), tunFD=\(tunFD ?? -1))")
                 return manifest
             } catch {
                 _ = NetFleetCABI.closeEngine(handle: created)

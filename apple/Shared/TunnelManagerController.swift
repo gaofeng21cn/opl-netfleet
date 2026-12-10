@@ -28,6 +28,11 @@ public final class TunnelManagerController: ObservableObject {
     private var darwinTelemetryToken: UUID?
     private var lastLiveRefreshAt: Date?
     private var lastForegroundCloudSyncAt: Date?
+    #if targetEnvironment(simulator)
+    private var simulatorBridge: NetFleetCoreBridge?
+    private var simulatorJetsam: JetsamMemoryMonitor?
+    private var simulatorAutoProbeTask: Task<Void, Never>?
+    #endif
 
     public init(appGroupPaths: AppGroupPaths = AppGroupPaths()) {
         self.appGroupPaths = appGroupPaths
@@ -93,12 +98,11 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func dispatchTunnelAPI(method: String, path: String, body: Data? = nil) async throws -> Data {
-        guard let session = activeConnectedSession else {
+        guard hasActiveTunnelTransport else {
             throw AppGroupIPCError.tunnelNotConnected
         }
-        let reply = try await TunnelSessionIPCClient.send(
-            IPCRequestEnvelope(command: .dispatchAPI, method: method, path: path, body: body),
-            via: session
+        let reply = try await sendIPC(
+            IPCRequestEnvelope(command: .dispatchAPI, method: method, path: path, body: body)
         )
         if let jetsam = reply.jetsam { latestJetsam = jetsam }
         return reply.decodedPayload
@@ -108,6 +112,18 @@ public final class TunnelManagerController: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         refreshMacLegacyInspection()
+        #if targetEnvironment(simulator)
+        self.isInstalled = true
+        self.lastError = nil
+        if simulatorBridge != nil {
+            self.connectionStatus = .connected
+            await refreshLiveStatus()
+        } else {
+            self.connectionStatus = .disconnected
+            hydrateCachedSnapshotsFromAppGroup()
+        }
+        return
+        #else
         do {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             let targetBundleID = NetFleetAppleConstants.resolvedTunnelBundleIdentifier()
@@ -127,6 +143,7 @@ public final class TunnelManagerController: ObservableObject {
             self.lastError = error.localizedDescription
             hydrateCachedSnapshotsFromAppGroup()
         }
+        #endif
     }
 
     public func installOrUpdateConfiguration(preservePausedOnDemand: Bool = false) async {
@@ -137,6 +154,19 @@ public final class TunnelManagerController: ObservableObject {
             try OnDemandRuleBuilder.saveSpec(onDemandSpec, to: appGroupPaths)
             try MacEngineConvergenceManager.saveConfig(macConvergence, to: appGroupPaths)
 
+            #if targetEnvironment(simulator)
+            self.isInstalled = true
+            self.lastError = nil
+            self.bannerNotice = "已在模拟器环境中同步隧道与按需 Wi-Fi 旁路策略。"
+            if simulatorBridge != nil {
+                _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
+                await refreshLiveStatus()
+            } else {
+                DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
+                hydrateCachedSnapshotsFromAppGroup()
+            }
+            return
+            #else
             let managers = try await NETunnelProviderManager.loadAllFromPreferences()
             let targetBundleID = NetFleetAppleConstants.resolvedTunnelBundleIdentifier()
             let matched = managers.first { candidate in
@@ -183,12 +213,64 @@ public final class TunnelManagerController: ObservableObject {
             self.lastError = nil
             self.bannerNotice = "已将隧道与按需 Wi-Fi 旁路策略同步至系统网络设置。"
             DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
+            #endif
         } catch {
             self.lastError = error.localizedDescription
         }
     }
 
     public func startTunnel() async {
+        #if targetEnvironment(simulator)
+        simulatorAutoProbeTask?.cancel()
+        simulatorAutoProbeTask = nil
+        if simulatorBridge != nil {
+            connectionStatus = .connected
+            await refreshLiveStatus()
+            return
+        }
+        isBusy = true
+        connectionStatus = .connecting
+        let bridge = NetFleetCoreBridge()
+        let paths = self.appGroupPaths
+        let ssids = self.onDemandSpec.trustedWiFiSSIDs
+        let simMixedPort = Int(ProcessInfo.processInfo.environment["OPL_NETFLEET_SIM_MIXED_PORT"] ?? "") ?? 0
+        do {
+            try appGroupPaths.ensureDirectoryLayout()
+            try OnDemandRuleBuilder.saveSpec(onDemandSpec, to: appGroupPaths)
+            _ = try await Task.detached(priority: .userInitiated) {
+                let builtinDir = try NetFleetCoreBridge.stageBuiltinResourcesIfNeeded(appGroup: paths, bundle: .main)
+                return try bridge.start(
+                    appGroup: paths,
+                    builtinDir: builtinDir,
+                    trustedSSIDs: ssids,
+                    simulatorMixedPort: simMixedPort
+                )
+            }.value
+            let jetsam = JetsamMemoryMonitor(bridge: bridge, appGroup: paths)
+            jetsam.start(pollIntervalSeconds: 10.0)
+            self.simulatorBridge = bridge
+            self.simulatorJetsam = jetsam
+            self.isInstalled = true
+            self.connectionStatus = .connected
+            self.lastError = nil
+            self.isBusy = false
+            await refreshLiveStatus()
+            simulatorAutoProbeTask = Task { @MainActor [weak self] in
+                guard let self, let activeBridge = self.simulatorBridge else { return }
+                do {
+                    _ = try await self.handleSimulatorIPC(IPCRequestEnvelope(command: .probeAndSelect, targetEgress: ""), bridge: activeBridge)
+                    await self.refreshLiveStatus()
+                } catch {
+                    // Best-effort initial probe
+                }
+            }
+        } catch {
+            self.isBusy = false
+            self.connectionStatus = .disconnected
+            self.lastError = error.localizedDescription
+        }
+        return
+        #else
         #if os(macOS)
         refreshMacLegacyInspection()
         if macConvergence.backendMode == .legacyHelperDaemon {
@@ -227,15 +309,32 @@ public final class TunnelManagerController: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
+        #endif
     }
 
     public func stopTunnel() async {
+        #if targetEnvironment(simulator)
+        simulatorAutoProbeTask?.cancel()
+        simulatorAutoProbeTask = nil
+        let bridge = simulatorBridge
+        let jetsam = simulatorJetsam
+        simulatorBridge = nil
+        simulatorJetsam = nil
+        await Task.detached(priority: .utility) {
+            jetsam?.stop()
+            bridge?.close()
+        }.value
+        connectionStatus = .disconnected
+        hydrateCachedSnapshotsFromAppGroup()
+        return
+        #else
         if let manager, manager.isOnDemandEnabled {
             manager.isOnDemandEnabled = false
             try? await manager.saveToPreferences()
             try? await manager.loadFromPreferences()
         }
         (manager?.connection as? NETunnelProviderSession)?.stopTunnel()
+        #endif
     }
 
     public func fetchCurrentWiFiSSID() async -> String? {
@@ -261,22 +360,19 @@ public final class TunnelManagerController: ObservableObject {
 
     public func refreshLiveStatus() async {
         mobileBundleReceipt = MobileBundleImporter.loadReceipt(from: appGroupPaths)
-        guard let session = activeConnectedSession else {
+        guard hasActiveTunnelTransport else {
             hydrateCachedSnapshotsFromAppGroup()
             return
         }
         do {
-            async let statusReply = TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/status"),
-                via: session
+            async let statusReply = sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/status")
             )
-            async let cloudReply = TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/cloud"),
-                via: session
+            async let cloudReply = sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/cloud")
             )
-            async let eventsReply = TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/events"),
-                via: session
+            async let eventsReply = sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "GET", path: "/v1/events")
             )
 
             let s = try await statusReply
@@ -311,7 +407,7 @@ public final class TunnelManagerController: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
-        if let session = activeConnectedSession {
+        if hasActiveTunnelTransport {
             do {
                 let path: String
                 let bodyObj: [String: Any]
@@ -323,9 +419,8 @@ public final class TunnelManagerController: ObservableObject {
                     bodyObj = ["reconnect": true]
                 }
                 let body = try JSONSerialization.data(withJSONObject: bodyObj)
-                let reply = try await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: path, body: body),
-                    via: session
+                let reply = try await sendIPC(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: path, body: body)
                 )
                 if let jetsam = reply.jetsam { latestJetsam = jetsam }
                 lastError = nil
@@ -356,17 +451,16 @@ public final class TunnelManagerController: ObservableObject {
         isBusy = true
         defer { isBusy = false }
 
-        if let session = activeConnectedSession {
+        if hasActiveTunnelTransport {
             do {
                 let body = try JSONEncoder().encode(payload)
-                let reply = try await TunnelSessionIPCClient.send(
+                let reply = try await sendIPC(
                     IPCRequestEnvelope(
                         command: .dispatchAPI,
                         method: "POST",
                         path: "/v1/service-cards/\(serviceID)",
                         body: body
-                    ),
-                    via: session
+                    )
                 )
                 if let jetsam = reply.jetsam { latestJetsam = jetsam }
                 lastError = nil
@@ -418,7 +512,7 @@ public final class TunnelManagerController: ObservableObject {
                 }
             }
 
-            if let session = activeConnectedSession {
+            if hasActiveTunnelTransport {
                 let synthReq: [String: Any] = [
                     "provider_roles": receipt.providerRoles,
                     "provider_billing": receipt.providerBilling,
@@ -426,9 +520,8 @@ public final class TunnelManagerController: ObservableObject {
                     "authoritative": true,
                 ]
                 let body = try JSONSerialization.data(withJSONObject: synthReq)
-                let reply = try await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize", body: body),
-                    via: session
+                let reply = try await sendIPC(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize", body: body)
                 )
                 if let jetsam = reply.jetsam { latestJetsam = jetsam }
                 await refreshLiveStatus()
@@ -485,14 +578,10 @@ public final class TunnelManagerController: ObservableObject {
         if isInstalled && !res.trustedSSIDs.isEmpty {
             await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
-        if let session = activeConnectedSession {
-            _ = try? await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .reconcile),
-                via: session
-            )
-            _ = try? await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
-                via: session
+        if hasActiveTunnelTransport {
+            _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
+            _ = try? await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync")
             )
             await refreshLiveStatus()
         } else {
@@ -517,14 +606,10 @@ public final class TunnelManagerController: ObservableObject {
         if isInstalled && !summary.trustedSSIDs.isEmpty {
             await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
-        if let session = activeConnectedSession {
-            _ = try? await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .reconcile),
-                via: session
-            )
-            _ = try? await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
-                via: session
+        if hasActiveTunnelTransport {
+            _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
+            _ = try? await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync")
             )
             await refreshLiveStatus()
         } else {
@@ -543,11 +628,8 @@ public final class TunnelManagerController: ObservableObject {
         if isInstalled && !summary.trustedSSIDs.isEmpty {
             await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
-        if let session = activeConnectedSession {
-            _ = try? await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .reconcile),
-                via: session
-            )
+        if hasActiveTunnelTransport {
+            _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
             await refreshLiveStatus()
         } else {
             hydrateCachedSnapshotsFromAppGroup()
@@ -584,7 +666,7 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func syncCloudHeartbeatIfDisconnected(minInterval: TimeInterval = 50.0) async {
-        guard activeConnectedSession == nil else { return }
+        guard !hasActiveTunnelTransport else { return }
         refreshFromAppGroup()
         guard cloudStatus.connected else { return }
         let now = Date()
@@ -597,28 +679,25 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func refreshSubscriptionsLive() async throws -> String {
-        if let session = activeConnectedSession {
+        if hasActiveTunnelTransport {
             isBusy = true
             defer { isBusy = false }
             if cloudStatus.connected {
                 let beforeAppliedRev = cloudStatus.appliedRevision
-                let reply = try await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
-                    via: session
+                let reply = try await sendIPC(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync")
                 )
                 try validateDispatchEnvelope(reply.decodedPayload)
                 lastForegroundCloudSyncAt = Date()
                 await refreshLiveStatus()
                 if cloudStatus.appliedRevision == beforeAppliedRev {
                     let forceBody = try JSONSerialization.data(withJSONObject: ["force": true])
-                    let refreshReply = try await TunnelSessionIPCClient.send(
-                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody),
-                        via: session
+                    let refreshReply = try await sendIPC(
+                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody)
                     )
                     try validateDispatchEnvelope(refreshReply.decodedPayload)
-                    let synthReply = try await TunnelSessionIPCClient.send(
-                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize"),
-                        via: session
+                    let synthReply = try await sendIPC(
+                        IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize")
                     )
                     try validateDispatchEnvelope(synthReply.decodedPayload)
                     await refreshLiveStatus()
@@ -629,14 +708,12 @@ public final class TunnelManagerController: ObservableObject {
                 return msg
             }
             let forceBody = try JSONSerialization.data(withJSONObject: ["force": true])
-            let refreshReply = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody),
-                via: session
+            let refreshReply = try await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/subscriptions/refresh", body: forceBody)
             )
             try validateDispatchEnvelope(refreshReply.decodedPayload)
-            let synthReply = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize"),
-                via: session
+            let synthReply = try await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/apple/synthesize")
             )
             try validateDispatchEnvelope(synthReply.decodedPayload)
             await refreshLiveStatus()
@@ -669,13 +746,12 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func syncCloudNow() async {
-        if let session = activeConnectedSession {
+        if hasActiveTunnelTransport {
             isBusy = true
             defer { isBusy = false }
             do {
-                let reply = try await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync"),
-                    via: session
+                let reply = try await sendIPC(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync")
                 )
                 try validateDispatchEnvelope(reply.decodedPayload)
                 lastForegroundCloudSyncAt = Date()
@@ -697,16 +773,15 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func adoptLocalSubscriptionsToCloud() async {
-        guard let session = activeConnectedSession else {
+        guard hasActiveTunnelTransport else {
             lastError = "请先启动隧道扩展，再将本地订阅纳管至 OPL Cloud。"
             return
         }
         isBusy = true
         defer { isBusy = false }
         do {
-            _ = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/adopt"),
-                via: session
+            _ = try await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/adopt")
             )
             bannerNotice = "已将本地缓存订阅上传纳管至 OPL Cloud 资源池。"
             await refreshLiveStatus()
@@ -718,11 +793,10 @@ public final class TunnelManagerController: ObservableObject {
     public func disconnectCloud() async {
         isBusy = true
         defer { isBusy = false }
-        if let session = activeConnectedSession {
+        if hasActiveTunnelTransport {
             do {
-                _ = try await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/disconnect"),
-                    via: session
+                _ = try await sendIPC(
+                    IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/disconnect")
                 )
                 bannerNotice = "已解除当前设备与 OPL Cloud 站点的绑定。"
                 await refreshLiveStatus()
@@ -739,16 +813,15 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func triggerProbeAndSelect(targetEgress: String = "") async {
-        guard let session = activeConnectedSession else {
+        guard hasActiveTunnelTransport else {
             lastError = "隧道扩展未处于运行状态，无法执行实时节点延迟探测。"
             return
         }
         isBusy = true
         defer { isBusy = false }
         do {
-            let reply = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .probeAndSelect, targetEgress: targetEgress),
-                via: session
+            let reply = try await sendIPC(
+                IPCRequestEnvelope(command: .probeAndSelect, targetEgress: targetEgress)
             )
             if let jetsam = reply.jetsam { latestJetsam = jetsam }
             bannerNotice = targetEgress.isEmpty ? "已完成全出口六桶延迟探测与自动选优。" : "已完成出口「\(targetEgress)」节点探测与优选。"
@@ -759,11 +832,10 @@ public final class TunnelManagerController: ObservableObject {
     }
 
     public func triggerMemoryCompaction() async {
-        guard let session = activeConnectedSession else { return }
+        guard hasActiveTunnelTransport else { return }
         do {
-            let reply = try await TunnelSessionIPCClient.send(
-                IPCRequestEnvelope(command: .memoryWarning),
-                via: session
+            let reply = try await sendIPC(
+                IPCRequestEnvelope(command: .memoryWarning)
             )
             if let jetsam = reply.jetsam { latestJetsam = jetsam }
             lastError = nil
@@ -802,11 +874,8 @@ public final class TunnelManagerController: ObservableObject {
             let summary = try MacEngineConvergenceManager.migrateLegacyStateToAppGroup(to: appGroupPaths)
             macConvergence = MacEngineConvergenceManager.loadConfig(from: appGroupPaths)
             refreshMacLegacyInspection()
-            if let session = activeConnectedSession {
-                _ = try? await TunnelSessionIPCClient.send(
-                    IPCRequestEnvelope(command: .reconcile),
-                    via: session
-                )
+            if hasActiveTunnelTransport {
+                _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
                 await refreshLiveStatus()
             } else {
                 DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
@@ -819,6 +888,14 @@ public final class TunnelManagerController: ObservableObject {
         }
     }
 
+    private var hasActiveTunnelTransport: Bool {
+        #if targetEnvironment(simulator)
+        return simulatorBridge != nil
+        #else
+        return activeConnectedSession != nil
+        #endif
+    }
+
     private var activeConnectedSession: NETunnelProviderSession? {
         guard let session = manager?.connection as? NETunnelProviderSession,
               session.status == .connected
@@ -827,6 +904,225 @@ public final class TunnelManagerController: ObservableObject {
         }
         return session
     }
+
+    private func sendIPC(_ request: IPCRequestEnvelope) async throws -> IPCResponseEnvelope {
+        #if targetEnvironment(simulator)
+        if let bridge = simulatorBridge {
+            return try await handleSimulatorIPC(request, bridge: bridge)
+        }
+        #endif
+        guard let session = activeConnectedSession else {
+            throw AppGroupIPCError.tunnelNotConnected
+        }
+        return try await TunnelSessionIPCClient.send(request, via: session)
+    }
+
+    #if targetEnvironment(simulator)
+    public func runSimulatorBootstrapIfConfigured() async {
+        if let cfgPath = ProcessInfo.processInfo.environment["OPL_NETFLEET_SIM_BIND_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cfgPath.isEmpty,
+           let raw = try? Data(contentsOf: URL(fileURLWithPath: cfgPath)) {
+            try? FileManager.default.removeItem(atPath: cfgPath)
+            if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+               let origin = obj["origin"] as? String,
+               let siteID = obj["site_id"] as? String,
+               let token = obj["device_token"] as? String {
+                let name = obj["name"] as? String
+                do {
+                    _ = try await performCloudBind(
+                        origin: origin,
+                        siteID: siteID,
+                        deviceName: name,
+                        deviceToken: token
+                    )
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+        }
+        if ProcessInfo.processInfo.environment["OPL_NETFLEET_SIM_AUTO_START"] == "1" {
+            await startTunnel()
+            if let probeTask = simulatorAutoProbeTask {
+                _ = await probeTask.value
+            }
+        }
+        if let rawActions = ProcessInfo.processInfo.environment["OPL_NETFLEET_SIM_E2E_ACTIONS"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawActions.isEmpty {
+            var records: [[String: Any]] = []
+            for token in rawActions.split(separator: ",") {
+                let action = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                if action.isEmpty { continue }
+                clearNotice()
+                var ok = true
+                var errStr = ""
+                do {
+                    switch action {
+                    case "select-auto":
+                        await selectEgressRegion(egressID: "overseas", regionID: nil)
+                        if let e = lastError, !e.isEmpty { ok = false; errStr = e }
+                    case "refresh":
+                        _ = try await refreshSubscriptionsLive()
+                        if let e = lastError, !e.isEmpty { ok = false; errStr = e }
+                    case "cloud-sync":
+                        await syncCloudNow()
+                        if let e = lastError, !e.isEmpty { ok = false; errStr = e }
+                    default:
+                        ok = false
+                        errStr = "unsupported_action_\(action)"
+                    }
+                } catch {
+                    ok = false
+                    errStr = error.localizedDescription
+                }
+                var overseasInfo: [String: Any] = [:]
+                if let data = latestStatusJSON.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let egresses = obj["egresses"] as? [[String: Any]],
+                   let ov = egresses.first(where: { ($0["id"] as? String) == "overseas" }) {
+                    overseasInfo["provider_id"] = ov["provider_id"]
+                    overseasInfo["region_id"] = ov["region_id"]
+                    overseasInfo["selected_leaf"] = ov["selected_leaf"]
+                    overseasInfo["delay_ms"] = ov["delay_ms"]
+                    overseasInfo["state"] = ov["state"]
+                }
+                var rec: [String: Any] = [
+                    "action": action,
+                    "ok": ok,
+                    "error": errStr,
+                    "overseas": overseasInfo,
+                ]
+                records.append(rec)
+            }
+            if let encoded = try? JSONSerialization.data(withJSONObject: ["actions": records], options: [.prettyPrinted, .sortedKeys]) {
+                let outURL = appGroupPaths.telemetryDir.appendingPathComponent("sim-e2e-actions.json")
+                try? AppGroupPaths.writeAtomically(encoded, to: outURL)
+            }
+        }
+    }
+
+    private func persistSimulatorStatusSnapshot(using bridge: NetFleetCoreBridge) {
+        let res = bridge.dispatchAPI(method: "GET", path: "/v1/status", body: nil)
+        guard res.statusCode < 400,
+              let envelope = try? JSONSerialization.jsonObject(with: res.payload) as? [String: Any],
+              let resultObj = envelope["result"],
+              let resultData = try? JSONSerialization.data(withJSONObject: resultObj, options: [.sortedKeys])
+        else { return }
+        try? AppGroupPaths.writeAtomically(resultData, to: appGroupPaths.latestStatusSnapshotURL)
+        DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinTelemetryUpdatedNotification)
+    }
+
+    private func handleSimulatorIPC(_ request: IPCRequestEnvelope, bridge: NetFleetCoreBridge) async throws -> IPCResponseEnvelope {
+        let jetsam = simulatorJetsam
+        return await Task.detached(priority: .userInitiated) { [weak self] in
+            switch request.command {
+            case .ping:
+                let snap = jetsam?.sampleAndGuardNow()
+                return IPCResponseEnvelope(
+                    requestID: request.requestID,
+                    ok: true,
+                    statusCode: 200,
+                    payload: Data(NetFleetCABI.versionJSON().utf8),
+                    jetsam: snap
+                )
+
+            case .dispatchAPI:
+                let method = request.method ?? "GET"
+                let path = request.path ?? "/v1/status"
+                let result = bridge.dispatchAPI(method: method, path: path, body: request.decodedBody)
+                if method != "GET" && result.statusCode < 400 {
+                    await self?.persistSimulatorStatusSnapshot(using: bridge)
+                }
+                let snap = jetsam?.sampleAndGuardNow()
+                return IPCResponseEnvelope(
+                    requestID: request.requestID,
+                    ok: result.statusCode < 400,
+                    statusCode: result.statusCode,
+                    payload: result.payload,
+                    jetsam: snap,
+                    errorMessage: result.statusCode >= 400 ? String(data: result.payload, encoding: .utf8) : nil
+                )
+
+            case .reconcile:
+                do {
+                    let manifest = try bridge.reconcile()
+                    await self?.persistSimulatorStatusSnapshot(using: bridge)
+                    let snap = jetsam?.sampleAndGuardNow()
+                    return IPCResponseEnvelope(
+                        requestID: request.requestID,
+                        ok: true,
+                        statusCode: 200,
+                        payload: Data(manifest.utf8),
+                        jetsam: snap
+                    )
+                } catch {
+                    return IPCResponseEnvelope(
+                        requestID: request.requestID,
+                        ok: false,
+                        statusCode: 500,
+                        jetsam: jetsam?.sampleAndGuardNow(),
+                        errorMessage: error.localizedDescription
+                    )
+                }
+
+            case .probeAndSelect:
+                do {
+                    let routes = try bridge.probeAndSelect(targetEgress: request.targetEgress ?? "")
+                    await self?.persistSimulatorStatusSnapshot(using: bridge)
+                    return IPCResponseEnvelope(
+                        requestID: request.requestID,
+                        ok: true,
+                        statusCode: 200,
+                        payload: Data(routes.utf8),
+                        jetsam: jetsam?.sampleAndGuardNow()
+                    )
+                } catch {
+                    return IPCResponseEnvelope(
+                        requestID: request.requestID,
+                        ok: false,
+                        statusCode: 500,
+                        jetsam: jetsam?.sampleAndGuardNow(),
+                        errorMessage: error.localizedDescription
+                    )
+                }
+
+            case .networkChanged:
+                let transition = bridge.notifyNetworkChanged(
+                    networkType: request.networkType ?? "unknown",
+                    ssid: request.ssid ?? ""
+                )
+                return IPCResponseEnvelope(
+                    requestID: request.requestID,
+                    ok: true,
+                    statusCode: 200,
+                    payload: Data(transition.utf8),
+                    jetsam: jetsam?.sampleAndGuardNow()
+                )
+
+            case .metrics:
+                let snap = jetsam?.sampleAndGuardNow()
+                let encoded = snap.flatMap { try? JSONEncoder().encode($0) } ?? Data("{}".utf8)
+                return IPCResponseEnvelope(
+                    requestID: request.requestID,
+                    ok: true,
+                    statusCode: 200,
+                    payload: encoded,
+                    jetsam: snap
+                )
+
+            case .memoryWarning:
+                let snap = jetsam?.sampleAndGuardNow(forceCompact: true)
+                let encoded = snap.flatMap { try? JSONEncoder().encode($0) } ?? Data("{}".utf8)
+                return IPCResponseEnvelope(
+                    requestID: request.requestID,
+                    ok: true,
+                    statusCode: 200,
+                    payload: encoded,
+                    jetsam: snap
+                )
+            }
+        }.value
+    }
+    #endif
 
     private func hydrateCachedSnapshotsFromAppGroup() {
         let offline = LocalAppGroupProjector.projectOfflineStatus(from: appGroupPaths)

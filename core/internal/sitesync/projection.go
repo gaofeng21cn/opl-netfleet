@@ -337,26 +337,17 @@ func ProjectHeartbeat(
 		if !ValidIdentifier(pid) {
 			continue
 		}
-		qMap, _ := item["quota"].(map[string]any)
-		if qMap == nil {
+		remPtr, totPtr := extractQuotaBytes(item["quota"])
+		if remPtr == nil && totPtr == nil {
 			continue
 		}
 		hq := HeartbeatQuota{
-			Provider:     pid,
-			ProviderName: providerNames[pid],
+			Provider:       pid,
+			ProviderName:   providerNames[pid],
+			RemainingBytes: remPtr,
+			TotalBytes:     totPtr,
 		}
-		hasMetric := false
-		if rem, ok := nonNegInt64Val(qMap["remaining_bytes"]); ok {
-			hq.RemainingBytes = &rem
-			hasMetric = true
-		}
-		if tot, ok := nonNegInt64Val(qMap["total_bytes"]); ok {
-			hq.TotalBytes = &tot
-			hasMetric = true
-		}
-		if hasMetric {
-			quotas = append(quotas, hq)
-		}
+		quotas = append(quotas, hq)
 	}
 
 	var localMeta []LocalSubscriptionMeta
@@ -848,6 +839,45 @@ func nonNegInt64Val(v any) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func extractQuotaBytes(raw any) (*int64, *int64) {
+	if raw == nil {
+		return nil, nil
+	}
+	var remOut, totOut *int64
+	copyNonNeg := func(remPtr, totPtr *int64) {
+		if remPtr != nil && *remPtr >= 0 {
+			v := *remPtr
+			remOut = &v
+		}
+		if totPtr != nil && *totPtr >= 0 {
+			v := *totPtr
+			totOut = &v
+		}
+	}
+	switch q := raw.(type) {
+	case map[string]any:
+		if rem, ok := nonNegInt64Val(q["remaining_bytes"]); ok {
+			remOut = &rem
+		}
+		if tot, ok := nonNegInt64Val(q["total_bytes"]); ok {
+			totOut = &tot
+		}
+	case subscriptions.Quota:
+		copyNonNeg(q.RemainingBytes, q.TotalBytes)
+	case *subscriptions.Quota:
+		if q != nil {
+			copyNonNeg(q.RemainingBytes, q.TotalBytes)
+		}
+	case policy.Quota:
+		copyNonNeg(q.RemainingBytes, q.TotalBytes)
+	case *policy.Quota:
+		if q != nil {
+			copyNonNeg(q.RemainingBytes, q.TotalBytes)
+		}
+	}
+	return remOut, totOut
 }
 
 func sliceOfStrings(v any) []string {
