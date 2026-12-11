@@ -200,7 +200,7 @@ func NewEngine(cfg Config, dp Dataplane) (*Engine, error) {
 		return nil, errors.New("app_group_dir is required")
 	}
 	if cfg.Version == "" {
-		cfg.Version = "1.2.1"
+		cfg.Version = "1.3.0"
 	}
 	kind := runtimeprofile.Kind(strings.TrimSpace(cfg.ProfileKind))
 	if kind == "" {
