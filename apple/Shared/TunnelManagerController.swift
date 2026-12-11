@@ -623,17 +623,35 @@ public final class TunnelManagerController: ObservableObject {
     public func performCloudSync() async throws -> OPLCloudSyncSummary {
         isBusy = true
         defer { isBusy = false }
+        if hasActiveTunnelTransport {
+            let reply = try await sendIPC(
+                IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/sync")
+            )
+            try validateDispatchEnvelope(reply.decodedPayload)
+            lastForegroundCloudSyncAt = Date()
+            await refreshLiveStatus()
+            let updatedSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
+            let ssidsChanged = updatedSpec.normalizedTrustedSSIDs != onDemandSpec.normalizedTrustedSSIDs
+            onDemandSpec = updatedSpec
+            if isInstalled && ssidsChanged && !updatedSpec.normalizedTrustedSSIDs.isEmpty {
+                await installOrUpdateConfiguration(preservePausedOnDemand: true)
+            }
+            let summary = OPLCloudSyncSummary(
+                desiredRevision: cloudStatus.desiredRevision ?? cloudStatus.appliedRevision,
+                desiredPolicyRevision: cloudStatus.desiredPolicyRevision ?? cloudStatus.appliedPolicyRevision,
+                subscriptionCount: cloudStatus.localSubscriptionCount,
+                trustedSSIDs: updatedSpec.normalizedTrustedSSIDs
+            )
+            lastError = nil
+            bannerNotice = "已完成 OPL Cloud 同步（\(summary.subscriptionCount) 份订阅）。"
+            return summary
+        }
         let summary = try await OPLCloudSyncClient.syncNow(paths: appGroupPaths, force: true)
         onDemandSpec = OnDemandRuleBuilder.loadSpec(from: appGroupPaths)
         if isInstalled && !summary.trustedSSIDs.isEmpty {
             await installOrUpdateConfiguration(preservePausedOnDemand: true)
         }
-        if hasActiveTunnelTransport {
-            _ = try? await sendIPC(IPCRequestEnvelope(command: .reconcile))
-            await refreshLiveStatus()
-        } else {
-            hydrateCachedSnapshotsFromAppGroup()
-        }
+        hydrateCachedSnapshotsFromAppGroup()
         lastError = nil
         bannerNotice = "已完成 OPL Cloud 同步（\(summary.subscriptionCount) 份订阅）。"
         return summary
@@ -795,19 +813,21 @@ public final class TunnelManagerController: ObservableObject {
         defer { isBusy = false }
         if hasActiveTunnelTransport {
             do {
-                _ = try await sendIPC(
+                let reply = try await sendIPC(
                     IPCRequestEnvelope(command: .dispatchAPI, method: "POST", path: "/v1/cloud/disconnect")
                 )
+                try validateDispatchEnvelope(reply.decodedPayload)
+                lastError = nil
                 bannerNotice = "已解除当前设备与 OPL Cloud 站点的绑定。"
                 await refreshLiveStatus()
                 return
             } catch {
-                lastError = error.localizedDescription
-                return
+                // Fall back to App Group unbind if the tunnel IPC drops mid-disconnect so credentials are never stranded.
             }
         }
         await OPLCloudSyncClient.disconnect(paths: appGroupPaths)
         hydrateCachedSnapshotsFromAppGroup()
+        lastError = nil
         lastError = nil
         bannerNotice = "已清除本地 OPL Cloud 站点绑定凭证。"
     }

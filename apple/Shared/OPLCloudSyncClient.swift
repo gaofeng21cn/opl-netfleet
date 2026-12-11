@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct OPLCloudSyncError: LocalizedError, Sendable {
@@ -32,6 +33,21 @@ public struct OPLCloudSyncSummary: Sendable {
 public enum OPLCloudSyncClient {
     public static let defaultDiscoveryOrigin = "https://cloud.medopl.com"
 
+    private struct StagedCloudSubscription {
+        let section: String
+        let name: String
+        let rawURL: String
+        let userAgent: String
+        let alias: String?
+        let infoURL: String?
+        let resetDay: Int?
+        let explicitRole: String?
+        let yamlData: Data
+        let response: HTTPURLResponse
+        let usedFallbackCache: Bool
+        let nodes: [String]
+    }
+
     public static var allowLoopbackHTTP: Bool {
         ProcessInfo.processInfo.environment["OPL_NETFLEET_ALLOW_LOOPBACK_CLOUD"] == "1"
     }
@@ -64,20 +80,47 @@ public enum OPLCloudSyncClient {
         throw OPLCloudSyncError("invalid_cloud_origin")
     }
 
-    public static func ensureDeviceID(paths: AppGroupPaths) throws -> String {
-        if FileManager.default.fileExists(atPath: paths.siteSyncDeviceIDURL.path),
-           let existing = try? String(data: AppGroupPaths.readCoordinated(from: paths.siteSyncDeviceIDURL), encoding: .utf8) {
-            let clean = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-            if clean.count >= 8 {
-                return clean
-            }
-        }
-        let generated = UUID().uuidString.lowercased()
+    @discardableResult
+    public static func withAppGroupSyncLock<T>(paths: AppGroupPaths, _ body: () throws -> T) throws -> T {
         try paths.ensureDirectoryLayout()
-        if let data = (generated + "\n").data(using: .utf8) {
-            try AppGroupPaths.writeAtomically(data, to: paths.siteSyncDeviceIDURL)
+        let lockURL = paths.siteSyncDir.appendingPathComponent(".sync.lock")
+        let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR, mode_t(0o600))
+        guard fd >= 0 else {
+            return try body()
         }
-        return generated
+        var writeLock = Darwin.flock()
+        writeLock.l_type = Int16(F_WRLCK)
+        writeLock.l_whence = Int16(SEEK_SET)
+        writeLock.l_start = 0
+        writeLock.l_len = 0
+        _ = Darwin.fcntl(fd, F_SETLKW, &writeLock)
+        defer {
+            var unlock = Darwin.flock()
+            unlock.l_type = Int16(F_UNLCK)
+            unlock.l_whence = Int16(SEEK_SET)
+            unlock.l_start = 0
+            unlock.l_len = 0
+            _ = Darwin.fcntl(fd, F_SETLK, &unlock)
+            _ = Darwin.close(fd)
+        }
+        return try body()
+    }
+
+    public static func ensureDeviceID(paths: AppGroupPaths) throws -> String {
+        try withAppGroupSyncLock(paths: paths) {
+            if FileManager.default.fileExists(atPath: paths.siteSyncDeviceIDURL.path),
+               let existing = try? String(data: AppGroupPaths.readCoordinated(from: paths.siteSyncDeviceIDURL), encoding: .utf8) {
+                let clean = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+                if clean.count >= 8 {
+                    return clean
+                }
+            }
+            let generated = UUID().uuidString.lowercased()
+            if let data = (generated + "\n").data(using: .utf8) {
+                try AppGroupPaths.writeAtomically(data, to: paths.siteSyncDeviceIDURL)
+            }
+            return generated
+        }
     }
 
     public static func enroll(
@@ -243,25 +286,26 @@ public enum OPLCloudSyncClient {
         let finalNameRaw = (respObj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let finalName = finalNameRaw.isEmpty ? siteName : finalNameRaw
 
-        let existingCfg = loadJSONDictionary(at: paths.siteSyncConfigURL)
-        let sameBinding = (existingCfg?["site_id"] as? String) == finalSiteID && (existingCfg?["origin"] as? String) == targetOrigin
-        if !sameBinding {
-            try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
-            try? FileManager.default.removeItem(at: paths.siteSyncReceiptURL)
+        try withAppGroupSyncLock(paths: paths) {
+            let existingCfg = loadJSONDictionary(at: paths.siteSyncConfigURL)
+            let sameBinding = (existingCfg?["site_id"] as? String) == finalSiteID && (existingCfg?["origin"] as? String) == targetOrigin
+            if !sameBinding {
+                try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
+                try? FileManager.default.removeItem(at: paths.siteSyncReceiptURL)
+            }
+            let configObj: [String: Any] = [
+                "enabled": true,
+                "origin": targetOrigin,
+                "site_id": finalSiteID,
+                "name": finalName,
+                "device_id": devID,
+                "token": deviceToken,
+                "auto_sections": true,
+                "sections": sameBinding ? ((existingCfg?["sections"] as? [String: String]) ?? [:]) : [String: String](),
+                "managed_subscriptions_mode": "cloud",
+            ]
+            try writeJSONAtomically(configObj, to: paths.siteSyncConfigURL)
         }
-
-        let configObj: [String: Any] = [
-            "enabled": true,
-            "origin": targetOrigin,
-            "site_id": finalSiteID,
-            "name": finalName,
-            "device_id": devID,
-            "token": deviceToken,
-            "auto_sections": true,
-            "sections": sameBinding ? ((existingCfg?["sections"] as? [String: String]) ?? [:]) : [String: String](),
-            "managed_subscriptions_mode": "cloud",
-        ]
-        try writeJSONAtomically(configObj, to: paths.siteSyncConfigURL)
 
         let summary = try await syncNow(paths: paths, force: true)
         return OPLCloudEnrollResponse(
@@ -295,66 +339,84 @@ public enum OPLCloudSyncClient {
         }
         let devID = try ensureDeviceID(paths: paths)
         let finalName = name.isEmpty ? defaultDeviceDisplayName() : String(name.prefix(120))
-        let configObj: [String: Any] = [
-            "enabled": true,
-            "origin": origin,
-            "site_id": siteID,
-            "name": finalName,
-            "device_id": devID,
-            "token": token,
-            "auto_sections": true,
-            "sections": [String: String](),
-            "managed_subscriptions_mode": "local",
-        ]
-        try writeJSONAtomically(configObj, to: paths.siteSyncConfigURL)
-        try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
+        try withAppGroupSyncLock(paths: paths) {
+            let configObj: [String: Any] = [
+                "enabled": true,
+                "origin": origin,
+                "site_id": siteID,
+                "name": finalName,
+                "device_id": devID,
+                "token": token,
+                "auto_sections": true,
+                "sections": [String: String](),
+                "managed_subscriptions_mode": "local",
+            ]
+            try writeJSONAtomically(configObj, to: paths.siteSyncConfigURL)
+            try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
+            try? FileManager.default.removeItem(at: paths.siteSyncReceiptURL)
+        }
         return try await syncNow(paths: paths, force: true)
     }
 
     @discardableResult
     public static func syncNow(paths: AppGroupPaths, force: Bool = false) async throws -> OPLCloudSyncSummary {
-        try paths.ensureDirectoryLayout()
-        guard var cfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
-              (cfg["enabled"] as? Bool) == true,
-              let origin = cfg["origin"] as? String,
-              let siteID = cfg["site_id"] as? String,
-              let token = cfg["token"] as? String,
-              !token.isEmpty
-        else {
-            throw OPLCloudSyncError("site_sync_not_connected")
+        let snapshot: (
+            validOrigin: String,
+            siteID: String,
+            token: String,
+            appliedRev: Int,
+            appliedPolicyRev: Int,
+            existingSources: [[String: Any]],
+            localSubsMeta: [[String: Any]],
+            managedMode: String,
+            hasPolicyFile: Bool
+        ) = try withAppGroupSyncLock(paths: paths) {
+            guard let cfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
+                  (cfg["enabled"] as? Bool) == true,
+                  let origin = cfg["origin"] as? String,
+                  let siteID = cfg["site_id"] as? String,
+                  let token = cfg["token"] as? String,
+                  !token.isEmpty
+            else {
+                throw OPLCloudSyncError("site_sync_not_connected")
+            }
+            let validOrigin = try validateOrigin(origin)
+            let applied = loadJSONDictionary(at: paths.siteSyncAppliedURL) ?? [:]
+            let sameAppliedSite = (applied["origin"] as? String == validOrigin && applied["site_id"] as? String == siteID)
+            let appliedRev = sameAppliedSite ? ((applied["revision"] as? Int) ?? 0) : 0
+            let appliedPolicyRev = sameAppliedSite ? ((applied["policy_revision"] as? Int) ?? 0) : 0
+
+            let subsState = loadJSONDictionary(at: paths.subscriptionsStateURL)
+            let existingSources = (subsState?["sources"] as? [[String: Any]]) ?? []
+            let localSubsMeta: [[String: Any]] = existingSources.compactMap { item in
+                guard let id = (item["id"] as? String) ?? (item["section"] as? String), !id.isEmpty else { return nil }
+                var meta: [String: Any] = [
+                    "id": id,
+                    "name": (item["name"] as? String) ?? id,
+                    "has_url": ((item["url"] as? String)?.isEmpty == false),
+                ]
+                if let alias = item["alias"] as? String, !alias.isEmpty { meta["alias"] = alias }
+                if let ua = item["user_agent"] as? String, !ua.isEmpty { meta["user_agent"] = ua }
+                if let resetDay = item["quota_reset_day"] as? Int, resetDay >= 1, resetDay <= 31 { meta["quota_reset_day"] = resetDay }
+                if let nodeCount = item["node_count"] as? Int, nodeCount >= 0 { meta["node_count"] = nodeCount }
+                return meta
+            }
+            let managedMode = (cfg["managed_subscriptions_mode"] as? String) ?? (appliedRev > 0 ? "cloud" : "local")
+            let hasPolicyFile = FileManager.default.fileExists(atPath: paths.policyURL.path)
+            return (validOrigin, siteID, token, appliedRev, appliedPolicyRev, existingSources, localSubsMeta, managedMode, hasPolicyFile)
         }
 
-        let validOrigin = try validateOrigin(origin)
-        var applied = loadJSONDictionary(at: paths.siteSyncAppliedURL) ?? [:]
-        var appliedRev = (applied["origin"] as? String == validOrigin && applied["site_id"] as? String == siteID)
-            ? ((applied["revision"] as? Int) ?? 0)
-            : 0
-        var appliedPolicyRev = (applied["origin"] as? String == validOrigin && applied["site_id"] as? String == siteID)
-            ? ((applied["policy_revision"] as? Int) ?? 0)
-            : 0
+        let validOrigin = snapshot.validOrigin
+        let siteID = snapshot.siteID
+        let token = snapshot.token
+        var appliedRev = snapshot.appliedRev
+        var appliedPolicyRev = snapshot.appliedPolicyRev
 
-        let subsState = loadJSONDictionary(at: paths.subscriptionsStateURL)
-        let existingSources = (subsState?["sources"] as? [[String: Any]]) ?? []
-        let localSubsMeta: [[String: Any]] = existingSources.compactMap { item in
-            guard let id = (item["id"] as? String) ?? (item["section"] as? String), !id.isEmpty else { return nil }
-            var meta: [String: Any] = [
-                "id": id,
-                "name": (item["name"] as? String) ?? id,
-                "has_url": ((item["url"] as? String)?.isEmpty == false),
-            ]
-            if let alias = item["alias"] as? String, !alias.isEmpty { meta["alias"] = alias }
-            if let ua = item["user_agent"] as? String, !ua.isEmpty { meta["user_agent"] = ua }
-            if let resetDay = item["quota_reset_day"] as? Int, resetDay >= 1, resetDay <= 31 { meta["quota_reset_day"] = resetDay }
-            if let nodeCount = item["node_count"] as? Int, nodeCount >= 0 { meta["node_count"] = nodeCount }
-            return meta
-        }
-
-        let managedMode = (cfg["managed_subscriptions_mode"] as? String) ?? (appliedRev > 0 ? "cloud" : "local")
         let heartbeatBody: [String: Any] = [
             "site_id": siteID,
             "applied_revision": appliedRev,
             "applied_policy_revision": appliedPolicyRev,
-            "mode": FileManager.default.fileExists(atPath: paths.policyURL.path) ? "netfleet" : "unknown",
+            "mode": snapshot.hasPolicyFile ? "netfleet" : "unknown",
             "route_units": [Any](),
             "services": [Any](),
             "egresses": [Any](),
@@ -370,8 +432,8 @@ public enum OPLCloudSyncClient {
                 "upload_bytes": 0,
                 "download_bytes": 0,
             ],
-            "local_subscriptions": localSubsMeta,
-            "managed_subscriptions_mode": managedMode,
+            "local_subscriptions": snapshot.localSubsMeta,
+            "managed_subscriptions_mode": snapshot.managedMode,
         ]
 
         let nowEpoch = Int64(Date().timeIntervalSince1970)
@@ -385,17 +447,37 @@ public enum OPLCloudSyncClient {
                 bearer: token
             )
         } catch {
-            writeReceipt(ok: false, error: "heartbeat_failed", desiredRev: nil, desiredPolicyRev: nil, at: nowEpoch, to: paths)
+            writeReceiptIfCurrentBinding(
+                ok: false,
+                error: "heartbeat_failed",
+                desiredRev: nil,
+                desiredPolicyRev: nil,
+                at: nowEpoch,
+                expectedOrigin: validOrigin,
+                expectedSiteID: siteID,
+                expectedToken: token,
+                to: paths
+            )
             throw OPLCloudSyncError("cloud_unreachable")
         }
 
         guard hbStatus == 200, (hbObj["ok"] as? Bool) == true, let desiredRev = hbObj["desired_revision"] as? Int else {
-            writeReceipt(ok: false, error: "heartbeat_failed", desiredRev: nil, desiredPolicyRev: nil, at: nowEpoch, to: paths)
+            writeReceiptIfCurrentBinding(
+                ok: false,
+                error: "heartbeat_failed",
+                desiredRev: nil,
+                desiredPolicyRev: nil,
+                at: nowEpoch,
+                expectedOrigin: validOrigin,
+                expectedSiteID: siteID,
+                expectedToken: token,
+                to: paths
+            )
             throw OPLCloudSyncError("heartbeat_failed")
         }
         let desiredPolicyRev = (hbObj["desired_policy_revision"] as? Int) ?? 0
 
-        var subscriptionCount = existingSources.count
+        var subscriptionCount = snapshot.existingSources.count
         if force || desiredRev != appliedRev {
             let (subStatus, subObj) = try await requestJSON(
                 method: "GET",
@@ -405,55 +487,144 @@ public enum OPLCloudSyncClient {
                 bearer: token
             )
             guard subStatus == 200, let cloudSubs = subObj["subscriptions"] as? [[String: Any]] else {
-                writeReceipt(ok: false, error: "subscription_response_rejected", desiredRev: desiredRev, desiredPolicyRev: desiredPolicyRev, at: nowEpoch, to: paths)
+                writeReceiptIfCurrentBinding(
+                    ok: false,
+                    error: "subscription_response_rejected",
+                    desiredRev: desiredRev,
+                    desiredPolicyRev: desiredPolicyRev,
+                    at: nowEpoch,
+                    expectedOrigin: validOrigin,
+                    expectedSiteID: siteID,
+                    expectedToken: token,
+                    to: paths
+                )
                 throw OPLCloudSyncError("subscription_response_rejected")
             }
             let authoritative = (subObj["authoritative"] as? Bool) ?? !cloudSubs.isEmpty
-            subscriptionCount = try await applyCloudSubscriptions(cloudSubs, authoritative: authoritative, paths: paths)
-            appliedRev = desiredRev
-            applied = [
-                "origin": validOrigin,
-                "site_id": siteID,
-                "revision": appliedRev,
-                "policy_revision": appliedPolicyRev,
-            ]
-            try writeJSONAtomically(applied, to: paths.siteSyncAppliedURL)
-            if authoritative && (cfg["managed_subscriptions_mode"] as? String) != "cloud" {
-                cfg["managed_subscriptions_mode"] = "cloud"
-                try writeJSONAtomically(cfg, to: paths.siteSyncConfigURL)
-            }
-        }
-
-        var syncedSSIDs: [String] = []
-        if let (polStatus, polObj) = try? await requestJSON(
-            method: "GET",
-            origin: validOrigin,
-            path: "/api/v1/agent/policy",
-            body: nil,
-            bearer: token
-        ), polStatus == 200 {
-            if let incomingSSIDs = polObj["trusted_ssids"] as? [String], !incomingSSIDs.isEmpty {
-                syncedSSIDs = mergeTrustedSSIDs(incomingSSIDs, paths: paths)
-            }
-            if desiredPolicyRev > 0,
-               desiredPolicyRev != appliedPolicyRev,
-               let fleetPolicy = polObj["policy"] as? [String: Any] {
-                try mergeFleetPolicy(fleetPolicy, into: paths)
-                appliedPolicyRev = desiredPolicyRev
-                applied = [
+            let staged = try await stageCloudSubscriptionDownloads(cloudSubs, paths: paths)
+            subscriptionCount = try withAppGroupSyncLock(paths: paths) {
+                guard isCurrentBinding(
+                    paths: paths,
+                    expectedOrigin: validOrigin,
+                    expectedSiteID: siteID,
+                    expectedToken: token
+                ) else {
+                    throw OPLCloudSyncError("site_sync_superseded")
+                }
+                let mergedCount = try commitStagedCloudSubscriptions(
+                    staged,
+                    cloudSubCount: cloudSubs.count,
+                    authoritative: authoritative,
+                    paths: paths
+                )
+                appliedRev = desiredRev
+                let latestApplied = loadJSONDictionary(at: paths.siteSyncAppliedURL) ?? [:]
+                if latestApplied["origin"] as? String == validOrigin,
+                   latestApplied["site_id"] as? String == siteID,
+                   let persistedPolRev = latestApplied["policy_revision"] as? Int,
+                   persistedPolRev > appliedPolicyRev {
+                    appliedPolicyRev = persistedPolRev
+                }
+                let appliedDoc: [String: Any] = [
                     "origin": validOrigin,
                     "site_id": siteID,
                     "revision": appliedRev,
                     "policy_revision": appliedPolicyRev,
                 ]
-                try writeJSONAtomically(applied, to: paths.siteSyncAppliedURL)
+                try writeJSONAtomically(appliedDoc, to: paths.siteSyncAppliedURL)
+                if authoritative,
+                   var currentCfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
+                   (currentCfg["managed_subscriptions_mode"] as? String) != "cloud" {
+                    currentCfg["managed_subscriptions_mode"] = "cloud"
+                    try writeJSONAtomically(currentCfg, to: paths.siteSyncConfigURL)
+                }
+                return mergedCount
             }
-        } else if desiredPolicyRev > 0 && desiredPolicyRev != appliedPolicyRev {
-            writeReceipt(ok: false, error: "fleet_policy_apply_failed", desiredRev: desiredRev, desiredPolicyRev: desiredPolicyRev, at: nowEpoch, to: paths)
+        }
+
+        var syncedSSIDs: [String] = []
+        let policyFetchResult = try? await requestJSON(
+            method: "GET",
+            origin: validOrigin,
+            path: "/api/v1/agent/policy",
+            body: nil,
+            bearer: token
+        )
+        let needsPolicyConvergence = desiredPolicyRev > 0 && desiredPolicyRev != appliedPolicyRev
+        if let (polStatus, polObj) = policyFetchResult, polStatus == 200 {
+            let incomingSSIDs = (polObj["trusted_ssids"] as? [String]) ?? []
+            let incomingFleetPolicy = polObj["policy"] as? [String: Any]
+            if needsPolicyConvergence && incomingFleetPolicy == nil {
+                writeReceiptIfCurrentBinding(
+                    ok: false,
+                    error: "fleet_policy_apply_failed",
+                    desiredRev: desiredRev,
+                    desiredPolicyRev: desiredPolicyRev,
+                    at: nowEpoch,
+                    expectedOrigin: validOrigin,
+                    expectedSiteID: siteID,
+                    expectedToken: token,
+                    to: paths
+                )
+                throw OPLCloudSyncError("fleet_policy_apply_failed")
+            }
+            try withAppGroupSyncLock(paths: paths) {
+                guard isCurrentBinding(
+                    paths: paths,
+                    expectedOrigin: validOrigin,
+                    expectedSiteID: siteID,
+                    expectedToken: token
+                ) else {
+                    throw OPLCloudSyncError("site_sync_superseded")
+                }
+                if !incomingSSIDs.isEmpty {
+                    syncedSSIDs = mergeTrustedSSIDs(incomingSSIDs, paths: paths)
+                }
+                if needsPolicyConvergence, let fleetPolicy = incomingFleetPolicy {
+                    try mergeFleetPolicy(fleetPolicy, into: paths)
+                    appliedPolicyRev = desiredPolicyRev
+                    let appliedDoc: [String: Any] = [
+                        "origin": validOrigin,
+                        "site_id": siteID,
+                        "revision": appliedRev,
+                        "policy_revision": appliedPolicyRev,
+                    ]
+                    try writeJSONAtomically(appliedDoc, to: paths.siteSyncAppliedURL)
+                }
+            }
+        } else if needsPolicyConvergence {
+            writeReceiptIfCurrentBinding(
+                ok: false,
+                error: "fleet_policy_apply_failed",
+                desiredRev: desiredRev,
+                desiredPolicyRev: desiredPolicyRev,
+                at: nowEpoch,
+                expectedOrigin: validOrigin,
+                expectedSiteID: siteID,
+                expectedToken: token,
+                to: paths
+            )
             throw OPLCloudSyncError("fleet_policy_apply_failed")
         }
 
-        writeReceipt(ok: true, error: nil, desiredRev: desiredRev, desiredPolicyRev: desiredPolicyRev, at: nowEpoch, to: paths)
+        try withAppGroupSyncLock(paths: paths) {
+            guard isCurrentBinding(
+                paths: paths,
+                expectedOrigin: validOrigin,
+                expectedSiteID: siteID,
+                expectedToken: token
+            ) else {
+                throw OPLCloudSyncError("site_sync_superseded")
+            }
+            writeReceiptLocked(
+                ok: true,
+                error: nil,
+                desiredRev: desiredRev,
+                desiredPolicyRev: desiredPolicyRev,
+                at: nowEpoch,
+                to: paths
+            )
+        }
         DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
         return OPLCloudSyncSummary(
             desiredRevision: desiredRev,
@@ -464,22 +635,31 @@ public enum OPLCloudSyncClient {
     }
 
     public static func disconnect(paths: AppGroupPaths) async {
-        if let cfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
-           let origin = cfg["origin"] as? String,
-           let token = cfg["token"] as? String,
-           let validOrigin = try? validateOrigin(origin),
-           !token.isEmpty {
+        let currentCreds: (origin: String, token: String)? = try? withAppGroupSyncLock(paths: paths) {
+            guard let cfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
+                  let origin = cfg["origin"] as? String,
+                  let token = cfg["token"] as? String,
+                  let validOrigin = try? validateOrigin(origin),
+                  !token.isEmpty
+            else {
+                return nil
+            }
+            return (validOrigin, token)
+        }
+        if let creds = currentCreds {
             _ = try? await requestJSON(
                 method: "POST",
-                origin: validOrigin,
+                origin: creds.origin,
                 path: "/api/v1/agent/unenroll",
                 body: nil,
-                bearer: token
+                bearer: creds.token
             )
         }
-        try? FileManager.default.removeItem(at: paths.siteSyncConfigURL)
-        try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
-        try? FileManager.default.removeItem(at: paths.siteSyncReceiptURL)
+        try? withAppGroupSyncLock(paths: paths) {
+            try? FileManager.default.removeItem(at: paths.siteSyncConfigURL)
+            try? FileManager.default.removeItem(at: paths.siteSyncAppliedURL)
+            try? FileManager.default.removeItem(at: paths.siteSyncReceiptURL)
+        }
         DarwinNotifyBus.shared.post(NetFleetAppleConstants.darwinPolicyChangedNotification)
     }
 
@@ -516,7 +696,6 @@ public enum OPLCloudSyncClient {
             quota["reset_day"] = quotaResetDay
         }
         let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
-        try AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
         let nowSec = Int64(Date().timeIntervalSince1970)
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? section : name.trimmingCharacters(in: .whitespacesAndNewlines)
         var entry: [String: Any] = [
@@ -541,84 +720,114 @@ public enum OPLCloudSyncClient {
             entry["quota_reset_day"] = quotaResetDay
         }
 
-        var existing = ((loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? [])
-            .filter { ($0["section"] as? String ?? $0["id"] as? String) != section }
-        existing.append(entry)
-        try writeSubscriptionsAndResynthesize(sources: existing, paths: paths)
+        try withAppGroupSyncLock(paths: paths) {
+            try AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
+            var existing = ((loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? [])
+                .filter { ($0["section"] as? String ?? $0["id"] as? String) != section }
+            existing.append(entry)
+            try writeSubscriptionsAndResynthesize(sources: existing, paths: paths)
+        }
     }
 
     public static func deleteManualSubscription(paths: AppGroupPaths, id: String) throws {
-        try paths.ensureDirectoryLayout()
-        let section = id.replacingOccurrences(of: "-", with: "_")
-        let existing = ((loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? [])
-        let filtered = existing.filter {
-            ($0["id"] as? String) != id && ($0["section"] as? String) != section && ($0["section"] as? String) != id
+        try withAppGroupSyncLock(paths: paths) {
+            let section = id.replacingOccurrences(of: "-", with: "_")
+            let existing = ((loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? [])
+            let filtered = existing.filter {
+                ($0["id"] as? String) != id && ($0["section"] as? String) != section && ($0["section"] as? String) != id
+            }
+            guard !filtered.isEmpty else {
+                throw OPLCloudSyncError("last_provider_required")
+            }
+            try? FileManager.default.removeItem(at: paths.subscriptionsDir.appendingPathComponent("\(section).yaml"))
+            try writeSubscriptionsAndResynthesize(sources: filtered, paths: paths)
         }
-        guard !filtered.isEmpty else {
-            throw OPLCloudSyncError("last_provider_required")
-        }
-        try? FileManager.default.removeItem(at: paths.subscriptionsDir.appendingPathComponent("\(section).yaml"))
-        try writeSubscriptionsAndResynthesize(sources: filtered, paths: paths)
     }
 
     public static func refreshLocalSubscriptions(paths: AppGroupPaths) async throws {
-        try paths.ensureDirectoryLayout()
-        let existing = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
-        guard !existing.isEmpty else {
-            throw OPLCloudSyncError("subscription_required")
+        let snapshotSources: [[String: Any]] = try withAppGroupSyncLock(paths: paths) {
+            let existing = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
+            guard !existing.isEmpty else {
+                throw OPLCloudSyncError("subscription_required")
+            }
+            return existing
         }
         let nowSec = Int64(Date().timeIntervalSince1970)
-        var updated: [[String: Any]] = []
-        for var src in existing {
+        var refreshedBySection: [String: (yaml: Data?, patch: [String: Any])] = [:]
+        for src in snapshotSources {
             guard (src["enabled"] as? Bool) ?? true,
                   let rawURL = src["url"] as? String,
                   let url = URL(string: rawURL),
                   let section = (src["section"] as? String) ?? (src["id"] as? String)
             else {
-                updated.append(src)
                 continue
             }
             let ua = (src["user_agent"] as? String) ?? "clash.meta"
+            var patch: [String: Any] = ["last_attempt": nowSec]
+            var fetchedYAML: Data?
             if let (yamlData, response) = try? await downloadSubscription(url: url, userAgent: ua) {
                 let nodes = MobileBundleImporter.extractProxyNodeNames(from: String(decoding: yamlData, as: UTF8.self))
                 if !nodes.isEmpty {
                     let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
-                    try? AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
                     let userinfo = MobileBundleImporter.headerValue("Subscription-Userinfo", in: response)
                     let (quota, isBuyout) = MobileBundleImporter.parseSubscriptionUserinfo(userinfo)
-                    src["digest"] = MobileBundleImporter.sha256Hex(yamlData)
-                    src["cache_path"] = cacheURL.path
-                    src["node_count"] = nodes.count
-                    src["quota"] = quota
-                    src["billing"] = isBuyout ? "buyout" : "subscription"
-                    src["last_success"] = nowSec
-                    src["last_result"] = "updated"
+                    fetchedYAML = yamlData
+                    patch["digest"] = MobileBundleImporter.sha256Hex(yamlData)
+                    patch["cache_path"] = cacheURL.path
+                    patch["node_count"] = nodes.count
+                    patch["quota"] = quota
+                    patch["billing"] = isBuyout ? "buyout" : "subscription"
+                    patch["last_success"] = nowSec
+                    patch["last_result"] = "updated"
                 }
             }
-            src["last_attempt"] = nowSec
-            updated.append(src)
+            refreshedBySection[section] = (fetchedYAML, patch)
         }
-        try writeSubscriptionsAndResynthesize(sources: updated, paths: paths)
+        try withAppGroupSyncLock(paths: paths) {
+            let current = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? snapshotSources
+            var merged: [[String: Any]] = []
+            for var src in current {
+                if let section = (src["section"] as? String) ?? (src["id"] as? String),
+                   let update = refreshedBySection[section] {
+                    if let yaml = update.yaml {
+                        let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
+                        try? AppGroupPaths.writeAtomically(yaml, to: cacheURL)
+                    }
+                    for (k, v) in update.patch {
+                        src[k] = v
+                    }
+                }
+                merged.append(src)
+            }
+            try writeSubscriptionsAndResynthesize(sources: merged, paths: paths)
+        }
     }
 
     // MARK: - Private helpers
 
-    private static func applyCloudSubscriptions(
-        _ cloudSubs: [[String: Any]],
-        authoritative: Bool,
-        paths: AppGroupPaths
-    ) async throws -> Int {
-        let nowSec = Int64(Date().timeIntervalSince1970)
-        var sourcesJSON: [[String: Any]] = []
-        var synthProviders: [(id: String, role: String, billing: String, quota: [String: Any], nodeNames: [String])] = []
-        let existingList = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
-        var existingBySection: [String: [String: Any]] = [:]
-        for old in existingList {
-            if let sec = (old["section"] as? String) ?? (old["id"] as? String), !sec.isEmpty {
-                existingBySection[sec] = old
-            }
+    private static func isCurrentBinding(
+        paths: AppGroupPaths,
+        expectedOrigin: String,
+        expectedSiteID: String,
+        expectedToken: String
+    ) -> Bool {
+        guard let cfg = loadJSONDictionary(at: paths.siteSyncConfigURL),
+              (cfg["enabled"] as? Bool) == true,
+              let rawOrigin = cfg["origin"] as? String,
+              let curOrigin = try? validateOrigin(rawOrigin),
+              let curSite = cfg["site_id"] as? String,
+              let curToken = cfg["token"] as? String
+        else {
+            return false
         }
+        return curOrigin == expectedOrigin && curSite == expectedSiteID && curToken == expectedToken
+    }
 
+    private static func stageCloudSubscriptionDownloads(
+        _ cloudSubs: [[String: Any]],
+        paths: AppGroupPaths
+    ) async throws -> [StagedCloudSubscription] {
+        var staged: [StagedCloudSubscription] = []
         for item in cloudSubs {
             guard let rawID = item["id"] as? String,
                   let rawURL = item["url"] as? String,
@@ -627,6 +836,7 @@ public enum OPLCloudSyncClient {
             let section = MobileBundleImporter.sanitizeIdentifier(rawID.replacingOccurrences(of: "-", with: "_"))
             let name = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? section
             let alias = item["alias"] as? String
+            let infoURL = item["info_url"] as? String
             let ua = (item["user_agent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let userAgent = (ua?.isEmpty == false) ? ua! : "clash.meta"
             let resetDay = item["quota_reset_day"] as? Int
@@ -650,71 +860,107 @@ public enum OPLCloudSyncClient {
             }
             let yamlText = String(decoding: yamlData, as: UTF8.self)
             let nodes = MobileBundleImporter.extractProxyNodeNames(from: yamlText)
+            staged.append(
+                StagedCloudSubscription(
+                    section: section,
+                    name: name,
+                    rawURL: rawURL,
+                    userAgent: userAgent,
+                    alias: alias,
+                    infoURL: infoURL,
+                    resetDay: resetDay,
+                    explicitRole: explicitRole,
+                    yamlData: yamlData,
+                    response: response,
+                    usedFallbackCache: usedFallbackCache,
+                    nodes: nodes
+                )
+            )
+        }
+        return staged
+    }
 
-            let prevEntry = existingBySection[section]
+    private static func commitStagedCloudSubscriptions(
+        _ staged: [StagedCloudSubscription],
+        cloudSubCount: Int,
+        authoritative: Bool,
+        paths: AppGroupPaths
+    ) throws -> Int {
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        var sourcesJSON: [[String: Any]] = []
+        var synthProviders: [(id: String, role: String, billing: String, quota: [String: Any], nodeNames: [String])] = []
+        let existingList = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
+        var existingBySection: [String: [String: Any]] = [:]
+        for old in existingList {
+            if let sec = (old["section"] as? String) ?? (old["id"] as? String), !sec.isEmpty {
+                existingBySection[sec] = old
+            }
+        }
+
+        for item in staged {
+            let prevEntry = existingBySection[item.section]
             var quota: [String: Any]
             let billing: String
-            if usedFallbackCache {
+            if item.usedFallbackCache {
                 quota = (prevEntry?["quota"] as? [String: Any]) ?? ["state": "unknown"]
                 billing = (prevEntry?["billing"] as? String) ?? "subscription"
             } else {
-                let userinfo = MobileBundleImporter.headerValue("Subscription-Userinfo", in: response)
+                let userinfo = MobileBundleImporter.headerValue("Subscription-Userinfo", in: item.response)
                 let (parsedQuota, isBuyout) = MobileBundleImporter.parseSubscriptionUserinfo(userinfo)
                 quota = parsedQuota
                 billing = isBuyout ? "buyout" : "subscription"
             }
-            if let resetDay, resetDay >= 1, resetDay <= 31 {
+            if let resetDay = item.resetDay, resetDay >= 1, resetDay <= 31 {
                 quota["reset_day"] = resetDay
             }
-            let role = (explicitRole == "primary" || explicitRole == "reserve")
-                ? explicitRole!
-                : MobileBundleImporter.inferRole(id: section, nodeNames: nodes)
+            let role = (item.explicitRole == "primary" || item.explicitRole == "reserve")
+                ? item.explicitRole!
+                : MobileBundleImporter.inferRole(id: item.section, nodeNames: item.nodes)
 
-            let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(section).yaml")
-            if !usedFallbackCache {
-                try AppGroupPaths.writeAtomically(yamlData, to: cacheURL)
+            let cacheURL = paths.subscriptionsDir.appendingPathComponent("\(item.section).yaml")
+            if !item.usedFallbackCache {
+                try AppGroupPaths.writeAtomically(item.yamlData, to: cacheURL)
             }
 
             var entry: [String: Any] = [
-                "id": section,
-                "section": section,
-                "name": name,
-                "url": rawURL,
-                "user_agent": userAgent,
+                "id": item.section,
+                "section": item.section,
+                "name": item.name,
+                "url": item.rawURL,
+                "user_agent": item.userAgent,
                 "enabled": true,
                 "imported": false,
-                "digest": MobileBundleImporter.sha256Hex(yamlData),
+                "digest": MobileBundleImporter.sha256Hex(item.yamlData),
                 "cache_path": cacheURL.path,
-                "node_count": nodes.count,
+                "node_count": item.nodes.count,
                 "quota": quota,
                 "role": role,
                 "billing": billing,
                 "last_attempt": nowSec,
-                "last_result": usedFallbackCache ? "update_failed" : "updated",
+                "last_result": item.usedFallbackCache ? "update_failed" : "updated",
             ]
-            if usedFallbackCache {
+            if item.usedFallbackCache {
                 if let prevSuccess = prevEntry?["last_success"] {
                     entry["last_success"] = prevSuccess
                 }
             } else {
                 entry["last_success"] = nowSec
             }
-            if let alias, !alias.isEmpty { entry["alias"] = alias }
-            if let infoURL = item["info_url"] as? String, !infoURL.isEmpty { entry["info_url"] = infoURL }
-            if let resetDay, resetDay >= 1, resetDay <= 31 { entry["quota_reset_day"] = resetDay }
+            if let alias = item.alias, !alias.isEmpty { entry["alias"] = alias }
+            if let infoURL = item.infoURL, !infoURL.isEmpty { entry["info_url"] = infoURL }
+            if let resetDay = item.resetDay, resetDay >= 1, resetDay <= 31 { entry["quota_reset_day"] = resetDay }
             sourcesJSON.append(entry)
-            synthProviders.append((section, role, billing, quota, nodes))
+            synthProviders.append((item.section, role, billing, quota, item.nodes))
         }
 
-        if !cloudSubs.isEmpty && !synthProviders.contains(where: { !$0.4.isEmpty }) {
+        if cloudSubCount > 0 && !synthProviders.contains(where: { !$0.4.isEmpty }) {
             throw OPLCloudSyncError("no_valid_subscription_nodes")
         }
 
         var mergedSources = sourcesJSON
         if !authoritative {
             let newSections = Set(sourcesJSON.compactMap { $0["section"] as? String })
-            let existing = (loadJSONDictionary(at: paths.subscriptionsStateURL)?["sources"] as? [[String: Any]]) ?? []
-            for old in existing {
+            for old in existingList {
                 if let sec = (old["section"] as? String) ?? (old["id"] as? String), !newSections.contains(sec) {
                     mergedSources.append(old)
                 }
@@ -847,7 +1093,38 @@ public enum OPLCloudSyncClient {
         return (http.statusCode, obj)
     }
 
-    private static func writeReceipt(
+    private static func writeReceiptIfCurrentBinding(
+        ok: Bool,
+        error: String?,
+        desiredRev: Int?,
+        desiredPolicyRev: Int?,
+        at unixSec: Int64,
+        expectedOrigin: String,
+        expectedSiteID: String,
+        expectedToken: String,
+        to paths: AppGroupPaths
+    ) {
+        try? withAppGroupSyncLock(paths: paths) {
+            guard isCurrentBinding(
+                paths: paths,
+                expectedOrigin: expectedOrigin,
+                expectedSiteID: expectedSiteID,
+                expectedToken: expectedToken
+            ) else {
+                return
+            }
+            writeReceiptLocked(
+                ok: ok,
+                error: error,
+                desiredRev: desiredRev,
+                desiredPolicyRev: desiredPolicyRev,
+                at: unixSec,
+                to: paths
+            )
+        }
+    }
+
+    private static func writeReceiptLocked(
         ok: Bool,
         error: String?,
         desiredRev: Int?,

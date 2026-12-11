@@ -130,6 +130,28 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         self.assertIn(".ignoresSafeArea(.container, edges: [.bottom, .horizontal])", root_view)
         self.assertIn(".ignoresSafeArea(.container, edges: .horizontal)", root_view)
 
+    def test_cloud_sync_state_machine_locking_cas_and_ipc_authority_contracts(self) -> None:
+        cloud_sync = (APPLE / "Shared" / "OPLCloudSyncClient.swift").read_text(encoding="utf-8")
+        self.assertIn("withAppGroupSyncLock", cloud_sync)
+        self.assertIn('".sync.lock"', cloud_sync)
+        self.assertIn("Darwin.fcntl(fd, F_SETLKW", cloud_sync)
+        self.assertIn("isCurrentBinding(", cloud_sync)
+        self.assertIn('OPLCloudSyncError("site_sync_superseded")', cloud_sync)
+        self.assertIn('OPLCloudSyncError("fleet_policy_apply_failed")', cloud_sync)
+        self.assertIn("needsPolicyConvergence && incomingFleetPolicy == nil", cloud_sync)
+
+        controller = (APPLE / "Shared" / "TunnelManagerController.swift").read_text(encoding="utf-8")
+        # performCloudSync must route through live tunnel IPC when hasActiveTunnelTransport is active
+        sync_fn_slice = controller.split("public func performCloudSync()", 1)[1].split("public func enrollCloudWithGrantToken", 1)[0]
+        self.assertIn("if hasActiveTunnelTransport {", sync_fn_slice)
+        self.assertIn('path: "/v1/cloud/sync"', sync_fn_slice)
+        self.assertIn("validateDispatchEnvelope(reply.decodedPayload)", sync_fn_slice)
+        # disconnectCloud must fall through to OPLCloudSyncClient.disconnect when IPC drops
+        disc_slice = controller.split("public func disconnectCloud()", 1)[1].split("public func ", 1)[0]
+        self.assertIn('path: "/v1/cloud/disconnect"', disc_slice)
+        self.assertIn("await OPLCloudSyncClient.disconnect(paths: appGroupPaths)", disc_slice)
+        self.assertNotIn("lastError = error.localizedDescription\n                return", disc_slice)
+
 
 if __name__ == "__main__":
     unittest.main()
