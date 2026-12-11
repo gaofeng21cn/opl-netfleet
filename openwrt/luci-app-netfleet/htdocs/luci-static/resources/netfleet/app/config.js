@@ -1022,8 +1022,7 @@ const DIRECT_ECOSYSTEMS = [
 	[ 'microsoft', 'Microsoft（不含 GitHub 与 Copilot）', 'Windows 更新、OneDrive 与 Office 默认智能直连优选' ],
 	[ 'steam', 'Steam', '商店走基线分流，游戏本体下载默认智能直连优选' ],
 	[ 'xbox', 'Xbox', '游戏下载默认启用 302 镜像降级与智能直连优选' ],
-	[ 'playstation', 'PlayStation', 'PSN 鉴权走基线分流，大包下载更新默认智能直连优选' ],
-	[ 'nintendo', 'Nintendo Switch', 'eShop 走基线分流，游戏与系统下载默认智能直连优选' ]
+	[ 'playstation', 'PlayStation', 'PSN 鉴权走基线分流，大包下载更新默认智能直连优选' ]
 ];
 
 function safety(controller) {

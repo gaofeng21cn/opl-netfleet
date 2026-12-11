@@ -40,6 +40,9 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         self.assertIn("<ArchiveAction", scheme)
         icon_png = APPLE / "Resources" / "Assets.xcassets" / "AppIcon.appiconset" / "AppIcon.png"
         self.assertTrue(icon_png.is_file())
+        brand_dir = APPLE / "Resources" / "Assets.xcassets" / "BrandIcon.imageset"
+        self.assertTrue((brand_dir / "BrandIcon.png").is_file())
+        self.assertTrue((brand_dir / "Contents.json").is_file())
         for expected_file in (
             "ControlPlaneModels.swift",
             "MobileBundleImporter.swift",
@@ -123,6 +126,7 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         self.assertNotIn("self.markTaskStopped(urlSchemeTask)", bridge)
 
         root_view = (APPLE / "App" / "TunnelHostRootView.swift").read_text(encoding="utf-8")
+        self.assertIn('Image("BrandIcon")', root_view)
         self.assertIn(".ignoresSafeArea(.container, edges: [.bottom, .horizontal])", root_view)
         self.assertIn(".ignoresSafeArea(.container, edges: .horizontal)", root_view)
 

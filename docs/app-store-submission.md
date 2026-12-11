@@ -1,6 +1,6 @@
 # OPL NetFleet App Store Submission Metadata
 
-This document owns the editable App Store listing copy, review guidance, and App Privacy mapping for the native iOS / iPadOS client (`OPLNetFleetHost`). It is not a live status report; verify the live record with `node scripts/apple/asc-appstore.mjs status --version 1.1.1`.
+This document owns the editable App Store listing copy, review guidance, and App Privacy mapping for the native iOS / iPadOS client (`OPLNetFleetHost`). It is not a live status report; verify the live record with `node scripts/apple/asc-appstore.mjs status --version 1.2.1`.
 
 ## Submission Identity
 
@@ -52,7 +52,7 @@ Keywords (`<= 100` chars):
 
 ## App Review Notes
 
-> OPL NetFleet 1.1.1 is a native iOS/iPadOS rule-based network policy client for users managing their own network configurations and self-hosted OpenWrt or macOS gateways. It is strictly a personal network management utility—not a commercial VPN or public proxy service.
+> OPL NetFleet 1.2.1 is a native iOS/iPadOS rule-based network policy client for users managing their own network configurations and self-hosted OpenWrt or macOS gateways. It is strictly a personal network management utility—not a commercial VPN or public proxy service.
 >
 > **App Store Guideline 5.4 & Privacy Compliance:**
 > - OPL NetFleet contains NO built-in remote servers and provides NO commercial VPN or public proxy service. Users bring their own local configurations or personal self-hosted gateways.
@@ -65,9 +65,9 @@ Keywords (`<= 100` chars):
 > 1. Launch OPL NetFleet and tap **"离线体验（演示模式）"** on the **概览** (Overview) tab to explore the complete offline simulation with no sign-in required.
 > 2. Inspect runtime status, memory indicator, trusted Wi-Fi quick toggle, and egress status cards on **概览**.
 > 3. Switch to **出口** (Egresses) to test automatic vs. manual region selection and per-service routing policies.
-> 4. Switch to **来源** (Sources) and **地区** (Regions) to inspect configuration sources, health probing, and optional BYO configuration import or self-hosted OPL Cloud sync.
+> 4. Switch to **来源 / 机场** (Sources) and **地区** (Regions) to inspect configuration sources, health probing, and optional BYO configuration import or self-hosted OPL Cloud sync.
 > 5. Switch to **配置** (Configuration) to inspect routing rule groups, optional OPL Cloud self-hosted sync, and **可信 Wi-Fi 自动旁路** (Trusted Wi-Fi auto-bypass via `NEOnDemandRule`, e.g., adding `Home-WiFi`).
-> 6. Switch to **事件** (Events) to inspect operational event filtering.
+> 6. Switch to **诊断** (Diagnostics) to inspect operational event filtering.
 
 ## App Privacy Questionnaire Checklist (ASC Web UI)
 

@@ -66,6 +66,34 @@ public struct TunnelHostRootView: View {
                     selectSection(next)
                 }
             )) {
+                Section {
+                    HStack(spacing: 10) {
+                        Image("BrandIcon")
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: 30, height: 30)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
+                            )
+                        Text("OPL NetFleet")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .padding(.vertical, 2)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 6, trailing: 4))
+                    #if os(iOS)
+                    .listRowSeparator(.hidden)
+                    #endif
+                }
+
                 Section("策略与路由") {
                     ForEach(AppNavigationSection.primarySections) { section in
                         Label(section.title, systemImage: section.systemImage)
@@ -104,8 +132,11 @@ public struct TunnelHostRootView: View {
                     .padding(.vertical, 4)
                 }
             }
+            #if os(iOS)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            #else
             .navigationTitle("OPL NetFleet")
-            #if os(macOS)
             .navigationSplitViewColumnWidth(min: 205, ideal: 225, max: 260)
             #endif
         } detail: {

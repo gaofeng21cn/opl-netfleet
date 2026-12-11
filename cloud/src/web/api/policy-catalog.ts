@@ -121,12 +121,12 @@ export const BUILTIN_SERVICE_CARDS_CATALOG: BuiltinServiceCardCatalogItem[] = [
   { id: "social", label: "社交媒体", cardEgressId: "social", defaultEgress: "overseas", presetTrunk: "overseas", defaultIndependent: false, displayOrder: 72, summary: "X / Meta / Reddit / Discord" },
   { id: "google-general", label: "普通 Google", cardEgressId: "google-general", defaultEgress: "overseas", presetTrunk: "overseas", defaultIndependent: false, displayOrder: 74, summary: "Google 搜索、地图与通用服务" },
   { id: "ai-other", label: "其他 AI 服务", cardEgressId: "ai-other", defaultEgress: "overseas", presetTrunk: "overseas", defaultIndependent: false, displayOrder: 76, aiScope: true, summary: "Perplexity、HuggingFace 等海外 AI 服务" },
+  { id: "nintendo", label: "Nintendo Switch", cardEgressId: "nintendo", defaultEgress: "overseas", presetTrunk: "overseas", defaultIndependent: false, displayOrder: 78, summary: "Nintendo Switch eShop、联机服务与游戏更新默认走海外加速" },
   { id: "apple", label: "Apple", cardEgressId: "apple", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 80, summary: "App Store、Siri、iCloud、Apple Intelligence 与系统更新" },
   { id: "microsoft", label: "Microsoft", cardEgressId: "microsoft", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 82, summary: "Windows 更新、OneDrive 与 Office（不含 GitHub / Copilot）" },
   { id: "steam", label: "Steam", cardEgressId: "steam", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 84, summary: "商店登录走基线分流，游戏本体下载默认智能直连优选（支持单生态逃生或改走海外）" },
   { id: "xbox", label: "Xbox", cardEgressId: "xbox", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 86, summary: "主机与 PC 游戏下载默认启用 302 镜像降级与优选直连（异常时可切普通直连或海外加速）" },
   { id: "playstation", label: "PlayStation", cardEgressId: "playstation", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 88, summary: "PSN 联机鉴权走基线分流，大包下载更新默认智能直连优选" },
-  { id: "nintendo", label: "Nintendo Switch", cardEgressId: "nintendo", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 90, summary: "eShop 浏览走基线分流，游戏与系统资源下载默认智能直连优选" },
   { id: "domestic-media", label: "国内媒体", cardEgressId: "domestic-media", defaultEgress: "direct", presetTrunk: "direct", defaultIndependent: false, displayOrder: 92, summary: "Bilibili、爱优腾与国内影音平台" },
 ];
 
