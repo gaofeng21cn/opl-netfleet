@@ -104,8 +104,17 @@ export function Shell({
       <aside className="nf-sidebar">
         {platform !== 'desktop' ? (
           <div className="nf-brand">
-            <Network aria-hidden="true" />
-            <span><strong>OPL</strong> NetFleet</span>
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ width: 24, height: 24, stroke: 'none', flexShrink: 0 }}>
+              <rect x="1" y="1" width="22" height="22" rx="6" fill="var(--nf-surface)" stroke="var(--nf-border)" strokeWidth="1" />
+              <path d="M5.4 11.4A6.8 6.8 0 0 1 11.2 5.3" stroke="#3b5998" strokeWidth="2.1" strokeLinecap="round" />
+              <path d="M13.6 5.4A6.8 6.8 0 0 1 18.5 10.1" stroke="#10b981" strokeWidth="2.1" strokeLinecap="round" />
+              <path d="M18.3 14.3A6.8 6.8 0 0 1 5.7 14.2" stroke="var(--nf-accent)" strokeWidth="2.1" strokeLinecap="round" />
+              <circle cx="18.7" cy="12.1" r="1.7" fill="#f59e0b" />
+              <rect x="8.3" y="7.8" width="7.4" height="8.6" rx="1.7" fill="var(--nf-soft)" stroke="var(--nf-border)" strokeWidth="0.9" />
+              <rect x="9.6" y="9.3" width="2.6" height="1.8" rx="0.5" fill="var(--nf-accent)" />
+              <path d="M9.6 12.6h4.6M9.6 14.3h3.4" stroke="#10b981" strokeWidth="1.1" strokeLinecap="round" />
+            </svg>
+            <span><strong style={{ color: 'var(--nf-text)' }}>OPL</strong><span className="opl-nf-sep">/</span><span className="opl-nf-product">NetFleet</span></span>
           </div>
         ) : (
           <div className="nf-sidebar-top-spacer" {...dragProps} aria-hidden="true" />
