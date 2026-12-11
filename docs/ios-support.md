@@ -17,4 +17,4 @@ https://github.com/gaofeng21cn/opl-netfleet/issues
 - **接入家庭或实验室的 OpenWrt 路由器 Wi-Fi 后如何自动旁路？**
   - 前往 **概览 -> 配置 SSID** 或 **配置 -> 核心与网络 -> 可信 Wi-Fi 自动旁路**，添加对应家庭或实验室 Wi-Fi 的精确名称（SSID，区分大小写）并保存（若 OPL Cloud 账号已配置可信 Wi-Fi 列表也会自动合并）；系统会在连入该 Wi-Fi 时通过系统级 `NEOnDemandRule` 自动断开 VPN 隧道直连放行，切换至蜂窝网络或外部 Wi-Fi 时自动恢复连接。
 - **反馈问题时请附带信息**
-  - 提交 GitHub Issue 时请说明设备机型与 iOS / iPadOS 版本、应用版本号（如 `1.1.1 (78)`）、所处的网络环境与复现步骤。**请勿**在公开 Issue 中粘贴任何私有配置链接、认证 Token 或个人身份信息。
+  - 提交 GitHub Issue 时请说明设备机型与 iOS / iPadOS 版本、应用版本号（如 `1.2.1 (83)`）、所处的网络环境与复现步骤。**请勿**在公开 Issue 中粘贴任何私有配置链接、认证 Token 或个人身份信息。

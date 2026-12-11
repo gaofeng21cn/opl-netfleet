@@ -105,7 +105,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
 
 新建订阅驱动的配置由共享 `configuration.onboarding-model` 使用内置 `bundle:base-v2` 草拟，订阅仅贡献节点、地区和额度。默认按三大直观类别建立标准出口组合：**总兜底 `overseas`（海外加速，常开）** + **6 个按需开启的特殊规则分组**（`gemini` `Gemini` 默认开、`openai` `OpenAI` 默认开、`claude` `Claude` 预备默认关、`gmail` `Gmail` 默认开、`disney` `Disney+` 默认开、`netflix` `Netflix` 预备默认关），全部特殊规则分组默认声明 `fallback_egress: "overseas"`；任意出口回退链全部确认耗尽后统一自动直连。**未激活分组自动合并机制**：当任意特殊规则分组设置 `enabled: false` 时，编译器不为其生成独立策略组与路由单元，其下属必填探针保持休眠，所有指向该未启用出口的内置服务与自定义规则顺着无环 `fallback_egress` 链自动折叠并入首个已启用出口（默认为 `overseas` 海外加速），绝不静默落入 `DIRECT` 且不把休眠探针带入 `overseas`（仅显式声明 `target: "direct"` 或无任何可用代理出口时才走 `DIRECT`）。当前三类业务分组与标准服务归属如下：
 
-- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、**Steam 商店与社区**（`steam-domain`）、`youtube`、`google-drive`、`telegram`、`social`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
+- **海外加速（`overseas`，常开总兜底）**：承接 **GitHub**（内置锁定 `github-domain` MRS）、**Nintendo Switch**（内置锁定 `nintendo-domain` MRS）、**Steam 商店与社区**（`steam-domain`）、`youtube`、`google-drive`、`telegram`、`social`、`google-general`、`overseas-default` 及所有已关闭特殊规则分组的折叠流量；默认无必填门禁探针，专精最低延迟，可挂载自定义观测探针（如 `opl-gateway` `advisory`）。
 - **特殊规则（`special`，按分组独立开启、1:1 扁平选路）**：
   - `gemini`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `gemini` 服务（覆盖 Gemini、DeepMind、Jules、Labs 等域名及 `gemini-domain`），必填 `ai-gemini`；
   - `openai`（默认开启，默认排除香港/澳门/俄罗斯）：承接 `openai`（含 Copilot `githubcopilot.com`、Sora、Chat.com、LiveKit 域名）与 `ai-other`（`ai-domain`，关闭 `openai` 时自动折回 `overseas`）服务，必填 `ai-openai` + 观测 `ai-openai-web`；
@@ -113,7 +113,7 @@ NetFleet 自有 policy、platform、probes（`probes.v1`）、ruleset lock、evi
   - `gmail`（默认开启，全地区）：承接 `gmail` 服务，必填 `gmail-imap` + `gmail-smtp`（双探针 AND 门禁）；
   - `disney`（默认开启，全地区）：承接 `disney-plus` 服务（覆盖 `disneyplus.com`、`disney-plus.net`、`bamgrid.com`、`registerdisney.go.com`、`dssott.com`、`disneystreaming.com` 与 `disney-domain`），必填 `disney-region` 三步播放解锁探针；
   - `netflix`（默认关闭预备，全地区）：承接 `netflix` 服务，启用后必填 `netflix-region`。
-- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 与游戏下载 CDN（`xbox-cdn`、`steam-cdn` 含 `steam-cn-domain` 与国内下载节点、`game-cdn`）固定直连；**`apple`（统一承接 App Store、Siri、iCloud、Apple Intelligence 与系统更新）、`microsoft`（不含 GitHub 与 Copilot）、`xbox`、`playstation`、`nintendo`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`（同生态下载子服务自动继承父生态覆写）。所有归属 `DIRECT` 出口的服务与卡片由编译器严格按路由派生国内 DoH 解析，严禁将 `geolocation-non-cn` 或直连规则集放入海外 DNS `nameserver-policy`。
+- **固定直连（`direct`）**：`tailscale-direct`、`private-direct`、`domestic-media`、`cn-direct` 与游戏下载 CDN（`xbox-cdn`、`steam-cdn` 含 `steam-cn-domain` 与国内下载节点、`game-cdn`）固定直连；**`apple`（统一承接 App Store、Siri、iCloud、Apple Intelligence 与系统更新）、`microsoft`（不含 GitHub 与 Copilot）、`xbox`、`playstation`** 默认整体直连，避免大文件游戏下载与系统更新消耗代理流量，并可在云端或本地通过 `service_overrides` 按需一键切至 `overseas`（同生态下载子服务自动继承父生态覆写）。所有归属 `DIRECT` 出口的服务与卡片由编译器严格按路由派生国内 DoH 解析，严禁将 `geolocation-non-cn` 或直连规则集放入海外 DNS `nameserver-policy`。
 
 切换已有策略到内置基线是显式配置操作，保留 provider、地区映射、自动化、恢复引用及未知字段；只替换策略来源、服务覆写与默认出口定义，并在提交前验证编译。订阅增删和刷新不能触发这项切换。
 

@@ -178,7 +178,7 @@ export function ExitsSection({ draft, onChange }: SectionProps) {
 }
 
 const GUARDRAIL_IDS = new Set(['tailscale-direct', 'private-direct', 'cn-direct', 'overseas-default']);
-const DIRECT_ECOSYSTEM_IDS = new Set(['apple', 'microsoft', 'steam', 'xbox', 'playstation', 'nintendo']);
+const DIRECT_ECOSYSTEM_IDS = new Set(['apple', 'microsoft', 'steam', 'xbox', 'playstation']);
 const BUILTIN_CARD_DEFAULTS: Record<string, { displayName: string; order: number; enabled: boolean; aiScope: boolean }> = {
   gemini: { displayName: 'Gemini', order: 20, enabled: true, aiScope: true },
   openai: { displayName: 'OpenAI', order: 25, enabled: true, aiScope: true },

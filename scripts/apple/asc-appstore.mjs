@@ -14,6 +14,7 @@ const DEFAULT_SUBMISSION_DOC = path.join(ROOT_DIR, 'docs', 'app-store-submission
 const DEFAULT_BUNDLE_ID = 'com.onepersonlab.netfleet.apple';
 const DEFAULT_LOCALE = 'zh-Hans';
 const DEFAULT_ASC_BASE_URL = 'https://api.appstoreconnect.apple.com';
+const DEFAULT_APP_VERSION = '1.2.1';
 const DEFAULT_CONFIG_REL_PATH = path.join('.config', 'opl', 'asc-testflight.json');
 const DEFAULT_EXCLUDED_TERRITORIES = ['FRA', 'CHN'];
 
@@ -64,6 +65,7 @@ const USAGE = [
   '  node scripts/apple/asc-appstore.mjs sync-metadata --version <ver> [--locale zh-Hans] [--contact-from com.onepersonlab.link] [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs attach-build --version <ver> --build <num> [--timeout-sec 900] [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs upload-screenshots --version <ver> --display-type <TYPE> --dir <DIR> [--replace] [--locale zh-Hans] [--bundle-id ...]',
+  '  node scripts/apple/asc-appstore.mjs submit --version <ver> [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs status [--version <ver>] [--locale zh-Hans] [--bundle-id ...]',
 ].join('\n');
 
@@ -866,7 +868,7 @@ async function uploadScreenshotsToSet({
   };
 }
 
-async function readAppStoreStatus({ client, bundleId, shortVersion = '1.1.1', locale = DEFAULT_LOCALE }) {
+async function readAppStoreStatus({ client, bundleId, shortVersion = DEFAULT_APP_VERSION, locale = DEFAULT_LOCALE }) {
   const app = await fetchAppRecord(client, bundleId);
   const { appInfo, localizations: infoLocs, ageRatingDeclaration } = await fetchAppInfoParts(client, app.id);
   const { version, localizations: verLocs, reviewDetail, attachedBuild } = await fetchEditableVersionParts(
@@ -955,10 +957,87 @@ async function readAppStoreStatus({ client, bundleId, shortVersion = '1.1.1', lo
   };
 }
 
+async function submitForReview({ client, bundleId, shortVersion = DEFAULT_APP_VERSION }) {
+  const app = await fetchAppRecord(client, bundleId);
+  const { version, attachedBuild } = await fetchEditableVersionParts(client, app.id, shortVersion);
+  const buildState = attachedBuild?.attributes?.processingState ?? null;
+  if (!attachedBuild?.id || buildState !== 'VALID') {
+    throw new Error(`Version ${shortVersion} does not have an attached VALID build (state=${buildState ?? 'NONE'}).`);
+  }
+
+  const subsResp = await client.get(
+    `/v1/apps/${encodeURIComponent(app.id)}/reviewSubmissions?filter[platform]=IOS&limit=10`,
+  );
+  const existingSubs = subsResp?.data ?? [];
+  const activeSub = existingSubs.find((s) =>
+    s?.attributes?.state === 'WAITING_FOR_REVIEW' || s?.attributes?.state === 'IN_REVIEW',
+  );
+  if (activeSub) {
+    return {
+      action: 'already_submitted',
+      appId: app.id,
+      versionId: version.id,
+      versionString: version.attributes?.versionString ?? shortVersion,
+      versionState: version.attributes?.appStoreState ?? null,
+      submissionId: activeSub.id,
+      submissionState: activeSub.attributes?.state ?? null,
+      attachedBuildNumber: attachedBuild.attributes?.version ?? null,
+    };
+  }
+
+  let submission = existingSubs.find((s) =>
+    s?.attributes?.state === 'READY_FOR_REVIEW' || s?.attributes?.state === 'UNRESOLVED_ISSUES',
+  );
+  if (!submission) {
+    const createdSub = await client.post('/v1/reviewSubmissions', {
+      data: {
+        type: 'reviewSubmissions',
+        attributes: { platform: 'IOS' },
+        relationships: { app: { data: { type: 'apps', id: app.id } } },
+      },
+    });
+    submission = createdSub.data;
+  }
+
+  const itemsResp = await client.get(`/v1/reviewSubmissions/${encodeURIComponent(submission.id)}/items?limit=20`);
+  const hasVersionItem = (itemsResp?.data ?? []).some((item) =>
+    item?.relationships?.appStoreVersion?.data?.id === version.id && item?.attributes?.state !== 'REMOVED',
+  );
+  if (!hasVersionItem) {
+    await client.post('/v1/reviewSubmissionItems', {
+      data: {
+        type: 'reviewSubmissionItems',
+        relationships: {
+          reviewSubmission: { data: { type: 'reviewSubmissions', id: submission.id } },
+          appStoreVersion: { data: { type: 'appStoreVersions', id: version.id } },
+        },
+      },
+    });
+  }
+
+  const submittedResp = await client.patch(`/v1/reviewSubmissions/${encodeURIComponent(submission.id)}`, {
+    data: {
+      type: 'reviewSubmissions',
+      id: submission.id,
+      attributes: { submitted: true },
+    },
+  });
+
+  return {
+    action: 'submitted_for_review',
+    appId: app.id,
+    versionId: version.id,
+    versionString: version.attributes?.versionString ?? shortVersion,
+    submissionId: submission.id,
+    submissionState: submittedResp?.data?.attributes?.state ?? null,
+    attachedBuildNumber: attachedBuild.attributes?.version ?? null,
+  };
+}
+
 function parseArgs(argv) {
   const positionals = [];
   const flags = {
-    version: '1.1.1',
+    version: DEFAULT_APP_VERSION,
     build: '',
     locale: DEFAULT_LOCALE,
     displayType: '',
@@ -1038,6 +1117,14 @@ async function main() {
         displayType: flags.displayType,
         dir: flags.dir,
         replace: flags.replace,
+      }), null, 2));
+      break;
+    }
+    case 'submit': {
+      console.log(JSON.stringify(await submitForReview({
+        client,
+        bundleId: cfg.bundleId,
+        shortVersion: flags.version,
       }), null, 2));
       break;
     }

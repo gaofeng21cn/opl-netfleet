@@ -407,11 +407,26 @@ func TestCompileSteamAndAIOtherRoutingAndQUICBoundary(t *testing.T) {
 	for _, rule := range []string{
 		"RULE-SET,steam-domain,海外加速",
 		"RULE-SET,steam-cn-domain,DIRECT",
+		"RULE-SET,nintendo-domain,海外加速",
+		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,nintendo-domain)),REJECT",
 		"RULE-SET,ai-domain,OpenAI",
 		"RULE-SET,apple-domain,DIRECT",
 	} {
 		if !slices.Contains(compiled.Manifest.Rules, rule) {
 			t.Fatalf("missing rule %q", rule)
+		}
+	}
+	idxNintendo := slices.Index(compiled.Manifest.Rules, "RULE-SET,nintendo-domain,海外加速")
+	idxGameCDN := slices.Index(compiled.Manifest.Rules, "RULE-SET,game-platforms-download,DIRECT")
+	if idxNintendo < 0 || idxGameCDN < 0 || idxNintendo >= idxGameCDN {
+		t.Fatalf("expected nintendo-domain (%d) before game-platforms-download (%d)", idxNintendo, idxGameCDN)
+	}
+	for _, unexpectedDirect := range []string{
+		"DOMAIN-SUFFIX,cdn.nintendo.net,DIRECT",
+		"DOMAIN-SUFFIX,d4c.nintendo.net,DIRECT",
+	} {
+		if slices.Contains(compiled.Manifest.Rules, unexpectedDirect) {
+			t.Fatalf("unexpected nintendo direct CDN rule %q", unexpectedDirect)
 		}
 	}
 	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,geolocation-non-cn)),REJECT") {
@@ -425,7 +440,6 @@ func TestCompileSteamAndAIOtherRoutingAndQUICBoundary(t *testing.T) {
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,microsoft-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,xbox-domain)),REJECT",
 		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,playstation-domain)),REJECT",
-		"AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET,nintendo-domain)),REJECT",
 	} {
 		if slices.Contains(compiled.Manifest.Rules, unexpected) {
 			t.Fatalf("unexpected direct-ecosystem QUIC reject %q", unexpected)
@@ -541,10 +555,15 @@ func TestFailOpenDirectDNSAndScopedQUICInvariants(t *testing.T) {
 		"microsoft-cn-domain",
 		"xbox-domain",
 		"playstation-domain",
-		"nintendo-domain",
 		"apple-intelligence-domain",
 	}
+	hasNintendoOverseas := false
 	for k, v := range nsPol {
+		if strings.Contains(k, "nintendo-domain") {
+			if vals, ok := v.([]any); ok && slices.Equal(vals, overseasResolvers) {
+				hasNintendoOverseas = true
+			}
+		}
 		for _, bad := range forbiddenOverseas {
 			if strings.Contains(k, bad) {
 				if vals, ok := v.([]any); ok && slices.Equal(vals, overseasResolvers) {
@@ -553,10 +572,13 @@ func TestFailOpenDirectDNSAndScopedQUICInvariants(t *testing.T) {
 			}
 		}
 	}
+	if !hasNintendoOverseas {
+		t.Fatalf("expected nintendo-domain in overseas nameserver-policy: %v", nsPol)
+	}
 	if slices.Contains(compiled.Manifest.Rules, "AND,((NETWORK,udp),(DST-PORT,443)),REJECT") {
 		t.Fatalf("bare catch-all UDP/443 REJECT must not be emitted")
 	}
-	for _, badRS := range []string{"apple-domain", "microsoft-domain", "playstation-domain", "xbox-domain", "nintendo-domain"} {
+	for _, badRS := range []string{"apple-domain", "microsoft-domain", "playstation-domain", "xbox-domain"} {
 		rule := "AND,((NETWORK,udp),(DST-PORT,443),(RULE-SET," + badRS + ")),REJECT"
 		if slices.Contains(compiled.Manifest.Rules, rule) {
 			t.Fatalf("unexpected direct ecosystem QUIC reject: %s", rule)

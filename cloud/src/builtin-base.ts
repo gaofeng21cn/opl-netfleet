@@ -400,6 +400,15 @@ export const BUILTIN_BASE_V2: BaseV2Bundle = {
       ]
     },
     {
+      "id": "nintendo",
+      "display_name": "Nintendo Switch",
+      "business_group": "overseas",
+      "default_egress": "overseas",
+      "rules": [
+        "RULE-SET,nintendo-domain"
+      ]
+    },
+    {
       "id": "domestic-media",
       "display_name": "国内媒体",
       "business_group": "direct",
@@ -498,8 +507,6 @@ export const BUILTIN_BASE_V2: BaseV2Bundle = {
       "default_egress": "direct",
       "dns_domains": [
         "+.dl.playstation.net",
-        "+.d4c.nintendo.net",
-        "+.cdn.nintendo.net",
         "fastly-download.epicgames.com",
         "+.download.epicgames.com",
         "+.cdn.blizzard.com"
@@ -508,14 +515,10 @@ export const BUILTIN_BASE_V2: BaseV2Bundle = {
         "game-platforms-download"
       ],
       "fake_ip_filter": [
-        "+.dl.playstation.net",
-        "+.d4c.nintendo.net",
-        "+.cdn.nintendo.net"
+        "+.dl.playstation.net"
       ],
       "rules": [
         "DOMAIN-SUFFIX,dl.playstation.net",
-        "DOMAIN-SUFFIX,d4c.nintendo.net",
-        "DOMAIN-SUFFIX,cdn.nintendo.net",
         "DOMAIN,fastly-download.epicgames.com",
         "DOMAIN-SUFFIX,download.epicgames.com",
         "DOMAIN-SUFFIX,cdn.blizzard.com",
@@ -567,15 +570,6 @@ export const BUILTIN_BASE_V2: BaseV2Bundle = {
       "default_egress": "direct",
       "rules": [
         "RULE-SET,playstation-domain"
-      ]
-    },
-    {
-      "id": "nintendo",
-      "display_name": "Nintendo Switch",
-      "business_group": "direct",
-      "default_egress": "direct",
-      "rules": [
-        "RULE-SET,nintendo-domain"
       ]
     },
     {
