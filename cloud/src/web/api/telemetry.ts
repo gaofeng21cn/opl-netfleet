@@ -7,7 +7,7 @@ import type {
   RoutingRule,
   Trend,
 } from "../../contracts.js";
-import { formatDataPath } from "./formatters.js";
+import { formatDataPath, isMobileSite } from "./formatters.js";
 import type { Site, SiteHealth, Source } from "./types.js";
 
 export function siteMedianRtt(site: Site): number | null {
@@ -99,6 +99,32 @@ export function evaluateSiteSync(
   const policyActive = Boolean(fleetPolicy && fleetPolicy.revision > 0);
   const policySynced = isPolicySynced(site, fleetPolicy ?? null);
   const latest = site.snapshot?.latest;
+
+  if (isMobileSite(site) && !site.online) {
+    if (!site.snapshot) {
+      return {
+        synced: false,
+        tone: "pending",
+        label: "待首次使用",
+        summary: "移动设备首次使用时将自动同步",
+        subSynced: false,
+        policySynced: false,
+        pendingCount,
+      };
+    }
+    const allAligned = subSynced && policySynced && pendingCount === 0;
+    return {
+      synced: allAligned,
+      tone: allAligned ? "synced" : "pending",
+      label: allAligned ? "按需同步" : "待下次使用同步",
+      summary: allAligned
+        ? "移动设备休眠中 · 配置已对齐"
+        : "移动设备下次使用时将自动应用待定变更",
+      subSynced,
+      policySynced,
+      pendingCount,
+    };
+  }
 
   if (!site.snapshot) {
     return {
@@ -291,6 +317,15 @@ export function classifySite(
   health: SiteHealth;
   reasons: string[];
 } {
+  if (isMobileSite(site) && !site.online) {
+    return {
+      health: "standby",
+      reasons: [
+        site.snapshot ? "移动设备休眠中 · 按需上线" : "移动设备待首次使用",
+      ],
+    };
+  }
+
   const reasons: string[] = [];
   if (!site.snapshot) {
     reasons.push("等待首次心跳");
@@ -331,6 +366,8 @@ export function siteHealthLabel(health: SiteHealth): string {
       return "需关注";
     case "offline":
       return "离线";
+    case "standby":
+      return "休眠中";
   }
 }
 

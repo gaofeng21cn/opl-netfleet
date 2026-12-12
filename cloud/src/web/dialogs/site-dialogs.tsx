@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { deriveSlugId, type Site } from "../api.js";
+import { deriveSlugId, type DeviceClass, type Site } from "../api.js";
 import { IconCheck, IconCopy } from "../charts.js";
 import { ModalDialog } from "./modal-base.js";
 
@@ -232,15 +232,20 @@ export function RenameSiteDialog({
   site: Site | null;
   busy: boolean;
   onClose: () => void;
-  onRename: (id: string, name: string) => Promise<boolean>;
+  onRename: (
+    id: string,
+    payload: { name: string; device_class?: DeviceClass },
+  ) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
+  const [deviceClass, setDeviceClass] = useState<DeviceClass>("router");
   const [localError, setLocalError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open && site) {
       setName(site.name);
+      setDeviceClass(site.device_class ?? "router");
       setLocalError("");
     }
   }, [open, site]);
@@ -257,14 +262,17 @@ export function RenameSiteDialog({
       setLocalError("站点显示名称长度不能超过 120 个字符。");
       return;
     }
-    const ok = await onRename(site.id, trimmed);
+    const ok = await onRename(site.id, {
+      name: trimmed,
+      device_class: deviceClass,
+    });
     if (ok) onClose();
   }
 
   return (
     <ModalDialog
       open={open && !!site}
-      title={site ? `重命名站点 · ${site.name}` : "重命名站点"}
+      title={site ? `编辑站点 · ${site.name}` : "编辑站点"}
       labelledBy="rename-site-title"
       initialFocusRef={inputRef}
       onClose={onClose}
@@ -289,6 +297,22 @@ export function RenameSiteDialog({
             不会影响设备 ID（<code>{site?.id ?? ""}</code>）或已签发的设备凭据。
           </p>
         </div>
+        <div className="field-group">
+          <label htmlFor="rename-site-class">设备类型</label>
+          <select
+            id="rename-site-class"
+            name="device_class"
+            value={deviceClass}
+            onChange={(event) => setDeviceClass(event.target.value as DeviceClass)}
+          >
+            <option value="router">路由器网关（7×24 常驻在线监控）</option>
+            <option value="desktop">桌面端（macOS）</option>
+            <option value="mobile">移动设备（用就显示 · 休眠自动隐藏）</option>
+          </select>
+          <p className="field-hint">
+            设为「移动设备」后，设备未启用隧道休眠时不显示在站点总览/侧边栏，也不触发离线告警。
+          </p>
+        </div>
         {localError && (
           <p className="inline-error" role="alert">
             {localError}
@@ -304,7 +328,7 @@ export function RenameSiteDialog({
             取消
           </button>
           <button type="submit" className="btn primary" disabled={busy}>
-            {busy ? "保存中…" : "保存名称"}
+            {busy ? "保存中…" : "保存设置"}
           </button>
         </footer>
       </form>

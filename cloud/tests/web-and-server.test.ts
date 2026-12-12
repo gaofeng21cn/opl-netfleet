@@ -18,6 +18,7 @@ import {
   deriveSlugId,
   evaluateSiteSync,
   formatDataPath,
+  formatDeviceClass,
   formatDurationSeconds,
   formatMode,
   formatQualification,
@@ -27,8 +28,11 @@ import {
   formatSiteOptionLabel,
   formatUserAgent,
   formatUserMode,
+  isActiveVisibleSite,
+  isMobileSite,
   sanitizeNodeName,
   shouldShowSiteId,
+  siteHealthLabel,
 } from "../src/web/api.js";
 import { MemoryStore, admin, fleetPolicyInput, heartbeat } from "./helpers.js";
 
@@ -195,6 +199,67 @@ test("UniFi UX cognitive helpers: deriveSlugId, evaluateSiteSync, classifySite p
   const health = classifySite(baseSite as never, fleetPolicy7 as never);
   assert.equal(health.health, "attention");
   assert.equal(health.reasons.some((r) => r.includes("v5 → v7")), true);
+
+  // Mobile device visibility & standby classification helpers
+  assert.equal(formatDeviceClass("mobile"), "移动设备");
+  assert.equal(formatDeviceClass("desktop"), "桌面端");
+  assert.equal(formatDeviceClass("router"), "路由器网关");
+  assert.equal(siteHealthLabel("standby"), "休眠中");
+
+  const activeMobileSite = {
+    ...baseSite,
+    id: "iphone-1",
+    name: "iPhone",
+    device_class: "mobile" as const,
+    online: true,
+  };
+  assert.equal(isMobileSite(activeMobileSite as never), true);
+  assert.equal(isActiveVisibleSite(activeMobileSite as never), true);
+  assert.equal(
+    classifySite(activeMobileSite as never, fleetPolicy5 as never).health,
+    "online",
+  );
+
+  const dormantMobileSite = {
+    ...activeMobileSite,
+    online: false,
+  };
+  assert.equal(isActiveVisibleSite(dormantMobileSite as never), false);
+  const dormantHealth = classifySite(dormantMobileSite as never, fleetPolicy5 as never);
+  assert.equal(dormantHealth.health, "standby");
+  assert.equal(
+    evaluateSiteSync(dormantMobileSite as never, fleetPolicy5 as never).label,
+    "按需同步",
+  );
+  assert.equal(
+    evaluateSiteSync(dormantMobileSite as never, fleetPolicy7 as never).label,
+    "待下次使用同步",
+  );
+
+  const neverSeenMobileSite = {
+    ...dormantMobileSite,
+    snapshot: null,
+  };
+  assert.equal(isActiveVisibleSite(neverSeenMobileSite as never), false);
+  assert.equal(
+    classifySite(neverSeenMobileSite as never, fleetPolicy5 as never).health,
+    "standby",
+  );
+  assert.equal(
+    evaluateSiteSync(neverSeenMobileSite as never, fleetPolicy5 as never).label,
+    "待首次使用",
+  );
+
+  const offlineRouterSite = {
+    ...baseSite,
+    device_class: "router" as const,
+    online: false,
+  };
+  assert.equal(isActiveVisibleSite(offlineRouterSite as never), true);
+  assert.equal(
+    classifySite(offlineRouterSite as never, fleetPolicy5 as never).health,
+    "offline",
+  );
 
   const olderSite = {
     ...baseSite,

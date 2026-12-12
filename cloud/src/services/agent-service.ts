@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import type { Catalog, Identity, Site } from "../contracts.js";
+import type { Catalog, DeviceClass, Identity, Site } from "../contracts.js";
 import { randomToken, readKey, sha256 } from "../crypto.js";
 import {
   localSourceId,
@@ -31,7 +31,7 @@ import {
 } from "./app-context.js";
 import type { AuthService } from "./auth-service.js";
 
-const DEVICE_CLASSES = new Set(["router", "desktop", "mobile"]);
+export const DEVICE_CLASSES = new Set<DeviceClass>(["router", "desktop", "mobile"]);
 
 function looksLikeScopedServiceGrant(token: string): boolean {
   const parts = token.split(".");
@@ -179,7 +179,7 @@ export class AgentService {
     if (
       input.device_class !== undefined &&
       (typeof input.device_class !== "string" ||
-        !DEVICE_CLASSES.has(input.device_class))
+        !DEVICE_CLASSES.has(input.device_class as DeviceClass))
     ) {
       return { status: 400, body: { error: "invalid_enroll_request" } };
     }
@@ -210,6 +210,10 @@ export class AgentService {
       return { status: 400, body: { error: "invalid_device_id" } };
     }
 
+    const deviceClass =
+      typeof input.device_class === "string"
+        ? (input.device_class as DeviceClass)
+        : undefined;
     const owner = this.ctx.owner(identity);
     const maxSites = this.ctx.maxSitesFor(identity);
     const plain = randomToken();
@@ -234,6 +238,7 @@ export class AgentService {
           existing.token_hash = tokenHash;
           if (customName) existing.name = customName;
           if (deviceId) existing.device_id = deviceId;
+          if (deviceClass) existing.device_class = deviceClass;
           let autoGrantedIds: string[] = [];
           let skippedFullIds: string[] = [];
           if (autoGrantEnabled && existing.grants.length === 0) {
@@ -273,6 +278,7 @@ export class AgentService {
           grants: [],
           token_hash: tokenHash,
           ...(deviceId ? { device_id: deviceId } : {}),
+          ...(deviceClass ? { device_class: deviceClass } : {}),
         };
         let autoGrantedIds: string[] = [];
         let skippedFullIds: string[] = [];
@@ -698,8 +704,9 @@ export class AgentService {
       if (!ids.length) continue;
       const snapshots = await this.ctx.store.snapshots(ownerId, ids);
       ids.forEach((id, index) => {
+        const isMobile = catalog.sites[id]?.device_class === "mobile";
         const seen = snapshots[index]?.last_seen_at ?? null;
-        const overdue = !seen || Date.parse(seen) < cutoff;
+        const overdue = !isMobile && (!seen || Date.parse(seen) < cutoff);
         const recovering = snapshots[index]?.latest.recovery === true;
         if (overdue || recovering) {
           sites.push({

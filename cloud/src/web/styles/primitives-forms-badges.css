@@ -217,7 +217,8 @@
     background: var(--danger-dot);
   }
 
-  .status-dot.is-neutral {
+  .status-dot.is-neutral,
+  .status-dot.is-standby {
     background: var(--ink-muted);
   }
 
@@ -289,6 +290,7 @@
   }
 
   .status-pill.is-neutral,
+  .status-pill.is-standby,
   .trunk-pill-badge.is-neutral,
   .rtt-pill.is-none,
   .rtt-pill.is-offline {

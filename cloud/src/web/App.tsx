@@ -3,6 +3,8 @@ import {
   aggregateSourceQuotas,
   classifySite,
   evaluateSiteSync,
+  isActiveVisibleSite,
+  isMobileSite,
 } from "./api.js";
 import { IconRefresh } from "./charts.js";
 import { AppDialogsHost } from "./components/AppDialogsHost.js";
@@ -110,8 +112,15 @@ export function App() {
   }
 
   const drawerOpen = shell.isNarrow && shell.mobileNavOpen;
-  const onlineSites = fleet.sites.filter((s) => s.online).length;
-  const syncedSites = fleet.sites.filter(
+  const persistentSites = fleet.sites.filter((s) => !isMobileSite(s));
+  const onlineSites = persistentSites.filter((s) => s.online).length;
+  const activeMobileSites = fleet.sites.filter(
+    (s) => isMobileSite(s) && s.online,
+  ).length;
+  const visibleNavSites = fleet.sites.filter(
+    (s) => isActiveVisibleSite(s) || (activeSite && s.id === activeSite.id),
+  );
+  const syncedSites = persistentSites.filter(
     (s) => evaluateSiteSync(s, fleet.fleetPolicy).synced,
   ).length;
   const activeMobileCount = fleet.mobileBundles.filter((b) => b.token_active).length;
@@ -139,7 +148,7 @@ export function App() {
 
       <AppSidebar
         route={shell.route}
-        sites={fleet.sites}
+        sites={visibleNavSites}
         sources={fleet.sources}
         mobileBundles={fleet.mobileBundles}
         fleetPolicy={fleet.fleetPolicy}
@@ -152,7 +161,7 @@ export function App() {
       <div className="workspace">
         <AppTopbar
           route={shell.route}
-          sites={fleet.sites}
+          sites={visibleNavSites}
           activeSite={activeSite}
           activeSiteHealth={activeSiteHealth}
           fleetPolicy={fleet.fleetPolicy}
@@ -308,7 +317,8 @@ export function App() {
 
         <AppStatusbar
           onlineSites={onlineSites}
-          totalSites={fleet.sites.length}
+          totalSites={persistentSites.length}
+          activeMobileSites={activeMobileSites}
           syncedSites={syncedSites}
           totalSources={fleet.sources.length}
           activeMobileCount={activeMobileCount}

@@ -341,6 +341,26 @@ test("site tokens, grants, and watchdog isolate subscription distribution and mu
       (await app.createSite(auth, { id: "site-b", name: "Site B" })).status,
       201,
     );
+    assert.equal(
+      (
+        await app.createSite(auth, {
+          id: "mobile-idle",
+          name: "Idle iPhone",
+          device_class: "mobile",
+        })
+      ).status,
+      201,
+    );
+    assert.equal(
+      (
+        await app.createSite(auth, {
+          id: "mobile-bad",
+          name: "Invalid Class",
+          device_class: "smartwatch",
+        })
+      ).status,
+      400,
+    );
     const tokenA = (await app.rotateToken(auth, "site-a")).body
       .device_token as string;
     const tokenB = (await app.rotateToken(auth, "site-b")).body
@@ -419,6 +439,22 @@ test("site tokens, grants, and watchdog isolate subscription distribution and mu
         }
       ).sites.map((site) => `${site.owner_actor_id}:${site.site_id}`),
       ["43:site-b"],
+    );
+    assert.equal(
+      (
+        await app.renameSite(auth, "mobile-idle", {
+          device_class: "mobile",
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await app.renameSite(auth, "mobile-idle", {
+          device_class: "tablet",
+        })
+      ).status,
+      400,
     );
     assert.equal(
       (
@@ -910,6 +946,39 @@ test("Software Update Telemetry & Remote Commands: heartbeat validation, enqueue
     };
     assert.equal(fleetUpgradeDupJson.dispatched_count, 0);
     assert.equal(fleetUpgradeDupJson.skipped[0].reason, "already_running");
+
+    // Offline mobile devices are skipped by fleet-wide update checks so they do not queue stale commands.
+    assert.equal(
+      (
+        await req("/api/v1/sites", {
+          method: "POST",
+          token: "owner-44",
+          body: {
+            id: "mobile-1",
+            name: "iPhone 1",
+            device_class: "mobile",
+          },
+        })
+      ).status,
+      201,
+    );
+    const fleetCheckWithMobile = await req("/api/v1/sites/actions", {
+      method: "POST",
+      token: "owner-44",
+      body: { kind: "check_software_update" },
+    });
+    assert.equal(fleetCheckWithMobile.status, 200);
+    const fleetCheckWithMobileJson = (await fleetCheckWithMobile.json()) as {
+      dispatched_count: number;
+      skipped: Array<{ site_id: string; reason: string }>;
+    };
+    assert.equal(fleetCheckWithMobileJson.dispatched_count, 0);
+    assert.equal(
+      fleetCheckWithMobileJson.skipped.some(
+        (s) => s.site_id === "mobile-1" && s.reason === "offline",
+      ),
+      true,
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     store.close();

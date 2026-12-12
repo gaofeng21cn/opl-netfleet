@@ -1,4 +1,4 @@
-import type { RemoteCommand, Snapshot } from "../contracts.js";
+import type { DeviceClass, RemoteCommand, Snapshot } from "../contracts.js";
 import { randomToken, sha256 } from "../crypto.js";
 import {
   identifier,
@@ -23,6 +23,7 @@ import {
   type AppContext,
 } from "./app-context.js";
 import type { AuthService } from "./auth-service.js";
+import { DEVICE_CLASSES } from "./agent-service.js";
 
 export class SitesService {
   constructor(
@@ -49,6 +50,7 @@ export class SitesService {
             id,
             name: site.name,
             ...(site.device_id ? { device_id: site.device_id } : {}),
+            ...(site.device_class ? { device_class: site.device_class } : {}),
             revision: site.revision,
             config_revision: site.config_revision ?? 0,
             grants: site.grants,
@@ -73,11 +75,18 @@ export class SitesService {
     if (!auth) return unauthorized;
     if (
       !input ||
-      !only(input, ["id", "name"]) ||
+      !only(input, ["id", "name", "device_class"]) ||
       !siteId(input.id) ||
-      !validName(input.name)
+      !validName(input.name) ||
+      (input.device_class !== undefined &&
+        (typeof input.device_class !== "string" ||
+          !DEVICE_CLASSES.has(input.device_class as DeviceClass)))
     )
       return { status: 400, body: { error: "invalid_site" } };
+    const deviceClass =
+      typeof input.device_class === "string"
+        ? (input.device_class as DeviceClass)
+        : undefined;
     const maxSites = this.ctx.maxSitesFor(auth.identity);
     try {
       await this.ctx.store.change(auth.owner, (catalog) => {
@@ -91,6 +100,7 @@ export class SitesService {
           owner: auth.owner,
           revision: 0,
           grants: [],
+          ...(deviceClass ? { device_class: deviceClass } : {}),
         };
         return { result: true, write: true };
       });
@@ -148,15 +158,42 @@ export class SitesService {
     const auth = await this.auth.human(headers);
     if (!auth) return unauthorized;
     const input = asObject(body);
-    if (!input || !only(input, ["name"]) || !validName(input.name)) {
+    if (!input || !only(input, ["name", "device_class"])) {
       return { status: 400, body: { error: "invalid_site" } };
     }
-    const name = input.name.trim();
+    const hasName = input.name !== undefined;
+    const hasDeviceClass = input.device_class !== undefined;
+    if (!hasName && !hasDeviceClass) {
+      return { status: 400, body: { error: "invalid_site" } };
+    }
+    if (hasName && !validName(input.name)) {
+      return { status: 400, body: { error: "invalid_site" } };
+    }
+    if (
+      hasDeviceClass &&
+      (typeof input.device_class !== "string" ||
+        !DEVICE_CLASSES.has(input.device_class as DeviceClass))
+    ) {
+      return { status: 400, body: { error: "invalid_site" } };
+    }
+    const name = hasName ? (input.name as string).trim() : undefined;
+    const deviceClass = hasDeviceClass
+      ? (input.device_class as DeviceClass)
+      : undefined;
     const updated = await this.ctx.store.change(auth.owner, (catalog) => {
       const site = catalog.sites[id];
       if (!site || site.owner !== auth.owner) return { result: null };
-      site.name = name;
-      return { result: { ok: true, id, name }, write: true };
+      if (name !== undefined) site.name = name;
+      if (deviceClass !== undefined) site.device_class = deviceClass;
+      return {
+        result: {
+          ok: true,
+          id,
+          name: site.name,
+          ...(site.device_class ? { device_class: site.device_class } : {}),
+        },
+        write: true,
+      };
     });
     return updated
       ? { status: 200, body: updated }
@@ -624,8 +661,10 @@ export class SitesService {
           const online =
             !!snap &&
             now - Date.parse(snap.last_seen_at) < HEARTBEAT_TIMEOUT_MS;
+          const isOfflineMobileFleet =
+            !requestedIds && site.device_class === "mobile" && !online;
 
-          if (!includeOffline && !online) {
+          if (isOfflineMobileFleet || (!includeOffline && !online)) {
             skipped.push({ site_id: id, name: site.name, reason: "offline" });
             continue;
           }

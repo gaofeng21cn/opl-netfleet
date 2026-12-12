@@ -2,6 +2,7 @@ import type { Heartbeat, RemoteCommandKind } from "../../../contracts.js";
 import {
   formatBps,
   formatBytes,
+  formatDeviceClass,
   formatEvent,
   formatMode,
   formatRelativeTime,
@@ -66,13 +67,18 @@ export function SiteDetailHeaderAndKpi({
               type="button"
               className="title-rename-btn"
               disabled={busy}
-              aria-label={`重命名站点 ${site.name}`}
-              title="重命名此网关站点"
+              aria-label={`编辑站点 ${site.name}`}
+              title="编辑站点名称与设备类型"
               onClick={() => onRenameSite(site)}
             >
               <IconEdit />
-              <span>重命名</span>
+              <span>编辑站点</span>
             </button>
+            {(site.device_class === "mobile" || site.device_class === "desktop") && (
+              <span className="exit-chip">
+                {formatDeviceClass(site.device_class)}
+              </span>
+            )}
             {shouldShowSiteId(site, sites) && (
               <code className="mono-pill">{site.id}</code>
             )}
