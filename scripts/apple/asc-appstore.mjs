@@ -3,7 +3,18 @@
  * Sync App Store Connect release metadata, free pricing schedule, territory
  * availability, build attachment, and screenshots for OPL NetFleet iOS.
  */
-import crypto from 'node:crypto';
+import {
+  AscApiError,
+  createAscClient,
+  EDITABLE_VERSION_STATES,
+  attachBuildToVersion,
+  decodeTerritoryCode,
+  ensureTerritoryAvailability,
+  fetchAppRecord,
+  fetchEditableVersionParts,
+  fetchPaginated,
+  uploadScreenshotsToSet,
+} from './asc-client.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,14 +29,6 @@ const DEFAULT_APP_VERSION = '1.2.1';
 const DEFAULT_CONFIG_REL_PATH = path.join('.config', 'opl', 'asc-testflight.json');
 const DEFAULT_EXCLUDED_TERRITORIES = ['FRA', 'CHN'];
 
-const EDITABLE_VERSION_STATES = new Set([
-  'PREPARE_FOR_SUBMISSION',
-  'DEVELOPER_REJECTED',
-  'REJECTED',
-  'METADATA_REJECTED',
-  'WAITING_FOR_REVIEW',
-  'INVALID_BINARY',
-]);
 
 const DEFAULT_AGE_RATING_ATTRIBUTES = {
   advertising: false,
@@ -78,10 +81,6 @@ function expandHome(filePath, homeDir = os.homedir()) {
   return filePath;
 }
 
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function loadAscConfig({ bundleIdOverride = '' } = {}) {
   const env = process.env;
   const homeDir = env.HOME ?? os.homedir();
@@ -110,74 +109,6 @@ function loadAscConfig({ bundleIdOverride = '' } = {}) {
   }
   const privateKeyPem = inlinePrivateKey || fs.readFileSync(privateKeyPath, 'utf8');
   return { issuerId, keyId, privateKeyPem, bundleId, baseUrl };
-}
-
-function createAscJwt({ issuerId, keyId, privateKeyPem, nowSec = Math.floor(Date.now() / 1000), ttlSec = 900 }) {
-  const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: keyId, typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ iss: issuerId, iat: nowSec, exp: nowSec + ttlSec, aud: 'appstoreconnect-v1' }),
-  ).toString('base64url');
-  const signingInput = `${header}.${payload}`;
-  const sig = crypto.sign('sha256', Buffer.from(signingInput), { key: privateKeyPem, dsaEncoding: 'ieee-p1363' });
-  return `${signingInput}.${sig.toString('base64url')}`;
-}
-
-class AscApiError extends Error {
-  constructor(message, { status, method, apiPath, errors = [] }) {
-    super(message);
-    this.status = status;
-    this.method = method;
-    this.apiPath = apiPath;
-    this.errors = errors;
-  }
-}
-
-function createAscClient(cfg) {
-  let cached = '';
-  let expiresAt = 0;
-  function token() {
-    const now = Math.floor(Date.now() / 1000);
-    if (!cached || now >= expiresAt - 60) {
-      cached = createAscJwt(cfg);
-      expiresAt = now + 900;
-    }
-    return cached;
-  }
-  async function request(method, apiPath, body) {
-    const url = apiPath.startsWith('http') ? apiPath : `${cfg.baseUrl}${apiPath.startsWith('/') ? '' : '/'}${apiPath}`;
-    const headers = { Authorization: `Bearer ${token()}`, Accept: 'application/json' };
-    let payload;
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      payload = JSON.stringify(body);
-    }
-    const resp = await fetch(url, { method, headers, body: payload });
-    const text = await resp.text();
-    if (!resp.ok) {
-      let detail = text.slice(0, 350);
-      let errors = [];
-      try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed?.errors)) {
-          errors = parsed.errors;
-          detail = errors.map((e) => [e.code, e.title, e.detail].filter(Boolean).join(': ')).join(' | ');
-        }
-      } catch {}
-      throw new AscApiError(`ASC ${method} ${apiPath} failed (${resp.status}): ${detail}`, {
-        status: resp.status,
-        method,
-        apiPath,
-        errors,
-      });
-    }
-    return text ? JSON.parse(text) : null;
-  }
-  return {
-    get: (p) => request('GET', p),
-    post: (p, b) => request('POST', p, b),
-    patch: (p, b) => request('PATCH', p, b),
-    del: (p) => request('DELETE', p),
-  };
 }
 
 function extractBacktickValue(markdown, label) {
@@ -268,59 +199,6 @@ export function loadSubmissionMetadata(docPath = DEFAULT_SUBMISSION_DOC) {
   };
 }
 
-async function fetchPaginated(client, initialPath) {
-  const items = [];
-  const included = [];
-  let nextPath = initialPath;
-  while (nextPath) {
-    const resp = await client.get(nextPath);
-    if (Array.isArray(resp?.data)) items.push(...resp.data);
-    if (Array.isArray(resp?.included)) included.push(...resp.included);
-    nextPath = resp?.links?.next ?? '';
-  }
-  return { data: items, included };
-}
-
-async function fetchAppRecord(client, bundleId) {
-  const resp = await client.get(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=5`);
-  const app = (resp?.data ?? [])[0];
-  if (!app) {
-    throw new Error(`App not found in App Store Connect for bundleId "${bundleId}".`);
-  }
-  return app;
-}
-
-function selectEditableVersion(versions, targetVersion) {
-  const list = Array.isArray(versions) ? versions : [];
-  const iosVersions = list.filter((v) => !v?.attributes?.platform || v.attributes.platform === 'IOS');
-  const editable = iosVersions.filter((v) => EDITABLE_VERSION_STATES.has(v?.attributes?.appStoreState));
-  return (
-    editable.find((v) => v?.attributes?.versionString === targetVersion) ??
-    editable[0] ??
-    iosVersions.find((v) => v?.attributes?.versionString === targetVersion) ??
-    iosVersions[0] ??
-    null
-  );
-}
-
-async function fetchEditableVersionParts(client, appId, targetVersion) {
-  const resp = await client.get(
-    `/v1/apps/${encodeURIComponent(appId)}/appStoreVersions?limit=20&include=appStoreVersionLocalizations,appStoreReviewDetail,build`,
-  );
-  const version = selectEditableVersion(resp?.data ?? [], targetVersion);
-  if (!version) {
-    throw new Error(`No editable iOS appStoreVersion found for app ${appId}.`);
-  }
-  const included = Array.isArray(resp?.included) ? resp.included : [];
-  const locIds = new Set((version.relationships?.appStoreVersionLocalizations?.data ?? []).map((d) => d.id));
-  const localizations = included.filter((i) => i.type === 'appStoreVersionLocalizations' && locIds.has(i.id));
-  const reviewId = version.relationships?.appStoreReviewDetail?.data?.id ?? null;
-  const reviewDetail = reviewId ? included.find((i) => i.type === 'appStoreReviewDetails' && i.id === reviewId) ?? null : null;
-  const buildId = version.relationships?.build?.data?.id ?? null;
-  const attachedBuild = buildId ? included.find((i) => i.type === 'builds' && i.id === buildId) ?? null : null;
-  return { version, localizations, reviewDetail, attachedBuild };
-}
-
 async function fetchAppInfoParts(client, appId) {
   const resp = await client.get(
     `/v1/apps/${encodeURIComponent(appId)}/appInfos?limit=10&include=appInfoLocalizations,ageRatingDeclaration,primaryCategory,secondaryCategory`,
@@ -341,15 +219,6 @@ async function fetchAppInfoParts(client, appId) {
     } catch {}
   }
   return { appInfo, localizations, ageRatingDeclaration };
-}
-
-function decodeTerritoryCode(encodedId) {
-  try {
-    const parsed = JSON.parse(Buffer.from(String(encodedId), 'base64url').toString('utf8'));
-    return parsed?.t ?? null;
-  } catch {
-    return null;
-  }
 }
 
 async function setFreePriceSchedule(client, appId) {
@@ -390,72 +259,6 @@ async function setFreePriceSchedule(client, appId) {
     ],
   });
   return { action: 'created_free_price_schedule', priceScheduleId: created?.data?.id ?? appId };
-}
-
-async function ensureTerritoryAvailability(client, appId, excludedTerritories = DEFAULT_EXCLUDED_TERRITORIES) {
-  const excludedSet = new Set(excludedTerritories.map((t) => String(t).toUpperCase()));
-  let existing = null;
-  try {
-    existing = await client.get(`/v2/appAvailabilities/${encodeURIComponent(appId)}`);
-  } catch (error) {
-    if (!(error instanceof AscApiError && error.status === 404)) throw error;
-  }
-
-  if (!existing?.data) {
-    const { data: territories } = await fetchPaginated(client, '/v1/territories?limit=200');
-    const territoryRefs = [];
-    const included = [];
-    for (const territory of territories) {
-      const code = territory.id;
-      const localId = `\${${code}}`;
-      territoryRefs.push({ type: 'territoryAvailabilities', id: localId });
-      included.push({
-        type: 'territoryAvailabilities',
-        id: localId,
-        attributes: { available: !excludedSet.has(code) },
-        relationships: { territory: { data: { type: 'territories', id: code } } },
-      });
-    }
-    await client.post('/v2/appAvailabilities', {
-      data: {
-        type: 'appAvailabilities',
-        attributes: { availableInNewTerritories: true },
-        relationships: {
-          app: { data: { type: 'apps', id: appId } },
-          territoryAvailabilities: { data: territoryRefs },
-        },
-      },
-      included,
-    });
-    return { action: 'created_availability', totalTerritories: territories.length, excluded: [...excludedSet] };
-  }
-
-  const { data: currentTerritories } = await fetchPaginated(
-    client,
-    `/v2/appAvailabilities/${encodeURIComponent(appId)}/territoryAvailabilities?limit=200`,
-  );
-  let updated = 0;
-  for (const item of currentTerritories) {
-    const code = item.relationships?.territory?.data?.id ?? decodeTerritoryCode(item.id);
-    if (!code) continue;
-    const expected = !excludedSet.has(code);
-    if (item.attributes?.available !== expected) {
-      await client.patch(`/v1/territoryAvailabilities/${encodeURIComponent(item.id)}`, {
-        data: {
-          type: 'territoryAvailabilities',
-          id: item.id,
-          attributes: { available: expected },
-        },
-      });
-      updated += 1;
-    }
-  }
-  return {
-    action: updated > 0 ? 'updated_availability' : 'availability_unchanged',
-    totalTerritories: currentTerritories.length,
-    updated,
-    excluded: [...excludedSet],
-  };
 }
 
 async function resolveContactDetails(client, existingReview, sourceBundleId) {
@@ -603,7 +406,7 @@ async function syncAppStoreMetadata({
     }
   }
 
-  const availResult = await ensureTerritoryAvailability(client, app.id, metadata.excludedTerritories);
+  const availResult = await ensureTerritoryAvailability(client, app.id, metadata.excludedTerritories ?? DEFAULT_EXCLUDED_TERRITORIES);
   if (availResult.action !== 'availability_unchanged') {
     actions.push(availResult.action);
   }
@@ -709,162 +512,6 @@ async function syncAppStoreMetadata({
     versionString: shortVersion,
     availability: availResult,
     actions,
-  };
-}
-
-async function attachBuildToVersion({ client, bundleId, shortVersion, buildNumber, timeoutSec = 900 }) {
-  if (!shortVersion || !buildNumber) throw new Error('Both --version and --build are required.');
-  const app = await fetchAppRecord(client, bundleId);
-  const { version } = await fetchEditableVersionParts(client, app.id, shortVersion);
-  const deadline = Date.now() + timeoutSec * 1000;
-
-  let matchedBuild = null;
-  while (true) {
-    const params = new URLSearchParams({
-      'filter[app]': app.id,
-      'filter[version]': String(buildNumber),
-      'filter[preReleaseVersion.version]': String(shortVersion),
-      include: 'preReleaseVersion',
-      limit: '10',
-    });
-    const resp = await client.get(`/v1/builds?${params.toString()}`);
-    matchedBuild = (resp?.data ?? [])[0] ?? null;
-    const state = matchedBuild?.attributes?.processingState;
-    if (state === 'VALID') break;
-    if (state === 'FAILED' || state === 'INVALID') {
-      throw new Error(`Build ${shortVersion} (${buildNumber}) failed processing (${state}).`);
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for build ${shortVersion} (${buildNumber}) (last state: ${state ?? 'NOT_FOUND'}).`);
-    }
-    console.log(`Waiting for build ${shortVersion} (${buildNumber}) processing (state: ${state ?? 'NOT_FOUND'})...`);
-    await defaultSleep(15000);
-  }
-
-  await client.patch(`/v1/appStoreVersions/${encodeURIComponent(version.id)}/relationships/build`, {
-    data: { type: 'builds', id: matchedBuild.id },
-  });
-
-  return {
-    appId: app.id,
-    versionId: version.id,
-    versionString: shortVersion,
-    buildId: matchedBuild.id,
-    buildNumber: matchedBuild.attributes?.version ?? String(buildNumber),
-    usesNonExemptEncryption: matchedBuild.attributes?.usesNonExemptEncryption ?? null,
-    attached: true,
-  };
-}
-
-async function uploadScreenshotsToSet({
-  client,
-  bundleId,
-  shortVersion,
-  locale = DEFAULT_LOCALE,
-  displayType,
-  dir,
-  replace = false,
-  timeoutMs = 3 * 60 * 1000,
-}) {
-  if (!displayType) throw new Error('--display-type is required (e.g. APP_IPHONE_67 or APP_IPAD_PRO_3GEN_129).');
-  if (!dir || !fs.existsSync(dir)) throw new Error(`Screenshot directory not found: ${dir}`);
-
-  const files = fs
-    .readdirSync(dir)
-    .filter((f) => /\.(png|jpe?g)$/i.test(f) && !f.startsWith('.'))
-    .sort((a, b) => a.localeCompare(b, 'en'));
-  if (files.length === 0) throw new Error(`No PNG/JPEG screenshots found in ${dir}`);
-  if (files.length > 10) throw new Error(`App Store allows at most 10 screenshots per set (found ${files.length}).`);
-
-  const app = await fetchAppRecord(client, bundleId);
-  const { version, localizations } = await fetchEditableVersionParts(client, app.id, shortVersion);
-  const verLoc = localizations.find((l) => l.attributes?.locale === locale);
-  if (!verLoc) {
-    throw new Error(`Version localization "${locale}" not found on version ${version.attributes?.versionString}.`);
-  }
-
-  const setsResp = await client.get(
-    `/v1/appStoreVersionLocalizations/${encodeURIComponent(verLoc.id)}/appScreenshotSets?limit=50&include=appScreenshots`,
-  );
-  let targetSet = (setsResp?.data ?? []).find((s) => s.attributes?.screenshotDisplayType === displayType);
-  if (!targetSet) {
-    const created = await client.post('/v1/appScreenshotSets', {
-      data: {
-        type: 'appScreenshotSets',
-        attributes: { screenshotDisplayType: displayType },
-        relationships: {
-          appStoreVersionLocalization: { data: { type: 'appStoreVersionLocalizations', id: verLoc.id } },
-        },
-      },
-    });
-    targetSet = created.data;
-  } else if (replace) {
-    const existingIds = (targetSet.relationships?.appScreenshots?.data ?? []).map((r) => r.id);
-    for (const id of existingIds) {
-      await client.del(`/v1/appScreenshots/${encodeURIComponent(id)}`);
-    }
-  }
-
-  const uploaded = [];
-  for (const fileName of files) {
-    const bytes = fs.readFileSync(path.join(dir, fileName));
-    const md5Hex = crypto.createHash('md5').update(bytes).digest('hex');
-
-    const reserve = await client.post('/v1/appScreenshots', {
-      data: {
-        type: 'appScreenshots',
-        attributes: { fileName, fileSize: bytes.length },
-        relationships: { appScreenshotSet: { data: { type: 'appScreenshotSets', id: targetSet.id } } },
-      },
-    });
-    const shotId = reserve.data.id;
-    for (const op of reserve.data.attributes?.uploadOperations ?? []) {
-      const headers = {};
-      for (const h of op.requestHeaders ?? []) {
-        if (h?.name && h?.value !== undefined) headers[h.name] = h.value;
-      }
-      const chunk = bytes.subarray(op.offset, op.offset + op.length);
-      const putResp = await fetch(op.url, { method: op.method || 'PUT', headers, body: chunk });
-      if (!putResp.ok) {
-        throw new Error(`Screenshot chunk upload failed for ${fileName} (HTTP ${putResp.status}).`);
-      }
-    }
-
-    await client.patch(`/v1/appScreenshots/${encodeURIComponent(shotId)}`, {
-      data: {
-        type: 'appScreenshots',
-        id: shotId,
-        attributes: { sourceFileChecksum: md5Hex, uploaded: true },
-      },
-    });
-
-    const deadline = Date.now() + timeoutMs;
-    let deliveryState = '';
-    while (true) {
-      const check = await client.get(`/v1/appScreenshots/${encodeURIComponent(shotId)}`);
-      const stateObj = check?.data?.attributes?.assetDeliveryState;
-      deliveryState = stateObj?.state ?? '';
-      if (deliveryState === 'COMPLETE') break;
-      if (deliveryState === 'FAILED') {
-        const errs = (stateObj?.errors ?? []).map((e) => e.description || e.code).join('; ');
-        throw new Error(`Apple rejected screenshot ${fileName}: ${errs || 'FAILED'}`);
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`Timed out waiting for screenshot ${fileName} (last state: ${deliveryState}).`);
-      }
-      await defaultSleep(3000);
-    }
-
-    uploaded.push({ id: shotId, fileName, bytes: bytes.length, state: deliveryState });
-  }
-
-  return {
-    appId: app.id,
-    versionId: version.id,
-    locale,
-    displayType,
-    screenshotSetId: targetSet.id,
-    uploaded,
   };
 }
 
@@ -1045,7 +692,7 @@ function parseArgs(argv) {
     replace: false,
     bundleId: '',
     contactFromBundleId: 'com.onepersonlab.link',
-    timeoutSec: 900,
+    timeoutSec: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -1104,7 +751,8 @@ async function main() {
         bundleId: cfg.bundleId,
         shortVersion: flags.version,
         buildNumber: flags.build,
-        timeoutSec: flags.timeoutSec,
+        timeoutMs: flags.timeoutSec == null ? undefined : flags.timeoutSec * 1000,
+        onProgress: (line) => console.log(line),
       }), null, 2));
       break;
     }
@@ -1117,6 +765,7 @@ async function main() {
         displayType: flags.displayType,
         dir: flags.dir,
         replace: flags.replace,
+        timeoutMs: flags.timeoutSec == null ? undefined : flags.timeoutSec * 1000,
       }), null, 2));
       break;
     }
