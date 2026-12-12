@@ -196,7 +196,38 @@ func (t *HealthTable) PutQualification(k QualificationKey, v QualificationResult
 	if v.At.IsZero() {
 		v.At = time.Now()
 	}
+	for existing := range t.qualification {
+		if existing != k &&
+			existing.ServiceID == k.ServiceID &&
+			existing.NodeUID == k.NodeUID &&
+			existing.ProbeVersion == k.ProbeVersion {
+			delete(t.qualification, existing)
+		}
+	}
 	t.qualification[k] = v
+}
+
+// PruneQualificationGenerations evicts cached qualification entries whose PolicySHA
+// or ProviderDigest belongs to retired configuration generations.
+func (t *HealthTable) PruneQualificationGenerations(activePolicySHA string, activeProviderDigests map[string]bool) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	pruned := 0
+	for k := range t.qualification {
+		policyStale := activePolicySHA != "" && k.PolicySHA != activePolicySHA
+		providerStale := len(activeProviderDigests) > 0 && k.ProviderDigest != "" && !activeProviderDigests[k.ProviderDigest]
+		if policyStale || providerStale {
+			delete(t.qualification, k)
+			pruned++
+		}
+	}
+	return pruned
+}
+
+func (t *HealthTable) QualificationLen() int {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return len(t.qualification)
 }
 
 func (t *HealthTable) GetQualification(k QualificationKey) (QualificationResult, bool) {
@@ -500,9 +531,22 @@ func (t *HealthTable) EvaluateCandidate(ctx context.Context, k QualificationKey,
 	return res, nil
 }
 
+var defaultLayer1ControllerClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: nil,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 32,
+		IdleConnTimeout:     60 * time.Second,
+	},
+}
+
 func RunLayer1(ctx context.Context, client *http.Client, controllerURL string, nodes []Node, cfg Layer1Config, table *HealthTable, onSample func(Sample)) error {
 	if client == nil {
-		client = &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+		client = defaultLayer1ControllerClient
 	}
 	if table == nil {
 		table = NewHealthTable()
@@ -944,6 +988,34 @@ func (e ProbeExecutor) Run(ctx context.Context, p ProbeSpec) (QualificationResul
 	return e.runHTTP(ctx, p, start)
 }
 
+const maxPooledProxyTransports = 128
+
+var (
+	proxyTransportsMu sync.Mutex
+	proxyTransports   = map[string]*http.Transport{}
+)
+
+func sharedProxyTransport(rawProxyURL string, pu *url.URL) *http.Transport {
+	proxyTransportsMu.Lock()
+	defer proxyTransportsMu.Unlock()
+	if tr, ok := proxyTransports[rawProxyURL]; ok {
+		return tr
+	}
+	if len(proxyTransports) >= maxPooledProxyTransports {
+		for k, old := range proxyTransports {
+			old.CloseIdleConnections()
+			delete(proxyTransports, k)
+			break
+		}
+	}
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = http.ProxyURL(pu)
+	base.DisableKeepAlives = true
+	base.TLSHandshakeTimeout = 10 * time.Second
+	proxyTransports[rawProxyURL] = base
+	return base
+}
+
 func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
 	var client http.Client
 	if e.Client != nil {
@@ -951,15 +1023,14 @@ func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
 	}
 	if e.ProxyURL != "" {
 		if pu, err := url.Parse(e.ProxyURL); err == nil {
-			var base *http.Transport
 			if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
-				base = tr.Clone()
+				base := tr.Clone()
+				base.Proxy = http.ProxyURL(pu)
+				base.DisableKeepAlives = true
+				client.Transport = base
 			} else {
-				base = http.DefaultTransport.(*http.Transport).Clone()
+				client.Transport = sharedProxyTransport(e.ProxyURL, pu)
 			}
-			base.Proxy = http.ProxyURL(pu)
-			base.DisableKeepAlives = true
-			client.Transport = base
 		}
 	}
 	if follow {
@@ -1070,10 +1141,18 @@ func (e ProbeExecutor) runTLS(ctx context.Context, p ProbeSpec, start time.Time)
 			}
 		}
 	}
+	deadline := time.Now().Add(e.Timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
+	hsCtx, cancel := context.WithTimeout(ctx, e.Timeout)
+	defer cancel()
 	tc := tls.Client(conn, cfg)
-	if err := tc.HandshakeContext(ctx); err != nil {
+	if err := tc.HandshakeContext(hsCtx); err != nil {
 		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
 	}
+	_ = conn.SetDeadline(time.Time{})
 	ok := true
 	return QualificationResult{
 		State:       Passed,
