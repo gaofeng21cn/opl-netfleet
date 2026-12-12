@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  classifySite,
   evaluateSiteSync,
   formatBillingLabel,
   formatMobileTopologySummary,
   formatSeatSummary,
   formatSiteOptionLabel,
   formatSourceDisplay,
+  siteHealthLabel,
   type FleetPolicy,
   type PublicMobileBundle,
   type Site,
@@ -21,7 +23,7 @@ export type PaletteAction = {
   title: string;
   meta: string;
   badge?: string;
-  badgeTone?: "online" | "attention" | "offline";
+  badgeTone?: "online" | "attention" | "offline" | "standby";
   run: () => void;
 };
 
@@ -113,13 +115,14 @@ export function CommandPaletteDialog({
       },
       ...sites.map((site) => {
         const sync = evaluateSiteSync(site, fleetPolicy);
+        const { health } = classifySite(site, fleetPolicy);
         return {
           id: `site-${site.id}`,
           group: "纳管站点" as const,
           title: formatSiteOptionLabel(site, sites),
           meta: `${sync.label} · 授权 ${site.grants.length} 条上游订阅`,
-          badge: site.online ? "在线" : "离线",
-          badgeTone: (site.online ? "online" : "offline") as "online" | "offline",
+          badge: siteHealthLabel(health),
+          badgeTone: health,
           run: () => onNavigateSite(site.id),
         };
       }),

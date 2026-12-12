@@ -1,4 +1,4 @@
-import type { RemoteCommandKind } from "../../contracts.js";
+import type { DeviceClass, RemoteCommandKind } from "../../contracts.js";
 import {
   formatMobileProfileSlug,
   formatMobileProfileTitle,
@@ -399,6 +399,27 @@ export function formatSiteOptionLabel(
   sites: Pick<Site, "id" | "name">[],
 ): string {
   return shouldShowSiteId(site, sites) ? `${site.name} · ${site.id}` : site.name;
+}
+
+export function isMobileSite(site: Pick<Site, "device_class">): boolean {
+  return site.device_class === "mobile";
+}
+
+export function isActiveVisibleSite(
+  site: Pick<Site, "device_class" | "online">,
+): boolean {
+  return !isMobileSite(site) || site.online;
+}
+
+export function formatDeviceClass(deviceClass?: DeviceClass): string {
+  switch (deviceClass) {
+    case "mobile":
+      return "移动设备";
+    case "desktop":
+      return "桌面端";
+    default:
+      return "路由器网关";
+  }
 }
 
 const TAIWAN_ICON = "🇨🇳";

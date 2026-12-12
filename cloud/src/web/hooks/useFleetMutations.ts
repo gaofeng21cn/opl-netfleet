@@ -119,12 +119,23 @@ export function useFleetMutations(options: {
   );
 
   const handleRenameSite = useCallback(
-    async (id: string, name: string): Promise<boolean> => {
-      const updated = await mutate<{ ok: true; id: string; name: string }>(
+    async (
+      id: string,
+      payload: { name: string; device_class?: "router" | "desktop" | "mobile" },
+    ): Promise<boolean> => {
+      const updated = await mutate<{
+        ok: true;
+        id: string;
+        name: string;
+        device_class?: string;
+      }>(
         `/sites/${id}`,
         "PUT",
-        { name },
-        `站点名称已更新为「${name}」。`,
+        {
+          name: payload.name,
+          ...(payload.device_class ? { device_class: payload.device_class } : {}),
+        },
+        `站点设置已更新为「${payload.name}」。`,
       );
       return !!updated;
     },

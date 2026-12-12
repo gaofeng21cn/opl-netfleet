@@ -1,4 +1,5 @@
 import type {
+  DeviceClass,
   FleetPolicy,
   MobileBundleInput,
   PublicMobileBundle,
@@ -37,7 +38,10 @@ export function AppDialogsHost(props: {
     name: string;
     issueToken: boolean;
   }) => Promise<boolean>;
-  onRenameSite: (id: string, name: string) => Promise<boolean>;
+  onRenameSite: (
+    id: string,
+    payload: { name: string; device_class?: DeviceClass },
+  ) => Promise<boolean>;
   onSaveSubscription: (payload: {
     id?: string;
     name: string;

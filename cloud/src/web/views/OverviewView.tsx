@@ -9,6 +9,8 @@ import {
   hasSoftwareUpdate,
   hasUnadoptedLocalSubscriptions,
   heartbeatEnabledEgresses,
+  isActiveVisibleSite,
+  isMobileSite,
   rttTier,
   shouldShowSiteId,
   siteHealthLabel,
@@ -66,6 +68,7 @@ export function OverviewView({
   const [filter, setFilter] = useState<SiteFilter>("all");
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>("table");
+  const [showDormantMobile, setShowDormantMobile] = useState(false);
   const [pinnedRules, setPinnedRules] = useState<Record<string, string[]>>(() =>
     loadPinnedRules(),
   );
@@ -87,9 +90,20 @@ export function OverviewView({
     });
   }
 
+  const dormantMobileSites = useMemo(
+    () => sites.filter((s) => isMobileSite(s) && !s.online),
+    [sites],
+  );
+  const displayPool = useMemo(
+    () => (showDormantMobile ? sites : sites.filter((s) => isActiveVisibleSite(s))),
+    [sites, showDormantMobile],
+  );
+
   const stats = useMemo(() => {
+    let persistentCount = 0;
     let onlineCount = 0;
     let offlineCount = 0;
+    let activeMobileCount = 0;
     let attentionCount = 0;
     let syncedCount = 0;
     let totalDownBps = 0;
@@ -108,12 +122,18 @@ export function OverviewView({
     let upgradingAnySite = false;
 
     for (const site of sites) {
+      const isMobile = isMobileSite(site);
       const classified = classifySite(site, fleetPolicy);
       const sync = evaluateSiteSync(site, fleetPolicy);
-      if (sync.synced) syncedCount += 1;
-      if (site.online) onlineCount += 1;
-      else if (site.snapshot) offlineCount += 1;
-      if (classified.health !== "online") {
+      if (isMobile) {
+        if (site.online) activeMobileCount += 1;
+      } else {
+        persistentCount += 1;
+        if (sync.synced) syncedCount += 1;
+        if (site.online) onlineCount += 1;
+        else if (site.snapshot) offlineCount += 1;
+      }
+      if (classified.health === "attention" || classified.health === "offline") {
         attentionCount += 1;
         attentionSites.push({
           site,
@@ -121,7 +141,7 @@ export function OverviewView({
           reasons: classified.reasons,
         });
       }
-      if (hasUnadoptedLocalSubscriptions(site)) {
+      if (isActiveVisibleSite(site) && hasUnadoptedLocalSubscriptions(site)) {
         unadoptedSites.push(site);
       }
       const latest = site.snapshot?.latest;
@@ -149,7 +169,7 @@ export function OverviewView({
         totalDownBps += latest.traffic.download_bps ?? 0;
         totalUpBps += latest.traffic.upload_bps ?? 0;
       }
-      if (latest) {
+      if (latest && (!isMobile || site.online)) {
         const activeEgresses = heartbeatEnabledEgresses(latest);
         activeExits += activeEgresses.length;
         for (const cap of activeEgresses) {
@@ -165,8 +185,10 @@ export function OverviewView({
     const medianRtt = rttList.length ? rttList[Math.floor(rttList.length / 2)] : null;
 
     return {
+      persistentCount,
       onlineCount,
       offlineCount,
+      activeMobileCount,
       attentionCount,
       totalDownBps,
       totalUpBps,
@@ -184,7 +206,7 @@ export function OverviewView({
 
   const filteredSites = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return sites.filter((site) => {
+    return displayPool.filter((site) => {
       const { health } = classifySite(site, fleetPolicy);
       if (filter !== "all" && health !== filter) return false;
       if (!needle) return true;
@@ -206,7 +228,7 @@ export function OverviewView({
         caps.toLowerCase().includes(needle)
       );
     });
-  }, [sites, fleetPolicy, filter, search]);
+  }, [displayPool, fleetPolicy, filter, search]);
 
   return (
     <div className="page-stack">
@@ -308,10 +330,13 @@ export function OverviewView({
         <div className="kpi-cell">
           <span className="kpi-label">在线网关</span>
           <strong className="kpi-value tabular">
-            {stats.onlineCount} / {sites.length}
+            {stats.onlineCount} / {stats.persistentCount}
           </strong>
           <span className="kpi-sub muted tabular">
             {stats.syncedCount} 台配置一致 · {stats.offlineCount} 台离线
+            {stats.activeMobileCount > 0
+              ? ` · ${stats.activeMobileCount} 台移动设备使用中`
+              : ""}
           </span>
         </div>
         <div className="kpi-cell">
@@ -429,6 +454,18 @@ export function OverviewView({
                 ),
               )}
             </div>
+            {dormantMobileSites.length > 0 && (
+              <button
+                type="button"
+                className={showDormantMobile ? "pill-btn is-active" : "pill-btn"}
+                aria-pressed={showDormantMobile}
+                onClick={() => setShowDormantMobile((prev) => !prev)}
+              >
+                {showDormantMobile
+                  ? `隐藏休眠移动设备 (${dormantMobileSites.length})`
+                  : `显示休眠移动设备 (${dormantMobileSites.length})`}
+              </button>
+            )}
             <div className="search-input-wrap">
               <IconSearch />
               <label htmlFor="site-filter-search" className="sr-only">
@@ -487,20 +524,38 @@ export function OverviewView({
             </button>
           </div>
         ) : filteredSites.length === 0 ? (
-          <div className="empty-state">
-            <h3>没有符合筛选条件的站点</h3>
-            <p className="muted">可清空搜索词或切换状态筛选标签查看全部网关。</p>
-            <button
-              type="button"
-              className="btn secondary"
-              onClick={() => {
-                setFilter("all");
-                setSearch("");
-              }}
-            >
-              重置筛选
-            </button>
-          </div>
+          !showDormantMobile &&
+          dormantMobileSites.length > 0 &&
+          displayPool.length === 0 ? (
+            <div className="empty-state">
+              <h3>当前无在线或常驻网关</h3>
+              <p className="muted">
+                已有 {dormantMobileSites.length} 台已授权移动设备处于休眠状态，将在启用隧道或同步时自动显示。
+              </p>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setShowDormantMobile(true)}
+              >
+                显示休眠移动设备 ({dormantMobileSites.length})
+              </button>
+            </div>
+          ) : (
+            <div className="empty-state">
+              <h3>没有符合筛选条件的站点</h3>
+              <p className="muted">可清空搜索词或切换状态筛选标签查看全部网关。</p>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => {
+                  setFilter("all");
+                  setSearch("");
+                }}
+              >
+                重置筛选
+              </button>
+            </div>
+          )
         ) : viewMode === "table" ? (
           <div
             tabIndex={0}
@@ -548,6 +603,9 @@ export function OverviewView({
                             <span className="mono-xs muted">{site.id}</span>
                           )}
                         </button>
+                        {isMobileSite(site) && (
+                          <span className="exit-chip">移动设备</span>
+                        )}
                       </th>
                       <td data-label="在线状态">
                         <span className={`status-pill is-${health}`}>
@@ -675,6 +733,9 @@ export function OverviewView({
                         </button>
                       </h3>
                       <div className="inline-actions">
+                        {isMobileSite(site) && (
+                          <span className="exit-chip">移动设备</span>
+                        )}
                         {shouldShowSiteId(site, sites) && (
                           <code className="mono-xs muted">{site.id}</code>
                         )}

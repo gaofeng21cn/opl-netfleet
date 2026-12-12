@@ -2,6 +2,8 @@ import type { RefObject } from "react";
 import {
   classifySite,
   formatSiteOptionLabel,
+  isMobileSite,
+  siteHealthLabel,
   type AuthUser,
   type FleetPolicy,
   type PublicMobileBundle,
@@ -178,6 +180,7 @@ export function AppSidebar({
           <div className="nav-site-list">
             {sites.map((site) => {
               const { health } = classifySite(site, fleetPolicy);
+              const isMobile = isMobileSite(site);
               const selected =
                 route.page === "site" && route.siteId === site.id;
               const label = formatSiteOptionLabel(site, sites);
@@ -190,7 +193,7 @@ export function AppSidebar({
                     selected ? "nav-sub-item is-active" : "nav-sub-item"
                   }
                   aria-current={selected ? "page" : undefined}
-                  title={`${label}（${site.online ? "在线" : "离线"}）`}
+                  title={`${label}${isMobile ? " · 移动设备" : ""}（${siteHealthLabel(health)}）`}
                   onClick={() => onNavigate({ page: "site", siteId: site.id })}
                 >
                   <span
@@ -200,7 +203,10 @@ export function AppSidebar({
                   <span className="nav-site-monogram" aria-hidden="true">
                     {initial}
                   </span>
-                  <span className="nav-site-name">{label}</span>
+                  <span className="nav-site-name">
+                    {label}
+                    {isMobile ? " · 移动" : ""}
+                  </span>
                 </button>
               );
             })}
@@ -346,6 +352,7 @@ export function AppTopbar({
                     </div>
                     {sites.map((item) => {
                       const itemHealth = classifySite(item, fleetPolicy).health;
+                      const isMobile = isMobileSite(item);
                       const current = item.id === activeSite.id;
                       return (
                         <button
@@ -365,9 +372,10 @@ export function AppTopbar({
                           />
                           <span className="crumb-site-option-name">
                             {formatSiteOptionLabel(item, sites)}
+                            {isMobile ? " · 移动" : ""}
                           </span>
                           <span className="mono-xs muted">
-                            {item.online ? "在线" : "离线"}
+                            {siteHealthLabel(itemHealth)}
                           </span>
                         </button>
                       );
@@ -488,6 +496,7 @@ export function AppTopbar({
 export function AppStatusbar({
   onlineSites,
   totalSites,
+  activeMobileSites = 0,
   syncedSites,
   totalSources,
   activeMobileCount,
@@ -497,6 +506,7 @@ export function AppStatusbar({
 }: {
   onlineSites: number;
   totalSites: number;
+  activeMobileSites?: number;
   syncedSites: number;
   totalSources: number;
   activeMobileCount: number;
@@ -509,15 +519,16 @@ export function AppStatusbar({
       <div className="statusbar-left tabular">
         <span
           className={
-            onlineSites === totalSites && totalSites > 0
+            onlineSites === totalSites && (totalSites > 0 || activeMobileSites > 0)
               ? "status-dot is-online"
               : "status-dot is-warn"
           }
           aria-hidden="true"
         />
         <span>
-          {onlineSites}/{totalSites} 站点在线 · {syncedSites} 配置一致 ·{" "}
-          {totalSources} 条上游订阅 · {activeMobileCount}/{totalMobileBundles} 移动订阅已启用
+          {onlineSites}/{totalSites} 网关在线
+          {activeMobileSites > 0 ? ` · ${activeMobileSites} 台移动设备活跃` : ""}
+          {` · ${syncedSites} 配置一致 · ${totalSources} 条上游订阅 · ${activeMobileCount}/${totalMobileBundles} 移动订阅已启用`}
         </span>
       </div>
       <div className="statusbar-right mono-xs muted">

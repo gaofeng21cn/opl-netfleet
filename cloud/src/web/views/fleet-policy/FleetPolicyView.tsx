@@ -6,6 +6,7 @@ import {
   createRecommendedFleetPolicy,
   formatReceiptTime,
   importFleetPolicyFromSite,
+  isActiveVisibleSite,
   isPolicySynced,
   type FleetPolicy,
   type FleetPolicyEgress,
@@ -223,6 +224,11 @@ export function FleetPolicyView({
     () => sites.filter((s) => !!s.snapshot?.latest.policy_summary),
     [sites],
   );
+  const visiblePolicySites = useMemo(
+    () => sites.filter((s) => isActiveVisibleSite(s)),
+    [sites],
+  );
+  const dormantMobileCount = sites.length - visiblePolicySites.length;
 
   function addRoutingRule(event: FormEvent) {
     event.preventDefault();
@@ -301,8 +307,8 @@ export function FleetPolicyView({
           )}
         </div>
         <div className="fleet-sync-strip">
-          {sites.length > 0 ? (
-            sites.map((site) => {
+          {visiblePolicySites.length > 0 ? (
+            visiblePolicySites.map((site) => {
               const synced = isPolicySynced(site, policy);
               const appliedRev =
                 site.snapshot?.latest.applied_policy_revision ?? 0;
@@ -336,9 +342,14 @@ export function FleetPolicyView({
                 </button>
               );
             })
-          ) : (
+          ) : dormantMobileCount === 0 ? (
             <span className="muted mono-xs">
               暂无已接入网关，保存后的统一策略将在设备配对上线后自动下发。
+            </span>
+          ) : null}
+          {dormantMobileCount > 0 && (
+            <span className="mono-xs muted">
+              另有 {dormantMobileCount} 台移动设备休眠中，下次使用时将自动同步
             </span>
           )}
         </div>

@@ -9,6 +9,7 @@ import {
   formatSiteOptionLabel,
   formatSourceDisplay,
   formatUserAgent,
+  isMobileSite,
   type AggregatedSourceQuota,
   type FleetPolicy,
   type Site,
@@ -337,6 +338,9 @@ export function SubscriptionsView({
                           </span>
                           <span className="mono-xs muted">{sync.label}</span>
                         </button>
+                        {isMobileSite(site) && (
+                          <span className="exit-chip">移动设备</span>
+                        )}
                       </th>
                       {sources.map((source) => {
                         const checked = draft.includes(source.id);

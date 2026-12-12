@@ -211,6 +211,27 @@ test("enroll auto-grants seat-eligible subscriptions, assigns buyout->reserve, h
       },
     );
     assert.equal(badScopeEnroll.status, 401);
+
+    // 5) overview exposes persisted device_class for desktop, router, and mobile sites.
+    const overviewRes = await app.overview(adminAuth);
+    assert.equal(overviewRes.status, 200);
+    const listedSites = (
+      overviewRes.body as {
+        sites: Array<{ id: string; device_class?: string }>;
+      }
+    ).sites;
+    assert.equal(
+      listedSites.find((s) => s.id === enrollBody.site_id)?.device_class,
+      "desktop",
+    );
+    assert.equal(
+      listedSites.find((s) => s.id === optOutBody.site_id)?.device_class,
+      "router",
+    );
+    assert.equal(
+      listedSites.find((s) => s.id === humanBody.site_id)?.device_class,
+      "mobile",
+    );
   } finally {
     delete process.env.OPL_NETFLEET_CLOUD_MASTER_KEY_FILE;
     delete process.env.OPL_NETFLEET_CLOUD_SESSION_KEY_FILE;

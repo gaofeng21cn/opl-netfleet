@@ -3,6 +3,7 @@ import type {
   CommandReceipt,
   CustomService,
   CustomServiceRule,
+  DeviceClass,
   FleetPolicy,
   FleetPolicyEgress,
   FleetPolicyInput,
@@ -24,6 +25,7 @@ import type {
 export type {
   CustomService,
   CustomServiceRule,
+  DeviceClass,
   FleetPolicy,
   FleetPolicyEgress,
   FleetPolicyInput,
@@ -43,6 +45,7 @@ export type Site = {
   id: string;
   name: string;
   device_id?: string;
+  device_class?: DeviceClass;
   revision: number;
   config_revision?: number;
   grants: string[];
@@ -119,7 +122,7 @@ export type Verb = "GET" | "POST" | "PUT" | "DELETE";
 export type ThemeMode = "system" | "light" | "dark";
 export type SiteFilter = "all" | "online" | "attention" | "offline";
 export type ViewMode = "table" | "cards";
-export type SiteHealth = "online" | "attention" | "offline";
+export type SiteHealth = "online" | "attention" | "offline" | "standby";
 
 export type FleetActionResult = {
   ok: true;

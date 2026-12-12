@@ -61,6 +61,11 @@ Keywords (`<= 100` chars):
 > - China mainland (`CHN`) and France (`FRA`) are excluded from App Store distribution availability.
 > - There are no in-app purchases, no ads, and no third-party analytics SDKs.
 >
+> **VPN Functionality & Data Disclosure (Guideline 2.1.0):**
+> - **What user information is the app collecting using VPN?** None. OPL NetFleet does not collect any user information through its `NEPacketTunnelProvider` (VPN) functionality. All packet routing, DNS resolution, rule matching, and egress health checks execute strictly on-device based on the user's own local configuration or self-hosted gateway rules. Browsing history, DNS queries, HTTP/TLS payloads, destination IPs, connection logs, and personal identifiers are never collected, logged remotely, or transmitted to the developer.
+> - **For what purposes are you collecting this information?** Not applicable—no user information is collected via VPN. `NEPacketTunnelProvider` is used solely on-device to apply user-configured rule-based routing for the user's own endpoints and self-hosted gateways (OpenWrt routers or macOS), display local diagnostics, and support on-device `NEOnDemandRule` trusted Wi-Fi auto-bypass (SSIDs stay on-device and are never collected for analytics or tracking). Optional OPL Cloud sign-in only syncs user-owned routing policies across personal devices and never receives VPN traffic or browsing data.
+> - **Will the data be shared with any third parties, and where is it stored?** No. Because no user data is collected via VPN, none is sold, shared, or stored on developer or third-party servers. User-created routing rulesets and preferences are stored strictly on-device inside the iOS App Group container (`group.com.onepersonlab.netfleet`, protected by iOS Data Protection) and are permanently deleted upon uninstall. Privacy Policy: https://github.com/gaofeng21cn/opl-netfleet/blob/main/docs/privacy-policy.md
+>
 > **Offline Demo Mode (No account, server, or credentials required for review):**
 > 1. Launch OPL NetFleet and tap **"离线体验（演示模式）"** on the **概览** (Overview) tab to explore the complete offline simulation with no sign-in required.
 > 2. Inspect runtime status, memory indicator, trusted Wi-Fi quick toggle, and egress status cards on **概览**.

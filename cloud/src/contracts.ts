@@ -332,6 +332,7 @@ export type Snapshot = {
   latest: Heartbeat;
   trend: Trend[];
 };
+export type DeviceClass = "router" | "desktop" | "mobile";
 export type Site = {
   id: string;
   name: string;
@@ -344,6 +345,7 @@ export type Site = {
   command_receipts?: CommandReceipt[];
   burst_until?: number;
   device_id?: string;
+  device_class?: DeviceClass;
   token_hash?: string;
 };
 export type SubscriptionSeatHolder = {
