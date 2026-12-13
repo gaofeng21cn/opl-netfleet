@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	buildVersion = "1.3.2"
+	buildVersion = "1.3.3"
 	nextHandle   atomic.Int64
 	handlesMu    sync.RWMutex
 	handles      = map[int64]*appletunnel.Engine{}
