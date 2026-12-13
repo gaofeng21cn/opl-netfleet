@@ -572,7 +572,7 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		}
 	}
 	latURL := extractString(p.Checks, "latency", "url", "https://www.gstatic.com/generate_204")
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.1.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
 	if a.probes != nil {
 		probes = *a.probes
 	}
@@ -623,6 +623,7 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 	})
 	if selErr == nil {
 		if targetEgressID == "" {
+			a.lastQualCheck = time.Now()
 			api.RecordRoundEvidenceWithQuota(a.health, a.ledger, a.manifest, a.rec.Snapshot().Routes, quota, time.Now())
 			_ = a.ledger.Flush(false)
 		} else {

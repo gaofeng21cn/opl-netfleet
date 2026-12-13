@@ -28,7 +28,7 @@ export const BUILTIN_PROBE_CATALOG: BuiltinProbeCatalogItem[] = [
     egressGroup: "gemini",
     defaultEnabled: true,
     defaultMode: "required",
-    summary: "notebooklm.google.com 严格 301/302 校验（防假阳性与送中节点）",
+    summary: "notebooklm.google.com 3 并发新鲜连接严格 301/302 校验（防轮转出口/双栈分裂与送中节点）",
   },
   {
     id: "ai-openai",

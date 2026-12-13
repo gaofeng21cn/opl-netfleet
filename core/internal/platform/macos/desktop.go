@@ -115,6 +115,7 @@ type DesktopApp struct {
 	logWatcher       *reconciler.LogWatcher
 	healthStreaks    map[string]int
 	healthFailoverAt map[string]time.Time
+	lastQualCheck    time.Time
 	webToken         string
 	origin           string
 	originHost       string
@@ -141,7 +142,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		return nil, errors.New("state directory is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "1.3.1"
+		opts.Version = "1.3.2"
 	}
 	if opts.CorePath == "" && opts.RuntimeRoot != "" {
 		opts.CorePath = filepath.Join(opts.RuntimeRoot, "bin", "mihomo")
@@ -556,9 +557,18 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 				if a.slotPool != nil && now.Sub(lastSelect) >= selEvery {
 					_ = a.runSelectionLocked(ctx)
 					lastSelect = time.Now()
+					a.lastQualCheck = lastSelect
 				} else if lastHealth.IsZero() || now.Sub(lastHealth) >= 45*time.Second {
 					lastHealth = now
 					a.checkActiveNodeHealthLocked(ctx, now)
+				}
+				if a.slotPool != nil {
+					if a.lastQualCheck.IsZero() {
+						a.lastQualCheck = now
+					} else if now.Sub(a.lastQualCheck) >= 3*time.Minute {
+						a.lastQualCheck = now
+						a.checkActiveNodeQualificationLocked(ctx, now)
+					}
 				}
 			}
 			a.actionMu.Unlock()
@@ -797,6 +807,62 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 		if triggered {
 			a.healthStreaks[full] = 0
 		}
+	}
+}
+
+func (a *DesktopApp) checkActiveNodeQualificationLocked(ctx context.Context, now time.Time) {
+	if a.rec == nil || a.manifest == nil || a.slotPool == nil {
+		return
+	}
+	p, _, err := policy.NewStore(a.policyPath).Read()
+	if err != nil || !p.Main.Enabled {
+		return
+	}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
+	if a.probes != nil {
+		probes = *a.probes
+	}
+	probes = prober.MergePackage(probes, p.ServiceProbes)
+	dp := prober.DefaultDebouncePolicy()
+	dp.Now = func() time.Time { return now }
+	denials, err := a.rec.CheckActiveQualifications(ctx, reconciler.ActiveQualificationOptions{
+		Policy:   p,
+		Manifest: *a.manifest,
+		Probes:   probes,
+		Health:   a.health,
+		SlotPool: a.slotPool,
+		Debounce: dp,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil || len(denials) == 0 {
+		return
+	}
+	if a.healthFailoverAt == nil {
+		a.healthFailoverAt = map[string]time.Time{}
+	}
+	for _, item := range denials {
+		if item.EgressID == "" {
+			continue
+		}
+		if last := a.healthFailoverAt[item.EgressID]; !last.IsZero() && now.Sub(last) < 60*time.Second {
+			continue
+		}
+		a.healthFailoverAt[item.EgressID] = now
+		nodeKey := item.Leaf
+		if item.NodeUID != "" {
+			nodeKey = item.NodeUID
+		}
+		if a.ledger != nil && a.ledger.ObserveFailoverForNode(item.ProviderID, item.RegionID, nodeKey, now) {
+			a.health.RecordTimelineFailover(item.ProviderID, item.RegionID, now)
+		}
+		a.apiSrv.EmitEvent("egress.failover", "活动节点服务资格实测被拒，已触发同区优先重选", map[string]any{
+			"egress_id": item.EgressID,
+			"leaf":      item.Leaf,
+			"probe_id":  item.ProbeID,
+			"reason":    item.Reason,
+			"trigger":   "qualification_denied",
+		})
+		_ = a.runSelectionTargetLocked(ctx, item.EgressID)
 	}
 }
 

@@ -682,3 +682,151 @@ func TestGeminiRegionProbeRejectsGeoRedirectAndFakeKeyFalsePositive(t *testing.T
 		}
 	}
 }
+
+func TestHTTPMultiSampleSplitExitDeniesAndBlipTolerates(t *testing.T) {
+	var call atomic.Int32
+	var scenario atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := call.Add(1)
+		switch scenario.Load() {
+		case 0: // 2 Passed + 1 Denied -> MUST immediately return Denied (zero tolerance for split NAT pool)
+			if n == 2 {
+				w.Header().Set("Location", "https://notebooklm.google?location=unsupported")
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			w.Header().Set("Location", "https://notebook.google.com/")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 1: // 3 Passed -> Passed
+			w.Header().Set("Location", "https://notebook.google.com/")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 2: // 2 Passed + 1 Unknown (503) -> Passed (quorum 2/3, blip tolerant)
+			if n == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Location", "https://notebook.google.com/")
+			w.WriteHeader(http.StatusMovedPermanently)
+		case 3: // 1 Passed + 2 Unknown -> Unknown
+			if n == 1 {
+				w.Header().Set("Location", "https://notebook.google.com/")
+				w.WriteHeader(http.StatusMovedPermanently)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer srv.Close()
+
+	spec := ProbeSpec{
+		ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http", TimeoutMS: 2000,
+		HTTPSteps: []HTTPStep{{
+			Name: "gemini-region", Method: "GET", URL: srv.URL + "/", Samples: 3,
+			StepRules: []MatchRule{
+				{Verdict: Denied, Reason: "gemini_location_restricted", StopOnMatch: true, StatusIn: []int{301, 302}, RedirectURLRegex: `location=unsupported`},
+				{Verdict: Passed, Reason: "gemini_supported", StopOnMatch: true, StatusIn: []int{301, 302}, RedirectURLRegex: `notebook\.google\.com`},
+			},
+		}},
+	}
+
+	scenario.Store(0)
+	call.Store(0)
+	res, err := (ProbeExecutor{}).Run(context.Background(), spec)
+	if err != nil || res.State != Denied || res.Reason != "gemini_location_restricted" {
+		t.Fatalf("split exit (2 pass + 1 denied) must return Denied, got %+v err=%v", res, err)
+	}
+
+	scenario.Store(1)
+	call.Store(0)
+	res, err = (ProbeExecutor{}).Run(context.Background(), spec)
+	if err != nil || res.State != Passed || res.Reason != "gemini_supported" {
+		t.Fatalf("clean 3/3 pass must return Passed, got %+v err=%v", res, err)
+	}
+
+	scenario.Store(2)
+	call.Store(0)
+	res, err = (ProbeExecutor{}).Run(context.Background(), spec)
+	if err != nil || res.State != Passed {
+		t.Fatalf("2 pass + 1 transient unknown must tolerate blip and return Passed, got %+v err=%v", res, err)
+	}
+
+	scenario.Store(3)
+	call.Store(0)
+	res, err = (ProbeExecutor{}).Run(context.Background(), spec)
+	if err != nil || res.State != Unknown {
+		t.Fatalf("1 pass + 2 unknown must return Unknown, got %+v err=%v", res, err)
+	}
+}
+
+func TestDeniedEscalatingCooldownAndInUsePassedTTL(t *testing.T) {
+	tbl := NewHealthTable()
+	now := time.Unix(1_700_000_000, 0)
+	dp := DefaultDebouncePolicy()
+	dp.Now = func() time.Time { return now }
+
+	k := QualificationKey{PolicySHA: "p", ProviderDigest: "d", ServiceID: "gemini:ai-gemini", NodeUID: "jp8", ProbeVersion: "1.2.0"}
+
+	// 1. InUsePassedTTL shortens Passed cache for active node (3m) while idle cache lasts 30m.
+	tbl.PutQualification(k, QualificationResult{State: Passed, Reason: "ok", At: now})
+	now = now.Add(3*time.Minute + time.Second)
+	if _, ok := tbl.CachedQualification(k, true, dp); ok {
+		t.Fatalf("expected active inUse Passed cache to expire after 3m InUsePassedTTL")
+	}
+	if _, ok := tbl.CachedQualification(k, false, dp); !ok {
+		t.Fatalf("expected idle Passed cache to stay valid at 3m under 30m SelectionTTL")
+	}
+
+	// 2. Escalating Denied cooldown: 5m -> (intervening transient pass within 6h) -> 15m -> 45m -> 2h cap.
+	now = now.Add(time.Minute)
+	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
+	if res, ok := tbl.GetQualification(k); !ok || res.DeniedStreak != 1 {
+		t.Fatalf("expected DeniedStreak=1, got %+v", res)
+	}
+	now = now.Add(4 * time.Minute)
+	if _, ok := tbl.CachedQualification(k, false, dp); !ok {
+		t.Fatalf("expected streak=1 denied cached at 4m (<5m)")
+	}
+	now = now.Add(61 * time.Second)
+	if _, ok := tbl.CachedQualification(k, false, dp); ok {
+		t.Fatalf("expected streak=1 denied expired after 5m")
+	}
+
+	// Flapping node passes once transiently, then denies again within 6h -> must escalate to streak=2 (15m).
+	tbl.PutQualification(k, QualificationResult{State: Passed, Reason: "blip_pass", At: now})
+	now = now.Add(3 * time.Minute)
+	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
+	if res, ok := tbl.GetQualification(k); !ok || res.DeniedStreak != 2 {
+		t.Fatalf("expected DeniedStreak=2 after flapping, got %+v", res)
+	}
+	now = now.Add(14 * time.Minute)
+	if _, ok := tbl.CachedQualification(k, false, dp); !ok {
+		t.Fatalf("expected streak=2 denied still cached at 14m (<15m)")
+	}
+	now = now.Add(2 * time.Minute)
+	if _, ok := tbl.CachedQualification(k, false, dp); ok {
+		t.Fatalf("expected streak=2 denied expired at 16m (>15m)")
+	}
+
+	// Streak=3 -> 45m; Streak=4 -> 2h cap.
+	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
+	now = now.Add(44 * time.Minute)
+	if _, ok := tbl.CachedQualification(k, false, dp); !ok {
+		t.Fatalf("expected streak=3 denied still cached at 44m (<45m)")
+	}
+	now = now.Add(2 * time.Minute)
+	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
+	if res, ok := tbl.GetQualification(k); !ok || res.DeniedStreak != 4 {
+		t.Fatalf("expected DeniedStreak=4, got %+v", res)
+	}
+	now = now.Add(119 * time.Minute)
+	if _, ok := tbl.CachedQualification(k, false, dp); !ok {
+		t.Fatalf("expected streak=4 denied still cached at 119m (<2h cap)")
+	}
+
+	// 3. After >=6h clean window, DeniedStreak decays back to 1 (5m).
+	now = now.Add(6*time.Hour + time.Minute)
+	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
+	if res, ok := tbl.GetQualification(k); !ok || res.DeniedStreak != 1 {
+		t.Fatalf("expected DeniedStreak decayed back to 1 after >6h, got %+v", res)
+	}
+}

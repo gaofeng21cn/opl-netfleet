@@ -39,9 +39,10 @@ type DaemonOptions struct {
 	DirectCDNAddr        string
 	DirectCDNRuntimePath string
 	GatewayCfg           *GatewayConfig
-	PollInterval         time.Duration
-	HealthCheckInterval  time.Duration
-	Layer1Timeout        time.Duration
+	PollInterval               time.Duration
+	HealthCheckInterval        time.Duration
+	QualificationCheckInterval time.Duration
+	Layer1Timeout              time.Duration
 }
 
 // Daemon hosts the long-lived OpenWrt control plane on /var/run/opl-netfleet/netfleetd.sock.
@@ -85,6 +86,8 @@ type Daemon struct {
 	healthNow                     func() time.Time
 	healthCooldown                time.Duration
 	lastHealthCheck               time.Time
+	lastQualCheck                 time.Time
+	qualCheckFn                   func(context.Context, uint64) ([]reconciler.ActiveQualificationDenial, error)
 	speedTracker                  *reconciler.TrafficSpeedTracker
 	logWatcher                    *reconciler.LogWatcher
 	postUpgradeRecompileAttempted bool
@@ -114,7 +117,7 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 			}
 		}
 		if opts.Version == "" {
-			opts.Version = "1.3.1"
+			opts.Version = "1.3.2"
 		}
 	}
 	if err := ensurePrivateDir(opts.StateDir); err != nil {
@@ -561,6 +564,13 @@ func (d *Daemon) healthInterval() time.Duration {
 		return d.opts.HealthCheckInterval
 	}
 	return 45 * time.Second
+}
+
+func (d *Daemon) qualificationInterval() time.Duration {
+	if d.opts.QualificationCheckInterval > 0 {
+		return d.opts.QualificationCheckInterval
+	}
+	return 3 * time.Minute
 }
 
 func (d *Daemon) currentGeneration() uint64 {

@@ -391,3 +391,104 @@ func TestDaemonBypassFWMarkDefaultsAndExplicitOverride(t *testing.T) {
 		t.Fatalf("expected first explicit bypass_fwmark token, got %q", got)
 	}
 }
+
+func TestDaemonActiveQualificationDenialTriggersTargetedFailoverAndCooldown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			_, _ = w.Write([]byte(`{"version":"v1.19.30"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	d := newTestDaemonForHA(t, srv)
+	leaf := "[p1] jp-08"
+	d.manifest = &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{UID: "p1:jp-08", ProviderID: "p1", Name: "jp-08", RegionID: "jp", Role: "primary"},
+		},
+		RouteUnits: []compiler.RouteUnit{
+			{ID: "ru-gemini", EgressID: "gemini", Name: "Gemini", Group: "Gemini", RequiredProbeIDs: []string{"ai-gemini"}},
+		},
+	}
+	if err := d.rec.SetRoutes(context.Background(), []reconciler.RouteState{{
+		ID:           "ru-gemini",
+		EgressID:     "gemini",
+		Name:         "Gemini",
+		ProviderID:   "p1",
+		RegionID:     "jp",
+		SelectedLeaf: leaf,
+		DataPath:     "preferred",
+		State:        "normal",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1700005000, 0)
+	d.healthNow = func() time.Time { return now }
+
+	var reselectMu sync.Mutex
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselectMu.Lock()
+		reselected = append(reselected, egressID)
+		reselectMu.Unlock()
+		return nil
+	}
+	d.qualCheckFn = func(context.Context, uint64) ([]reconciler.ActiveQualificationDenial, error) {
+		return []reconciler.ActiveQualificationDenial{{
+			EgressID:   "gemini",
+			Leaf:       leaf,
+			NodeUID:    "p1:jp-08",
+			ProviderID: "p1",
+			RegionID:   "jp",
+			ProbeID:    "ai-gemini",
+			Reason:     "gemini_location_restricted",
+		}}, nil
+	}
+
+	if err := d.runBackground(context.Background(), func(ctx context.Context, gen uint64) error {
+		return d.checkActiveNodeQualification(ctx, gen)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reselectMu.Lock()
+	got := append([]string(nil), reselected...)
+	reselectMu.Unlock()
+	if len(got) != 1 || got[0] != "gemini" {
+		t.Fatalf("expected targeted failover for gemini, got %v", got)
+	}
+
+	// Transport NodeStability must remain clean so other egresses (e.g. overseas) are not penalized.
+	if d.health.EffectiveFail("p1:jp-08", now) > 0 {
+		t.Fatalf("service geo denial must not penalize global transport FailEWMA, got %.3f", d.health.EffectiveFail("p1:jp-08", now))
+	}
+
+	// Repeat call inside 60s healthCooldown must be suppressed.
+	now = now.Add(20 * time.Second)
+	if err := d.runBackground(context.Background(), func(ctx context.Context, gen uint64) error {
+		return d.checkActiveNodeQualification(ctx, gen)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reselectMu.Lock()
+	gotLen := len(reselected)
+	reselectMu.Unlock()
+	if gotLen != 1 {
+		t.Fatalf("expected cooldown to suppress duplicate qualification failover, got %d calls", gotLen)
+	}
+
+	foundTrigger := false
+	for _, ev := range d.apiSrv.EventsPayload(nil).Events {
+		if ev.Kind == "egress.failover" || ev.Action == "egress.failover" {
+			if det, ok := ev.Detail.(map[string]any); ok && det["trigger"] == "qualification_denied" {
+				foundTrigger = true
+				break
+			}
+		}
+	}
+	if !foundTrigger {
+		t.Fatalf("expected egress.failover event with trigger=qualification_denied, got %+v", d.apiSrv.EventsPayload(nil).Events)
+	}
+}

@@ -68,17 +68,31 @@ type Sample struct {
 
 type DebouncePolicy struct {
 	SelectionTTL      time.Duration
+	InUsePassedTTL    time.Duration
 	DeniedCooldown    time.Duration
+	MaxDeniedCooldown time.Duration
+	DeniedDecayWindow time.Duration
 	UnknownBackoff    time.Duration
 	UnknownRetryDelay time.Duration
 	UnknownGraceLimit int
 	Now               func() time.Time
 }
 
+const (
+	defaultInUsePassedTTL    = 3 * time.Minute
+	defaultMaxDeniedCooldown = 2 * time.Hour
+	defaultDeniedDecayWindow = 6 * time.Hour
+	maxDeniedStreakCap       = 8
+	maxHTTPStepSamples       = 5
+)
+
 func DefaultDebouncePolicy() DebouncePolicy {
 	return DebouncePolicy{
 		SelectionTTL:      30 * time.Minute,
+		InUsePassedTTL:    defaultInUsePassedTTL,
 		DeniedCooldown:    300 * time.Second,
+		MaxDeniedCooldown: defaultMaxDeniedCooldown,
+		DeniedDecayWindow: defaultDeniedDecayWindow,
 		UnknownBackoff:    30 * time.Second,
 		UnknownRetryDelay: 2 * time.Second,
 		UnknownGraceLimit: 1,
@@ -196,12 +210,49 @@ func (t *HealthTable) PutQualification(k QualificationKey, v QualificationResult
 	if v.At.IsZero() {
 		v.At = time.Now()
 	}
-	for existing := range t.qualification {
+	prevStreak := 0
+	var prevDeniedAt time.Time
+	recordPrev := func(cur QualificationResult) {
+		if cur.DeniedStreak > prevStreak {
+			prevStreak = cur.DeniedStreak
+		}
+		if cur.LastDeniedAt.After(prevDeniedAt) {
+			prevDeniedAt = cur.LastDeniedAt
+		}
+	}
+	if cur, ok := t.qualification[k]; ok {
+		recordPrev(cur)
+	}
+	for existing, cur := range t.qualification {
 		if existing != k &&
 			existing.ServiceID == k.ServiceID &&
 			existing.NodeUID == k.NodeUID &&
 			existing.ProbeVersion == k.ProbeVersion {
+			recordPrev(cur)
 			delete(t.qualification, existing)
+		}
+	}
+	if !prevDeniedAt.IsZero() && v.At.Sub(prevDeniedAt) >= defaultDeniedDecayWindow {
+		prevStreak = 0
+		prevDeniedAt = time.Time{}
+	}
+	if v.State == Denied {
+		nextStreak := prevStreak + 1
+		if nextStreak > maxDeniedStreakCap {
+			nextStreak = maxDeniedStreakCap
+		}
+		if v.DeniedStreak < nextStreak {
+			v.DeniedStreak = nextStreak
+		}
+		if v.LastDeniedAt.IsZero() {
+			v.LastDeniedAt = v.At
+		}
+	} else {
+		if v.DeniedStreak == 0 && prevStreak > 0 {
+			v.DeniedStreak = prevStreak
+		}
+		if v.LastDeniedAt.IsZero() && !prevDeniedAt.IsZero() {
+			v.LastDeniedAt = prevDeniedAt
 		}
 	}
 	t.qualification[k] = v
@@ -458,6 +509,31 @@ func (t *HealthTable) RecordLayer1Round(nodes []Node, quotaByProv map[string]str
 	}
 }
 
+func effectiveDeniedCooldown(dp DebouncePolicy, streak int) time.Duration {
+	base := dp.DeniedCooldown
+	if base <= 0 {
+		return 0
+	}
+	maxCooldown := dp.MaxDeniedCooldown
+	if maxCooldown <= base || streak <= 1 {
+		return base
+	}
+	cd := base
+	for i := 1; i < streak; i++ {
+		if cd >= maxCooldown {
+			return maxCooldown
+		}
+		if cd > maxCooldown/3 {
+			return maxCooldown
+		}
+		cd *= 3
+	}
+	if cd > maxCooldown {
+		return maxCooldown
+	}
+	return cd
+}
+
 // CachedQualification evaluates whether an existing qualification entry is still
 // within its valid cache/cooldown window under the debounce rules.
 func (t *HealthTable) CachedQualification(k QualificationKey, inUse bool, dp DebouncePolicy) (QualificationResult, bool) {
@@ -468,14 +544,27 @@ func (t *HealthTable) CachedQualification(k QualificationKey, inUse bool, dp Deb
 	if !ok {
 		return QualificationResult{}, false
 	}
-	age := dp.Now().Sub(res.At)
+	now := dp.Now()
+	age := now.Sub(res.At)
 	switch res.State {
 	case Passed:
-		if dp.SelectionTTL > 0 && age < dp.SelectionTTL {
+		ttl := dp.SelectionTTL
+		if inUse && dp.InUsePassedTTL > 0 && (ttl <= 0 || dp.InUsePassedTTL < ttl) {
+			ttl = dp.InUsePassedTTL
+		}
+		if ttl > 0 && age < ttl {
 			return res, true
 		}
 	case Denied:
-		if dp.DeniedCooldown > 0 && age < dp.DeniedCooldown {
+		decayWindow := dp.DeniedDecayWindow
+		if decayWindow <= 0 {
+			decayWindow = defaultDeniedDecayWindow
+		}
+		if !res.LastDeniedAt.IsZero() && now.Sub(res.LastDeniedAt) >= decayWindow {
+			return QualificationResult{}, false
+		}
+		cooldown := effectiveDeniedCooldown(dp, res.DeniedStreak)
+		if cooldown > 0 && age < cooldown {
 			return res, true
 		}
 	case Unknown:
@@ -708,15 +797,17 @@ func delay(ctx context.Context, client *http.Client, base, secret string, n Node
 type QualificationKey struct{ PolicySHA, ProviderDigest, ServiceID, NodeUID, ProbeVersion string }
 
 type QualificationResult struct {
-	State         Verdict `json:"state"`
-	DelayMS       int     `json:"delay_ms"`
-	StatusCode    int     `json:"status_code,omitempty"`
-	TLSVerified   *bool   `json:"tls_verified,omitempty"`
-	Eligibility   string  `json:"eligibility,omitempty"`
-	Country       string  `json:"country,omitempty"`
-	Reason        string  `json:"reason,omitempty"`
+	State         Verdict   `json:"state"`
+	DelayMS       int       `json:"delay_ms"`
+	StatusCode    int       `json:"status_code,omitempty"`
+	TLSVerified   *bool     `json:"tls_verified,omitempty"`
+	Eligibility   string    `json:"eligibility,omitempty"`
+	Country       string    `json:"country,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
 	At            time.Time
-	UnknownRounds int `json:"unknown_rounds,omitempty"`
+	UnknownRounds int       `json:"unknown_rounds,omitempty"`
+	DeniedStreak  int       `json:"denied_streak,omitempty"`
+	LastDeniedAt  time.Time `json:"last_denied_at,omitempty"`
 }
 
 type ProbePackage struct {
@@ -747,6 +838,7 @@ type HTTPStep struct {
 	Body            string            `json:"body,omitempty"`
 	FollowRedirects bool              `json:"follow_redirects,omitempty"`
 	MaxBytes        int               `json:"max_bytes,omitempty"`
+	Samples         int               `json:"samples,omitempty"`
 	Extract         []Extraction      `json:"extract,omitempty"`
 	StepRules       []MatchRule       `json:"step_rules,omitempty"`
 }
@@ -1041,6 +1133,110 @@ func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
 	return client
 }
 
+type stepAttemptResult struct {
+	result  QualificationResult
+	matched bool
+	stopped bool
+	vars    map[string]string
+}
+
+func cloneStringMap(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (e ProbeExecutor) runHTTPStepOnce(ctx context.Context, step HTTPStep, baseVars map[string]string, start time.Time) stepAttemptResult {
+	vars := cloneStringMap(baseVars)
+	u := expand(step.URL, vars)
+	reqCtx, cancel := context.WithTimeout(ctx, e.Timeout)
+	req, err := http.NewRequestWithContext(reqCtx, nonEmpty(step.Method, "GET"), u, strings.NewReader(expand(step.Body, vars)))
+	if err != nil {
+		cancel()
+		return stepAttemptResult{
+			result:  QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
+			matched: true,
+			stopped: true,
+			vars:    vars,
+		}
+	}
+	for k, v := range step.Headers {
+		req.Header.Set(k, expand(v, vars))
+	}
+	client := e.buildHTTPClient(step.FollowRedirects)
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		return stepAttemptResult{
+			result:  QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
+			matched: true,
+			stopped: true,
+			vars:    vars,
+		}
+	}
+	max := step.MaxBytes
+	if max <= 0 {
+		max = 2 << 20
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(max)))
+	resp.Body.Close()
+	cancel()
+	text := string(body)
+
+	// Evaluate explicit deny short-circuit rules (e.g. 3xx geo redirect) before required extractions.
+	for _, rule := range step.StepRules {
+		if rule.Verdict == Denied && rule.StopOnMatch && matches(rule, resp, text, vars) {
+			return stepAttemptResult{
+				result: QualificationResult{
+					State:       rule.Verdict,
+					Eligibility: eligibilityFor(rule.Verdict),
+					StatusCode:  resp.StatusCode,
+					Reason:      rule.Reason,
+					Country:     vars[rule.RegionVar],
+					At:          time.Now(),
+					DelayMS:     int(time.Since(start).Milliseconds()),
+				},
+				matched: true,
+				stopped: true,
+				vars:    vars,
+			}
+		}
+	}
+
+	if err := extractVars(step.Extract, resp, text, vars); err != nil {
+		return stepAttemptResult{
+			result:  QualificationResult{State: Unknown, Eligibility: "unknown", StatusCode: resp.StatusCode, Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
+			matched: true,
+			stopped: true,
+			vars:    vars,
+		}
+	}
+
+	var last QualificationResult
+	matched := false
+	for _, rule := range step.StepRules {
+		if matches(rule, resp, text, vars) {
+			res := QualificationResult{
+				State:       rule.Verdict,
+				Eligibility: eligibilityFor(rule.Verdict),
+				StatusCode:  resp.StatusCode,
+				Reason:      rule.Reason,
+				Country:     vars[rule.RegionVar],
+				At:          time.Now(),
+				DelayMS:     int(time.Since(start).Milliseconds()),
+			}
+			if rule.StopOnMatch {
+				return stepAttemptResult{result: res, matched: true, stopped: true, vars: vars}
+			}
+			last = res
+			matched = true
+		}
+	}
+	return stepAttemptResult{result: last, matched: matched, stopped: false, vars: vars}
+}
+
 func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time) (QualificationResult, error) {
 	vars := map[string]string{}
 	defaultVerdict := p.VerdictRules.DefaultVerdict
@@ -1051,66 +1247,75 @@ func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time
 	last := QualificationResult{State: defaultVerdict, Reason: defaultReason, Eligibility: eligibilityFor(defaultVerdict)}
 
 	for _, step := range p.HTTPSteps {
-		u := expand(step.URL, vars)
-		reqCtx, cancel := context.WithTimeout(ctx, e.Timeout)
-		req, err := http.NewRequestWithContext(reqCtx, nonEmpty(step.Method, "GET"), u, strings.NewReader(expand(step.Body, vars)))
-		if err != nil {
-			cancel()
-			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		samples := step.Samples
+		if samples > maxHTTPStepSamples {
+			samples = maxHTTPStepSamples
 		}
-		for k, v := range step.Headers {
-			req.Header.Set(k, expand(v, vars))
+		if samples <= 1 {
+			attempt := e.runHTTPStepOnce(ctx, step, vars, start)
+			for k, v := range attempt.vars {
+				vars[k] = v
+			}
+			if attempt.stopped {
+				return attempt.result, nil
+			}
+			if attempt.matched {
+				last = attempt.result
+			}
+			continue
 		}
-		client := e.buildHTTPClient(step.FollowRedirects)
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
-			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
-		}
-		max := step.MaxBytes
-		if max <= 0 {
-			max = 2 << 20
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, int64(max)))
-		resp.Body.Close()
-		cancel()
-		text := string(body)
 
-		// Evaluate explicit deny short-circuit rules (e.g. 3xx geo redirect) before required extractions.
-		for _, rule := range step.StepRules {
-			if rule.Verdict == Denied && rule.StopOnMatch && matches(rule, resp, text, vars) {
-				return QualificationResult{
-					State:       rule.Verdict,
-					Eligibility: eligibilityFor(rule.Verdict),
-					StatusCode:  resp.StatusCode,
-					Reason:      rule.Reason,
-					Country:     vars[rule.RegionVar],
-					At:          time.Now(),
-					DelayMS:     int(time.Since(start).Milliseconds()),
-				}, nil
+		sampleCtx, cancelSamples := context.WithCancel(ctx)
+		attempts := make([]stepAttemptResult, samples)
+		var wg sync.WaitGroup
+		for i := 0; i < samples; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				res := e.runHTTPStepOnce(sampleCtx, step, vars, start)
+				attempts[idx] = res
+				if res.matched && res.result.State == Denied {
+					cancelSamples()
+				}
+			}(i)
+		}
+		wg.Wait()
+		cancelSamples()
+
+		passedCount := 0
+		var firstPassed *stepAttemptResult
+		var firstUnknown *stepAttemptResult
+		for i := range attempts {
+			a := &attempts[i]
+			if !a.matched {
+				continue
+			}
+			if a.result.State == Denied {
+				return a.result, nil
+			}
+			if a.result.State == Passed {
+				passedCount++
+				if firstPassed == nil {
+					firstPassed = a
+				}
+			} else if firstUnknown == nil {
+				firstUnknown = a
 			}
 		}
 
-		if err := extractVars(step.Extract, resp, text, vars); err != nil {
-			return QualificationResult{State: Unknown, Eligibility: "unknown", StatusCode: resp.StatusCode, Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
-		}
-
-		for _, rule := range step.StepRules {
-			if matches(rule, resp, text, vars) {
-				res := QualificationResult{
-					State:       rule.Verdict,
-					Eligibility: eligibilityFor(rule.Verdict),
-					StatusCode:  resp.StatusCode,
-					Reason:      rule.Reason,
-					Country:     vars[rule.RegionVar],
-					At:          time.Now(),
-					DelayMS:     int(time.Since(start).Milliseconds()),
-				}
-				if rule.StopOnMatch {
-					return res, nil
-				}
-				last = res
+		quorum := (samples + 1) / 2
+		if passedCount >= quorum && firstPassed != nil {
+			for k, v := range firstPassed.vars {
+				vars[k] = v
 			}
+			if firstPassed.stopped {
+				return firstPassed.result, nil
+			}
+			last = firstPassed.result
+			continue
+		}
+		if firstUnknown != nil {
+			return firstUnknown.result, nil
 		}
 	}
 

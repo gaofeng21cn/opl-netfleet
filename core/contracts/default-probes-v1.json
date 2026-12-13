@@ -1,6 +1,6 @@
 {
   "schema": "opl-netfleet-probes.v1",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "probes": [
     {
       "id": "ai-gemini",
@@ -17,6 +17,7 @@
           "url": "https://notebooklm.google.com/",
           "follow_redirects": false,
           "max_bytes": 16384,
+          "samples": 3,
           "headers": {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept-Language": "en-US,en;q=0.9"
