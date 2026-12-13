@@ -8,6 +8,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/compiler"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/policy"
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/prober"
+	"github.com/gaofeng21cn/opl-netfleet/core/internal/reconciler"
 	"os"
 	"slices"
 	"sort"
@@ -75,6 +76,7 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 	manifestReady := d.manifest != nil
 	runtimeActive := d.rec.Snapshot().Active
 	healthInterval := d.healthInterval()
+	qualInterval := d.qualificationInterval()
 	d.mu.Unlock()
 	if err != nil || !p.Main.Enabled {
 		d.resetRuntimeHealth()
@@ -117,6 +119,19 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 		if err := d.checkActiveNodeHealth(ctx, generation); err != nil {
 			return err
 		}
+	}
+	d.mu.Lock()
+	if d.lastQualCheck.IsZero() {
+		d.lastQualCheck = now
+		d.mu.Unlock()
+	} else if now.Sub(d.lastQualCheck) >= qualInterval {
+		d.lastQualCheck = now
+		d.mu.Unlock()
+		if err := d.checkActiveNodeQualification(ctx, generation); err != nil {
+			return err
+		}
+	} else {
+		d.mu.Unlock()
 	}
 	return nil
 }
@@ -368,6 +383,96 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			err = errors.Join(err, d.healthReselect(ctx, generation, item.egressID))
 		} else {
 			err = errors.Join(err, d.runSelectionTargetUnderBG(ctx, generation, item.egressID))
+		}
+	}
+	return err
+}
+
+func (d *Daemon) checkActiveNodeQualification(ctx context.Context, generation uint64) error {
+	p, _, err := d.store.Read()
+	if err != nil || !p.Main.Enabled {
+		return nil
+	}
+	d.mu.Lock()
+	manifest := d.manifest
+	slotPool := d.slotPool
+	probesPkg := d.probes
+	qualFn := d.qualCheckFn
+	reselectFn := d.healthReselect
+	if qualFn == nil && manifest != nil && slotPool == nil && len(manifest.Slots) > 0 {
+		d.ensureRuntimeClientsLocked(ctx)
+		manifest = d.manifest
+		slotPool = d.slotPool
+	}
+	d.mu.Unlock()
+	if manifest == nil {
+		return nil
+	}
+	man := *manifest
+
+	var denials []reconciler.ActiveQualificationDenial
+	if qualFn != nil {
+		denials, err = qualFn(ctx, generation)
+	} else {
+		if slotPool == nil {
+			return nil
+		}
+		probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
+		if probesPkg != nil {
+			probes = *probesPkg
+		}
+		probes = prober.MergePackage(probes, p.ServiceProbes)
+		dp := prober.DefaultDebouncePolicy()
+		dp.Now = d.now
+		denials, err = d.rec.CheckActiveQualifications(ctx, reconciler.ActiveQualificationOptions{
+			Policy:   p,
+			Manifest: man,
+			Probes:   probes,
+			Health:   d.health,
+			SlotPool: slotPool,
+			Debounce: dp,
+			Now:      d.now,
+			Abort:    func() bool { return d.currentGeneration() != generation },
+		})
+	}
+	if err != nil || len(denials) == 0 {
+		return err
+	}
+
+	now := d.now()
+	var targets []reconciler.ActiveQualificationDenial
+	d.mu.Lock()
+	for _, item := range denials {
+		if item.EgressID == "" {
+			continue
+		}
+		if last := d.healthFailoverAt[item.EgressID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
+			continue
+		}
+		d.healthFailoverAt[item.EgressID] = now
+		targets = append(targets, item)
+	}
+	d.mu.Unlock()
+
+	for _, item := range targets {
+		if cerr := d.commitGeneration(generation); cerr != nil {
+			return cerr
+		}
+		nodeKey := nonEmptyStr(item.NodeUID, item.Leaf)
+		if d.ledger != nil && d.ledger.ObserveFailoverForNode(item.ProviderID, item.RegionID, nodeKey, now) {
+			d.health.RecordTimelineFailover(item.ProviderID, item.RegionID, now)
+		}
+		d.apiSrv.EmitEvent("egress.failover", "活动节点服务资格实测被拒，已触发同区优先重选", map[string]any{
+			"egress_id": item.EgressID,
+			"leaf":      item.Leaf,
+			"probe_id":  item.ProbeID,
+			"reason":    item.Reason,
+			"trigger":   "qualification_denied",
+		})
+		if reselectFn != nil {
+			err = errors.Join(err, reselectFn(ctx, generation, item.EgressID))
+		} else {
+			err = errors.Join(err, d.runSelectionTargetUnderBG(ctx, generation, item.EgressID))
 		}
 	}
 	return err

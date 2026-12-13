@@ -365,7 +365,7 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 		slotPool = d.slotPool
 	}
 	d.mu.Unlock()
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.1.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
 	if probesPkg != nil {
 		probes = *probesPkg
 	}
@@ -418,6 +418,9 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 	})
 	if selErr == nil {
 		if targetEgressID == "" {
+			d.mu.Lock()
+			d.lastQualCheck = d.now()
+			d.mu.Unlock()
 			api.RecordRoundEvidenceWithQuota(d.health, d.ledger, &manifest, d.rec.Snapshot().Routes, quota, d.now())
 			_ = d.ledger.Flush(false)
 		} else {
