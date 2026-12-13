@@ -658,25 +658,35 @@ func TestGeminiRegionProbeRejectsGeoRedirectAndFakeKeyFalsePositive(t *testing.T
 		}
 	}))
 	defer srv.Close()
-	gemSpec.HTTPSteps[0].URL = srv.URL + "/"
+	for i := range gemSpec.HTTPSteps {
+		gemSpec.HTTPSteps[i].URL = srv.URL + "/"
+	}
+	exec := ProbeExecutor{
+		ResolveIP: func(_ context.Context, _ string, family string) (string, error) {
+			if family == "ipv4" {
+				return "127.0.0.1", nil
+			}
+			return "", fmt.Errorf("no ipv6")
+		},
+	}
 
-	res, err := (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	res, err := exec.Run(context.Background(), gemSpec)
 	if err != nil || res.State != Passed || res.Reason != "gemini_supported" {
 		t.Fatalf("expected 301 -> notebook.google.com to pass, got %+v err=%v", res, err)
 	}
 	mode.Store(1)
-	res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	res, err = exec.Run(context.Background(), gemSpec)
 	if err != nil || res.State != Denied || res.Reason != "gemini_location_restricted" {
 		t.Fatalf("expected 302 location=unsupported to be denied, got %+v err=%v", res, err)
 	}
 	mode.Store(2)
-	res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+	res, err = exec.Run(context.Background(), gemSpec)
 	if err != nil || res.State == Passed {
 		t.Fatalf("expected 400 API_KEY_INVALID not to falsely pass, got %+v err=%v", res, err)
 	}
 	for _, m := range []int32{3, 4, 5} {
 		mode.Store(m)
-		res, err = (ProbeExecutor{}).Run(context.Background(), gemSpec)
+		res, err = exec.Run(context.Background(), gemSpec)
 		if err != nil || res.State != Denied || res.Reason != "gemini_risk_controlled" {
 			t.Fatalf("mode %d: expected risk-control response to be denied as gemini_risk_controlled, got %+v err=%v", m, res, err)
 		}
@@ -828,5 +838,266 @@ func TestDeniedEscalatingCooldownAndInUsePassedTTL(t *testing.T) {
 	tbl.PutQualification(k, QualificationResult{State: Denied, Reason: "geo", At: now})
 	if res, ok := tbl.GetQualification(k); !ok || res.DeniedStreak != 1 {
 		t.Fatalf("expected DeniedStreak decayed back to 1 after >6h, got %+v", res)
+	}
+}
+
+func loadBuiltinGeminiSpec(t *testing.T) ProbeSpec {
+	t.Helper()
+	pkg, err := LoadDefaultPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range pkg.Probes {
+		if sp.ID == "ai-gemini" {
+			return sp
+		}
+	}
+	t.Fatal("missing built-in ai-gemini probe")
+	return ProbeSpec{}
+}
+
+func TestGeminiProbeRejectsDomainOnlyWARPFakeUnlock(t *testing.T) {
+	spec := loadBuiltinGeminiSpec(t)
+	if len(spec.HTTPSteps) != 3 {
+		t.Fatalf("expected 3 ai-gemini steps, got %d", len(spec.HTTPSteps))
+	}
+	// Step 1 (domain) gets WARP spoofed 301; Step 2 (ipv4_literal) exposes native 302 location=unsupported.
+	domSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebook.google.com/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer domSrv.Close()
+	v4Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebooklm.google?location=unsupported")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer v4Srv.Close()
+
+	spec.HTTPSteps[0].URL = domSrv.URL + "/"
+	spec.HTTPSteps[1].URL = v4Srv.URL + "/"
+	spec.HTTPSteps[2].URL = v4Srv.URL + "/"
+	exec := ProbeExecutor{
+		ResolveIP: func(_ context.Context, _ string, family string) (string, error) {
+			if family == "ipv4" {
+				return "127.0.0.1", nil
+			}
+			return "::1", nil
+		},
+	}
+	res, err := exec.Run(context.Background(), spec)
+	if err != nil || res.State != Denied || res.Reason != "gemini_native_ip_restricted" {
+		t.Fatalf("expected domain-only fake unlock to fail with gemini_native_ip_restricted, got %+v err=%v", res, err)
+	}
+}
+
+func TestGeminiProbeRejectsSplitStackRestrictedIPv6(t *testing.T) {
+	spec := loadBuiltinGeminiSpec(t)
+	passSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebook.google.com/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer passSrv.Close()
+	v6Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebooklm.google?location=unsupported")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer v6Srv.Close()
+
+	spec.HTTPSteps[0].URL = passSrv.URL + "/"
+	spec.HTTPSteps[1].URL = passSrv.URL + "/"
+	spec.HTTPSteps[2].URL = v6Srv.URL + "/"
+	exec := ProbeExecutor{
+		ResolveIP: func(_ context.Context, _ string, family string) (string, error) {
+			if family == "ipv4" {
+				return "127.0.0.1", nil
+			}
+			// Bind to v6Srv loopback IPv4 via ResolveIP override in unit test so both stacks are exercised cleanly.
+			return "127.0.0.1", nil
+		},
+	}
+	res, err := exec.Run(context.Background(), spec)
+	if err != nil || res.State != Denied || res.Reason != "gemini_native_ip_restricted" {
+		t.Fatalf("expected restricted ipv6 split-stack node to fail with gemini_native_ip_restricted, got %+v err=%v", res, err)
+	}
+}
+
+func TestGeminiProbePassesIPv4OnlyProxyIgnoringIPv6TransportError(t *testing.T) {
+	spec := loadBuiltinGeminiSpec(t)
+	passSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebook.google.com/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer passSrv.Close()
+
+	for i := range spec.HTTPSteps {
+		spec.HTTPSteps[i].URL = passSrv.URL + "/"
+	}
+	exec := ProbeExecutor{
+		ResolveIP: func(_ context.Context, _ string, family string) (string, error) {
+			if family == "ipv4" {
+				return "127.0.0.1", nil
+			}
+			return "", fmt.Errorf("ipv6 unreachable on ipv4-only proxy")
+		},
+	}
+	res, err := exec.Run(context.Background(), spec)
+	if err != nil || res.State != Passed || res.Reason != "gemini_supported" {
+		t.Fatalf("expected IPv4-only clean proxy to pass when IPv6 returns transport error, got %+v err=%v", res, err)
+	}
+}
+
+func TestGeminiProbeMultiStepDoesNotFallThroughOnInconclusiveStep1(t *testing.T) {
+	spec := loadBuiltinGeminiSpec(t)
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer errSrv.Close()
+	passSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://notebook.google.com/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer passSrv.Close()
+
+	spec.HTTPSteps[0].URL = errSrv.URL + "/"
+	spec.HTTPSteps[1].URL = passSrv.URL + "/"
+	spec.HTTPSteps[2].URL = passSrv.URL + "/"
+	exec := ProbeExecutor{
+		ResolveIP: func(_ context.Context, _ string, _ string) (string, error) {
+			return "127.0.0.1", nil
+		},
+	}
+	res, err := exec.Run(context.Background(), spec)
+	if err != nil || res.State != Unknown {
+		t.Fatalf("expected inconclusive step 1 (HTTP 503) to fail closed to Unknown without falling through, got %+v err=%v", res, err)
+	}
+}
+
+func TestLiteralDialModeSendsIPConnectWithDomainSNI(t *testing.T) {
+	var seenSNI, seenHost atomic.Value
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS != nil {
+			seenSNI.Store(r.TLS.ServerName)
+		}
+		seenHost.Store(r.Host)
+		w.Header().Set("Location", "https://notebook.google.com/")
+		w.WriteHeader(http.StatusMovedPermanently)
+	}))
+	defer tlsSrv.Close()
+
+	srvURL, err := url.Parse(tlsSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, portStr, _ := net.SplitHostPort(srvURL.Host)
+
+	var connectTarget atomic.Value
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			c, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				reqLine, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				var target string
+				fmt.Sscanf(reqLine, "CONNECT %s ", &target)
+				connectTarget.Store(target)
+				for {
+					h, err := br.ReadString('\n')
+					if err != nil || strings.TrimRight(h, "\r\n") == "" {
+						break
+					}
+				}
+				up, err := net.DialTimeout("tcp", target, 2*time.Second)
+				if err != nil {
+					_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+					return
+				}
+				defer up.Close()
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); _, _ = io.Copy(up, br) }()
+				go func() { defer wg.Done(); _, _ = io.Copy(conn, up) }()
+				wg.Wait()
+			}(c)
+		}
+	}()
+
+	spec := ProbeSpec{
+		ID: "ai-gemini", Service: "gemini", Mode: "required", Kind: "http", TimeoutMS: 2000,
+		HTTPSteps: []HTTPStep{{
+			Name:     "gemini-native-ipv4",
+			Method:   "GET",
+			URL:      "https://example.com:" + portStr + "/",
+			DialMode: "ipv4_literal",
+			StepRules: []MatchRule{
+				{Verdict: Passed, Reason: "gemini_supported", StopOnMatch: true, StatusIn: []int{301}, RedirectURLRegex: `notebook\.google\.com`},
+			},
+		}},
+	}
+	exec := ProbeExecutor{
+		Client:   tlsSrv.Client(),
+		ProxyURL: "http://" + proxyLn.Addr().String(),
+		Timeout:  2 * time.Second,
+		ResolveIP: func(_ context.Context, host, family string) (string, error) {
+			if host != "example.com" || family != "ipv4" {
+				return "", fmt.Errorf("unexpected resolve(%s, %s)", host, family)
+			}
+			return "127.0.0.1", nil
+		},
+	}
+	res, err := exec.Run(context.Background(), spec)
+	if err != nil || res.State != Passed || res.Reason != "gemini_supported" {
+		t.Fatalf("literal TLS probe via CONNECT failed: %+v err=%v", res, err)
+	}
+	wantTarget := net.JoinHostPort("127.0.0.1", portStr)
+	if got, _ := connectTarget.Load().(string); got != wantTarget {
+		t.Fatalf("expected proxy CONNECT target %q, got %q", wantTarget, got)
+	}
+	if got, _ := seenSNI.Load().(string); got != "example.com" {
+		t.Fatalf("expected TLS SNI example.com, got %q", got)
+	}
+	if got, _ := seenHost.Load().(string); got != "example.com:"+portStr {
+		t.Fatalf("expected HTTP Host example.com:%s, got %q", portStr, got)
+	}
+}
+
+func TestIsValidPublicLiteralIPRejectsFakeIPAndPrivate(t *testing.T) {
+	for _, tc := range []struct {
+		ip     string
+		family string
+		want   bool
+	}{
+		{"198.18.0.1", "ipv4", false},
+		{"198.19.255.254", "ipv4", false},
+		{"127.0.0.1", "ipv4", false},
+		{"10.0.0.1", "ipv4", false},
+		{"172.16.0.1", "ipv4", false},
+		{"172.31.255.1", "ipv4", false},
+		{"169.254.1.1", "ipv4", false},
+		{"0.0.0.0", "ipv4", false},
+		{"74.125.130.101", "ipv4", true},
+		{"74.125.130.101", "ipv6", false},
+		{"::1", "ipv6", false},
+		{"fc00::1", "ipv6", false},
+		{"fe80::1", "ipv6", false},
+		{"2404:6800:4003:c01::64", "ipv6", true},
+		{"2404:6800:4003:c01::64", "ipv4", false},
+	} {
+		parsed := net.ParseIP(tc.ip)
+		if got := isValidPublicLiteralIP(parsed, tc.family); got != tc.want {
+			t.Fatalf("isValidPublicLiteralIP(%s, %s) = %v, want %v", tc.ip, tc.family, got, tc.want)
+		}
 	}
 }

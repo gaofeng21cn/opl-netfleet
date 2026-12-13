@@ -831,16 +831,18 @@ type ProbeSpec struct {
 }
 
 type HTTPStep struct {
-	Name            string            `json:"name"`
-	Method          string            `json:"method"`
-	URL             string            `json:"url"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	Body            string            `json:"body,omitempty"`
-	FollowRedirects bool              `json:"follow_redirects,omitempty"`
-	MaxBytes        int               `json:"max_bytes,omitempty"`
-	Samples         int               `json:"samples,omitempty"`
-	Extract         []Extraction      `json:"extract,omitempty"`
-	StepRules       []MatchRule       `json:"step_rules,omitempty"`
+	Name                 string            `json:"name"`
+	Method               string            `json:"method"`
+	URL                  string            `json:"url"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	Body                 string            `json:"body,omitempty"`
+	FollowRedirects      bool              `json:"follow_redirects,omitempty"`
+	MaxBytes             int               `json:"max_bytes,omitempty"`
+	Samples              int               `json:"samples,omitempty"`
+	DialMode             string            `json:"dial_mode,omitempty"`
+	IgnoreTransportError bool              `json:"ignore_transport_error,omitempty"`
+	Extract              []Extraction      `json:"extract,omitempty"`
+	StepRules            []MatchRule       `json:"step_rules,omitempty"`
 }
 
 type TLSStep struct {
@@ -934,6 +936,13 @@ func ValidatePackage(p ProbePackage) error {
 		}
 		if x.Kind == "http" && len(x.HTTPSteps) == 0 {
 			return fmt.Errorf("probe %q has no http_steps", x.ID)
+		}
+		for _, st := range x.HTTPSteps {
+			switch st.DialMode {
+			case "", "domain", "ipv4_literal", "ipv6_literal":
+			default:
+				return fmt.Errorf("probe %q step %q invalid dial_mode %q", x.ID, st.Name, st.DialMode)
+			}
 		}
 		if x.Kind == "tls" && x.TLSStep == nil {
 			return fmt.Errorf("probe %q has no tls_step", x.ID)
@@ -1058,7 +1067,8 @@ type ProbeExecutor struct {
 	ProxyURL string
 	// TLSInsecure skips cert verification only when a probe explicitly sets verify_cert=false,
 	// or when an isolated test injects custom RootCAs via Client.Transport.
-	RootCAs interface{ Subjects() [][]byte }
+	RootCAs   interface{ Subjects() [][]byte }
+	ResolveIP func(ctx context.Context, host, family string) (string, error)
 }
 
 func (e ProbeExecutor) Run(ctx context.Context, p ProbeSpec) (QualificationResult, error) {
@@ -1080,12 +1090,234 @@ func (e ProbeExecutor) Run(ctx context.Context, p ProbeSpec) (QualificationResul
 	return e.runHTTP(ctx, p, start)
 }
 
-const maxPooledProxyTransports = 128
+const (
+	maxPooledProxyTransports = 128
+	literalIPCacheTTL        = 15 * time.Minute
+	maxLiteralIPCacheEntries = 256
+	literalResolveTimeout    = 3 * time.Second
+)
+
+type cachedLiteralIP struct {
+	ip        string
+	expiresAt time.Time
+}
 
 var (
 	proxyTransportsMu sync.Mutex
 	proxyTransports   = map[string]*http.Transport{}
+
+	literalIPCacheMu sync.Mutex
+	literalIPCache   = map[string]cachedLiteralIP{}
 )
+
+func isValidPublicLiteralIP(ip net.IP, family string) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	switch family {
+	case "ipv4":
+		if v4 == nil {
+			return false
+		}
+		// Reject RFC 2544 benchmark / Mihomo fake-IP space 198.18.0.0/15.
+		if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+			return false
+		}
+	case "ipv6":
+		if v4 != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	if ip.IsUnspecified() ||
+		ip.IsLoopback() ||
+		ip.IsPrivate() ||
+		ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() ||
+		ip.IsMulticast() ||
+		ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	return true
+}
+
+func getCachedLiteralIP(key string, now time.Time) (string, bool) {
+	literalIPCacheMu.Lock()
+	defer literalIPCacheMu.Unlock()
+	ent, ok := literalIPCache[key]
+	if !ok {
+		return "", false
+	}
+	if !ent.expiresAt.After(now) {
+		delete(literalIPCache, key)
+		return "", false
+	}
+	return ent.ip, true
+}
+
+func putCachedLiteralIP(key, ip string, now time.Time) {
+	literalIPCacheMu.Lock()
+	defer literalIPCacheMu.Unlock()
+	if len(literalIPCache) >= maxLiteralIPCacheEntries {
+		for k, ent := range literalIPCache {
+			if !ent.expiresAt.After(now) {
+				delete(literalIPCache, k)
+			}
+		}
+	}
+	if len(literalIPCache) >= maxLiteralIPCacheEntries {
+		for k := range literalIPCache {
+			delete(literalIPCache, k)
+			break
+		}
+	}
+	literalIPCache[key] = cachedLiteralIP{
+		ip:        ip,
+		expiresAt: now.Add(literalIPCacheTTL),
+	}
+}
+
+func (e ProbeExecutor) queryDoHJSON(ctx context.Context, client http.Client, endpoint, host, family string) (string, error) {
+	qType := "A"
+	wantType := 1
+	if family == "ipv6" {
+		qType = "AAAA"
+		wantType = 28
+	}
+	u := fmt.Sprintf("%s?name=%s&type=%s", endpoint, url.QueryEscape(host), qType)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/dns-json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("doh status %d", resp.StatusCode)
+	}
+	var payload struct {
+		Status int `json:"Status"`
+		Answer []struct {
+			Type int    `json:"type"`
+			Data string `json:"data"`
+		} `json:"Answer"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload); err != nil {
+		return "", err
+	}
+	if payload.Status != 0 {
+		return "", fmt.Errorf("doh rcode %d", payload.Status)
+	}
+	for _, ans := range payload.Answer {
+		if ans.Type != wantType {
+			continue
+		}
+		parsed := net.ParseIP(strings.TrimSpace(ans.Data))
+		if isValidPublicLiteralIP(parsed, family) {
+			return parsed.String(), nil
+		}
+	}
+	return "", fmt.Errorf("no valid public %s record for %s", family, host)
+}
+
+func (e ProbeExecutor) resolveStepIP(ctx context.Context, host, family string) (string, error) {
+	if e.ResolveIP != nil {
+		return e.ResolveIP(ctx, host, family)
+	}
+	if parsed := net.ParseIP(host); parsed != nil {
+		isV4 := parsed.To4() != nil
+		if (family == "ipv4" && isV4) || (family == "ipv6" && !isV4) {
+			return host, nil
+		}
+		return "", fmt.Errorf("host %q does not match %s", host, family)
+	}
+	now := time.Now()
+	cacheKey := host + "|" + family
+	if cached, ok := getCachedLiteralIP(cacheKey, now); ok {
+		return cached, nil
+	}
+	timeout := literalResolveTimeout
+	if e.Timeout > 0 && e.Timeout < timeout {
+		timeout = e.Timeout
+	}
+	rctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	client := e.buildHTTPClient(false)
+	endpoints := []string{
+		"https://1.1.1.1/dns-query",
+		"https://8.8.8.8/resolve",
+	}
+	var lastErr error
+	for _, ep := range endpoints {
+		ipStr, err := e.queryDoHJSON(rctx, client, ep, host, family)
+		if err == nil && ipStr != "" {
+			putCachedLiteralIP(cacheKey, ipStr, now)
+			return ipStr, nil
+		}
+		lastErr = err
+	}
+	if e.ProxyURL == "" {
+		netName := "ip4"
+		if family == "ipv6" {
+			netName = "ip6"
+		}
+		if ips, err := net.DefaultResolver.LookupIP(rctx, netName, host); err == nil {
+			for _, ip := range ips {
+				if isValidPublicLiteralIP(ip, family) {
+					ipStr := ip.String()
+					putCachedLiteralIP(cacheKey, ipStr, now)
+					return ipStr, nil
+				}
+			}
+		} else if lastErr == nil {
+			lastErr = err
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("failed to resolve %s literal IP for %s", family, host)
+	}
+	return "", lastErr
+}
+
+func (e ProbeExecutor) buildLiteralHTTPClient(follow bool, resolvedIP, origHost, port string) (http.Client, func()) {
+	var client http.Client
+	if e.Client != nil {
+		client = *e.Client
+	}
+	var tr *http.Transport
+	if baseTr, ok := client.Transport.(*http.Transport); ok && baseTr != nil {
+		tr = baseTr.Clone()
+	} else {
+		tr = http.DefaultTransport.(*http.Transport).Clone()
+	}
+	tr.Proxy = nil
+	tr.DisableKeepAlives = true
+	tr.ForceAttemptHTTP2 = true
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	if tr.TLSClientConfig != nil {
+		tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+	} else {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.ServerName = origHost
+	targetAddr := net.JoinHostPort(resolvedIP, port)
+	tr.DialContext = func(dctx context.Context, _, _ string) (net.Conn, error) {
+		return e.dialProxyOrDirect(dctx, targetAddr)
+	}
+	client.Transport = tr
+	if follow {
+		client.CheckRedirect = nil
+	} else {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return client, tr.CloseIdleConnections
+}
 
 func sharedProxyTransport(rawProxyURL string, pu *url.URL) *http.Transport {
 	proxyTransportsMu.Lock()
@@ -1134,10 +1366,11 @@ func (e ProbeExecutor) buildHTTPClient(follow bool) http.Client {
 }
 
 type stepAttemptResult struct {
-	result  QualificationResult
-	matched bool
-	stopped bool
-	vars    map[string]string
+	result       QualificationResult
+	matched      bool
+	stopped      bool
+	transportErr bool
+	vars         map[string]string
 }
 
 func cloneStringMap(in map[string]string) map[string]string {
@@ -1146,6 +1379,15 @@ func cloneStringMap(in map[string]string) map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+func stepRequiresPass(step HTTPStep) bool {
+	for _, rule := range step.StepRules {
+		if rule.Verdict == Passed {
+			return true
+		}
+	}
+	return false
 }
 
 func (e ProbeExecutor) runHTTPStepOnce(ctx context.Context, step HTTPStep, baseVars map[string]string, start time.Time) stepAttemptResult {
@@ -1165,15 +1407,55 @@ func (e ProbeExecutor) runHTTPStepOnce(ctx context.Context, step HTTPStep, baseV
 	for k, v := range step.Headers {
 		req.Header.Set(k, expand(v, vars))
 	}
-	client := e.buildHTTPClient(step.FollowRedirects)
+
+	var client http.Client
+	var cleanup func()
+	switch step.DialMode {
+	case "ipv4_literal", "ipv6_literal":
+		family := "ipv4"
+		if step.DialMode == "ipv6_literal" {
+			family = "ipv6"
+		}
+		origHost := req.URL.Hostname()
+		port := req.URL.Port()
+		if port == "" {
+			if strings.EqualFold(req.URL.Scheme, "http") {
+				port = "80"
+			} else {
+				port = "443"
+			}
+		}
+		resolvedIP, rerr := e.resolveStepIP(reqCtx, origHost, family)
+		if rerr != nil {
+			cancel()
+			return stepAttemptResult{
+				result:       QualificationResult{State: Unknown, Eligibility: "unknown", Reason: rerr.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
+				matched:      true,
+				stopped:      true,
+				transportErr: true,
+				vars:         vars,
+			}
+		}
+		if req.Host == "" {
+			req.Host = req.URL.Host
+		}
+		client, cleanup = e.buildLiteralHTTPClient(step.FollowRedirects, resolvedIP, origHost, port)
+	default:
+		client = e.buildHTTPClient(step.FollowRedirects)
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		cancel()
 		return stepAttemptResult{
-			result:  QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
-			matched: true,
-			stopped: true,
-			vars:    vars,
+			result:       QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()},
+			matched:      true,
+			stopped:      true,
+			transportErr: true,
+			vars:         vars,
 		}
 	}
 	max := step.MaxBytes
@@ -1253,6 +1535,9 @@ func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time
 		}
 		if samples <= 1 {
 			attempt := e.runHTTPStepOnce(ctx, step, vars, start)
+			if attempt.transportErr && step.IgnoreTransportError {
+				continue
+			}
 			for k, v := range attempt.vars {
 				vars[k] = v
 			}
@@ -1261,6 +1546,16 @@ func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time
 			}
 			if attempt.matched {
 				last = attempt.result
+				continue
+			}
+			if stepRequiresPass(step) {
+				return QualificationResult{
+					State:       defaultVerdict,
+					Eligibility: eligibilityFor(defaultVerdict),
+					Reason:      defaultReason,
+					DelayMS:     int(time.Since(start).Milliseconds()),
+					At:          time.Now(),
+				}, nil
 			}
 			continue
 		}
@@ -1283,10 +1578,14 @@ func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time
 		cancelSamples()
 
 		passedCount := 0
+		transportErrCount := 0
 		var firstPassed *stepAttemptResult
 		var firstUnknown *stepAttemptResult
 		for i := range attempts {
 			a := &attempts[i]
+			if a.transportErr {
+				transportErrCount++
+			}
 			if !a.matched {
 				continue
 			}
@@ -1314,8 +1613,20 @@ func (e ProbeExecutor) runHTTP(ctx context.Context, p ProbeSpec, start time.Time
 			last = firstPassed.result
 			continue
 		}
+		if step.IgnoreTransportError && transportErrCount == samples {
+			continue
+		}
 		if firstUnknown != nil {
 			return firstUnknown.result, nil
+		}
+		if stepRequiresPass(step) {
+			return QualificationResult{
+				State:       defaultVerdict,
+				Eligibility: eligibilityFor(defaultVerdict),
+				Reason:      defaultReason,
+				DelayMS:     int(time.Since(start).Milliseconds()),
+				At:          time.Now(),
+			}, nil
 		}
 	}
 
@@ -1488,14 +1799,27 @@ func (e ProbeExecutor) dialProxyOrDirect(ctx context.Context, targetHostPort str
 		conn.Close()
 		return nil, err
 	}
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
+	buf := make([]byte, 0, 512)
+	one := make([]byte, 1)
+	for len(buf) < 4096 {
+		n, err := conn.Read(one)
+		if n > 0 {
+			buf = append(buf, one[0])
+			if len(buf) >= 4 && string(buf[len(buf)-4:]) == "\r\n\r\n" {
+				break
+			}
+		}
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+	}
+	if len(buf) < 4 || string(buf[len(buf)-4:]) != "\r\n\r\n" {
 		conn.Close()
-		return nil, err
+		return nil, fmt.Errorf("proxy CONNECT response too large or incomplete")
 	}
 	_ = conn.SetDeadline(time.Time{})
-	firstLine := strings.SplitN(string(buf[:n]), "\r\n", 2)[0]
+	firstLine := strings.SplitN(string(buf), "\r\n", 2)[0]
 	if !strings.Contains(firstLine, " 200 ") {
 		conn.Close()
 		return nil, fmt.Errorf("proxy CONNECT failed: %s", firstLine)

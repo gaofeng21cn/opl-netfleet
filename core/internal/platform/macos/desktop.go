@@ -818,7 +818,7 @@ func (a *DesktopApp) checkActiveNodeQualificationLocked(ctx context.Context, now
 	if err != nil || !p.Main.Enabled {
 		return
 	}
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.3.0"}
 	if a.probes != nil {
 		probes = *a.probes
 	}

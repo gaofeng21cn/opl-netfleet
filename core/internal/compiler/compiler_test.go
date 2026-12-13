@@ -522,6 +522,36 @@ func TestApplyMihomoDefaultsPreservesExplicitDNSAndSkipsDirectRules(t *testing.T
 	}
 }
 
+func TestApplyMihomoDefaultsInjectsLoopbackSkipSrcAddress(t *testing.T) {
+	cfgDefault := map[string]any{}
+	ApplyMihomoDefaults(cfgDefault, false)
+	snifferDefault, ok := cfgDefault["sniffer"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected default sniffer map, got %T", cfgDefault["sniffer"])
+	}
+	gotDefault := resolverStrings(snifferDefault["skip-src-address"])
+	if !slices.Equal(gotDefault, []string{"127.0.0.1/32", "::1/128"}) {
+		t.Fatalf("expected default loopback skip-src-address, got %v", gotDefault)
+	}
+
+	cfgExisting := map[string]any{
+		"sniffer": map[string]any{
+			"enable":           true,
+			"skip-src-address": []any{"10.0.0.5/32", "127.0.0.1/32"},
+			"sniff": map[string]any{
+				"TLS": map[string]any{"ports": []any{"443"}},
+			},
+		},
+	}
+	ApplyMihomoDefaults(cfgExisting, false)
+	snifferExisting := cfgExisting["sniffer"].(map[string]any)
+	gotExisting := resolverStrings(snifferExisting["skip-src-address"])
+	wantExisting := []string{"10.0.0.5/32", "127.0.0.1/32", "::1/128"}
+	if !slices.Equal(gotExisting, wantExisting) {
+		t.Fatalf("expected merged deduplicated skip-src-address %v, got %v", wantExisting, gotExisting)
+	}
+}
+
 func TestFailOpenDirectDNSAndScopedQUICInvariants(t *testing.T) {
 	base, err := policy.LoadBaseV2(filepath.Join("..", "..", "..", "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
 	if err != nil {

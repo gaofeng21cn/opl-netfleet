@@ -41,7 +41,7 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 	}
 
 	if snifferMap, ok := cfg["sniffer"].(map[string]any); !ok || len(snifferMap) == 0 {
-		cfg["sniffer"] = map[string]any{
+		sniffer := map[string]any{
 			"enable":            true,
 			"force-dns-mapping": true,
 			"parse-pure-ip":     true,
@@ -52,8 +52,11 @@ func ApplyMihomoDefaults(cfg map[string]any, injectDNSResolvers bool) {
 				"QUIC": map[string]any{"ports": []any{"443", "8443"}, "override-destination": false},
 			},
 		}
+		ensureSnifferSkipLoopback(sniffer)
+		cfg["sniffer"] = sniffer
 	} else {
 		normalizeSnifferPorts(snifferMap)
+		ensureSnifferSkipLoopback(snifferMap)
 	}
 
 	dnsMap, ok := cfg["dns"].(map[string]any)
@@ -178,6 +181,19 @@ func normalizeSnifferPorts(snifferMap map[string]any) {
 			}
 		}
 	}
+}
+
+func ensureSnifferSkipLoopback(snifferMap map[string]any) {
+	if snifferMap == nil {
+		return
+	}
+	existing := resolverStrings(snifferMap["skip-src-address"])
+	merged := dedupeStrings(append(existing, "127.0.0.1/32", "::1/128"))
+	out := make([]any, 0, len(merged))
+	for _, item := range merged {
+		out = append(out, item)
+	}
+	snifferMap["skip-src-address"] = out
 }
 
 func sliceEmpty(v any) bool {
