@@ -838,3 +838,81 @@ func TestStageArtifactsFallsBackWhenWinnerFails(t *testing.T) {
 		t.Fatalf("staged payload mismatch: err=%v len=%d", rerr, len(gotBytes))
 	}
 }
+
+func TestFetchFeedBytesIdleWatchdogAndSlowSteadyStream(t *testing.T) {
+	prevIdle := feedReadIdleTimeout
+	feedReadIdleTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { feedReadIdleTimeout = prevIdle })
+
+	t.Run("stalled stream fails over promptly", func(t *testing.T) {
+		stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial-header-"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}))
+		defer stalledSrv.Close()
+
+		healthyPayload := []byte("healthy-fallback-apk-payload")
+		healthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(healthyPayload)
+		}))
+		defer healthySrv.Close()
+
+		feed := releaseFeedConfig{
+			URL:           stalledSrv.URL,
+			FallbackURLs:  []string{healthySrv.URL},
+			AllowInsecure: true,
+		}
+		start := time.Now()
+		got, code, err := fetchFeedBytes(context.Background(), stalledSrv.Client(), feed, "pkg.apk", 1<<20)
+		elapsed := time.Since(start)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("expected fallback after stalled stream, code=%d err=%v", code, err)
+		}
+		if !bytes.Equal(got, healthyPayload) {
+			t.Fatalf("unexpected payload %q want %q", got, healthyPayload)
+		}
+		if elapsed >= 1*time.Second {
+			t.Fatalf("expected stalled stream cutover under 1s, took %v", elapsed)
+		}
+	})
+
+	t.Run("slow steady stream resets idle watchdog", func(t *testing.T) {
+		chunk := bytes.Repeat([]byte("z"), 32)
+		const numChunks = 8
+		steadySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			for i := 0; i < numChunks; i++ {
+				if _, werr := w.Write(chunk); werr != nil {
+					return
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}))
+		defer steadySrv.Close()
+
+		feed := releaseFeedConfig{
+			URL:           steadySrv.URL,
+			AllowInsecure: true,
+		}
+		got, code, err := fetchFeedBytes(context.Background(), steadySrv.Client(), feed, "slow.apk", 1<<20)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("expected slow steady stream to succeed across idle window, code=%d err=%v", code, err)
+		}
+		want := bytes.Repeat(chunk, numChunks)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("payload len=%d want=%d", len(got), len(want))
+		}
+	})
+}

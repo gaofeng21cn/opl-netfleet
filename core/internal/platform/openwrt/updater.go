@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,6 +37,8 @@ const (
 )
 
 var errInvalidFeedManifest = errors.New("invalid_feed_manifest")
+
+var feedReadIdleTimeout = 30 * time.Second
 
 var (
 	apkArchFile        = "/etc/apk/arch"
@@ -772,30 +775,78 @@ func fetchFeedManifestFastest(ctx context.Context, httpCli *http.Client, feed re
 	return nil, releaseManifestDoc{}, "", bestCode, bestErr
 }
 
+func readBodyWithIdleTimeout(ctx context.Context, body io.ReadCloser, limit int64, idle time.Duration) ([]byte, error) {
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	defer body.Close()
+
+	var timedOut atomic.Bool
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	stopOnCtxCancel := context.AfterFunc(watchCtx, func() {
+		_ = body.Close()
+	})
+	defer stopOnCtxCancel()
+
+	timer := time.AfterFunc(idle, func() {
+		timedOut.Store(true)
+		cancelWatch()
+	})
+	defer timer.Stop()
+
+	reader := io.LimitReader(body, limit)
+	var out []byte
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := reader.Read(buf)
+		if n > 0 {
+			out = append(out, buf[:n]...)
+			timer.Reset(idle)
+		}
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			if timedOut.Load() {
+				return nil, errors.New("stream_read_idle_timeout")
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+	}
+}
+
 func fetchFeedBytes(ctx context.Context, httpCli *http.Client, feed releaseFeedConfig, relPath string, limit int64) ([]byte, int, error) {
 	bases, err := allowedFeedURLs(feed)
 	if err != nil {
 		return nil, 0, err
 	}
 	if httpCli == nil {
-		httpCli = boundedMirrorTransportClient(60*time.Second, 15*time.Second)
+		httpCli = boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 	}
 	relPath = strings.TrimLeft(relPath, "/")
 	var lastErr error
 	var lastCode int
 	for _, base := range bases {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+relPath, nil)
+		reqCtx, cancelAttempt := context.WithCancel(ctx)
+		req, rerr := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/"+relPath, nil)
 		if rerr != nil {
+			cancelAttempt()
 			lastErr = rerr
 			continue
 		}
 		resp, derr := httpCli.Do(req)
 		if derr != nil {
+			cancelAttempt()
 			lastErr = derr
 			continue
 		}
-		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, limit))
-		_ = resp.Body.Close()
+		data, rerr2 := readBodyWithIdleTimeout(reqCtx, resp.Body, limit, feedReadIdleTimeout)
+		cancelAttempt()
 		if rerr2 == nil && resp.StatusCode == http.StatusOK {
 			return data, resp.StatusCode, nil
 		}
@@ -966,7 +1017,7 @@ func stageAndVerifyArtifactsForPkgMgrWith(ctx context.Context, runner CommandRun
 		return nil, err
 	}
 	if httpCli == nil {
-		httpCli = boundedMirrorTransportClient(60*time.Second, 15*time.Second)
+		httpCli = boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 	}
 	for _, art := range targets {
 		if !isSafePackageArtifactName(art.Name, pkgMgr) {
@@ -1280,7 +1331,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 			return errors.New(msg)
 		}
 		orderedFeed := prioritizeFeedBase(feed, winnerBase)
-		stageCli := boundedMirrorTransportClient(60*time.Second, 15*time.Second)
+		stageCli := boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 		buildMeta := readBuildMetaFromDisk("")
 		arch := detectArchWithRunner(ctx, runner, buildMeta)
 		targets := selectUpgradeTargetsForPkgMgr(man, pkgMgr, arch, component)
