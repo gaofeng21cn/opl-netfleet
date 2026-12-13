@@ -142,7 +142,7 @@ func NewDesktopApp(opts DesktopOptions) (*DesktopApp, error) {
 		return nil, errors.New("state directory is required")
 	}
 	if opts.Version == "" {
-		opts.Version = "1.3.2"
+		opts.Version = "1.3.3"
 	}
 	if opts.CorePath == "" && opts.RuntimeRoot != "" {
 		opts.CorePath = filepath.Join(opts.RuntimeRoot, "bin", "mihomo")
