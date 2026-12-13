@@ -51,6 +51,9 @@
         "body": { "type": "string" },
         "follow_redirects": { "type": "boolean" },
         "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 2097152 },
+        "samples": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "dial_mode": { "type": "string", "enum": ["domain", "ipv4_literal", "ipv6_literal"] },
+        "ignore_transport_error": { "type": "boolean" },
         "extract": {
           "type": "array",
           "items": { "$ref": "#/$defs/Extraction" }

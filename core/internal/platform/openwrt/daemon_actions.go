@@ -365,7 +365,7 @@ func (d *Daemon) runSelectionTargetUnderBG(ctx context.Context, generation uint6
 		slotPool = d.slotPool
 	}
 	d.mu.Unlock()
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.3.0"}
 	if probesPkg != nil {
 		probes = *probesPkg
 	}

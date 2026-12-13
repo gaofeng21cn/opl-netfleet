@@ -575,6 +575,7 @@ func (e *Engine) projectAppleTunnelConfig(cfg map[string]any) {
 			"force-dns-mapping":    true,
 			"parse-pure-ip":        true,
 			"override-destination": true,
+			"skip-src-address":     []string{"127.0.0.1/32", "::1/128"},
 			"sniff": map[string]any{
 				"HTTP": map[string]any{"ports": []any{80, "8080-8880"}, "override-destination": true},
 				"TLS":  map[string]any{"ports": []any{443, 8443}},

@@ -572,7 +572,7 @@ func (a *DesktopApp) runSelectionTargetLocked(ctx context.Context, targetEgressI
 		}
 	}
 	latURL := extractString(p.Checks, "latency", "url", "https://www.gstatic.com/generate_204")
-	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.2.0"}
+	probes := prober.ProbePackage{Schema: "opl-netfleet-probes.v1", Version: "1.3.0"}
 	if a.probes != nil {
 		probes = *a.probes
 	}

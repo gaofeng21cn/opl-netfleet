@@ -1,6 +1,6 @@
 {
   "schema": "opl-netfleet-probes.v1",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "probes": [
     {
       "id": "ai-gemini",
@@ -70,6 +70,165 @@
             {
               "verdict": "denied",
               "reason": "gemini_location_restricted",
+              "stop_on_match": true,
+              "body_contains": "User location is not supported"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": false,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "^https://(notebook\\.google\\.com([/?#].*)?|accounts\\.google\\.com/ServiceLogin([/?#].*)?)$"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": false,
+              "status_in": [200],
+              "body_not_contains": "location=unsupported"
+            }
+          ]
+        },
+        {
+          "name": "gemini-native-ipv4",
+          "method": "GET",
+          "url": "https://notebooklm.google.com/",
+          "dial_mode": "ipv4_literal",
+          "follow_redirects": false,
+          "max_bytes": 16384,
+          "samples": 2,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
+          "step_rules": [
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "(?i)(google\\.[^/]+/sorry|/sorry/index)"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "status_in": [429]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "body_contains": "/sorry/index"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "body_contains": "detected unusual traffic"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "(?i)(location=unsupported|/unavailable)"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "status_in": [403, 451]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "body_contains": "location=unsupported"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "body_contains": "User location is not supported"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": false,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "^https://(notebook\\.google\\.com([/?#].*)?|accounts\\.google\\.com/ServiceLogin([/?#].*)?)$"
+            },
+            {
+              "verdict": "passed",
+              "reason": "gemini_supported",
+              "stop_on_match": false,
+              "status_in": [200],
+              "body_not_contains": "location=unsupported"
+            }
+          ]
+        },
+        {
+          "name": "gemini-native-ipv6",
+          "method": "GET",
+          "url": "https://notebooklm.google.com/",
+          "dial_mode": "ipv6_literal",
+          "ignore_transport_error": true,
+          "follow_redirects": false,
+          "max_bytes": 16384,
+          "samples": 1,
+          "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9"
+          },
+          "step_rules": [
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "(?i)(google\\.[^/]+/sorry|/sorry/index)"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "status_in": [429]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "body_contains": "/sorry/index"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_risk_controlled",
+              "stop_on_match": true,
+              "body_contains": "detected unusual traffic"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "status_in": [301, 302, 303, 307, 308],
+              "redirect_url_regex": "(?i)(location=unsupported|/unavailable)"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "status_in": [403, 451]
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
+              "stop_on_match": true,
+              "body_contains": "location=unsupported"
+            },
+            {
+              "verdict": "denied",
+              "reason": "gemini_native_ip_restricted",
               "stop_on_match": true,
               "body_contains": "User location is not supported"
             },
