@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -27,9 +29,16 @@ const (
 	operatorLockPath   = "/var/lock/opl-netfleet-operator.lock"
 	upgradeWorkRoot    = "/tmp/opl-netfleet-upgrade"
 	defaultBuildJSON   = "/usr/share/opl-netfleet/build.json"
-	defaultReleaseFeed = "/etc/opl-netfleet/release-feed.json"
-	defaultAPKRepoFile = "/etc/apk/repositories.d/opl-netfleet.list"
+	defaultReleaseFeed           = "/etc/opl-netfleet/release-feed.json"
+	defaultAPKRepoFile           = "/etc/apk/repositories.d/opl-netfleet.list"
+	defaultMirrorOrigin          = "https://dl.medopl.com"
+	canonicalGitHubReleasePrefix = "https://github.com/gaofeng21cn/opl-netfleet/releases/"
+	mirrorReleasePathPrefix      = "/netfleet-releases/"
 )
+
+var errInvalidFeedManifest = errors.New("invalid_feed_manifest")
+
+var feedReadIdleTimeout = 30 * time.Second
 
 var (
 	apkArchFile        = "/etc/apk/arch"
@@ -565,23 +574,65 @@ func (d *Daemon) detectMihomoVersion(ctx context.Context) string {
 	return ""
 }
 
+func deriveMirrorFeedURL(rawURL string) string {
+	if strings.TrimSpace(os.Getenv("OPL_DISABLE_MIRROR")) == "1" {
+		return ""
+	}
+	origin := strings.TrimSpace(os.Getenv("OPL_MIRROR_BASE_URL"))
+	if origin == "" {
+		origin = strings.TrimSpace(os.Getenv("OPL_DL_MIRROR_BASE_URL"))
+	}
+	if origin == "" {
+		origin = defaultMirrorOrigin
+	}
+	origin = strings.TrimRight(origin, "/")
+	u, err := url.Parse(origin)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || strings.TrimSpace(u.Host) == "" {
+		return ""
+	}
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if !strings.HasPrefix(trimmed, canonicalGitHubReleasePrefix) {
+		return ""
+	}
+	suffix := strings.TrimPrefix(trimmed, canonicalGitHubReleasePrefix)
+	if suffix == "" {
+		return ""
+	}
+	return origin + mirrorReleasePathPrefix + suffix
+}
+
 func allowedFeedURLs(feed releaseFeedConfig) ([]string, error) {
-	if strings.TrimSpace(feed.URL) == "" && len(feed.FallbackURLs) == 0 {
-		return nil, errors.New("feed_not_configured")
-	}
-	raw := make([]string, 0, 1+len(feed.FallbackURLs))
-	if u := strings.TrimRight(strings.TrimSpace(feed.URL), "/"); u != "" {
-		raw = append(raw, u)
-	}
+	primary := strings.TrimRight(strings.TrimSpace(feed.URL), "/")
+	hasExplicitFallbacks := false
+	raw := make([]string, 0, 2+len(feed.FallbackURLs))
+	fallbacks := make([]string, 0, len(feed.FallbackURLs))
 	for _, fb := range feed.FallbackURLs {
 		if u := strings.TrimRight(strings.TrimSpace(fb), "/"); u != "" {
-			raw = append(raw, u)
+			hasExplicitFallbacks = true
+			fallbacks = append(fallbacks, u)
 		}
 	}
+	if primary == "" && len(fallbacks) == 0 {
+		return nil, errors.New("feed_not_configured")
+	}
+
+	derived := deriveMirrorFeedURL(primary)
+	if !hasExplicitFallbacks && derived != "" && derived != primary {
+		raw = append(raw, derived, primary)
+	} else {
+		if primary != "" {
+			raw = append(raw, primary)
+		}
+		raw = append(raw, fallbacks...)
+		if derived != "" {
+			raw = append(raw, derived)
+		}
+	}
+
 	out := make([]string, 0, len(raw))
 	seen := map[string]bool{}
 	for _, u := range raw {
-		if seen[u] {
+		if u == "" || seen[u] {
 			continue
 		}
 		seen[u] = true
@@ -596,30 +647,206 @@ func allowedFeedURLs(feed releaseFeedConfig) ([]string, error) {
 	return out, nil
 }
 
+func prioritizeFeedBase(feed releaseFeedConfig, winner string) releaseFeedConfig {
+	winner = strings.TrimRight(strings.TrimSpace(winner), "/")
+	bases, err := allowedFeedURLs(feed)
+	if err != nil || winner == "" {
+		return feed
+	}
+	ordered := make([]string, 0, len(bases)+1)
+	seen := map[string]bool{}
+	add := func(u string) {
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		ordered = append(ordered, u)
+	}
+	add(winner)
+	for _, b := range bases {
+		add(b)
+	}
+	if len(ordered) == 0 {
+		return feed
+	}
+	out := releaseFeedConfig{
+		Schema:        feed.Schema,
+		URL:           ordered[0],
+		AllowInsecure: feed.AllowInsecure,
+	}
+	if len(ordered) > 1 {
+		out.FallbackURLs = ordered[1:]
+	}
+	return out
+}
+
+func boundedMirrorTransportClient(timeout, headerTimeout time.Duration) *http.Client {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	if headerTimeout > 0 {
+		tr.ResponseHeaderTimeout = headerTimeout
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
+}
+
+type manifestAttempt struct {
+	base       string
+	body       []byte
+	man        releaseManifestDoc
+	statusCode int
+	err        error
+}
+
+func fetchFeedManifestFastest(ctx context.Context, httpCli *http.Client, feed releaseFeedConfig, limit int64) ([]byte, releaseManifestDoc, string, int, error) {
+	bases, err := allowedFeedURLs(feed)
+	if err != nil {
+		return nil, releaseManifestDoc{}, "", 0, err
+	}
+	if httpCli == nil {
+		httpCli = boundedMirrorTransportClient(20*time.Second, 12*time.Second)
+	}
+
+	fetchOne := func(reqCtx context.Context, base string) manifestAttempt {
+		req, rerr := http.NewRequestWithContext(reqCtx, http.MethodGet, strings.TrimRight(base, "/")+"/manifest.json", nil)
+		if rerr != nil {
+			return manifestAttempt{base: base, err: rerr}
+		}
+		resp, derr := httpCli.Do(req)
+		if derr != nil {
+			return manifestAttempt{base: base, err: derr}
+		}
+		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, limit))
+		_ = resp.Body.Close()
+		if rerr2 != nil {
+			return manifestAttempt{base: base, statusCode: resp.StatusCode, err: rerr2}
+		}
+		if resp.StatusCode != http.StatusOK {
+			return manifestAttempt{base: base, statusCode: resp.StatusCode, err: fmt.Errorf("http_%d", resp.StatusCode)}
+		}
+		var man releaseManifestDoc
+		if jerr := json.Unmarshal(data, &man); jerr != nil || man.PackageVersion == "" {
+			return manifestAttempt{base: base, statusCode: 0, err: errInvalidFeedManifest}
+		}
+		return manifestAttempt{base: base, body: data, man: man, statusCode: http.StatusOK}
+	}
+
+	if len(bases) == 1 {
+		res := fetchOne(ctx, bases[0])
+		return res.body, res.man, res.base, res.statusCode, res.err
+	}
+
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	results := make(chan manifestAttempt, len(bases))
+	for _, base := range bases {
+		go func(target string) {
+			results <- fetchOne(raceCtx, target)
+		}(base)
+	}
+
+	var sawInvalid bool
+	var bestCode int
+	var bestErr error
+	for i := 0; i < len(bases); i++ {
+		res := <-results
+		if res.err == nil {
+			cancel()
+			return res.body, res.man, res.base, http.StatusOK, nil
+		}
+		if errors.Is(res.err, errInvalidFeedManifest) {
+			sawInvalid = true
+		} else if res.statusCode > 0 && bestCode == 0 {
+			bestCode = res.statusCode
+			bestErr = res.err
+		} else if bestErr == nil {
+			bestErr = res.err
+		}
+	}
+	if sawInvalid {
+		return nil, releaseManifestDoc{}, "", 0, errInvalidFeedManifest
+	}
+	return nil, releaseManifestDoc{}, "", bestCode, bestErr
+}
+
+func readBodyWithIdleTimeout(ctx context.Context, body io.ReadCloser, limit int64, idle time.Duration) ([]byte, error) {
+	if idle <= 0 {
+		idle = 30 * time.Second
+	}
+	defer body.Close()
+
+	var timedOut atomic.Bool
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	stopOnCtxCancel := context.AfterFunc(watchCtx, func() {
+		_ = body.Close()
+	})
+	defer stopOnCtxCancel()
+
+	timer := time.AfterFunc(idle, func() {
+		timedOut.Store(true)
+		cancelWatch()
+	})
+	defer timer.Stop()
+
+	reader := io.LimitReader(body, limit)
+	var out []byte
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := reader.Read(buf)
+		if n > 0 {
+			out = append(out, buf[:n]...)
+			timer.Reset(idle)
+		}
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			if timedOut.Load() {
+				return nil, errors.New("stream_read_idle_timeout")
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+	}
+}
+
 func fetchFeedBytes(ctx context.Context, httpCli *http.Client, feed releaseFeedConfig, relPath string, limit int64) ([]byte, int, error) {
 	bases, err := allowedFeedURLs(feed)
 	if err != nil {
 		return nil, 0, err
 	}
 	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 60 * time.Second}
+		httpCli = boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 	}
 	relPath = strings.TrimLeft(relPath, "/")
 	var lastErr error
 	var lastCode int
 	for _, base := range bases {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+relPath, nil)
+		reqCtx, cancelAttempt := context.WithCancel(ctx)
+		req, rerr := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/"+relPath, nil)
 		if rerr != nil {
+			cancelAttempt()
 			lastErr = rerr
 			continue
 		}
 		resp, derr := httpCli.Do(req)
 		if derr != nil {
+			cancelAttempt()
 			lastErr = derr
 			continue
 		}
-		data, rerr2 := io.ReadAll(io.LimitReader(resp.Body, limit))
-		_ = resp.Body.Close()
+		data, rerr2 := readBodyWithIdleTimeout(reqCtx, resp.Body, limit, feedReadIdleTimeout)
+		cancelAttempt()
 		if rerr2 == nil && resp.StatusCode == http.StatusOK {
 			return data, resp.StatusCode, nil
 		}
@@ -641,25 +868,19 @@ func (d *Daemon) upgradeCheck(ctx context.Context) (map[string]any, error) {
 	}
 	httpCli := d.plat.HTTPClient
 	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 20 * time.Second}
+		httpCli = boundedMirrorTransportClient(20*time.Second, 12*time.Second)
 	}
-	body, statusCode, err := fetchFeedBytes(ctx, httpCli, feed, "manifest.json", 2<<20)
+	body, man, _, statusCode, err := fetchFeedManifestFastest(ctx, httpCli, feed, 2<<20)
 	pol.LastCheckAt = time.Now().Unix()
 	pol.CheckedAt = pol.LastCheckAt
 	if err != nil {
 		msg := err.Error()
-		if statusCode > 0 {
+		if !errors.Is(err, errInvalidFeedManifest) && statusCode > 0 {
 			msg = fmt.Sprintf("feed_manifest_http_%d", statusCode)
 		}
 		pol.LastError = msg
 		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
 		return nil, errors.New(msg)
-	}
-	var man releaseManifestDoc
-	if err := json.Unmarshal(body, &man); err != nil || man.PackageVersion == "" {
-		pol.LastError = "invalid_feed_manifest"
-		_ = saveUpdaterPolicy(d.opts.StateDir, pol)
-		return nil, errors.New("invalid_feed_manifest")
 	}
 	pkgMgr, supported := d.detectPackageManager(ctx)
 	if !supported {
@@ -796,7 +1017,7 @@ func stageAndVerifyArtifactsForPkgMgrWith(ctx context.Context, runner CommandRun
 		return nil, err
 	}
 	if httpCli == nil {
-		httpCli = &http.Client{Timeout: 90 * time.Second}
+		httpCli = boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 	}
 	for _, art := range targets {
 		if !isSafePackageArtifactName(art.Name, pkgMgr) {
@@ -1099,21 +1320,18 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 			recordFailedUpgradeOp(stateDir, op, err.Error(), "unchanged")
 			return err
 		}
-		httpCli := &http.Client{Timeout: 90 * time.Second}
-		body, statusCode, err := fetchFeedBytes(ctx, httpCli, feed, "manifest.json", 2<<20)
+		manifestCli := boundedMirrorTransportClient(25*time.Second, 12*time.Second)
+		body, man, winnerBase, statusCode, err := fetchFeedManifestFastest(ctx, manifestCli, feed, 2<<20)
 		if err != nil {
 			msg := err.Error()
-			if statusCode > 0 {
+			if !errors.Is(err, errInvalidFeedManifest) && statusCode > 0 {
 				msg = fmt.Sprintf("feed_manifest_http_%d", statusCode)
 			}
 			recordFailedUpgradeOp(stateDir, op, msg, "unchanged")
 			return errors.New(msg)
 		}
-		var man releaseManifestDoc
-		if err := json.Unmarshal(body, &man); err != nil || man.PackageVersion == "" {
-			recordFailedUpgradeOp(stateDir, op, "invalid_feed_manifest", "unchanged")
-			return errors.New("invalid_feed_manifest")
-		}
+		orderedFeed := prioritizeFeedBase(feed, winnerBase)
+		stageCli := boundedMirrorTransportClient(10*time.Minute, 15*time.Second)
 		buildMeta := readBuildMetaFromDisk("")
 		arch := detectArchWithRunner(ctx, runner, buildMeta)
 		targets := selectUpgradeTargetsForPkgMgr(man, pkgMgr, arch, component)
@@ -1152,7 +1370,7 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		}
 		op.Phase = "downloading"
 		writeUpgradeOpStatus(op)
-		staged, derr := stageAndVerifyArtifactsForPkgMgrWith(ctx, runner, pkgMgr, feed, httpCli, stageDir, targets)
+		staged, derr := stageAndVerifyArtifactsForPkgMgrWith(ctx, runner, pkgMgr, orderedFeed, stageCli, stageDir, targets)
 		if derr != nil {
 			recordFailedUpgradeOp(stateDir, op, derr.Error(), "unchanged")
 			return derr

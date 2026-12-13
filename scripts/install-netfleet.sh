@@ -22,16 +22,20 @@ fi
 command -v uci >/dev/null 2>&1 || die 'OpenWrt UCI is required'
 command -v jsonfilter >/dev/null 2>&1 || die 'OpenWrt jsonfilter is required'
 
+validate_feed_url() {
+	case "$1" in
+		https://*) ;;
+		http://*) [ "${NETFLEET_ALLOW_INSECURE_FEED:-0}" = 1 ] || die 'HTTP feed requires NETFLEET_ALLOW_INSECURE_FEED=1' ;;
+		*) die 'feed URL must use HTTPS' ;;
+	esac
+	case "$1" in
+		*[[:space:]]*|*\"*|*\\*) die 'feed URL must not contain whitespace or quotes' ;;
+	esac
+}
+
 feed_base=${NETFLEET_FEED_BASE:-https://github.com/gaofeng21cn/opl-netfleet/releases/latest/download}
 feed_base=${feed_base%/}
-case "$feed_base" in
-	https://*) ;;
-	http://*) [ "${NETFLEET_ALLOW_INSECURE_FEED:-0}" = 1 ] || die 'HTTP feed requires NETFLEET_ALLOW_INSECURE_FEED=1' ;;
-	*) die 'feed URL must use HTTPS' ;;
-esac
-case "$feed_base" in
-	*[[:space:]]*) die 'feed URL must not contain whitespace' ;;
-esac
+validate_feed_url "$feed_base"
 
 nikki_init=${NETFLEET_NIKKI_INIT:-/etc/init.d/nikki}
 work=$(mktemp -d "${TMPDIR:-/tmp}/netfleet-install.XXXXXX")
@@ -49,16 +53,36 @@ write_release_feed() {
 		release_feed_file=/etc/opl-netfleet/release-feed.json
 	fi
 	mkdir -p "$(dirname "$release_feed_file")"
-	case "$feed_base" in
-		https://*)
-			printf '{"schema":"opl-netfleet-release-feed.v1","url":"%s"}\n' "$feed_base" >"$release_feed_file.$$"
-			;;
-		http://*)
-			[ "${NETFLEET_ALLOW_INSECURE_FEED:-0}" = 1 ] || die 'HTTP feed requires NETFLEET_ALLOW_INSECURE_FEED=1'
-			printf '{"schema":"opl-netfleet-release-feed.v1","url":"%s","allow_insecure":true}\n' "$feed_base" >"$release_feed_file.$$"
-			;;
-		*) die 'feed URL must use HTTPS' ;;
-	esac
+	fallback_json=''
+	if [ -n "${NETFLEET_FALLBACK_FEED_URLS:-}" ]; then
+		old_ifs=$IFS
+		IFS=,
+		set -- $NETFLEET_FALLBACK_FEED_URLS
+		IFS=$old_ifs
+		for raw_fb in "$@"; do
+			fb=$(printf '%s' "$raw_fb" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			fb=${fb%/}
+			[ -n "$fb" ] || continue
+			validate_feed_url "$fb"
+			[ "$fb" != "$feed_base" ] || continue
+			if [ -n "$fallback_json" ]; then
+				fallback_json="$fallback_json,\"$fb\""
+			else
+				fallback_json="\"$fb\""
+			fi
+		done
+	fi
+	extra_fields=''
+	if [ "${NETFLEET_ALLOW_INSECURE_FEED:-0}" = 1 ]; then
+		case "$feed_base,$fallback_json" in
+			*http://*) extra_fields=',"allow_insecure":true' ;;
+		esac
+	fi
+	if [ -n "$fallback_json" ]; then
+		printf '{"schema":"opl-netfleet-release-feed.v1","url":"%s","fallback_urls":[%s]%s}\n' "$feed_base" "$fallback_json" "$extra_fields" >"$release_feed_file.$$"
+	else
+		printf '{"schema":"opl-netfleet-release-feed.v1","url":"%s"%s}\n' "$feed_base" "$extra_fields" >"$release_feed_file.$$"
+	fi
 	chmod 0600 "$release_feed_file.$$"
 	mv -f "$release_feed_file.$$" "$release_feed_file"
 }
