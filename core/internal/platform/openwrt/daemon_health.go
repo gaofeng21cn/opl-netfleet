@@ -37,19 +37,26 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 					lastBundleFeedCheck = time.Now()
 					_ = d.runBackground(ctx, func(cycle context.Context, generation uint64) error {
 						feed := d.readReleaseFeed()
-						if feed.URL == "" {
+						bases, berr := allowedFeedURLs(feed)
+						if berr != nil {
 							return nil
 						}
-						changed, loaded, ferr := d.ruleBundle.SyncFromReleaseFeed(cycle, feed.URL, feed.AllowInsecure)
-						if ferr != nil || !changed {
+						for _, base := range bases {
+							changed, loaded, ferr := d.ruleBundle.SyncFromReleaseFeed(cycle, base, feed.AllowInsecure)
+							if ferr != nil {
+								continue
+							}
+							if !changed {
+								return nil
+							}
+							d.mu.Lock()
+							d.applyLoadedBundleLocked(loaded)
+							curPol, _, rerr := d.store.Read()
+							d.mu.Unlock()
+							if rerr == nil && d.isRuntimeActive(cycle) {
+								return d.compileAndReloadUnderBG(cycle, generation, curPol, true)
+							}
 							return nil
-						}
-						d.mu.Lock()
-						d.applyLoadedBundleLocked(loaded)
-						curPol, _, rerr := d.store.Read()
-						d.mu.Unlock()
-						if rerr == nil && d.isRuntimeActive(cycle) {
-							return d.compileAndReloadUnderBG(cycle, generation, curPol, true)
 						}
 						return nil
 					})

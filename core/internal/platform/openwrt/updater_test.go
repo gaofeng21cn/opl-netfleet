@@ -643,3 +643,198 @@ func TestUpdaterOPKGUpgradeCheckStageAndRollback(t *testing.T) {
 		t.Fatalf("expected opkg_artifacts_unavailable on APK-only manifest, got %v", err)
 	}
 }
+
+func TestDeriveMirrorFeedURLAndDisableFlag(t *testing.T) {
+	t.Setenv("OPL_DISABLE_MIRROR", "")
+	t.Setenv("OPL_MIRROR_BASE_URL", "")
+	t.Setenv("OPL_DL_MIRROR_BASE_URL", "")
+
+	canonical := "https://github.com/gaofeng21cn/opl-netfleet/releases/latest/download"
+	got := deriveMirrorFeedURL(canonical)
+	want := "https://dl.medopl.com/netfleet-releases/latest/download"
+	if got != want {
+		t.Fatalf("deriveMirrorFeedURL=%q want=%q", got, want)
+	}
+
+	bases, err := allowedFeedURLs(releaseFeedConfig{URL: canonical})
+	if err != nil {
+		t.Fatalf("allowedFeedURLs failed: %v", err)
+	}
+	if !reflect.DeepEqual(bases, []string{want, canonical}) {
+		t.Fatalf("expected mirror before canonical fallback, got %v", bases)
+	}
+
+	customFB := "https://backup.example.test/netfleet"
+	basesWithFB, err := allowedFeedURLs(releaseFeedConfig{URL: canonical, FallbackURLs: []string{customFB}})
+	if err != nil {
+		t.Fatalf("allowedFeedURLs with explicit fallbacks failed: %v", err)
+	}
+	if !reflect.DeepEqual(basesWithFB, []string{canonical, customFB, want}) {
+		t.Fatalf("expected explicit priority with mirror appended, got %v", basesWithFB)
+	}
+
+	t.Setenv("OPL_MIRROR_BASE_URL", "https://mirror.example.test/")
+	if gotCustom := deriveMirrorFeedURL(canonical); gotCustom != "https://mirror.example.test/netfleet-releases/latest/download" {
+		t.Fatalf("expected OPL_MIRROR_BASE_URL override, got %q", gotCustom)
+	}
+
+	t.Setenv("OPL_MIRROR_BASE_URL", "http://insecure.example.test")
+	if gotBad := deriveMirrorFeedURL(canonical); gotBad != "" {
+		t.Fatalf("expected non-HTTPS OPL_MIRROR_BASE_URL rejected, got %q", gotBad)
+	}
+
+	t.Setenv("OPL_MIRROR_BASE_URL", "https://mirror.example.test")
+	t.Setenv("OPL_DISABLE_MIRROR", "1")
+	if gotDisabled := deriveMirrorFeedURL(canonical); gotDisabled != "" {
+		t.Fatalf("expected OPL_DISABLE_MIRROR=1 to disable mirror, got %q", gotDisabled)
+	}
+	basesDisabled, err := allowedFeedURLs(releaseFeedConfig{URL: canonical})
+	if err != nil || !reflect.DeepEqual(basesDisabled, []string{canonical}) {
+		t.Fatalf("expected only canonical when mirror disabled, got %v err=%v", basesDisabled, err)
+	}
+}
+
+func TestFetchFeedManifestFastestPicksFastestSource(t *testing.T) {
+	manifest, _ := json.Marshal(map[string]any{
+		"schema":          "opl-netfleet-package-manifest.v3",
+		"package_version": "1.3.4",
+		"package_format":  "apk",
+		"artifacts": []map[string]any{
+			{"package": "opl-netfleet", "name": "opl-netfleet-1.3.4.apk", "sha256": strings.Repeat("a", 64), "size": 4, "version": "1.3.4"},
+		},
+	})
+	fastSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/manifest.json" {
+			_, _ = w.Write(manifest)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer fastSrv.Close()
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(450 * time.Millisecond):
+			if r.URL.Path == "/manifest.json" {
+				_, _ = w.Write(manifest)
+				return
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer slowSrv.Close()
+
+	for _, tc := range []struct {
+		name      string
+		primary   string
+		fallbacks []string
+	}{
+		{name: "slow-first", primary: slowSrv.URL, fallbacks: []string{fastSrv.URL}},
+		{name: "fast-first", primary: fastSrv.URL, fallbacks: []string{slowSrv.URL}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := releaseFeedConfig{
+				URL:           tc.primary,
+				FallbackURLs:  tc.fallbacks,
+				AllowInsecure: true,
+			}
+			start := time.Now()
+			_, man, winner, code, err := fetchFeedManifestFastest(context.Background(), fastSrv.Client(), feed, 1<<20)
+			elapsed := time.Since(start)
+			if err != nil || code != http.StatusOK {
+				t.Fatalf("fetchFeedManifestFastest failed: code=%d err=%v", code, err)
+			}
+			if man.PackageVersion != "1.3.4" || winner != fastSrv.URL {
+				t.Fatalf("unexpected winner=%q version=%q", winner, man.PackageVersion)
+			}
+			if elapsed >= 300*time.Millisecond {
+				t.Fatalf("expected race to pick fast server before slow server (elapsed=%v)", elapsed)
+			}
+			ordered := prioritizeFeedBase(feed, winner)
+			if ordered.URL != fastSrv.URL || !reflect.DeepEqual(ordered.FallbackURLs, []string{slowSrv.URL}) {
+				t.Fatalf("prioritizeFeedBase mismatch: url=%q fallbacks=%v", ordered.URL, ordered.FallbackURLs)
+			}
+		})
+	}
+}
+
+func TestStageArtifactsFallsBackWhenWinnerFails(t *testing.T) {
+	apkBytes := []byte("verified-apk-payload-1.3.4")
+	sum := sha256.Sum256(apkBytes)
+	pkgName := "opl-netfleet-1.3.4.apk"
+
+	manifest, _ := json.Marshal(map[string]any{
+		"schema":          "opl-netfleet-package-manifest.v3",
+		"package_version": "1.3.4",
+		"package_format":  "apk",
+		"artifacts": []map[string]any{
+			{"package": "opl-netfleet", "name": pkgName, "sha256": hex.EncodeToString(sum[:]), "size": len(apkBytes), "version": "1.3.4"},
+		},
+	})
+
+	fastManifestFailingArtifactSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			_, _ = w.Write(manifest)
+		case "/" + pkgName:
+			http.Error(w, "mirror upstream transient error", http.StatusBadGateway)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fastManifestFailingArtifactSrv.Close()
+
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/manifest.json":
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(150 * time.Millisecond):
+				_, _ = w.Write(manifest)
+			}
+		case "/" + pkgName:
+			_, _ = w.Write(apkBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallbackSrv.Close()
+
+	feed := releaseFeedConfig{
+		URL:           fallbackSrv.URL,
+		FallbackURLs:  []string{fastManifestFailingArtifactSrv.URL},
+		AllowInsecure: true,
+	}
+	_, _, winner, _, err := fetchFeedManifestFastest(context.Background(), fastManifestFailingArtifactSrv.Client(), feed, 1<<20)
+	if err != nil {
+		t.Fatalf("fetchFeedManifestFastest failed: %v", err)
+	}
+	if winner != fastManifestFailingArtifactSrv.URL {
+		t.Fatalf("expected fast manifest server to win race, got %q", winner)
+	}
+	orderedFeed := prioritizeFeedBase(feed, winner)
+
+	runner := &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name == "apk" && len(args) == 2 && args[0] == "verify" {
+			return []byte("OK\n"), nil
+		}
+		return nil, errors.New("unexpected command")
+	}}
+	stageDir := t.TempDir()
+	staged, err := stageAndVerifyArtifactsForPkgMgrWith(context.Background(), runner, "apk", orderedFeed, fastManifestFailingArtifactSrv.Client(), stageDir, []releaseManifestArtifact{
+		{Package: "opl-netfleet", Name: pkgName, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(apkBytes)), Version: "1.3.4"},
+	})
+	if err != nil {
+		t.Fatalf("expected stage fallback to succeed, got %v", err)
+	}
+	if len(staged) != 1 {
+		t.Fatalf("expected 1 staged file, got %v", staged)
+	}
+	gotBytes, rerr := os.ReadFile(staged[0])
+	if rerr != nil || !bytes.Equal(gotBytes, apkBytes) {
+		t.Fatalf("staged payload mismatch: err=%v len=%d", rerr, len(gotBytes))
+	}
+}
