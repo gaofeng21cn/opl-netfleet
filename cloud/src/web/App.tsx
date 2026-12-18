@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import {
   aggregateSourceQuotas,
   classifySite,
@@ -7,7 +7,6 @@ import {
   isMobileSite,
 } from "./api.js";
 import { IconRefresh } from "./charts.js";
-import { AppDialogsHost } from "./components/AppDialogsHost.js";
 import {
   AppSidebar,
   AppStatusbar,
@@ -17,7 +16,16 @@ import { useFleetMutations } from "./hooks/useFleetMutations.js";
 import { useFleetPolling } from "./hooks/useFleetPolling.js";
 import { useModalRegistry } from "./hooks/useModalRegistry.js";
 import { useShellChromeState } from "./hooks/useShellChromeState.js";
-import { InspectorDrawer, type InspectorTarget } from "./inspector.js";
+import type { InspectorTarget } from "./inspector.js";
+
+const AppDialogsHost = lazy(() =>
+  import("./components/AppDialogsHost.js").then((m) => ({
+    default: m.AppDialogsHost,
+  })),
+);
+const InspectorDrawer = lazy(() =>
+  import("./inspector.js").then((m) => ({ default: m.InspectorDrawer })),
+);
 import {
   FleetPolicyView,
   LoginView,
@@ -297,22 +305,24 @@ export function App() {
             )}
           </main>
 
-          <InspectorDrawer
-            target={inspector}
-            sites={fleet.sites}
-            sources={fleet.sources}
-            quotaMap={quotaMap}
-            busy={busy}
-            onClose={clearInspector}
-            onDispatchAction={async (siteId, kind, payload) => {
-              await actions.handleDispatchAction(siteId, kind, payload);
-            }}
-            onEditSubscription={(source) =>
-              modals.setSubDialog({ open: true, source })
-            }
-            onDeleteSubscription={actions.requestDeleteSubscription}
-            onOpenSite={(siteId) => shell.navigate({ page: "site", siteId })}
-          />
+          <Suspense fallback={null}>
+            <InspectorDrawer
+              target={inspector}
+              sites={fleet.sites}
+              sources={fleet.sources}
+              quotaMap={quotaMap}
+              busy={busy}
+              onClose={clearInspector}
+              onDispatchAction={async (siteId, kind, payload) => {
+                await actions.handleDispatchAction(siteId, kind, payload);
+              }}
+              onEditSubscription={(source) =>
+                modals.setSubDialog({ open: true, source })
+              }
+              onDeleteSubscription={actions.requestDeleteSubscription}
+              onOpenSite={(siteId) => shell.navigate({ page: "site", siteId })}
+            />
+          </Suspense>
         </div>
 
         <AppStatusbar
@@ -334,23 +344,25 @@ export function App() {
         </div>
       )}
 
-      <AppDialogsHost
-        modals={modals}
-        sites={fleet.sites}
-        sources={fleet.sources}
-        mobileBundles={fleet.mobileBundles}
-        fleetPolicy={fleet.fleetPolicy}
-        theme={shell.theme}
-        busy={busy}
-        onNavigate={shell.navigate}
-        onInspect={setInspector}
-        onCycleTheme={shell.cycleTheme}
-        onRefresh={() => void fleet.load().catch(fleet.report)}
-        onCreateSite={actions.handleCreateSite}
-        onRenameSite={actions.handleRenameSite}
-        onSaveSubscription={actions.handleSaveSubscription}
-        onSaveMobileBundle={actions.handleSaveMobileBundle}
-      />
+      <Suspense fallback={null}>
+        <AppDialogsHost
+          modals={modals}
+          sites={fleet.sites}
+          sources={fleet.sources}
+          mobileBundles={fleet.mobileBundles}
+          fleetPolicy={fleet.fleetPolicy}
+          theme={shell.theme}
+          busy={busy}
+          onNavigate={shell.navigate}
+          onInspect={setInspector}
+          onCycleTheme={shell.cycleTheme}
+          onRefresh={() => void fleet.load().catch(fleet.report)}
+          onCreateSite={actions.handleCreateSite}
+          onRenameSite={actions.handleRenameSite}
+          onSaveSubscription={actions.handleSaveSubscription}
+          onSaveMobileBundle={actions.handleSaveMobileBundle}
+        />
+      </Suspense>
     </div>
   );
 }
