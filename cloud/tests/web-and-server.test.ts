@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -322,6 +323,36 @@ test("UniFi UX cognitive helpers: deriveSlugId, evaluateSiteSync, classifySite p
     /img-src 'self' data:/,
   );
   assert.match(favGet.textBody, /<svg/);
+  const favEtag = favGet.headers.get("etag");
+  assert.ok(favEtag, "Static SVG asset must emit ETag");
+  assert.match(favGet.headers.get("cache-control") ?? "", /max-age=86400/);
+  const fav304 = await dispatchSyntheticRequest(server, "GET", "/favicon.svg", {
+    "if-none-match": favEtag,
+  });
+  assert.equal(fav304.status, 304);
+  assert.equal(fav304.rawBody.byteLength, 0);
+
+  const rootGet = await dispatchSyntheticRequest(server, "GET", "/");
+  assert.equal(rootGet.status, 200);
+  assert.equal(rootGet.headers.get("cache-control"), "no-cache");
+  assert.equal(
+    /<script\s+src="\/theme-boot\.js"/i.test(rootGet.textBody),
+    false,
+    "Built index.html must inline theme-boot.js",
+  );
+  const inlineMatch = rootGet.textBody.match(/<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(inlineMatch && inlineMatch[1], "Built index.html must include inline theme-boot script");
+  const expectedSha = `'sha256-${createHash("sha256").update(inlineMatch[1], "utf8").digest("base64")}'`;
+  assert.ok(
+    (rootGet.headers.get("content-security-policy") ?? "").includes(`script-src 'self' ${expectedSha}`),
+    `Expected CSP script-src inline hash ${expectedSha}`,
+  );
+  const rootEtag = rootGet.headers.get("etag");
+  assert.ok(rootEtag);
+  const root304 = await dispatchSyntheticRequest(server, "GET", "/", {
+    "if-none-match": rootEtag,
+  });
+  assert.equal(root304.status, 304);
 });
 
 test("createCloudServer enforces socket timeouts, HEAD probes, real /readyz store checks, graceful shutdown, and redacted error logs", async () => {

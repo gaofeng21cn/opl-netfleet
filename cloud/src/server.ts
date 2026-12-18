@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import {
   createServer,
@@ -99,15 +100,92 @@ function resolvePublicOrigin(headers: Headers): string {
   return `${proto}://${safeHost}`;
 }
 
+type CachedStaticAsset = {
+  content: Buffer;
+  etag: string;
+  contentType: string;
+  cacheControl: string;
+};
+
+type StaticAssetCache = {
+  assets: Map<string, CachedStaticAsset | null>;
+  inlineScriptCsp?: string;
+  inlineScriptCspResolved: boolean;
+};
+
+function createStaticAssetCache(): StaticAssetCache {
+  return {
+    assets: new Map(),
+    inlineScriptCsp: undefined,
+    inlineScriptCspResolved: false,
+  };
+}
+
+function getStaticAsset(
+  cache: StaticAssetCache,
+  asset: string,
+): CachedStaticAsset | null {
+  if (cache.assets.has(asset)) {
+    return cache.assets.get(asset) ?? null;
+  }
+  const full = fileURLToPath(new URL(`../web${asset}`, import.meta.url));
+  if (!existsSync(full)) {
+    cache.assets.set(asset, null);
+    return null;
+  }
+  const ext = asset.split(".").at(-1) as keyof typeof STATIC_MIMES;
+  const content = readFileSync(full);
+  const digest = createHash("sha256").update(content).digest("hex").slice(0, 16);
+  const isImmutable = asset.startsWith("/assets/");
+  const isHtmlOrBoot = ext === "html" || asset === "/theme-boot.js";
+  const entry: CachedStaticAsset = {
+    content,
+    etag: `W/"${digest}"`,
+    contentType: STATIC_MIMES[ext] ?? "application/octet-stream",
+    cacheControl: isImmutable
+      ? "public, max-age=31536000, immutable"
+      : isHtmlOrBoot
+        ? "no-cache"
+        : "public, max-age=86400, stale-while-revalidate=604800",
+  };
+  cache.assets.set(asset, entry);
+  return entry;
+}
+
+function getInlineScriptCsp(cache: StaticAssetCache): string | undefined {
+  if (cache.inlineScriptCspResolved) {
+    return cache.inlineScriptCsp;
+  }
+  cache.inlineScriptCspResolved = true;
+  const indexAsset = getStaticAsset(cache, "/index.html");
+  if (!indexAsset) return undefined;
+  const html = indexAsset.content.toString("utf8");
+  const hashes: string[] = [];
+  for (const m of html.matchAll(/<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)<\/script>/gi)) {
+    if (m[1]) {
+      hashes.push(
+        `'sha256-${createHash("sha256").update(m[1], "utf8").digest("base64")}'`,
+      );
+    }
+  }
+  cache.inlineScriptCsp = hashes.length > 0 ? hashes.join(" ") : undefined;
+  return cache.inlineScriptCsp;
+}
+
 async function route(
   app: CloudApp,
   request: IncomingMessage,
   response: ServerResponse,
+  staticCache: StaticAssetCache,
 ) {
   response.setHeader("x-content-type-options", "nosniff");
+  const inlineScriptCsp = getInlineScriptCsp(staticCache);
+  const scriptSrcDirective = inlineScriptCsp
+    ? ` script-src 'self' ${inlineScriptCsp};`
+    : "";
   response.setHeader(
     "content-security-policy",
-    "default-src 'self'; img-src 'self' data:; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    `default-src 'self';${scriptSrcDirective} img-src 'self' data:; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   );
 
   const parsedUrl = new URL(request.url ?? "/", "http://localhost");
@@ -378,22 +456,31 @@ async function route(
       path === "/opl-og-card.png" ||
       path === "/manifest.webmanifest" ||
       path === "/theme-boot.js" ||
-      /^\/assets\/[\w-]+\.(?:js|css|svg|webp|png)$/.test(path))
+      (!path.includes("..") &&
+        /^\/assets\/[\w.-]+\.(?:js|css|svg|webp|png|woff2)$/.test(path)))
   ) {
     const asset = path === "/" ? "/index.html" : path;
-    const full = fileURLToPath(new URL(`../web${asset}`, import.meta.url));
-    if (existsSync(full)) {
-      const ext = asset.split(".").at(-1) as keyof typeof STATIC_MIMES;
-      const content = readFileSync(full);
+    const entry = getStaticAsset(staticCache, asset);
+    if (entry) {
+      const ifNoneMatch = headers.get("if-none-match");
+      if (
+        ifNoneMatch &&
+        (ifNoneMatch.trim() === "*" ||
+          ifNoneMatch.split(",").some((t) => t.trim() === entry.etag))
+      ) {
+        response.writeHead(304, {
+          etag: entry.etag,
+          "cache-control": entry.cacheControl,
+        });
+        return response.end();
+      }
       response.writeHead(200, {
-        "content-type": STATIC_MIMES[ext],
-        "content-length": String(content.byteLength),
-        "cache-control":
-          ext === "html" || asset === "/theme-boot.js"
-            ? "no-cache"
-            : "public, max-age=31536000, immutable",
+        "content-type": entry.contentType,
+        "content-length": String(entry.content.byteLength),
+        "cache-control": entry.cacheControl,
+        etag: entry.etag,
       });
-      return isHead ? response.end() : response.end(content);
+      return isHead ? response.end() : response.end(entry.content);
     }
   }
 
@@ -405,8 +492,9 @@ export function createCloudServer(
   options: CloudServerOptions = {},
 ): Server {
   const onError = options.onError ?? defaultErrorLogger;
+  const staticCache = createStaticAssetCache();
   const server = createServer((request, response) => {
-    void route(app, request, response).catch((err: unknown) => {
+    void route(app, request, response, staticCache).catch((err: unknown) => {
       const errorObj = err instanceof Error ? err : new Error("unknown_error");
       const code =
         typeof (err as { code?: unknown })?.code === "string"
