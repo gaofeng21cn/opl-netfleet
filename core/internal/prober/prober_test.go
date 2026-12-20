@@ -1101,3 +1101,75 @@ func TestIsValidPublicLiteralIPRejectsFakeIPAndPrivate(t *testing.T) {
 		}
 	}
 }
+
+func TestRunActiveLayer1ConfirmationProbe(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decoded, _ := url.PathUnescape(r.URL.Path)
+		key := ""
+		switch {
+		case strings.Contains(decoded, "healthy"):
+			key = "healthy"
+		case strings.Contains(decoded, "flapping"):
+			key = "flapping"
+		case strings.Contains(decoded, "recovering"):
+			key = "recovering"
+		case strings.Contains(decoded, "histfail"):
+			key = "histfail"
+		}
+		mu.Lock()
+		calls[key]++
+		n := calls[key]
+		mu.Unlock()
+		switch key {
+		case "flapping", "histfail":
+			if n == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]int{"delay": 9})
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "error"})
+			return
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]int{"delay": 25})
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1_700_000_000, 0)
+	tbl := NewHealthTable()
+	tbl.ObserveFailure("u-histfail", now) // fail_eff = 0.20 >= 0.15
+
+	nodes := []Node{
+		{ProviderID: "p1", Name: "healthy", UID: "u-healthy", RegionID: "hk", Role: "primary", InUse: true},
+		{ProviderID: "p1", Name: "flapping", UID: "u-flapping", RegionID: "hk", Role: "primary", InUse: true},
+		{ProviderID: "p1", Name: "recovering", UID: "u-recovering", RegionID: "hk", Role: "primary", InUse: true},
+		{ProviderID: "p1", Name: "histfail", UID: "u-histfail", RegionID: "hk", Role: "primary", InUse: true},
+	}
+	suspicious := map[string]bool{
+		"u-flapping":   true,
+		"u-recovering": true,
+	}
+	states := map[string]SampleState{}
+	err := RunActiveLayer1(context.Background(), srv.Client(), srv.URL, nodes, Layer1Config{
+		GlobalConcurrency: 4, PerProviderConcurrency: 4, Timeout: 2 * time.Second, Now: func() time.Time { return now },
+	}, tbl, suspicious, func(s Sample) {
+		states[s.Node.UID] = s.State
+	})
+	if err != nil {
+		t.Fatalf("RunActiveLayer1 failed: %v", err)
+	}
+	if calls["healthy"] != 1 || states["u-healthy"] != Available {
+		t.Fatalf("healthy node should run 1 probe and pass: calls=%d state=%v", calls["healthy"], states["u-healthy"])
+	}
+	if calls["flapping"] != 2 || states["u-flapping"] != Failed {
+		t.Fatalf("suspicious flapping node should fail confirmation probe 2: calls=%d state=%v", calls["flapping"], states["u-flapping"])
+	}
+	if calls["histfail"] != 2 || states["u-histfail"] != Failed {
+		t.Fatalf("histfail node (EffectiveFail>=0.15) should fail confirmation probe 2: calls=%d state=%v", calls["histfail"], states["u-histfail"])
+	}
+	if calls["recovering"] != 2 || states["u-recovering"] != Available {
+		t.Fatalf("suspicious recovering node passing both probes should pass: calls=%d state=%v", calls["recovering"], states["u-recovering"])
+	}
+}

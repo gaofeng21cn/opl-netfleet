@@ -707,6 +707,72 @@ func RunLayer1(ctx context.Context, client *http.Client, controllerURL string, n
 	return ctx.Err()
 }
 
+const activeHealthConfirmFailThreshold = 0.15
+
+// RunActiveLayer1 probes active in-use nodes via RunLayer1 and performs one immediate
+// confirmation re-probe for suspicious nodes (already on a failure streak or with
+// EffectiveFail >= 0.15) that pass probe 1, preventing flapping leaves from resetting
+// failover streaks on a single lucky reply. Healthy steady-state nodes incur zero extra probes.
+func RunActiveLayer1(ctx context.Context, client *http.Client, controllerURL string, nodes []Node, cfg Layer1Config, table *HealthTable, suspiciousUIDs map[string]bool, onSample func(Sample)) error {
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	nodeKey := func(n Node) string {
+		if n.UID != "" {
+			return n.UID
+		}
+		return n.ProviderID + ":" + n.Name
+	}
+	needsConfirm := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if (n.UID != "" && suspiciousUIDs[n.UID]) || (table != nil && n.UID != "" && table.EffectiveFail(n.UID, now) >= activeHealthConfirmFailThreshold) {
+			needsConfirm[nodeKey(n)] = true
+		}
+	}
+
+	var mu sync.Mutex
+	finalByKey := make(map[string]Sample, len(nodes))
+	err := RunLayer1(ctx, client, controllerURL, nodes, cfg, table, func(sample Sample) {
+		mu.Lock()
+		finalByKey[nodeKey(sample.Node)] = sample
+		mu.Unlock()
+	})
+
+	var confirmNodes []Node
+	for _, n := range nodes {
+		key := nodeKey(n)
+		if smp, ok := finalByKey[key]; ok && smp.State == Available && needsConfirm[key] {
+			confirmNodes = append(confirmNodes, n)
+		}
+	}
+	if len(confirmNodes) > 0 && ctx.Err() == nil {
+		err2 := RunLayer1(ctx, client, controllerURL, confirmNodes, cfg, table, func(sample Sample) {
+			mu.Lock()
+			finalByKey[nodeKey(sample.Node)] = sample
+			mu.Unlock()
+		})
+		if err == nil {
+			err = err2
+		}
+	}
+
+	if onSample != nil {
+		seen := make(map[string]bool, len(nodes))
+		for _, n := range nodes {
+			key := nodeKey(n)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if smp, ok := finalByKey[key]; ok {
+				onSample(smp)
+			}
+		}
+	}
+	return err
+}
+
 func priority(n Node) int {
 	if n.InUse || n.ManualRegion {
 		return 0

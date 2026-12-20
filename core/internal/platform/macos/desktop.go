@@ -554,11 +554,15 @@ func (a *DesktopApp) schedulerLoop(ctx context.Context) {
 					}
 					selEvery = time.Duration(sec) * time.Second
 				}
+				healthEvery := 45 * time.Second
+				if a.hasActiveHealthStreakLocked() {
+					healthEvery = 15 * time.Second
+				}
 				if a.slotPool != nil && now.Sub(lastSelect) >= selEvery {
 					_ = a.runSelectionLocked(ctx)
 					lastSelect = time.Now()
 					a.lastQualCheck = lastSelect
-				} else if lastHealth.IsZero() || now.Sub(lastHealth) >= 45*time.Second {
+				} else if lastHealth.IsZero() || now.Sub(lastHealth) >= healthEvery {
 					lastHealth = now
 					a.checkActiveNodeHealthLocked(ctx, now)
 				}
@@ -689,6 +693,15 @@ func (a *DesktopApp) samplePassiveTrafficSpeedLocked(ctx context.Context, now ti
 	}
 }
 
+func (a *DesktopApp) hasActiveHealthStreakLocked() bool {
+	for _, streak := range a.healthStreaks {
+		if streak > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.Time) {
 	if a.rec == nil || a.manifest == nil {
 		return
@@ -724,13 +737,30 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 	for _, n := range activeNodes {
 		nodes = append(nodes, n)
 	}
-	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	suspiciousUIDs := map[string]bool{}
+	anySuspicious := false
+	for _, n := range nodes {
+		full := compiler.NodeName(n.ProviderID, n.Name)
+		if a.healthStreaks[full] > 0 && n.UID != "" {
+			suspiciousUIDs[n.UID] = true
+			anySuspicious = true
+		}
+		if !anySuspicious && a.health != nil && n.UID != "" && a.health.EffectiveFail(n.UID, now) >= 0.15 {
+			anySuspicious = true
+		}
+	}
+	budget := 3 * time.Second
+	if anySuspicious {
+		budget = 6 * time.Second
+	}
+	pctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var resultsMu sync.Mutex
 	results := make(map[string]bool, len(nodes))
-	_ = prober.RunLayer1(pctx, mclient.Client, mclient.BaseURL, nodes, prober.Layer1Config{
+	_ = prober.RunActiveLayer1(pctx, mclient.Client, mclient.BaseURL, nodes, prober.Layer1Config{
 		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Secret: mclient.Secret, Timeout: 3 * time.Second,
-	}, a.health, func(sample prober.Sample) {
+		Now: func() time.Time { return now },
+	}, a.health, suspiciousUIDs, func(sample prober.Sample) {
 		full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
 		avail := sample.State == prober.Available
 		resultsMu.Lock()
@@ -777,7 +807,8 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 			continue
 		}
 		a.healthStreaks[full]++
-		if a.healthStreaks[full] < 2 {
+		degraded := n.UID != "" && a.health.IsDegraded(n.UID, now)
+		if a.healthStreaks[full] < 2 && !degraded {
 			continue
 		}
 		triggered := false
@@ -799,9 +830,15 @@ func (a *DesktopApp) checkActiveNodeHealthLocked(ctx context.Context, now time.T
 				a.health.ObserveFailoverWithProvider(n.UID, n.ProviderID, now)
 				a.health.RecordTimelineFailover(n.ProviderID, n.RegionID, now)
 			}
-			a.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发同区优先重选", map[string]any{
-				"egress_id": egID, "leaf": full, "failures": 2,
-			})
+			msg := "活动节点连续健康检查失败，已触发同区优先重选"
+			detail := map[string]any{
+				"egress_id": egID, "leaf": full, "failures": a.healthStreaks[full],
+			}
+			if degraded && a.healthStreaks[full] < 2 {
+				msg = "活动节点间歇异常且稳定性已降级，已触发同区优先重选"
+				detail["trigger"] = "intermittent_degraded"
+			}
+			a.apiSrv.EmitEvent("egress.failover", msg, detail)
 			_ = a.runSelectionTargetLocked(ctx, egID)
 		}
 		if triggered {
