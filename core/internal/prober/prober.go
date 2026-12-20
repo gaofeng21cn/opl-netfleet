@@ -916,6 +916,7 @@ type TLSStep struct {
 	Port       int    `json:"port"`
 	SNI        string `json:"sni,omitempty"`
 	VerifyCert bool   `json:"verify_cert,omitempty"`
+	Samples    int    `json:"samples,omitempty"`
 }
 
 type SSHStep struct {
@@ -1710,11 +1711,13 @@ func (e ProbeExecutor) runTLS(ctx context.Context, p ProbeSpec, start time.Time)
 	if step.Port > 0 {
 		host = net.JoinHostPort(step.Host, fmt.Sprint(step.Port))
 	}
-	conn, err := e.dialProxyOrDirect(ctx, host)
-	if err != nil {
-		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+	samples := step.Samples
+	if samples < 1 {
+		samples = 1
 	}
-	defer conn.Close()
+	if samples > 5 {
+		samples = 5
+	}
 	cfg := &tls.Config{ServerName: nonEmpty(step.SNI, step.Host), InsecureSkipVerify: !step.VerifyCert}
 	if e.Client != nil {
 		if tr, ok := e.Client.Transport.(*http.Transport); ok && tr != nil && tr.TLSClientConfig != nil {
@@ -1723,18 +1726,43 @@ func (e ProbeExecutor) runTLS(ctx context.Context, p ProbeSpec, start time.Time)
 			}
 		}
 	}
-	deadline := time.Now().Add(e.Timeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
+	for i := 0; i < samples; i++ {
+		conn, err := e.dialProxyOrDirect(ctx, host)
+		if err != nil {
+			if strings.Contains(err.Error(), "proxy CONNECT failed:") && (strings.Contains(err.Error(), " 403 ") || strings.HasSuffix(err.Error(), " 403")) {
+				return QualificationResult{
+					State:       Denied,
+					Eligibility: "restricted",
+					Reason:      "tls_port_blocked",
+					DelayMS:     int(time.Since(start).Milliseconds()),
+					At:          time.Now(),
+				}, nil
+			}
+			reason := err.Error()
+			if i > 0 {
+				reason = fmt.Sprintf("sample_%d: %s", i+1, reason)
+			}
+			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: reason, DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		}
+		deadline := time.Now().Add(e.Timeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		_ = conn.SetDeadline(deadline)
+		hsCtx, cancel := context.WithTimeout(ctx, e.Timeout)
+		tc := tls.Client(conn, cfg)
+		hsErr := tc.HandshakeContext(hsCtx)
+		cancel()
+		_ = conn.SetDeadline(time.Time{})
+		_ = conn.Close()
+		if hsErr != nil {
+			reason := hsErr.Error()
+			if i > 0 {
+				reason = fmt.Sprintf("sample_%d: %s", i+1, reason)
+			}
+			return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: reason, DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
+		}
 	}
-	_ = conn.SetDeadline(deadline)
-	hsCtx, cancel := context.WithTimeout(ctx, e.Timeout)
-	defer cancel()
-	tc := tls.Client(conn, cfg)
-	if err := tc.HandshakeContext(hsCtx); err != nil {
-		return QualificationResult{State: Unknown, Eligibility: "unknown", Reason: err.Error(), DelayMS: int(time.Since(start).Milliseconds()), At: time.Now()}, nil
-	}
-	_ = conn.SetDeadline(time.Time{})
 	ok := true
 	return QualificationResult{
 		State:       Passed,

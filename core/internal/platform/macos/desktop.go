@@ -862,6 +862,9 @@ func (a *DesktopApp) checkActiveNodeQualificationLocked(ctx context.Context, now
 	probes = prober.MergePackage(probes, p.ServiceProbes)
 	dp := prober.DefaultDebouncePolicy()
 	dp.Now = func() time.Time { return now }
+	if sel := p.EffectiveSelection(); sel.UnknownGraceRounds > 0 {
+		dp.UnknownGraceLimit = sel.UnknownGraceRounds
+	}
 	denials, err := a.rec.CheckActiveQualifications(ctx, reconciler.ActiveQualificationOptions{
 		Policy:   p,
 		Manifest: *a.manifest,
@@ -892,12 +895,18 @@ func (a *DesktopApp) checkActiveNodeQualificationLocked(ctx context.Context, now
 		if a.ledger != nil && a.ledger.ObserveFailoverForNode(item.ProviderID, item.RegionID, nodeKey, now) {
 			a.health.RecordTimelineFailover(item.ProviderID, item.RegionID, now)
 		}
-		a.apiSrv.EmitEvent("egress.failover", "活动节点服务资格实测被拒，已触发同区优先重选", map[string]any{
+		msg := "活动节点服务资格实测被拒，已触发同区优先重选"
+		trigger := "qualification_denied"
+		if item.UnknownExceeded {
+			msg = "活动节点服务资格连续探测超时，已触发同区优先重选"
+			trigger = "qualification_unknown_exceeded"
+		}
+		a.apiSrv.EmitEvent("egress.failover", msg, map[string]any{
 			"egress_id": item.EgressID,
 			"leaf":      item.Leaf,
 			"probe_id":  item.ProbeID,
 			"reason":    item.Reason,
-			"trigger":   "qualification_denied",
+			"trigger":   trigger,
 		})
 		_ = a.runSelectionTargetLocked(ctx, item.EgressID)
 	}

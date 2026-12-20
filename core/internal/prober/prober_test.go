@@ -1173,3 +1173,135 @@ func TestRunActiveLayer1ConfirmationProbe(t *testing.T) {
 		t.Fatalf("suspicious recovering node passing both probes should pass: calls=%d state=%v", calls["recovering"], states["u-recovering"])
 	}
 }
+
+func TestRunTLSSamplesAndPortBlocked(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "smtp.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"smtp.test"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}
+	tlsCfg := &tls.Config{Certificates: []tls.Certificate{cert}}
+
+	// 1. Samples=2 succeeds only when both independent connections finish TLS handshake.
+	lnOK, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnOK.Close()
+	var okConns atomic.Int32
+	go func() {
+		for {
+			c, err := lnOK.Accept()
+			if err != nil {
+				return
+			}
+			okConns.Add(1)
+			go func(conn net.Conn) {
+				defer conn.Close()
+				tc := tls.Server(conn, tlsCfg)
+				_ = tc.Handshake()
+			}(c)
+		}
+	}()
+	hostOK, portOKStr, _ := net.SplitHostPort(lnOK.Addr().String())
+	var portOK int
+	_, _ = fmt.Sscanf(portOKStr, "%d", &portOK)
+	specOK := ProbeSpec{
+		ID: "tls-ok", Service: "gmail", Mode: "required", Kind: "tls", TimeoutMS: 2000,
+		TLSStep:      &TLSStep{Host: hostOK, Port: portOK, VerifyCert: false, Samples: 2},
+		VerdictRules: VerdictRules{DefaultReason: "tls_verified"},
+	}
+	execOK := ProbeExecutor{Timeout: 2 * time.Second}
+	resOK, err := execOK.Run(context.Background(), specOK)
+	if err != nil || resOK.State != Passed || resOK.Reason != "tls_verified" {
+		t.Fatalf("expected Passed tls_verified, got res=%+v err=%v", resOK, err)
+	}
+	if okConns.Load() != 2 {
+		t.Fatalf("expected 2 independent TLS connections, got %d", okConns.Load())
+	}
+
+	// 2. Rate-limited exit: sample 1 succeeds, sample 2 stalls/closes -> Unknown with sample_2 prefix.
+	lnFlaky, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lnFlaky.Close()
+	var flakyConns atomic.Int32
+	go func() {
+		for {
+			c, err := lnFlaky.Accept()
+			if err != nil {
+				return
+			}
+			n := flakyConns.Add(1)
+			go func(conn net.Conn, idx int32) {
+				defer conn.Close()
+				if idx == 1 {
+					tc := tls.Server(conn, tlsCfg)
+					_ = tc.Handshake()
+					return
+				}
+				time.Sleep(150 * time.Millisecond)
+			}(c, n)
+		}
+	}()
+	hostFlaky, portFlakyStr, _ := net.SplitHostPort(lnFlaky.Addr().String())
+	var portFlaky int
+	_, _ = fmt.Sscanf(portFlakyStr, "%d", &portFlaky)
+	specFlaky := ProbeSpec{
+		ID: "tls-flaky", Service: "gmail", Mode: "required", Kind: "tls", TimeoutMS: 250,
+		TLSStep: &TLSStep{Host: hostFlaky, Port: portFlaky, VerifyCert: false, Samples: 2},
+	}
+	resFlaky, err := (ProbeExecutor{Timeout: 250 * time.Millisecond}).Run(context.Background(), specFlaky)
+	if err != nil || resFlaky.State != Unknown || !strings.HasPrefix(resFlaky.Reason, "sample_2:") {
+		t.Fatalf("expected Unknown with sample_2: prefix, got res=%+v err=%v", resFlaky, err)
+	}
+
+	// 3. Proxy CONNECT 403 -> Denied tls_port_blocked.
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			c, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+			}(c)
+		}
+	}()
+	resBlocked, err := (ProbeExecutor{
+		Timeout:  2 * time.Second,
+		ProxyURL: "http://" + proxyLn.Addr().String(),
+	}).Run(context.Background(), ProbeSpec{
+		ID: "tls-blocked", Service: "gmail", Mode: "required", Kind: "tls", TimeoutMS: 2000,
+		TLSStep: &TLSStep{Host: "smtp.gmail.com", Port: 465, VerifyCert: true, Samples: 2},
+	})
+	if err != nil || resBlocked.State != Denied || resBlocked.Eligibility != "restricted" || resBlocked.Reason != "tls_port_blocked" {
+		t.Fatalf("expected Denied tls_port_blocked, got res=%+v err=%v", resBlocked, err)
+	}
+}

@@ -26,18 +26,19 @@ type ActiveQualificationOptions struct {
 
 // ActiveQualificationDenial records an in-use route unit whose active leaf failed a required service probe.
 type ActiveQualificationDenial struct {
-	EgressID   string
-	Leaf       string
-	NodeUID    string
-	ProviderID string
-	RegionID   string
-	ProbeID    string
-	Reason     string
+	EgressID        string
+	Leaf            string
+	NodeUID         string
+	ProviderID      string
+	RegionID        string
+	ProbeID         string
+	Reason          string
+	UnknownExceeded bool
 }
 
 // CheckActiveQualifications runs required service qualification probes once per unique
 // active in-use leaf and returns deterministic per-egress denials when any required
-// probe reports Denied. Transient Unknown verdicts are ignored (fail-open).
+// probe reports Denied or exceeds UnknownGraceLimit consecutive Unknown rounds.
 func (r *Reconciler) CheckActiveQualifications(ctx context.Context, opts ActiveQualificationOptions) ([]ActiveQualificationDenial, error) {
 	if r == nil || opts.SlotPool == nil {
 		return nil, nil
@@ -139,6 +140,18 @@ func (r *Reconciler) CheckActiveQualifications(ctx context.Context, opts ActiveQ
 	}
 	sort.Strings(leafNames)
 
+	graceLimit := opts.Debounce.UnknownGraceLimit
+	if graceLimit <= 0 {
+		graceLimit = opts.Policy.EffectiveSelection().UnknownGraceRounds
+	}
+	if graceLimit <= 0 {
+		graceLimit = 1
+	}
+
+	type evictedEntry struct {
+		res             prober.QualificationResult
+		unknownExceeded bool
+	}
 	denialsByEgress := map[string]ActiveQualificationDenial{}
 	for _, full := range leafNames {
 		if err := selectionAborted(ctx, opts.Abort); err != nil {
@@ -151,7 +164,7 @@ func (r *Reconciler) CheckActiveQualifications(ctx context.Context, opts ActiveQ
 		}
 		nowAt := nowFn()
 		provDigest := provDigestByID[lt.mn.ProviderID]
-		deniedProbes := map[string]prober.QualificationResult{}
+		evictedProbes := map[string]evictedEntry{}
 		for _, sp := range lt.specs {
 			res, ok := batchRes[sp.ID]
 			if !ok {
@@ -167,31 +180,59 @@ func (r *Reconciler) CheckActiveQualifications(ctx context.Context, opts ActiveQ
 				NodeUID:        lt.mn.UID,
 				ProbeVersion:   opts.Probes.Version,
 			}
+			prev, hadPrev := opts.Health.GetQualification(key)
+			if res.State == prober.Unknown {
+				rounds := 1
+				if hadPrev && prev.State == prober.Unknown {
+					rounds = prev.UnknownRounds + 1
+				}
+				res.UnknownRounds = rounds
+				if rounds > graceLimit {
+					evictedProbes[sp.ID] = evictedEntry{res: res, unknownExceeded: true}
+				}
+			} else {
+				res.UnknownRounds = 0
+				if res.State == prober.Denied {
+					evictedProbes[sp.ID] = evictedEntry{res: res, unknownExceeded: false}
+				}
+			}
 			opts.Health.PutQualification(key, res)
 			opts.Health.PutProbeResult(lt.mn.UID, sp.ID, res)
-			if res.State == prober.Denied {
-				deniedProbes[sp.ID] = res
-			}
 		}
-		if len(deniedProbes) == 0 {
+		if len(evictedProbes) == 0 {
 			continue
 		}
 		for _, ru := range lt.routes {
 			if _, seen := denialsByEgress[ru.EgressID]; seen {
 				continue
 			}
+			var chosenID string
+			var chosen evictedEntry
+			found := false
 			for _, pid := range ru.RequiredProbeIDs {
-				if dres, bad := deniedProbes[pid]; bad {
-					denialsByEgress[ru.EgressID] = ActiveQualificationDenial{
-						EgressID:   ru.EgressID,
-						Leaf:       lt.fullName,
-						NodeUID:    lt.mn.UID,
-						ProviderID: lt.mn.ProviderID,
-						RegionID:   lt.mn.RegionID,
-						ProbeID:    pid,
-						Reason:     dres.Reason,
+				ev, bad := evictedProbes[pid]
+				if !bad {
+					continue
+				}
+				if !found || (!ev.unknownExceeded && chosen.unknownExceeded) {
+					chosenID = pid
+					chosen = ev
+					found = true
+					if !ev.unknownExceeded {
+						break
 					}
-					break
+				}
+			}
+			if found {
+				denialsByEgress[ru.EgressID] = ActiveQualificationDenial{
+					EgressID:        ru.EgressID,
+					Leaf:            lt.fullName,
+					NodeUID:         lt.mn.UID,
+					ProviderID:      lt.mn.ProviderID,
+					RegionID:        lt.mn.RegionID,
+					ProbeID:         chosenID,
+					Reason:          chosen.res.Reason,
+					UnknownExceeded: chosen.unknownExceeded,
 				}
 			}
 		}

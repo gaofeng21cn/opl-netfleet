@@ -252,7 +252,7 @@ done
 sock_mode=$(ls -ld /var/run/opl-netfleet/netfleetd.sock | awk '{print $1}')
 case "$sock_mode" in srw-------*) ;; *) echo "Unexpected socket permissions: $sock_mode" >&2; exit 1 ;; esac
 
-nf_pid=$(pidof netfleetd | awk '{print $1}')
+nf_pid=$(netfleetd_daemon_pid)
 [ -n "$nf_pid" ]
 rss_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$nf_pid/status")
 [ -n "$rss_kb" ] && [ "$rss_kb" -lt 30720 ]
