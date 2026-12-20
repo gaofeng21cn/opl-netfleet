@@ -7,8 +7,27 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import tempfile
 from urllib import request
+
+
+def order_ipv4_first(records):
+    ipv4 = [item for item in records if item[0] == socket.AF_INET]
+    other = [item for item in records if item[0] != socket.AF_INET]
+    return ipv4 + other
+
+
+def install_ipv4_first_dns():
+    original_getaddrinfo = socket.getaddrinfo
+
+    def getaddrinfo_ipv4_first(host, port, family=0, type=0, proto=0, flags=0):
+        records = original_getaddrinfo(host, port, family, type, proto, flags)
+        if family in (0, socket.AF_UNSPEC):
+            return order_ipv4_first(records)
+        return records
+
+    socket.getaddrinfo = getaddrinfo_ipv4_first
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -62,6 +81,7 @@ def main():
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
         parser.error('version must select an official OpenWrt release')
     args.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    install_ipv4_first_dns()
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.cache_root = args.cache.resolve()
     server.release_prefix = f'/releases/{args.version}/'

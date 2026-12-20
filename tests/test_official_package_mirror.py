@@ -2,6 +2,7 @@ import http.client
 import importlib.util
 import io
 from pathlib import Path
+import socket
 import tempfile
 import threading
 import unittest
@@ -101,6 +102,14 @@ class MirrorTests(unittest.TestCase):
         with mock.patch.object(mirror.request, 'urlopen', side_effect=fake_urlopen):
             for path, payload in samples.items():
                 self.assertEqual(self.read(path), (200, payload))
+
+    def test_order_ipv4_first_reorders_dual_stack_and_preserves_ipv6_only(self):
+        v6_a = (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2a04:4e42:15::644', 443, 0, 0))
+        v6_b = (socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('2a04:4e42::644', 443, 0, 0))
+        v4_a = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('151.101.90.132', 443))
+        v4_b = (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('151.101.2.132', 443))
+        self.assertEqual(mirror.order_ipv4_first([v6_a, v4_a, v6_b, v4_b]), [v4_a, v4_b, v6_a, v6_b])
+        self.assertEqual(mirror.order_ipv4_first([v6_a, v6_b]), [v6_a, v6_b])
 
 
 if __name__ == '__main__':
