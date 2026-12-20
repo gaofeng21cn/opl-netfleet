@@ -16,6 +16,19 @@ import (
 	"time"
 )
 
+const fastHealthRecheckInterval = 15 * time.Second
+
+func (d *Daemon) hasActiveHealthStreak() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, streak := range d.healthStreaks {
+		if streak > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Daemon) automationLoop(ctx context.Context) {
 	pollEvery := d.opts.PollInterval
 	if pollEvery <= 0 {
@@ -121,7 +134,11 @@ func (d *Daemon) automationCycle(ctx context.Context, generation uint64, startup
 			}
 		}
 	}
-	if lastHealth := d.lastHealthCheck; lastHealth.IsZero() || now.Sub(lastHealth) >= healthInterval {
+	effectiveHealthInterval := healthInterval
+	if d.hasActiveHealthStreak() && effectiveHealthInterval > fastHealthRecheckInterval {
+		effectiveHealthInterval = fastHealthRecheckInterval
+	}
+	if lastHealth := d.lastHealthCheck; lastHealth.IsZero() || now.Sub(lastHealth) >= effectiveHealthInterval {
 		d.lastHealthCheck = now
 		if err := d.checkActiveNodeHealth(ctx, generation); err != nil {
 			return err
@@ -317,6 +334,8 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		uid        string
 		providerID string
 		regionID   string
+		failures   int
+		degraded   bool
 	}
 	activeProviders := make([]string, 0, len(nodes))
 	activeRegions := make([]string, 0, len(nodes))
@@ -354,7 +373,8 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			continue
 		}
 		d.healthStreaks[full]++
-		if d.healthStreaks[full] < 2 || len(egresses) == 0 {
+		degraded := n.UID != "" && d.health.IsDegraded(n.UID, now)
+		if (d.healthStreaks[full] < 2 && !degraded) || len(egresses) == 0 {
 			continue
 		}
 		triggeredAny := false
@@ -366,6 +386,7 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			triggeredAny = true
 			toReselect = append(toReselect, reselectTarget{
 				egressID: egressID, leaf: full, uid: n.UID, providerID: n.ProviderID, regionID: n.RegionID,
+				failures: d.healthStreaks[full], degraded: degraded,
 			})
 		}
 		if triggeredAny {
@@ -383,9 +404,15 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 			d.health.ObserveFailoverWithProvider(item.uid, item.providerID, now)
 			d.health.RecordTimelineFailover(item.providerID, item.regionID, now)
 		}
-		d.apiSrv.EmitEvent("egress.failover", "活动节点连续健康检查失败，已触发定向重选", map[string]any{
-			"egress_id": item.egressID, "leaf": item.leaf, "failures": 2,
-		})
+		msg := "活动节点连续健康检查失败，已触发定向重选"
+		detail := map[string]any{
+			"egress_id": item.egressID, "leaf": item.leaf, "failures": item.failures,
+		}
+		if item.degraded && item.failures < 2 {
+			msg = "活动节点间歇异常且稳定性已降级，已触发定向重选"
+			detail["trigger"] = "intermittent_degraded"
+		}
+		d.apiSrv.EmitEvent("egress.failover", msg, detail)
 		if d.healthReselect != nil {
 			err = errors.Join(err, d.healthReselect(ctx, generation, item.egressID))
 		} else {
@@ -595,13 +622,37 @@ func (d *Daemon) probeActiveNodes(ctx context.Context, nodes []prober.Node) (map
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	now := d.now()
+	suspiciousUIDs := map[string]bool{}
+	anySuspicious := false
+	d.mu.Lock()
+	for _, n := range nodes {
+		full := compiler.NodeName(n.ProviderID, n.Name)
+		if d.healthStreaks[full] > 0 && n.UID != "" {
+			suspiciousUIDs[n.UID] = true
+			anySuspicious = true
+		}
+	}
+	d.mu.Unlock()
+	if !anySuspicious && d.health != nil {
+		for _, n := range nodes {
+			if n.UID != "" && d.health.EffectiveFail(n.UID, now) >= 0.15 {
+				anySuspicious = true
+				break
+			}
+		}
+	}
+	budget := timeout
+	if anySuspicious {
+		budget = timeout * 2
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var resultsMu sync.Mutex
 	results := make(map[string]bool, len(nodes))
-	_ = prober.RunLayer1(probeCtx, client.Client, client.BaseURL, nodes, prober.Layer1Config{
+	_ = prober.RunActiveLayer1(probeCtx, client.Client, client.BaseURL, nodes, prober.Layer1Config{
 		GlobalConcurrency: len(nodes), PerProviderConcurrency: len(nodes), Secret: client.Secret, Timeout: timeout, Now: d.now,
-	}, d.health, func(sample prober.Sample) {
+	}, d.health, suspiciousUIDs, func(sample prober.Sample) {
 		full := compiler.NodeName(sample.Node.ProviderID, sample.Node.Name)
 		avail := sample.State == prober.Available
 		resultsMu.Lock()

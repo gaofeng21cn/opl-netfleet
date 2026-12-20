@@ -1182,3 +1182,134 @@ func TestParseSubscriptionFiltersInfoAntiLostAndExpiredNodes(t *testing.T) {
 		}
 	}
 }
+
+func TestCompileAnyTLSIdleSessionDefaultsAndOverrides(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	base, err := policy.LoadBaseV2(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy-sources/base-v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(filepath.Join(root, "openwrt/files/etc/opl-netfleet/policy.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Regions["japan"] = policy.Region{DisplayName: "Japan", Mode: "automatic"}
+	p.Providers = map[string]policy.Provider{
+		"prov": {Section: "prov", Enabled: true, Role: "primary", Billing: "subscription"},
+	}
+	p.ProviderRegions = map[string][]policy.ProviderRegion{
+		"prov": {{Region: "japan", Filter: "JP"}},
+	}
+	sources := []Source{{
+		ProviderID: "prov",
+		Section:    "prov",
+		Nodes: []ProxyNode{
+			{
+				Name:   "JP-AnyTLS-Default",
+				Type:   "anytls",
+				Server: "anytls1.example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":     "JP-AnyTLS-Default",
+					"type":     "anytls",
+					"server":   "anytls1.example.net",
+					"port":     443,
+					"password": "pw-1",
+				},
+			},
+			{
+				Name:   "JP-AnyTLS-Override",
+				Type:   "AnyTLS",
+				Server: "anytls2.example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":                        "JP-AnyTLS-Override",
+					"type":                        "AnyTLS",
+					"server":                      "anytls2.example.net",
+					"port":                        443,
+					"password":                    "pw-2",
+					"idle-session-check-interval": 30,
+					"Idle-Session-Timeout":        45,
+					"min-idle-session":            2,
+				},
+			},
+			{
+				Name:   "JP-VMess",
+				Type:   "vmess",
+				Server: "vmess.example.net",
+				Port:   443,
+				Raw: map[string]any{
+					"name":   "JP-VMess",
+					"type":   "vmess",
+					"server": "vmess.example.net",
+					"port":   443,
+					"uuid":   "00000000-0000-0000-0000-000000000000",
+				},
+			},
+		},
+	}}
+
+	assertAnyTLS := func(t *testing.T, proxies []map[string]any) {
+		t.Helper()
+		if len(proxies) != 3 {
+			t.Fatalf("proxy count = %d, want 3", len(proxies))
+		}
+		byName := map[string]map[string]any{}
+		for _, pm := range proxies {
+			byName[pm["name"].(string)] = pm
+		}
+		for _, key := range []string{"[prov] JP-AnyTLS-Default", "JP-AnyTLS-Default"} {
+			if pm, ok := byName[key]; ok {
+				if pm["idle-session-check-interval"] != 15 || pm["idle-session-timeout"] != 20 || pm["min-idle-session"] != 0 {
+					t.Fatalf("expected anytls defaults 15/20/0, got %+v", pm)
+				}
+			}
+		}
+		for _, key := range []string{"[prov] JP-AnyTLS-Override", "JP-AnyTLS-Override"} {
+			if pm, ok := byName[key]; ok {
+				if pm["idle-session-check-interval"] != 30 || pm["Idle-Session-Timeout"] != 45 || pm["min-idle-session"] != 2 {
+					t.Fatalf("expected explicit anytls values preserved, got %+v", pm)
+				}
+				if _, dup := pm["idle-session-timeout"]; dup {
+					t.Fatalf("unexpected duplicate lowercase idle-session-timeout key: %+v", pm)
+				}
+			}
+		}
+		for _, key := range []string{"[prov] JP-VMess", "JP-VMess"} {
+			if pm, ok := byName[key]; ok {
+				for _, k := range []string{"idle-session-check-interval", "idle-session-timeout", "min-idle-session"} {
+					if _, has := pm[k]; has {
+						t.Fatalf("non-anytls node should not receive %s: %+v", k, pm)
+					}
+				}
+			}
+		}
+	}
+
+	outDir := t.TempDir()
+	if _, err := Compile(CompileOptions{Policy: p, Base: base, Sources: sources, OutputDir: outDir}); err != nil {
+		t.Fatal(err)
+	}
+	provBytes, err := os.ReadFile(filepath.Join(outDir, "provider-prov.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(provBytes, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	assertAnyTLS(t, parsed.Proxies)
+
+	inlineCompiled, err := Compile(CompileOptions{Policy: p, Base: base, Sources: sources})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawInline := inlineCompiled.Config["proxies"].([]any)
+	inlineProxies := make([]map[string]any, 0, len(rawInline))
+	for _, item := range rawInline {
+		inlineProxies = append(inlineProxies, item.(map[string]any))
+	}
+	assertAnyTLS(t, inlineProxies)
+}

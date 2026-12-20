@@ -218,3 +218,181 @@ func TestCheckActiveNodeHealthDeduplicatesSharedLeafFailoverAcrossMultipleEgress
 		t.Fatalf("expected shared single-leaf failover across 3 egresses to record 1 failover, got %d", sum.FailoverCount)
 	}
 }
+
+func TestCheckActiveNodeHealthIntermittentFlappingTriggersFailover(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	now := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
+	d.healthNow = func() time.Time { return now }
+
+	leaf := "[p1] HK 01"
+	d.manifest = &compiler.Manifest{
+		Schema:    "opl-netfleet-manifest.v1",
+		Version:   1,
+		PolicySHA: "sha-intermittent",
+		Providers: []compiler.ManifestProvider{{ID: "p1", Section: "p1", Role: "primary", Digest: "d1"}},
+		Nodes: []compiler.ManifestNode{
+			{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary"},
+		},
+	}
+	if err := d.rec.SetRuntimeState(context.Background(), true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rec.SetRoutes(context.Background(), []reconciler.RouteState{{
+		ID: "ru-overseas", EgressID: "overseas", Name: "海外加速",
+		SelectedGroup: "海外加速", SelectedLeaf: leaf,
+		ProviderID: "p1", RegionID: "hong_kong", Role: "primary",
+		DataPath: "preferred", State: "normal", DelayMS: 9,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	alive := false
+	d.healthProbe = func(_ context.Context, nodes []prober.Node) (map[string]bool, error) {
+		out := make(map[string]bool, len(nodes))
+		for _, n := range nodes {
+			out[compiler.NodeName(n.ProviderID, n.Name)] = alive
+		}
+		return out, nil
+	}
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselected = append(reselected, egressID)
+		return nil
+	}
+
+	// Fail -> Pass -> Fail -> Pass -> Fail: streak never reaches 2, yet EWMA crosses 0.35 on tick 5.
+	sequence := []bool{false, true, false, true, false}
+	for i, ok := range sequence {
+		alive = ok
+		if i > 0 {
+			now = now.Add(45 * time.Second)
+		}
+		if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+			t.Fatalf("tick %d: %v", i+1, err)
+		}
+		if i < len(sequence)-1 && len(reselected) != 0 {
+			t.Fatalf("tick %d should not trigger failover yet: reselected=%v failEff=%.3f", i+1, reselected, d.health.EffectiveFail("u-hk01", now))
+		}
+	}
+	if len(reselected) != 1 || reselected[0] != "overseas" {
+		t.Fatalf("expected intermittent degraded failover for overseas, got %v (failEff=%.3f)", reselected, d.health.EffectiveFail("u-hk01", now))
+	}
+	found := false
+	for _, ev := range d.apiSrv.EventsPayload(nil).Events {
+		if ev.Kind == "egress.failover" || ev.Action == "egress.failover" {
+			if det, ok := ev.Detail.(map[string]any); ok && det["trigger"] == "intermittent_degraded" {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected egress.failover event with trigger=intermittent_degraded, got %+v", d.apiSrv.EventsPayload(nil).Events)
+	}
+}
+
+func TestAutomationCycleFastRecheckAfterSingleFailure(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	now := time.Date(2026, 12, 21, 5, 10, 0, 0, time.UTC)
+	d.healthNow = func() time.Time { return now }
+	d.runtimeReady = func(context.Context) (bool, error) { return true, nil }
+
+	p, _, err := d.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Automation.Enabled = false
+	if _, err := d.store.Write(p, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	leaf := "[p1] HK 01"
+	d.manifest = &compiler.Manifest{
+		Schema:    "opl-netfleet-manifest.v1",
+		Version:   1,
+		PolicySHA: "sha-fast-recheck",
+		Providers: []compiler.ManifestProvider{{ID: "p1", Section: "p1", Role: "primary", Digest: "d1"}},
+		Nodes: []compiler.ManifestNode{
+			{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary"},
+		},
+	}
+	if err := d.rec.SetRuntimeState(context.Background(), true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rec.SetRoutes(context.Background(), []reconciler.RouteState{{
+		ID: "ru-overseas", EgressID: "overseas", Name: "海外加速",
+		SelectedGroup: "海外加速", SelectedLeaf: leaf,
+		ProviderID: "p1", RegionID: "hong_kong", Role: "primary",
+		DataPath: "preferred", State: "normal", DelayMS: 20,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	probeCalls := 0
+	d.healthProbe = func(_ context.Context, nodes []prober.Node) (map[string]bool, error) {
+		probeCalls++
+		return map[string]bool{leaf: false}, nil
+	}
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselected = append(reselected, egressID)
+		return nil
+	}
+
+	var lastSelect, lastRefresh time.Time
+	if err := d.automationCycle(context.Background(), d.currentGeneration(), false, &lastSelect, &lastRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if probeCalls != 1 || d.healthStreaks[leaf] != 1 || len(reselected) != 0 {
+		t.Fatalf("expected 1 probe and streak=1 after first failure, calls=%d streak=%d reselected=%v", probeCalls, d.healthStreaks[leaf], reselected)
+	}
+
+	// +15s should trigger fast recheck immediately instead of waiting 45s.
+	now = now.Add(15 * time.Second)
+	if err := d.automationCycle(context.Background(), d.currentGeneration(), false, &lastSelect, &lastRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if probeCalls != 2 || len(reselected) != 1 || reselected[0] != "overseas" {
+		t.Fatalf("expected fast 15s recheck failover, calls=%d reselected=%v", probeCalls, reselected)
+	}
+}
+
+func TestDaemonProbeActiveNodesConfirmsSuspiciousLeaf(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	now := time.Date(2026, 12, 21, 5, 20, 0, 0, time.UTC)
+	d.healthNow = func() time.Time { return now }
+
+	var calls int
+	d.plat.MihomoClient = &reconciler.MihomoClient{
+		BaseURL: "http://mihomo.local",
+		Client: &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"delay":9}`))),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"message":"error"}`))),
+				}, nil
+			}),
+		},
+	}
+
+	nodes := []prober.Node{
+		{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary", InUse: true},
+	}
+	d.healthStreaks["[p1] HK 01"] = 1
+	got, err := d.probeActiveNodes(context.Background(), nodes)
+	if err != nil {
+		t.Fatalf("probeActiveNodes failed: %v", err)
+	}
+	if calls != 2 || got["[p1] HK 01"] {
+		t.Fatalf("expected suspicious leaf to run confirmation probe and fail, calls=%d got=%v", calls, got)
+	}
+}

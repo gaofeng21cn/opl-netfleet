@@ -716,13 +716,22 @@ func findSource(s []Source, id string) Source {
 	return Source{ProviderID: id}
 }
 
+const (
+	defaultAnyTLSIdleSessionCheckInterval = 15
+	defaultAnyTLSIdleSessionTimeout       = 20
+	defaultAnyTLSMinIdleSession           = 0
+)
+
 func nodeMap(n ProxyNode, name string) map[string]any {
 	m := map[string]any{"name": name, "type": n.Type, "server": n.Server}
 	if n.Port > 0 {
 		m["port"] = n.Port
 	}
+	nodeType := strings.TrimSpace(n.Type)
 	// Strip subscription-preset Brutal up/down bandwidth caps on Hysteria2 so Mihomo uses adaptive BBR.
-	stripBrutalRates := strings.EqualFold(strings.TrimSpace(n.Type), "hysteria2")
+	stripBrutalRates := strings.EqualFold(nodeType, "hysteria2")
+	isAnyTLS := strings.EqualFold(nodeType, "anytls")
+	var hasIdleCheckInterval, hasIdleTimeout, hasMinIdleSession bool
 	for k, v := range n.Raw {
 		lower := strings.ToLower(k)
 		if lower == "name" || lower == "type" || lower == "server" || lower == "port" {
@@ -731,7 +740,28 @@ func nodeMap(n ProxyNode, name string) map[string]any {
 		if stripBrutalRates && (lower == "up" || lower == "down") {
 			continue
 		}
+		if isAnyTLS {
+			switch lower {
+			case "idle-session-check-interval":
+				hasIdleCheckInterval = true
+			case "idle-session-timeout":
+				hasIdleTimeout = true
+			case "min-idle-session":
+				hasMinIdleSession = true
+			}
+		}
 		m[k] = v
+	}
+	if isAnyTLS {
+		if !hasIdleCheckInterval {
+			m["idle-session-check-interval"] = defaultAnyTLSIdleSessionCheckInterval
+		}
+		if !hasIdleTimeout {
+			m["idle-session-timeout"] = defaultAnyTLSIdleSessionTimeout
+		}
+		if !hasMinIdleSession {
+			m["min-idle-session"] = defaultAnyTLSMinIdleSession
+		}
 	}
 	return m
 }
