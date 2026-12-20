@@ -101,7 +101,7 @@ ls -ld "$(dirname "$entry_js")" | grep -q '^drwxr-xr-x'
 ls -l "$entry_js" | grep -q '^-rw-r--r--'
 
 stage=rpcd_and_rss
-nf_pid=$(pidof netfleetd | awk '{print $1}')
+nf_pid=$(netfleetd_daemon_pid)
 [ -n "$nf_pid" ]
 rss_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$nf_pid/status")
 [ -n "$rss_kb" ] && [ "$rss_kb" -lt 30720 ]

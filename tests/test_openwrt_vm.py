@@ -424,6 +424,38 @@ ssh() {
             backup = Path(receipt["backup"])
             self.assertEqual("preserve\n", (backup / "lib" / "evidence").read_text())
 
+    def test_guest_scripts_resolve_netfleetd_daemon_pid_without_rpcd_race(self):
+        common = RUNNER.with_name("guest-common.sh")
+        for path in (NATIVE_GUEST, PACKAGE_GUEST):
+            text = path.read_text()
+            self.assertNotIn("pidof netfleetd | awk", text, path)
+            self.assertIn("netfleetd_daemon_pid", text, path)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_proc = root / "proc"
+            # Short-lived rpcd child comes first in pidof order, daemon second.
+            (fake_proc / "9999").mkdir(parents=True)
+            (fake_proc / "9999" / "cmdline").write_bytes(b"/usr/bin/netfleetd\x00rpcd-call\x00list\x00")
+            (fake_proc / "4172").mkdir(parents=True)
+            (fake_proc / "4172" / "cmdline").write_bytes(b"/usr/bin/netfleetd\x00daemon\x00--socket\x00/var/run/netfleetd.sock\x00")
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            pidof_stub = fake_bin / "pidof"
+            pidof_stub.write_text("#!/bin/sh\necho '9999 8888 4172'\n")
+            pidof_stub.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            env["NETFLEET_PROC_ROOT"] = str(fake_proc)
+            result = subprocess.run(
+                ["sh", "-c", f'. "{common}"; netfleetd_daemon_pid'],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual("4172", result.stdout.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

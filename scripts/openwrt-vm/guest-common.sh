@@ -52,3 +52,15 @@ guest_finish() {
 guest_setup_trap() {
 	trap guest_finish EXIT INT TERM
 }
+
+netfleetd_daemon_pid() {
+	_proc=${NETFLEET_PROC_ROOT:-/proc}
+	for _pid in $(pidof netfleetd 2>/dev/null || true); do
+		[ -r "$_proc/$_pid/cmdline" ] || continue
+		if tr '\0' ' ' <"$_proc/$_pid/cmdline" 2>/dev/null | grep -qE '(^|/)netfleetd[[:space:]]+daemon([[:space:]]|$)'; then
+			printf '%s\n' "$_pid"
+			return 0
+		fi
+	done
+	return 1
+}

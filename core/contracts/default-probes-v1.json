@@ -624,7 +624,8 @@
       "tls_step": {
         "host": "smtp.gmail.com",
         "port": 465,
-        "verify_cert": true
+        "verify_cert": true,
+        "samples": 2
       },
       "verdict_rules": {
         "default_verdict": "passed",
