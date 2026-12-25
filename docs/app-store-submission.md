@@ -4,6 +4,21 @@ This document owns the editable App Store listing copy, review guidance, and App
 
 The App Store script uses a local copy of the shared `opl-release/scripts/asc/asc-client.mjs` module. Pass `--timeout-sec` to change the default 15-minute build wait or 3-minute budget per screenshot. After a timeout, check the remote result before repeating a write, especially with `--replace`.
 
+## Distribution Policy & Guideline 5.4 Status
+
+On 2026-12-14, Apple App Review rejected iOS `1.2.1 (83)` (submission `8916a909-b802-404b-a87b-2f4aeb861efb`) with two issues:
+
+- **Guideline 5.4 - Legal - VPN Apps**: All VPN apps (`NEPacketTunnelProvider`) must be submitted from a Company / Organization Apple Developer Program account. Apple attached an **Extended Review** warning noting that repeated Individual-account submissions risk extended review times and removal from the Apple Developer Program.
+- **Guideline 2.1(a) - Information Needed**: Review requested either a demo account (username and password in App Review Information) or a full-functionality demonstration mode to verify all features and account types.
+
+Active distribution policy:
+
+- **Current iOS channel (Individual account)**: Distribute strictly via **Internal TestFlight** (`OPL NetFleet Internal Auto`, automatic internal team access, zero App Review and zero External Beta Review):
+  - `OPL_APPLE_TEAM_ID=<TEAM_ID> node scripts/apple/distribute-ios.mjs archive /tmp/out`
+  - `OPL_APPLE_TEAM_ID=<TEAM_ID> node scripts/apple/distribute-ios.mjs upload /tmp/out --timeout-sec 900`
+  - Do **not** run `node scripts/apple/asc-appstore.mjs submit` or `node scripts/apple/distribute-ios.mjs upload --external` under an Individual account. `asc-appstore.mjs submit` now fails closed unless `--confirm-organization-account` is explicitly passed.
+- **Future App Store prerequisite**: Resume App Store submission only after transferring app `6844974313` to a Company / Organization Apple Developer Program account **and** resolving Guideline 2.1(a) (dedicated OPL Cloud review demo credentials in App Review Information plus an interactive, bilingual full-feature demo mode).
+
 ## Submission Identity
 
 - App name: `OPL NetFleet`

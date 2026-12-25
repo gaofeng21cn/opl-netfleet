@@ -35,9 +35,9 @@ const SUBMITTED_REVIEW_STATES = new Set([
 const USAGE = [
   'Usage:',
   '  node scripts/apple/distribute-ios.mjs register-ids [--bundle-id com.onepersonlab.netfleet.apple]',
-  '  node scripts/apple/distribute-ios.mjs archive /abs/out-dir [--bundle-id ...]',
+  '  node scripts/apple/distribute-ios.mjs archive /abs/out-dir [--rebuild-core] [--bundle-id ...]',
   '  node scripts/apple/distribute-ios.mjs export /abs/out-dir',
-  '  node scripts/apple/distribute-ios.mjs upload /abs/out-dir [--no-external] [--no-internal] [--whats-new "..."] [--group "..."] [--timeout-sec 900]',
+  '  node scripts/apple/distribute-ios.mjs upload /abs/out-dir [--external] [--no-internal] [--whats-new "..."] [--group "..."] [--timeout-sec 900]',
   '  node scripts/apple/distribute-ios.mjs distribute-external (--latest | --version <short> --build <num>) [--no-internal] [--whats-new "..."] [--group "..."] [--enable-public-link] [--limit <1..10000|max>] [--timeout-sec 900]',
   '  node scripts/apple/distribute-ios.mjs public-link [--enable|--disable] [--limit <1..10000|max>] [--group "..."]',
   '  node scripts/apple/distribute-ios.mjs status [(--latest | --version <short> --build <num>)] [--group "..."]',
@@ -179,8 +179,10 @@ function createAscClient(cfg) {
 function parseArgs(argv) {
   const positionals = [];
   const flags = {
+    external: false,
     noExternal: false,
     noInternal: false,
+    rebuildCore: false,
     latest: false,
     enable: false,
     disable: false,
@@ -208,8 +210,10 @@ function parseArgs(argv) {
       return argv[i];
     };
     switch (key) {
-      case '--no-external': flags.noExternal = true; break;
+      case '--external': flags.external = true; break;
+      case '--no-external': flags.noExternal = true; flags.external = false; break;
       case '--no-internal': flags.noInternal = true; break;
+      case '--rebuild-core': flags.rebuildCore = true; break;
       case '--latest': flags.latest = true; break;
       case '--enable': flags.enable = true; break;
       case '--disable': flags.disable = true; break;
@@ -558,6 +562,93 @@ async function distributeExternal(ascCfg, { shortVersion, buildNumber, latest, w
   };
 }
 
+function needsXcframeworkRebuild(repoRoot) {
+  const sliceDir = path.join(repoRoot, '.build', 'apple', 'NetFleetCore.xcframework', 'ios-arm64');
+  const buildJsonPath = path.join(repoRoot, '.build', 'apple', 'build.json');
+  const productVersionPath = path.join(repoRoot, 'product-version.json');
+  if (!fs.existsSync(sliceDir) || !fs.existsSync(buildJsonPath) || !fs.existsSync(productVersionPath)) {
+    return true;
+  }
+  try {
+    const buildMeta = JSON.parse(fs.readFileSync(buildJsonPath, 'utf8'));
+    const productMeta = JSON.parse(fs.readFileSync(productVersionPath, 'utf8'));
+    const headCommit = execFileSync('git', ['-C', repoRoot, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const hasIosArm64 = Array.isArray(buildMeta?.slices)
+      && buildMeta.slices.some((s) => s?.slice_id === 'ios-arm64');
+    return !(
+      buildMeta?.package_version === productMeta?.version
+      && buildMeta?.source_commit === headCommit
+      && buildMeta?.working_tree_dirty === false
+      && hasIosArm64
+    );
+  } catch {
+    return true;
+  }
+}
+
+async function waitForInternalBuild(ascCfg, { shortVersion, buildNumber, whatsNew, syncInternal, timeoutSec }) {
+  const asc = createAscClient(ascCfg);
+  const { app, allGroups } = await fetchAppAndBetaGroups(asc, ascCfg.bundleId);
+  if (!app) {
+    throw new Error(`App not found in App Store Connect for bundleId "${ascCfg.bundleId}". Create it in App Store Connect first.`);
+  }
+  const manualInternalGroups = allGroups.filter(
+    (g) => g?.attributes?.isInternalGroup === true && g?.attributes?.hasAccessToAllBuilds === false,
+  );
+  const autoInternalGroups = allGroups
+    .filter((g) => g?.attributes?.isInternalGroup === true && g?.attributes?.hasAccessToAllBuilds === true)
+    .map((g) => g?.attributes?.name)
+    .filter(Boolean);
+
+  const deadline = Date.now() + timeoutSec * 1000;
+  let parts = await fetchTargetBuild(asc, { appId: app.id, shortVersion, buildNumber, latest: false });
+  while (true) {
+    const state = parts?.build?.attributes?.processingState;
+    if (state === 'VALID') break;
+    if (state === 'FAILED' || state === 'INVALID') {
+      throw new Error(`Build processing failed (${state}).`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for build processing (last state: ${state ?? 'NOT_FOUND'}).`);
+    }
+    console.log(`Waiting for ASC build processing (state: ${state ?? 'PENDING'})...`);
+    await defaultSleep(15000);
+    parts = await fetchTargetBuild(asc, { appId: app.id, shortVersion, buildNumber, latest: false });
+  }
+
+  const actions = [];
+  if (await syncWhatsNew(asc, parts.build.id, whatsNew)) actions.push('updated_whats_new');
+
+  const attachedIds = new Set((parts.betaGroups ?? []).map((g) => g.id));
+  if (syncInternal) {
+    for (const ig of manualInternalGroups) {
+      if (!attachedIds.has(ig.id)) {
+        await asc.post(`/v1/betaGroups/${encodeURIComponent(ig.id)}/relationships/builds`, {
+          data: [{ type: 'builds', id: parts.build.id }],
+        });
+        attachedIds.add(ig.id);
+        actions.push(`attached_internal:${ig.attributes?.name}`);
+      }
+    }
+  }
+
+  const finalParts = await fetchTargetBuild(asc, { buildId: parts.build.id });
+  return {
+    appId: app.id,
+    appName: app.attributes?.name,
+    bundleId: ascCfg.bundleId,
+    distributionChannel: 'testflight-internal',
+    shortVersion: finalParts.preReleaseVersion?.attributes?.version ?? null,
+    buildNumber: finalParts.build?.attributes?.version ?? null,
+    processingState: finalParts.build?.attributes?.processingState ?? null,
+    internalBuildState: finalParts.buildBetaDetail?.attributes?.internalBuildState ?? null,
+    externalBuildState: finalParts.buildBetaDetail?.attributes?.externalBuildState ?? null,
+    betaReviewState: finalParts.betaAppReviewSubmission?.attributes?.betaReviewState ?? null,
+    autoInternalGroups,
+    actions,
+  };
+}
+
 async function main() {
   const { mode, positionals, flags } = parseArgs(process.argv.slice(2));
   if (!['register-ids', 'archive', 'export', 'upload', 'distribute-external', 'public-link', 'status'].includes(mode)) {
@@ -670,12 +761,8 @@ async function main() {
 
   if (mode === 'archive') {
     if (fs.existsSync(archive)) throw new Error(`Archive already exists at ${archive}; use a new output directory.`);
-    const rulesetDir = path.join(root, 'apple', 'Resources', 'builtin', 'rulesets');
-    const mrsFiles = fs.existsSync(rulesetDir) ? fs.readdirSync(rulesetDir).filter((f) => f.endsWith('.mrs')) : [];
-    if (mrsFiles.length === 0) {
-      runCmd('python3', ['scripts/macos/builtin-assets.py', '--output', 'apple/Resources/builtin'], xcodeEnv);
-    }
-    if (!fs.existsSync(path.join(root, '.build', 'apple', 'NetFleetCore.xcframework', 'ios-arm64'))) {
+    runCmd('python3', ['scripts/macos/builtin-assets.py', '--output', 'apple/Resources/builtin'], xcodeEnv);
+    if (flags.rebuildCore || needsXcframeworkRebuild(root)) {
       runCmd('python3', ['scripts/apple/build-xcframework.py', '--platforms', 'ios'], xcodeEnv);
     }
     runCmd('npm', ['--prefix', 'ui', 'run', 'build:desktop'], xcodeEnv);
@@ -728,18 +815,26 @@ async function main() {
     xcodeEnv,
   );
 
-  if (mode === 'upload' && !flags.noExternal) {
+  if (mode === 'upload') {
     const { shortVersion, buildNumber } = readArchiveVersions(archiveInfoPlist);
-    const summary = await distributeExternal(ascCfg, {
-      shortVersion,
-      buildNumber,
-      latest: false,
-      whatsNew: flags.whatsNew,
-      syncInternal: !flags.noInternal,
-      enablePublicLink: true,
-      limit: flags.limit,
-      timeoutSec: flags.timeoutSec,
-    });
+    const summary = flags.external && !flags.noExternal
+      ? await distributeExternal(ascCfg, {
+          shortVersion,
+          buildNumber,
+          latest: false,
+          whatsNew: flags.whatsNew,
+          syncInternal: !flags.noInternal,
+          enablePublicLink: true,
+          limit: flags.limit,
+          timeoutSec: flags.timeoutSec,
+        })
+      : await waitForInternalBuild(ascCfg, {
+          shortVersion,
+          buildNumber,
+          whatsNew: flags.whatsNew,
+          syncInternal: !flags.noInternal,
+          timeoutSec: flags.timeoutSec,
+        });
     console.log(JSON.stringify(summary, null, 2));
   }
 }
