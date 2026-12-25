@@ -68,7 +68,7 @@ const USAGE = [
   '  node scripts/apple/asc-appstore.mjs sync-metadata --version <ver> [--locale zh-Hans] [--contact-from com.onepersonlab.link] [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs attach-build --version <ver> --build <num> [--timeout-sec 900] [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs upload-screenshots --version <ver> --display-type <TYPE> --dir <DIR> [--replace] [--locale zh-Hans] [--bundle-id ...]',
-  '  node scripts/apple/asc-appstore.mjs submit --version <ver> [--bundle-id ...]',
+  '  node scripts/apple/asc-appstore.mjs submit --version <ver> --confirm-organization-account [--bundle-id ...]',
   '  node scripts/apple/asc-appstore.mjs status [--version <ver>] [--locale zh-Hans] [--bundle-id ...]',
 ].join('\n');
 
@@ -604,7 +604,16 @@ async function readAppStoreStatus({ client, bundleId, shortVersion = DEFAULT_APP
   };
 }
 
-async function submitForReview({ client, bundleId, shortVersion = DEFAULT_APP_VERSION }) {
+function assertOrganizationAccountConfirmed(confirmOrganizationAccount) {
+  if (!confirmOrganizationAccount) {
+    throw new Error(
+      'Refusing to submit OPL NetFleet (NEPacketTunnelProvider VPN app) to App Store Review without --confirm-organization-account. Apple Guideline 5.4 requires a Company/Organization Apple Developer Program account and issued an Extended Review / account-removal warning for Individual accounts on 2026-12-14. Use Internal TestFlight via scripts/apple/distribute-ios.mjs instead.',
+    );
+  }
+}
+
+async function submitForReview({ client, bundleId, shortVersion = DEFAULT_APP_VERSION, confirmOrganizationAccount = false }) {
+  assertOrganizationAccountConfirmed(confirmOrganizationAccount);
   const app = await fetchAppRecord(client, bundleId);
   const { version, attachedBuild } = await fetchEditableVersionParts(client, app.id, shortVersion);
   const buildState = attachedBuild?.attributes?.processingState ?? null;
@@ -692,6 +701,7 @@ function parseArgs(argv) {
     replace: false,
     bundleId: '',
     contactFromBundleId: 'com.onepersonlab.link',
+    confirmOrganizationAccount: false,
     timeoutSec: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -717,6 +727,7 @@ function parseArgs(argv) {
       case '--replace': flags.replace = true; break;
       case '--bundle-id': flags.bundleId = val(); break;
       case '--contact-from': flags.contactFromBundleId = val(); break;
+      case '--confirm-organization-account': flags.confirmOrganizationAccount = true; break;
       case '--timeout-sec': flags.timeoutSec = Number(val()); break;
       default: throw new Error(`Unknown option: ${key}\n${USAGE}`);
     }
@@ -726,6 +737,9 @@ function parseArgs(argv) {
 
 async function main() {
   const { command, flags } = parseArgs(process.argv.slice(2));
+  if (command === 'submit') {
+    assertOrganizationAccountConfirmed(flags.confirmOrganizationAccount);
+  }
   const cfg = loadAscConfig({ bundleIdOverride: flags.bundleId });
   const client = createAscClient(cfg);
 
@@ -774,6 +788,7 @@ async function main() {
         client,
         bundleId: cfg.bundleId,
         shortVersion: flags.version,
+        confirmOrganizationAccount: flags.confirmOrganizationAccount,
       }), null, 2));
       break;
     }

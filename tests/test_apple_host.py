@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 import plistlib
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +152,35 @@ class AppleHostStage1CAnd1DTests(unittest.TestCase):
         self.assertIn('path: "/v1/cloud/disconnect"', disc_slice)
         self.assertIn("await OPLCloudSyncClient.disconnect(paths: appGroupPaths)", disc_slice)
         self.assertNotIn("lastError = error.localizedDescription\n                return", disc_slice)
+
+    def test_app_store_submission_doc_and_guideline_5_4_guard(self) -> None:
+        meta = subprocess.run(
+            [
+                "node",
+                "-e",
+                "import('./scripts/apple/asc-appstore.mjs').then(m => console.log(m.loadSubmissionMetadata().appName))",
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        self.assertEqual(meta.stdout.strip(), "OPL NetFleet")
+
+        blocked = subprocess.run(
+            ["node", "scripts/apple/asc-appstore.mjs", "submit", "--version", "1.4.2"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(blocked.returncode, 0)
+        combined = f"{blocked.stdout}\n{blocked.stderr}"
+        self.assertIn("Guideline 5.4", combined)
+        self.assertIn("--confirm-organization-account", combined)
+
+        for script in ("scripts/apple/distribute-ios.mjs", "scripts/apple/asc-appstore.mjs"):
+            subprocess.run(["node", "--check", script], cwd=ROOT, check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":
