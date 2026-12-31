@@ -3,8 +3,13 @@ name: NetFleet 双平台检查
 on:
   push:
     branches: [main]
-    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README*.md'
   workflow_dispatch:
 
 permissions:

@@ -46,6 +46,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     outputs:
       candidate_name: ${{ steps.identity.outputs.candidate_name }}
     steps:

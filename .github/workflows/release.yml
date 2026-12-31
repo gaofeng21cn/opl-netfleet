@@ -37,7 +37,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   identity:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.source.outputs.tag }}
       tag_object: ${{ steps.source.outputs.tag_object }}
@@ -115,7 +116,7 @@ jobs:
         id: ops_app_token
         if: ${{ vars.OPL_CI_LOCAL_RUNNER == 'opl-netfleet-openwrt-hvf' && !inputs.github_hosted && vars.OPL_OPS_READONLY_APP_ID != '' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.OPL_OPS_READONLY_APP_ID }}
           private-key: ${{ secrets.OPL_OPS_READONLY_APP_PRIVATE_KEY }}
@@ -282,7 +283,7 @@ jobs:
     name: Validate Qualification & Publish OpenWrt Feed
     needs: [identity, candidate, qualify-hvf, qualify-base]
     if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.candidate.result == 'success' || needs.identity.outputs.recovery == 'true') && (needs.qualify-hvf.result == 'success' || needs.qualify-base.result == 'success') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -300,7 +301,7 @@ jobs:
           ref: v1
           path: .opl-release-toolchain
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
