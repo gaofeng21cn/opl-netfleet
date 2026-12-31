@@ -24,6 +24,52 @@ FEED_BUILDER = ROOT / 'scripts/netfleet-feed-build.sh'
 INSTALLER = ROOT / 'scripts/install-netfleet.sh'
 
 
+
+_CACHED_MODULES: dict[str, object] = {}
+
+
+def _load_script_module(name: str, path: Path):
+    mod = _CACHED_MODULES.get(name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CACHED_MODULES[name] = mod
+    return mod
+
+
+def _run_py_script_inprocess(script_path: Path, argv_tail: list[str]) -> subprocess.CompletedProcess[str]:
+    """Fast in-process CLI invocation avoiding ~15-20 Python interpreter forks in tight subTest loops."""
+    import contextlib, io
+    mod = _load_script_module(f"_nf_{script_path.stem.replace('-', '_')}", script_path)
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    rc = 0
+    old_argv = sys.argv
+    try:
+        sys.argv = [str(script_path), *[str(a) for a in argv_tail]]
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            if hasattr(mod, "main"):
+                ret = mod.main()
+                rc = int(ret) if isinstance(ret, int) else 0
+            else:
+                raise RuntimeError(f"{script_path} has no main()")
+    except SystemExit as exc:
+        if isinstance(exc.code, int):
+            rc = exc.code
+        elif exc.code is None:
+            rc = 0
+        else:
+            err_buf.write(str(exc.code) + "\n")
+            rc = 1
+    except Exception as exc:
+        err_buf.write(f"{exc}\n")
+        rc = 1
+    finally:
+        sys.argv = old_argv
+    return subprocess.CompletedProcess([str(script_path), *argv_tail], rc, out_buf.getvalue(), err_buf.getvalue())
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -329,9 +375,8 @@ class ReleaseToolsTests(unittest.TestCase):
                     upstream.pop('source_url')
                 manifest['dependency_artifacts'] = [dependency]
                 manifest_path.write_text(json.dumps(manifest))
-                result = subprocess.run([sys.executable, str(VERIFIER), '--directory', str(release),
-                                         '--source-commit', 'a' * 40, '--source-tree', 'b' * 40],
-                                        text=True, capture_output=True)
+                result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release),
+                                         '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
                 self.assertEqual(result.returncode, 0 if failure is None else 1, result.stderr)
                 if failure is None:
                     self.assertEqual(json.loads(result.stdout)['source_commit'], 'a' * 40)
@@ -368,18 +413,12 @@ class ReleaseToolsTests(unittest.TestCase):
             write_release(built, commit, tree)
             write_release(readback, commit, tree)
             expected_files = len(list(built.iterdir()))
-            result = subprocess.run(
-                [
-                    str(VERIFIER),
+            result = _run_py_script_inprocess(VERIFIER, [
                     '--directory', str(readback),
                     '--expected-directory', str(built),
                     '--source-commit', commit,
                     '--source-tree', tree,
-                ],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+                ])
         self.assertEqual(0, result.returncode, result.stderr)
         receipt = json.loads(result.stdout)
         self.assertTrue(receipt['ok'])
@@ -390,17 +429,11 @@ class ReleaseToolsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             release = Path(directory)
             write_release(release, 'a' * 40, 'b' * 40)
-            result = subprocess.run(
-                [
-                    str(VERIFIER),
+            result = _run_py_script_inprocess(VERIFIER, [
                     '--directory', str(release),
                     '--source-commit', 'c' * 40,
                     '--source-tree', 'b' * 40,
-                ],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+                ])
         self.assertNotEqual(0, result.returncode)
         self.assertIn('source identity does not match', result.stderr)
 
@@ -413,18 +446,12 @@ class ReleaseToolsTests(unittest.TestCase):
             write_release(built, commit, tree)
             write_release(readback, commit, tree)
             (readback / 'opl-netfleet-0.4.5-r1.apk').write_text('changed\n')
-            result = subprocess.run(
-                [
-                    str(VERIFIER),
+            result = _run_py_script_inprocess(VERIFIER, [
                     '--directory', str(readback),
                     '--expected-directory', str(built),
                     '--source-commit', commit,
                     '--source-tree', tree,
-                ],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
+                ])
         self.assertNotEqual(0, result.returncode)
         self.assertIn('bytes do not match manifest', result.stderr)
 
@@ -436,10 +463,7 @@ class ReleaseToolsTests(unittest.TestCase):
             manifest['package_version'] = '0.3.1'
             (release / 'manifest.json').write_text(json.dumps(manifest) + '\n')
             (release / 'packages.adb').unlink()
-            result = subprocess.run(
-                [str(VERIFIER), '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40],
-                text=True, capture_output=True, check=False,
-            )
+            result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('packages.adb', result.stderr)
 
@@ -453,7 +477,7 @@ class ReleaseToolsTests(unittest.TestCase):
             manifest.pop('feed_index', None)
             manifest.pop('feed_bootstrap', None)
             (release / 'manifest.json').write_text(json.dumps(manifest) + '\n')
-            result = subprocess.run([str(VERIFIER), '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40], text=True, capture_output=True, check=False)
+            result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_release_verifier_rejects_current_release_without_build_target(self):
@@ -463,10 +487,7 @@ class ReleaseToolsTests(unittest.TestCase):
             manifest = json.loads((release / 'manifest.json').read_text())
             manifest.pop('build_target_arch')
             (release / 'manifest.json').write_text(json.dumps(manifest) + '\n')
-            result = subprocess.run(
-                [str(VERIFIER), '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40],
-                text=True, capture_output=True, check=False,
-            )
+            result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('build target architecture is missing', result.stderr)
 
@@ -477,10 +498,7 @@ class ReleaseToolsTests(unittest.TestCase):
             manifest = json.loads((release / 'manifest.json').read_text())
             manifest['package_arch'] = 'aarch64_generic'
             (release / 'manifest.json').write_text(json.dumps(manifest) + '\n')
-            result = subprocess.run(
-                [str(VERIFIER), '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40],
-                text=True, capture_output=True, check=False,
-            )
+            result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('APK architecture must be noarch', result.stderr)
 
@@ -494,10 +512,7 @@ class ReleaseToolsTests(unittest.TestCase):
                     bootstrap.unlink()
                 else:
                     bootstrap.write_text('#!/bin/sh\nexit 1\n')
-                result = subprocess.run(
-                    [str(VERIFIER), '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40],
-                    text=True, capture_output=True, check=False,
-                )
+                result = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', 'a' * 40, '--source-tree', 'b' * 40])
             self.assertNotEqual(0, result.returncode)
             self.assertIn('feed bootstrap', result.stderr)
 
@@ -1642,10 +1657,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
             manifest_path = release / 'manifest.json'
             manifest_path.write_text(json.dumps(manifest))
 
-            ok_res = subprocess.run(
-                [sys.executable, str(VERIFIER), '--directory', str(release), '--source-commit', commit, '--source-tree', tree],
-                text=True, capture_output=True, check=False,
-            )
+            ok_res = _run_py_script_inprocess(VERIFIER, [ '--directory', str(release), '--source-commit', commit, '--source-tree', tree])
             self.assertEqual(0, ok_res.returncode, ok_res.stderr)
             self.assertEqual(14, json.loads(ok_res.stdout)['file_count'])
 
@@ -1664,10 +1676,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
                         (copy_dir / 'manifest.json').write_text(json.dumps(m))
                     elif mutation == 'extra_file':
                         (copy_dir / 'stray.apk').write_bytes(b'stray')
-                    bad_res = subprocess.run(
-                        [sys.executable, str(VERIFIER), '--directory', str(copy_dir), '--source-commit', commit, '--source-tree', tree],
-                        text=True, capture_output=True, check=False,
-                    )
+                    bad_res = _run_py_script_inprocess(VERIFIER, [ '--directory', str(copy_dir), '--source-commit', commit, '--source-tree', tree])
                     self.assertNotEqual(0, bad_res.returncode)
 
     def test_feed_bootstrap_selects_arch_variant_and_verifies_checksums(self):
@@ -1869,9 +1878,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
             mihomo_bin.chmod(0o755)
 
             ipk_out = root / 'ipk-out'
-            res = subprocess.run(
-                [
-                    sys.executable, str(builder),
+            res = _run_py_script_inprocess(builder, [
                     '--output-dir', str(ipk_out),
                     '--payload-dir', str(payload),
                     '--makefile', str(ROOT / 'openwrt/Makefile'),
@@ -1881,9 +1888,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
                     '--mihomo-bin', str(mihomo_bin),
                     '--mihomo-source', str(ROOT / 'openwrt/mihomo-meta/source.json'),
                     '--mihomo-license', str(ROOT / 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE'),
-                ],
-                text=True, capture_output=True, check=False,
-            )
+                ])
             self.assertEqual(0, res.returncode, res.stderr)
             built = json.loads(res.stdout)
             self.assertEqual(2, len(built['artifacts']))
@@ -1921,9 +1926,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
                     self.assertFalse(any('netfleet-firmware' in n or 'firmware.js' in n for n in data_names), data_names)
 
             # Verify variant --skip-luci build + verify-netfleet-release.py companion IPK validation
-            var_res = subprocess.run(
-                [
-                    sys.executable, str(builder),
+            var_res = _run_py_script_inprocess(builder, [
                     '--output-dir', str(ipk_out),
                     '--payload-dir', str(payload),
                     '--makefile', str(ROOT / 'openwrt/Makefile'),
@@ -1933,9 +1936,7 @@ raise SystemExit(f'unexpected apk cmd: {args}')
                     '--mihomo-source', str(ROOT / 'openwrt/mihomo-meta/source.json'),
                     '--mihomo-license', str(ROOT / 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE'),
                     '--skip-luci',
-                ],
-                text=True, capture_output=True, check=False,
-            )
+                ])
             self.assertEqual(0, var_res.returncode, var_res.stderr)
             var_built = json.loads(var_res.stdout)
             opl_var_ipk = ipk_out / f'opl-netfleet_{version}_aarch64_cortex-a53.ipk'
@@ -2028,18 +2029,12 @@ raise SystemExit(f'unexpected apk cmd: {args}')
             }
             (rel / 'manifest.json').write_text(json.dumps(manifest))
 
-            ver_ok = subprocess.run(
-                [sys.executable, str(VERIFIER), '--directory', str(rel), '--source-commit', commit, '--source-tree', tree],
-                text=True, capture_output=True, check=False,
-            )
+            ver_ok = _run_py_script_inprocess(VERIFIER, [ '--directory', str(rel), '--source-commit', commit, '--source-tree', tree])
             self.assertEqual(0, ver_ok.returncode, ver_ok.stderr)
             self.assertEqual(19, json.loads(ver_ok.stdout)['file_count'])
 
             (rel / opl_ipk.name).write_bytes(b'tampered-ipk')
-            ver_bad = subprocess.run(
-                [sys.executable, str(VERIFIER), '--directory', str(rel), '--source-commit', commit, '--source-tree', tree],
-                text=True, capture_output=True, check=False,
-            )
+            ver_bad = _run_py_script_inprocess(VERIFIER, [ '--directory', str(rel), '--source-commit', commit, '--source-tree', tree])
             self.assertNotEqual(0, ver_bad.returncode)
 
 
