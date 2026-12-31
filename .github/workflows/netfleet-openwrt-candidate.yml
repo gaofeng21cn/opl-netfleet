@@ -49,11 +49,11 @@ jobs:
     outputs:
       candidate_name: ${{ steps.identity.outputs.candidate_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_ref }}
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: core/go.mod
           cache: true
@@ -71,7 +71,7 @@ jobs:
           printf 'candidate_name=netfleet-openwrt-candidate-%s-%s\n' "$source_commit" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned OpenWrt SDK archive
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sdk.tar
           key: netfleet-openwrt-sdk-${{ runner.os }}-${{ runner.arch }}-${{ inputs.sdk_sha256 }}
@@ -95,13 +95,13 @@ jobs:
           printf 'NETFLEET_SDK=%s\n' "$sdk" >> "$GITHUB_ENV"
 
       - name: Restore pinned prebuilt core
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.NETFLEET_SDK }}/dl
           key: netfleet-mihomo-prebuilt-${{ hashFiles('openwrt/mihomo-meta/source.json') }}
 
       - name: Restore cached mihomo APK packages
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/mihomo-apk-cache
           key: netfleet-mihomo-apk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/**', 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE') }}
@@ -140,7 +140,7 @@ jobs:
             --source-tree "$NETFLEET_SOURCE_TREE"
 
       - name: Upload candidate for ARM64 VM qualification
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.identity.outputs.candidate_name }}
           path: ${{ runner.temp }}/netfleet-output
