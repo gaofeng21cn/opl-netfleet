@@ -3,7 +3,7 @@
   "package_id": "opl-netfleet-connector",
   "display_name": "OPL NetFleet Connector",
   "publisher": "one-person-lab",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "source": "first_party_repo_local",
   "source_repo": "https://github.com/gaofeng21cn/opl-netfleet.git",
   "package_role": "capability_package",
@@ -108,6 +108,6 @@
       "plugin.json",
       "skills/opl-netfleet-connector/SKILL.md"
     ],
-    "digest": "sha256:d64f76078afc21b902af90ef41e6876bdd19771ff17fa4028ab4a36feb931e9b"
+    "digest": "sha256:34e2ce62ec4b3f18958f0e820edfffe54a5fce430418d1b6f3bf6b6575323387"
   }
 }
