@@ -229,13 +229,13 @@ jobs:
           ref: ${{ needs.identity.outputs.harness || needs.identity.outputs.source }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: core/go.mod
           cache: true
           cache-dependency-path: core/go.sum
       - name: Restore OpenWrt VM runtime asset cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/opl-netfleet/openwrt-vm
           key: netfleet-openwrt-vm-assets-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/source.json', 'openwrt/files/etc/opl-netfleet/rulesets.lock.json', 'scripts/openwrt-vm/qualify.sh') }}

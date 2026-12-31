@@ -27,11 +27,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: core/go.mod
           cache: true
@@ -50,7 +50,7 @@ jobs:
           PY
 
       - name: Restore or warm OpenWrt SDK archive cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/sdk.tar
           key: netfleet-openwrt-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.sdk.outputs.sdk_sha256 }}
@@ -74,14 +74,14 @@ jobs:
           printf 'NETFLEET_SDK=%s\n' "$sdk" >> "$GITHUB_ENV"
 
       - name: Restore or warm Mihomo dl cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.NETFLEET_SDK }}/dl
           key: netfleet-mihomo-prebuilt-${{ hashFiles('openwrt/mihomo-meta/source.json') }}
 
       - name: Restore or warm Mihomo APK package cache
         id: apk_cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/mihomo-apk-cache
           key: netfleet-mihomo-apk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/**', 'openwrt/files/usr/share/opl-netfleet/nikki/LICENSE') }}
@@ -109,11 +109,11 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: core/go.mod
           cache: true
@@ -121,7 +121,7 @@ jobs:
 
       - name: Restore or warm OpenWrt VM runtime assets
         id: vm_cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/opl-netfleet/openwrt-vm
           key: netfleet-openwrt-vm-assets-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('openwrt/mihomo-meta/source.json', 'openwrt/files/etc/opl-netfleet/rulesets.lock.json', 'scripts/openwrt-vm/qualify.sh') }}
