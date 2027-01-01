@@ -359,25 +359,30 @@ type rulesetLockDocument struct {
 	Rulesets []rulesetLockSpec `json:"rulesets"`
 }
 
+func (p *Platform) effectiveRulesetsLockBytes() ([]byte, error) {
+	if len(p.RulesetsLockBytes) > 0 {
+		return p.RulesetsLockBytes, nil
+	}
+	activeLock := filepath.Join(p.StateRoot, "rule-bundle", "active", "rulesets.lock.json")
+	if b, err := os.ReadFile(activeLock); err == nil && len(b) > 0 {
+		return b, nil
+	}
+	b, err := os.ReadFile(filepath.Join(p.StateRoot, "rulesets.lock.json"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return b, nil
+}
+
 // EnsureRulesets verifies locked .mrs files in RulesetDir, copying valid local copies
 // and downloading missing or mismatched rulesets with strict size and SHA-256 checks.
 func (p *Platform) EnsureRulesets(ctx context.Context, onlyIDs map[string]bool) error {
-	lockBytes := p.RulesetsLockBytes
-	if len(lockBytes) == 0 {
-		activeLock := filepath.Join(p.StateRoot, "rule-bundle", "active", "rulesets.lock.json")
-		if b, err := os.ReadFile(activeLock); err == nil && len(b) > 0 {
-			lockBytes = b
-		}
-	}
-	if len(lockBytes) == 0 {
-		b, err := os.ReadFile(filepath.Join(p.StateRoot, "rulesets.lock.json"))
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		lockBytes = b
+	lockBytes, err := p.effectiveRulesetsLockBytes()
+	if err != nil || len(lockBytes) == 0 {
+		return err
 	}
 	return p.EnsureRulesetsFromLock(ctx, lockBytes, "", "", onlyIDs)
 }
@@ -488,23 +493,74 @@ func (p *Platform) EnsureRulesetsFromLock(ctx context.Context, lockBytes []byte,
 		sort.Strings(failed)
 		return fmt.Errorf("missing or invalid rulesets: %s", strings.Join(failed, ", "))
 	}
-	// Clean up retired .mrs rulesets that are no longer referenced by the active lock or compile pass.
-	if len(onlyIDs) > 0 {
-		for _, dir := range []string{rsDir, cacheDir} {
-			if entries, rerr := os.ReadDir(dir); rerr == nil {
-				for _, entry := range entries {
-					if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".mrs") {
-						continue
-					}
-					id := strings.TrimSuffix(entry.Name(), ".mrs")
-					if !lockIDs[id] && !onlyIDs[id] {
-						_ = os.Remove(filepath.Join(dir, entry.Name()))
-					}
+	// Retired .mrs cleanup is deferred to PruneUnusedRulesets after reload and commit succeed.
+	return nil
+}
+
+func (p *Platform) rulesetIDsInConfig(cfg map[string]any) map[string]bool {
+	rpMap, ok := cfg["rule-providers"].(map[string]any)
+	if !ok || len(rpMap) == 0 {
+		return nil
+	}
+	cleanRSDir := filepath.Clean(p.RulesetDir())
+	ids := map[string]bool{}
+	for _, v := range rpMap {
+		m, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		rawPath, _ := m["path"].(string)
+		if !strings.HasSuffix(rawPath, ".mrs") {
+			continue
+		}
+		if strings.HasPrefix(rawPath, "./rulesets/") || filepath.Clean(filepath.Dir(rawPath)) == cleanRSDir {
+			id := strings.TrimSuffix(filepath.Base(rawPath), ".mrs")
+			if id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
+// PruneUnusedRulesets removes retired .mrs files from the active ruleset and cache directories
+// once a newly compiled profile has been reloaded and committed.
+func (p *Platform) PruneUnusedRulesets(lockBytes []byte, keepIDs map[string]bool) {
+	if len(keepIDs) == 0 {
+		return
+	}
+	if len(lockBytes) == 0 {
+		var err error
+		lockBytes, err = p.effectiveRulesetsLockBytes()
+		if err != nil || len(lockBytes) == 0 {
+			return
+		}
+	}
+	var lock rulesetLockDocument
+	if err := json.Unmarshal(lockBytes, &lock); err != nil {
+		return
+	}
+	lockIDs := make(map[string]bool, len(lock.Rulesets))
+	for _, rs := range lock.Rulesets {
+		if rs.ID != "" {
+			lockIDs[rs.ID] = true
+		}
+	}
+	rsDir := p.RulesetDir()
+	cacheDir := filepath.Join(p.StateRoot, "rulesets")
+	for _, dir := range []string{rsDir, cacheDir} {
+		if entries, rerr := os.ReadDir(dir); rerr == nil {
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".mrs") {
+					continue
+				}
+				id := strings.TrimSuffix(entry.Name(), ".mrs")
+				if !lockIDs[id] && !keepIDs[id] {
+					_ = os.Remove(filepath.Join(dir, entry.Name()))
 				}
 			}
 		}
 	}
-	return nil
 }
 
 func matchesRulesetDigest(data []byte, wantSize int64, wantSHA string) bool {

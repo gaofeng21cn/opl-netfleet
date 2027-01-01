@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -225,5 +226,90 @@ func TestAPIServerAuthConcurrencyStatusAndHotProbeReload(t *testing.T) {
 	code, _ = doJSON("POST", "/v1/cloud/disconnect", nil)
 	if code != http.StatusOK {
 		t.Fatalf("POST /v1/cloud/disconnect failed: %d", code)
+	}
+}
+
+func TestMutatePolicyRollsBackDiskWhenOnApplyFails(t *testing.T) {
+	doApply := func(ts *httptest.Server, body any) (int, Envelope) {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(body)
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/v1/policy", &buf)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var env Envelope
+		_ = json.NewDecoder(resp.Body).Decode(&env)
+		return resp.StatusCode, env
+	}
+
+	// Case 1: Existing policy P0 is restored on disk and in memory if onApply fails.
+	dir := t.TempDir()
+	failApply := false
+	srv, err := NewServer(Options{
+		StateDir: dir,
+		OnPolicyApply: func(_ context.Context, _ policy.PolicyDocumentV3) error {
+			if failApply {
+				return errors.New("hot_reload_rejected")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	p0 := samplePolicy()
+	p0.Selection.RegionSwitchMarginMS = 120
+	code, env := doApply(ts, PolicyMutationRequest{Policy: p0})
+	if code != http.StatusOK || !env.OK || env.Revision == nil {
+		t.Fatalf("initial PUT failed: code=%d env=%+v", code, env)
+	}
+	rev0 := *env.Revision
+
+	p1 := samplePolicy()
+	p1.Selection.RegionSwitchMarginMS = 240
+	failApply = true
+	code, env = doApply(ts, PolicyMutationRequest{Revision: rev0, Policy: p1})
+	if code != http.StatusBadGateway || env.OK {
+		t.Fatalf("expected 502 on failed onApply, got code=%d env=%+v", code, env)
+	}
+	if env.Revision == nil || *env.Revision != rev0 {
+		t.Fatalf("expected rolled-back revision %s, got %v", rev0, env.Revision)
+	}
+	diskPol, diskRev, err := srv.store.Read()
+	if err != nil {
+		t.Fatalf("read disk policy after rollback: %v", err)
+	}
+	if diskRev != rev0 || diskPol.Selection.RegionSwitchMarginMS != 120 {
+		t.Fatalf("disk policy drifted after failed apply: rev=%s margin=%d want rev=%s margin=120", diskRev, diskPol.Selection.RegionSwitchMarginMS, rev0)
+	}
+	if srv.Revision() != rev0 || srv.CurrentPolicy().Selection.RegionSwitchMarginMS != 120 {
+		t.Fatalf("memory policy drifted after failed apply: rev=%s margin=%d", srv.Revision(), srv.CurrentPolicy().Selection.RegionSwitchMarginMS)
+	}
+
+	// Case 2: Previously absent policy file is removed again when initial onApply fails.
+	emptyDir := t.TempDir()
+	srvEmpty, err := NewServer(Options{
+		StateDir: emptyDir,
+		OnPolicyApply: func(_ context.Context, _ policy.PolicyDocumentV3) error {
+			return errors.New("initial_apply_failed")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsEmpty := httptest.NewServer(srvEmpty.Handler())
+	defer tsEmpty.Close()
+
+	code, _ = doApply(tsEmpty, PolicyMutationRequest{Policy: p0})
+	if code != http.StatusBadGateway {
+		t.Fatalf("expected 502 on failed initial apply, got %d", code)
+	}
+	if _, err := os.Stat(srvEmpty.store.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected newly written policy file removed on rollback, got err=%v", err)
 	}
 }

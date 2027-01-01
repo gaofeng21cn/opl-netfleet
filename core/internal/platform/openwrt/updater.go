@@ -26,14 +26,21 @@ import (
 )
 
 const (
-	operatorLockPath   = "/var/lock/opl-netfleet-operator.lock"
-	upgradeWorkRoot    = "/tmp/opl-netfleet-upgrade"
-	defaultBuildJSON   = "/usr/share/opl-netfleet/build.json"
+	defaultBuildJSON             = "/usr/share/opl-netfleet/build.json"
 	defaultReleaseFeed           = "/etc/opl-netfleet/release-feed.json"
 	defaultAPKRepoFile           = "/etc/apk/repositories.d/opl-netfleet.list"
 	defaultMirrorOrigin          = "https://dl.medopl.com"
 	canonicalGitHubReleasePrefix = "https://github.com/gaofeng21cn/opl-netfleet/releases/"
 	mirrorReleasePathPrefix      = "/netfleet-releases/"
+)
+
+var (
+	operatorLockPath              = "/var/lock/opl-netfleet-operator.lock"
+	upgradeWorkRoot               = "/tmp/opl-netfleet-upgrade"
+	upgradeCommitRunner CommandRunner = ExecRunner{}
+	upgradeHealthSocket           = DefaultDaemonSocket
+	upgradeHealthTimeout          = 60 * time.Second
+	upgradeHealthPoll             = 1 * time.Second
 )
 
 var errInvalidFeedManifest = errors.New("invalid_feed_manifest")
@@ -1281,6 +1288,82 @@ func packageInstallArgs(pkgMgr string, simulate, downgrade bool, pkgs []string) 
 	return "apk", append(args, pkgs...)
 }
 
+func samePackageSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	digest := func(path string) (string, bool) {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return "", false
+		}
+		sum := sha256.Sum256(raw)
+		return filepath.Base(path) + ":" + hex.EncodeToString(sum[:]), true
+	}
+	setA := make(map[string]int, len(a))
+	for _, p := range a {
+		key, ok := digest(p)
+		if !ok {
+			return false
+		}
+		setA[key]++
+	}
+	for _, p := range b {
+		key, ok := digest(p)
+		if !ok || setA[key] == 0 {
+			return false
+		}
+		setA[key]--
+	}
+	return true
+}
+
+func replacePackageDir(srcFiles []string, dstDir string) error {
+	parent := filepath.Dir(dstDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	tmpDir, err := os.MkdirTemp(parent, "."+filepath.Base(dstDir)+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+	for _, src := range srcFiles {
+		b, err := os.ReadFile(src)
+		if err != nil {
+			return err
+		}
+		if err := atomicWriteFile(filepath.Join(tmpDir, filepath.Base(src)), b, 0o600); err != nil {
+			return err
+		}
+	}
+	bakDir := dstDir + ".bak"
+	_ = os.RemoveAll(bakDir)
+	hadDst := false
+	if _, err := os.Stat(dstDir); err == nil {
+		if err := os.Rename(dstDir, bakDir); err != nil {
+			return err
+		}
+		hadDst = true
+	}
+	if err := os.Rename(tmpDir, dstDir); err != nil {
+		if hadDst {
+			_ = os.Rename(bakDir, dstDir)
+		}
+		return err
+	}
+	cleanupTmp = false
+	if hadDst {
+		_ = os.RemoveAll(bakDir)
+	}
+	return nil
+}
+
 // RunUpgradeCommit executes the detached async upgrade transaction after copying netfleetd to /tmp.
 func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, targetVer string) error {
 	stateDir = nonEmptyStr(stateDir, "/etc/opl-netfleet")
@@ -1301,7 +1384,10 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 	}
 	defer releaseOperatorLock(lockFd)
 
-	runner := ExecRunner{}
+	runner := upgradeCommitRunner
+	if runner == nil {
+		runner = ExecRunner{}
+	}
 	pkgMgr, supported := detectPackageManagerWithRunner(ctx, runner)
 	if !supported {
 		recordFailedUpgradeOp(stateDir, op, "unsupported_package_manager", "unchanged")
@@ -1392,6 +1478,17 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 		return errors.New("no_package_staged")
 	}
 
+	// Preserve the currently running V_old packages in upgrade-cache/previous before installing V_new.
+	cacheRoot := filepath.Join(stateDir, "upgrade-cache")
+	curDir := filepath.Join(cacheRoot, "current")
+	prevDir := filepath.Join(cacheRoot, "previous")
+	if curPkgs := collectPackageFiles(curDir, ext); len(curPkgs) > 0 && !samePackageSet(curPkgs, pkgs) {
+		if err := replacePackageDir(curPkgs, prevDir); err != nil {
+			recordFailedUpgradeOp(stateDir, op, "previous_backup_failed: "+err.Error(), "unchanged")
+			return err
+		}
+	}
+
 	op.Phase = "applying"
 	writeUpgradeOpStatus(op)
 	appBin, appArgs := packageInstallArgs(pkgMgr, false, false, pkgs)
@@ -1408,8 +1505,8 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 	writeUpgradeOpStatus(op)
 
 	// Wait up to 60s for new netfleetd socket readiness and runtime health.
-	deadline := time.Now().Add(60 * time.Second)
-	cli := UnixHTTPClient(DefaultDaemonSocket, 5*time.Second)
+	deadline := time.Now().Add(upgradeHealthTimeout)
+	cli := UnixHTTPClient(upgradeHealthSocket, 5*time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
 		if req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/healthz", nil); rerr == nil {
@@ -1421,18 +1518,12 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 				}
 			}
 		}
-		time.Sleep(1 * time.Second)
+		time.Sleep(upgradeHealthPoll)
 	}
 	if healthy {
-		// Cache staged packages for future rollback.
-		prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
-		_ = os.RemoveAll(prevDir)
-		_ = os.MkdirAll(prevDir, 0o700)
-		for _, src := range pkgs {
-			if b, rerr := os.ReadFile(src); rerr == nil {
-				_ = atomicWriteFile(filepath.Join(prevDir, filepath.Base(src)), b, 0o600)
-			}
-		}
+		// Record the newly verified packages as current so the next upgrade rotates them into previous/
+		// without overwriting the V_old rollback archive.
+		_ = replacePackageDir(pkgs, curDir)
 		op.State = "succeeded"
 		op.Phase = "done"
 		op.FinishedAt = time.Now().Unix()
@@ -1446,20 +1537,24 @@ func RunUpgradeCommit(ctx context.Context, opID, stageDir, stateDir, component, 
 	}
 
 	// Health verification timed out: attempt rollback to cached previous packages, else DIRECT Fail-Open.
-	prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
 	if prevPkgs := collectPackageFiles(prevDir, ext); len(prevPkgs) > 0 {
 		rbBin, rbArgs := packageInstallArgs(pkgMgr, false, true, prevPkgs)
-		if exec.CommandContext(ctx, rbBin, rbArgs...).Run() == nil {
+		if _, rerr := runner.Run(ctx, rbBin, rbArgs...); rerr == nil {
 			recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "restored")
 			return errors.New("post_upgrade_health_timeout_restored")
 		}
 	}
-	_, _ = RunAction(ctx, DefaultDaemonSocket, stateDir, "disable", nil)
+	_, _ = RunAction(ctx, upgradeHealthSocket, stateDir, "disable", nil)
 	recordFailedUpgradeOp(stateDir, op, "post_upgrade_health_timeout", "direct")
 	return errors.New("post_upgrade_health_timeout_fail_open")
 }
 
 func (d *Daemon) upgradeRollback(ctx context.Context) (map[string]any, error) {
+	lockFd, err := acquireOperatorLock()
+	if err != nil {
+		return nil, err
+	}
+	defer releaseOperatorLock(lockFd)
 	pkgMgr, supported := d.detectPackageManager(ctx)
 	if !supported {
 		return nil, errors.New("unsupported_package_manager")

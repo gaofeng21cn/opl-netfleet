@@ -619,6 +619,10 @@ func TestUpdaterOPKGUpgradeCheckStageAndRollback(t *testing.T) {
 		t.Fatalf("expected ipk verify failure on corrupt ipk, got %v", corruptErr)
 	}
 
+	prevLockPath := operatorLockPath
+	operatorLockPath = filepath.Join(t.TempDir(), "operator.lock")
+	t.Cleanup(func() { operatorLockPath = prevLockPath })
+
 	prevDir := filepath.Join(stateRoot, "upgrade-cache", "previous")
 	_ = os.MkdirAll(prevDir, 0o700)
 	_ = os.WriteFile(filepath.Join(prevDir, "luci-app-netfleet_0.9.75_all.ipk"), luciIPK, 0o600)
@@ -641,6 +645,157 @@ func TestUpdaterOPKGUpgradeCheckStageAndRollback(t *testing.T) {
 	serveAPKOnly = true
 	if _, err := d.upgradeCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "opkg_artifacts_unavailable") {
 		t.Fatalf("expected opkg_artifacts_unavailable on APK-only manifest, got %v", err)
+	}
+}
+
+func TestRunUpgradeCommitPreservesPreviousAndRollbackMutex(t *testing.T) {
+	prevLockPath := operatorLockPath
+	prevWorkRoot := upgradeWorkRoot
+	prevRunner := upgradeCommitRunner
+	prevSock := upgradeHealthSocket
+	prevTimeout := upgradeHealthTimeout
+	prevPoll := upgradeHealthPoll
+	prevLookPath := pkgMgrLookPath
+	prevStat := pkgMgrStat
+	t.Cleanup(func() {
+		operatorLockPath = prevLockPath
+		upgradeWorkRoot = prevWorkRoot
+		upgradeCommitRunner = prevRunner
+		upgradeHealthSocket = prevSock
+		upgradeHealthTimeout = prevTimeout
+		upgradeHealthPoll = prevPoll
+		pkgMgrLookPath = prevLookPath
+		pkgMgrStat = prevStat
+	})
+
+	operatorLockPath = filepath.Join(t.TempDir(), "operator.lock")
+	upgradeWorkRoot = filepath.Join(t.TempDir(), "upgrade-work")
+	upgradeHealthTimeout = 120 * time.Millisecond
+	upgradeHealthPoll = 20 * time.Millisecond
+	pkgMgrLookPath = func(file string) (string, error) {
+		if file == "opkg" {
+			return "/bin/opkg", nil
+		}
+		return "", errors.New("not found")
+	}
+	pkgMgrStat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+
+	sockDir, err := os.MkdirTemp("", "nf-upg-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "d.sock")
+	upgradeHealthSocket = sockPath
+
+	healthStatus := http.StatusOK
+	healthMux := http.NewServeMux()
+	healthMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(healthStatus)
+	})
+	dSrv := &http.Server{Handler: healthMux}
+	ln, err := listenPrivateUnixSocket(sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = dSrv.Serve(ln) }()
+	t.Cleanup(func() { _ = dSrv.Close(); _ = ln.Close() })
+
+	var calls [][]string
+	upgradeCommitRunner = &fakeRunner{fn: func(name string, args ...string) ([]byte, error) {
+		if name == "apk" {
+			return nil, errors.New("apk not available")
+		}
+		calls = append(calls, append([]string{name}, args...))
+		return []byte("ok\n"), nil
+	}}
+
+	stateDir := t.TempDir()
+	_ = saveUpdaterPolicy(stateDir, UpdaterPolicy{Mode: "manual", PreviousVersion: "1.4.2"})
+	curDir := filepath.Join(stateDir, "upgrade-cache", "current")
+	prevDir := filepath.Join(stateDir, "upgrade-cache", "previous")
+	_ = os.MkdirAll(curDir, 0o700)
+	vOldData := []byte("pkg-1.4.2")
+	vNewData := []byte("pkg-1.4.3")
+	vOldPath := filepath.Join(curDir, "opl-netfleet_1.4.2_aarch64_generic.ipk")
+	if err := os.WriteFile(vOldPath, vOldData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Healthy upgrade 1.4.2 -> 1.4.3 keeps 1.4.2 in previous/ and records 1.4.3 in current/.
+	stageDir := t.TempDir()
+	vNewPath := filepath.Join(stageDir, "opl-netfleet_1.4.3_aarch64_generic.ipk")
+	if err := os.WriteFile(vNewPath, vNewData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunUpgradeCommit(context.Background(), "op-1", stageDir, stateDir, "netfleet", "1.4.3"); err != nil {
+		t.Fatalf("RunUpgradeCommit healthy failed: %v", err)
+	}
+	gotPrev, err := os.ReadFile(filepath.Join(prevDir, "opl-netfleet_1.4.2_aarch64_generic.ipk"))
+	if err != nil || string(gotPrev) != string(vOldData) {
+		t.Fatalf("previous/ must retain V_old 1.4.2, got %q err=%v", gotPrev, err)
+	}
+	if _, err := os.Stat(filepath.Join(prevDir, "opl-netfleet_1.4.3_aarch64_generic.ipk")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("previous/ must NOT contain newly installed V_new 1.4.3, err=%v", err)
+	}
+	gotCur, err := os.ReadFile(filepath.Join(curDir, "opl-netfleet_1.4.3_aarch64_generic.ipk"))
+	if err != nil || string(gotCur) != string(vNewData) {
+		t.Fatalf("current/ must record V_new 1.4.3, got %q err=%v", gotCur, err)
+	}
+
+	// 2. Reinstalling the same 1.4.3 package must not overwrite previous/ (still 1.4.2).
+	if err := RunUpgradeCommit(context.Background(), "op-reinstall", stageDir, stateDir, "netfleet", "1.4.3"); err != nil {
+		t.Fatalf("RunUpgradeCommit reinstall failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(prevDir, "opl-netfleet_1.4.2_aarch64_generic.ipk")); err != nil {
+		t.Fatalf("reinstall overwrote previous/ 1.4.2: %v", err)
+	}
+
+	// 3. Unhealthy upgrade 1.4.3 -> 1.4.4 rolls back to 1.4.3 (the prior running package in previous/).
+	healthStatus = http.StatusServiceUnavailable
+	stageV4 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stageV4, "opl-netfleet_1.4.4_aarch64_generic.ipk"), []byte("pkg-1.4.4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	if err := RunUpgradeCommit(context.Background(), "op-fail", stageV4, stateDir, "netfleet", "1.4.4"); err == nil || err.Error() != "post_upgrade_health_timeout_restored" {
+		t.Fatalf("expected post_upgrade_health_timeout_restored, got %v", err)
+	}
+	if len(calls) != 2 || !strings.Contains(strings.Join(calls[1], " "), "opl-netfleet_1.4.3_aarch64_generic.ipk") {
+		t.Fatalf("expected rollback to install V_old 1.4.3, got calls=%v", calls)
+	}
+
+	// 4. upgradeRollback and components_rollback RPC must hold operatorLockPath and return mutation_busy when contended.
+	_ = os.WriteFile(filepath.Join(stateDir, "backend.json"), []byte(`{"kind":"native-mihomo"}`), 0o600)
+	gwCfg := DefaultGatewayConfig()
+	gwCfg.StateRoot = stateDir
+	gwCfg.BackendFile = filepath.Join(stateDir, "backend.json")
+	gwCfg.Runner = upgradeCommitRunner
+	d, err := NewDaemon(DaemonOptions{Version: "1.4.4", StateDir: stateDir, SocketPath: filepath.Join(t.TempDir(), "nf.sock"), GatewayCfg: &gwCfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	lockFd, err := acquireOperatorLock()
+	if err != nil {
+		t.Fatalf("acquireOperatorLock: %v", err)
+	}
+	if _, err := d.upgradeRollback(context.Background()); err == nil || err.Error() != "mutation_busy" {
+		releaseOperatorLock(lockFd)
+		t.Fatalf("expected upgradeRollback mutation_busy while operator lock held, got %v", err)
+	}
+	if _, err := d.DispatchRPC(context.Background(), "components_rollback", nil); err == nil || err.Error() != "mutation_busy" {
+		releaseOperatorLock(lockFd)
+		t.Fatalf("expected components_rollback RPC mutation_busy while operator lock held, got %v", err)
+	}
+	releaseOperatorLock(lockFd)
+	calls = nil
+	if res, err := d.upgradeRollback(context.Background()); err != nil || res["rolled_back"] != true {
+		t.Fatalf("expected upgradeRollback success after lock release, res=%v err=%v", res, err)
+	}
+	if len(calls) != 1 || !strings.Contains(strings.Join(calls[0], " "), "opl-netfleet_1.4.3_aarch64_generic.ipk") {
+		t.Fatalf("expected rollback to install 1.4.3 after lock release, calls=%v", calls)
 	}
 }
 

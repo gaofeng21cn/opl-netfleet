@@ -242,8 +242,8 @@ func TestDaemonActiveNodeHealthWatchdogConsecutiveFailures(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if d.healthStreaks[leaf] != 0 {
-		t.Fatalf("expected streak reset on healthy probe, got %d", d.healthStreaks[leaf])
+	if d.healthStreaks[healthStreakKey("overseas", leaf)] != 0 {
+		t.Fatalf("expected streak reset on healthy probe, got %d", d.healthStreaks[healthStreakKey("overseas", leaf)])
 	}
 
 	// Ticks 3 & 4: two consecutive failures -> targeted failover + egress.failover event.
@@ -490,5 +490,45 @@ func TestDaemonActiveQualificationDenialTriggersTargetedFailoverAndCooldown(t *t
 	}
 	if !foundTrigger {
 		t.Fatalf("expected egress.failover event with trigger=qualification_denied, got %+v", d.apiSrv.EventsPayload(nil).Events)
+	}
+}
+
+func TestDaemonActiveQualificationUnknownExceededPenalizesNodeAndProvider(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	leaf := "[p1] jp-09"
+	d.manifest = &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{UID: "p1:jp-09", ProviderID: "p1", Name: "jp-09", RegionID: "jp", Role: "primary"},
+		},
+	}
+	now := time.Unix(1700006000, 0)
+	d.healthNow = func() time.Time { return now }
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselected = append(reselected, egressID)
+		return nil
+	}
+	d.qualCheckFn = func(context.Context, uint64) ([]reconciler.ActiveQualificationDenial, error) {
+		return []reconciler.ActiveQualificationDenial{{
+			EgressID:        "gmail",
+			Leaf:            leaf,
+			NodeUID:         "p1:jp-09",
+			ProviderID:      "p1",
+			RegionID:        "jp",
+			ProbeID:         "gmail-smtp",
+			Reason:          "smtp_timeout",
+			UnknownExceeded: true,
+		}}, nil
+	}
+	if err := d.runBackground(context.Background(), func(ctx context.Context, gen uint64) error {
+		return d.checkActiveNodeQualification(ctx, gen)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reselected) != 1 || reselected[0] != "gmail" {
+		t.Fatalf("expected targeted failover for gmail, got %v", reselected)
+	}
+	if got := d.health.EffectiveFail("p1:jp-09", now); got < 0.50 {
+		t.Fatalf("expected UnknownExceeded qualification eviction to call ObserveFailoverWithProvider (fail_eff >= 0.50), got %.3f", got)
 	}
 }

@@ -893,6 +893,10 @@ func (a *DesktopApp) checkActiveNodeQualificationLocked(ctx context.Context, now
 			nodeKey = item.NodeUID
 		}
 		if a.ledger != nil && a.ledger.ObserveFailoverForNode(item.ProviderID, item.RegionID, nodeKey, now) {
+			// Keep global transport FailEWMA clean for service-specific geo denials; only penalize on UnknownExceeded timeouts.
+			if item.UnknownExceeded {
+				a.health.ObserveFailoverWithProvider(item.NodeUID, item.ProviderID, now)
+			}
 			a.health.RecordTimelineFailover(item.ProviderID, item.RegionID, now)
 		}
 		msg := "活动节点服务资格实测被拒，已触发同区优先重选"

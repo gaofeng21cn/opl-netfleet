@@ -110,22 +110,57 @@ func (d *Daemon) DispatchRPC(ctx context.Context, method string, rawParams json.
 		d.bgMu.Lock()
 		defer d.bgMu.Unlock()
 		reqRaw := extractRPCRequest(params, rawParams)
-		next, rev, err := d.apiSrv.MergeConfigMutation(reqRaw)
+		next, _, err := d.apiSrv.MergeConfigMutation(reqRaw)
 		if err != nil {
 			return nil, err
 		}
 		d.mu.Lock()
-		if _, err := d.store.Write(next, ""); err != nil {
+		prev, _, prevErr := d.store.Read()
+		prevAPIPol := d.apiSrv.CurrentPolicy()
+		prevAPIRev := d.apiSrv.Revision()
+		prevPending := d.pending.Load()
+		newRev, err := d.store.Write(next, "")
+		if err != nil {
 			d.mu.Unlock()
 			return nil, err
 		}
-		d.apiSrv.SetPolicyState(next, rev)
+		d.apiSrv.SetPolicyState(next, newRev)
 		d.pending.Store(false)
 		d.mu.Unlock()
 		if err := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), next, d.isRuntimeActive(ctx)); err != nil {
+			d.mu.Lock()
+			var restoreErr error
+			if prevErr == nil {
+				restoredRev, rerr := d.store.Write(prev, newRev)
+				if rerr == nil {
+					d.apiSrv.SetPolicyState(prev, restoredRev)
+					d.pending.Store(prevPending)
+				} else {
+					restoreErr = rerr
+				}
+			} else if errors.Is(prevErr, os.ErrNotExist) {
+				_, curRev, curErr := d.store.Read()
+				if curErr == nil && curRev == newRev {
+					if rerr := os.Remove(d.store.Path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+						restoreErr = rerr
+					} else {
+						d.apiSrv.SetPolicyState(prevAPIPol, prevAPIRev)
+						d.pending.Store(prevPending)
+					}
+				} else if curErr != nil && !errors.Is(curErr, os.ErrNotExist) {
+					restoreErr = curErr
+				}
+			} else {
+				d.apiSrv.SetPolicyState(prevAPIPol, prevAPIRev)
+				d.pending.Store(prevPending)
+			}
+			d.mu.Unlock()
+			if restoreErr != nil {
+				return nil, errors.Join(err, fmt.Errorf("rollback policy: %w", restoreErr))
+			}
 			return nil, err
 		}
-		return map[string]any{"applied": true, "revision": rev, "config": d.configPayload(ctx)}, nil
+		return map[string]any{"applied": true, "revision": newRev, "config": d.configPayload(ctx)}, nil
 	case "service_card_set":
 		id, _ := params["id"].(string)
 		reqRaw := extractRPCRequest(params, rawParams)
@@ -699,7 +734,10 @@ func (d *Daemon) compileAndReloadUnderBG(ctx context.Context, generation uint64,
 	d.manifest = &compiled.Manifest
 	d.apiSrv.SetManifest(d.manifest)
 	d.ensureRuntimeClientsLocked(ctx)
+	lockBytes := append([]byte(nil), d.plat.RulesetsLockBytes...)
 	d.mu.Unlock()
+	// Defer retired .mrs cleanup until compilation, HotReload, and generation commit have all succeeded.
+	d.plat.PruneUnusedRulesets(lockBytes, d.plat.rulesetIDsInConfig(compiled.Config))
 	if hotReload && d.rec.Snapshot().Active {
 		_ = d.runSelectionTargetUnderBG(ctx, generation, "")
 	}
