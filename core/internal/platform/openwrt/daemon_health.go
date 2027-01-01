@@ -12,11 +12,26 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
 const fastHealthRecheckInterval = 15 * time.Second
+
+func healthStreakKey(egressID, leaf string) string {
+	return egressID + "\x00" + leaf
+}
+
+func (d *Daemon) hasHealthStreakForLeafLocked(leaf string) bool {
+	suffix := "\x00" + leaf
+	for k, streak := range d.healthStreaks {
+		if streak > 0 && strings.HasSuffix(k, suffix) {
+			return true
+		}
+	}
+	return false
+}
 
 func (d *Daemon) hasActiveHealthStreak() bool {
 	d.mu.Lock()
@@ -63,11 +78,17 @@ func (d *Daemon) automationLoop(ctx context.Context) {
 								return nil
 							}
 							d.mu.Lock()
+							prevBundle := d.snapshotBundleLocked()
 							d.applyLoadedBundleLocked(loaded)
 							curPol, _, rerr := d.store.Read()
 							d.mu.Unlock()
 							if rerr == nil && d.isRuntimeActive(cycle) {
-								return d.compileAndReloadUnderBG(cycle, generation, curPol, true)
+								if cerr := d.compileAndReloadUnderBG(cycle, generation, curPol, true); cerr != nil {
+									d.mu.Lock()
+									d.restoreBundleLocked(prevBundle)
+									d.mu.Unlock()
+									return cerr
+								}
 							}
 							return nil
 						}
@@ -369,28 +390,28 @@ func (d *Daemon) checkActiveNodeHealth(ctx context.Context, generation uint64) e
 		full := compiler.NodeName(n.ProviderID, n.Name)
 		egresses := leafEgresses[full]
 		if results[full] {
-			d.healthStreaks[full] = 0
+			for _, egressID := range egresses {
+				d.healthStreaks[healthStreakKey(egressID, full)] = 0
+			}
 			continue
 		}
-		d.healthStreaks[full]++
 		degraded := n.UID != "" && d.health.IsDegraded(n.UID, now)
-		if (d.healthStreaks[full] < 2 && !degraded) || len(egresses) == 0 {
-			continue
-		}
-		triggeredAny := false
 		for _, egressID := range egresses {
+			skey := healthStreakKey(egressID, full)
+			d.healthStreaks[skey]++
+			streak := d.healthStreaks[skey]
+			if streak < 2 && !degraded {
+				continue
+			}
 			if last := d.healthFailoverAt[egressID]; !last.IsZero() && now.Sub(last) < d.healthCooldown {
 				continue
 			}
 			d.healthFailoverAt[egressID] = now
-			triggeredAny = true
+			d.healthStreaks[skey] = 0
 			toReselect = append(toReselect, reselectTarget{
 				egressID: egressID, leaf: full, uid: n.UID, providerID: n.ProviderID, regionID: n.RegionID,
-				failures: d.healthStreaks[full], degraded: degraded,
+				failures: streak, degraded: degraded,
 			})
-		}
-		if triggeredAny {
-			d.healthStreaks[full] = 0
 		}
 	}
 	d.mu.Unlock()
@@ -497,6 +518,10 @@ func (d *Daemon) checkActiveNodeQualification(ctx context.Context, generation ui
 		}
 		nodeKey := nonEmptyStr(item.NodeUID, item.Leaf)
 		if d.ledger != nil && d.ledger.ObserveFailoverForNode(item.ProviderID, item.RegionID, nodeKey, now) {
+			// Keep global transport FailEWMA clean for service-specific geo denials; only penalize on UnknownExceeded timeouts.
+			if item.UnknownExceeded {
+				d.health.ObserveFailoverWithProvider(item.NodeUID, item.ProviderID, now)
+			}
 			d.health.RecordTimelineFailover(item.ProviderID, item.RegionID, now)
 		}
 		msg := "活动节点服务资格实测被拒，已触发同区优先重选"
@@ -637,7 +662,7 @@ func (d *Daemon) probeActiveNodes(ctx context.Context, nodes []prober.Node) (map
 	d.mu.Lock()
 	for _, n := range nodes {
 		full := compiler.NodeName(n.ProviderID, n.Name)
-		if d.healthStreaks[full] > 0 && n.UID != "" {
+		if d.hasHealthStreakForLeafLocked(full) && n.UID != "" {
 			suspiciousUIDs[n.UID] = true
 			anySuspicious = true
 		}

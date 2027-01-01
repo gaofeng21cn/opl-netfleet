@@ -359,6 +359,36 @@ func NewDaemon(opts DaemonOptions) (*Daemon, error) {
 	return d, nil
 }
 
+type bundleSnapshot struct {
+	base              *policy.BaseBundle
+	probes            *prober.ProbePackage
+	platProbes        *prober.ProbePackage
+	rulesetsLockBytes []byte
+	ruleBundleVersion string
+}
+
+func (d *Daemon) snapshotBundleLocked() bundleSnapshot {
+	return bundleSnapshot{
+		base:              d.base,
+		probes:            d.probes,
+		platProbes:        d.plat.Probes,
+		rulesetsLockBytes: append([]byte(nil), d.plat.RulesetsLockBytes...),
+		ruleBundleVersion: d.plat.RuleBundleVersion,
+	}
+}
+
+func (d *Daemon) restoreBundleLocked(s bundleSnapshot) {
+	d.base = s.base
+	d.probes = s.probes
+	d.plat.Probes = s.platProbes
+	d.plat.RulesetsLockBytes = append([]byte(nil), s.rulesetsLockBytes...)
+	d.plat.RuleBundleVersion = s.ruleBundleVersion
+	if d.apiSrv != nil {
+		d.apiSrv.SetBaseBundle(s.base)
+		d.apiSrv.SetProbes(s.probes)
+	}
+}
+
 func (d *Daemon) applyLoadedBundleLocked(loaded rulebundle.Loaded) {
 	bCopy := loaded.Base
 	pCopy := loaded.Probes

@@ -365,6 +365,7 @@ func (s *Server) mutatePolicy(w http.ResponseWriter, r *http.Request, validateOn
 		write(w, http.StatusOK, Envelope{OK: true, Revision: &cur, Result: map[string]any{"valid": true, "policy": req.Policy}})
 		return
 	}
+	prevDisk, prevDiskRev, prevDiskErr := s.store.Read()
 	rev, err := s.store.Write(req.Policy, req.Revision)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -376,7 +377,33 @@ func (s *Server) mutatePolicy(w http.ResponseWriter, r *http.Request, validateOn
 	}
 	if s.onApply != nil {
 		if err := s.onApply(r.Context(), req.Policy); err != nil {
-			write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &rev, Error: err.Error()})
+			var restoreErr error
+			respRev := rev
+			if prevDiskErr == nil {
+				restoredRev, rerr := s.store.Write(prevDisk, rev)
+				if rerr == nil {
+					respRev = restoredRev
+				} else {
+					restoreErr = rerr
+				}
+			} else if errors.Is(prevDiskErr, os.ErrNotExist) {
+				_, curDiskRev, curDiskErr := s.store.Read()
+				if curDiskErr == nil && curDiskRev == rev {
+					if rerr := os.Remove(s.store.Path); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+						restoreErr = rerr
+					} else {
+						respRev = cur
+					}
+				} else if curDiskErr != nil && !errors.Is(curDiskErr, os.ErrNotExist) {
+					restoreErr = curDiskErr
+				}
+			} else {
+				respRev = prevDiskRev
+			}
+			if restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("rollback policy: %w", restoreErr))
+			}
+			write(w, http.StatusBadGateway, Envelope{OK: false, Revision: &respRev, Error: err.Error()})
 			return
 		}
 	}

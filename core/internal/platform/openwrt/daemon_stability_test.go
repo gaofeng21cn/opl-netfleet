@@ -343,8 +343,8 @@ func TestAutomationCycleFastRecheckAfterSingleFailure(t *testing.T) {
 	if err := d.automationCycle(context.Background(), d.currentGeneration(), false, &lastSelect, &lastRefresh); err != nil {
 		t.Fatal(err)
 	}
-	if probeCalls != 1 || d.healthStreaks[leaf] != 1 || len(reselected) != 0 {
-		t.Fatalf("expected 1 probe and streak=1 after first failure, calls=%d streak=%d reselected=%v", probeCalls, d.healthStreaks[leaf], reselected)
+	if probeCalls != 1 || d.healthStreaks[healthStreakKey("overseas", leaf)] != 1 || len(reselected) != 0 {
+		t.Fatalf("expected 1 probe and streak=1 after first failure, calls=%d streak=%d reselected=%v", probeCalls, d.healthStreaks[healthStreakKey("overseas", leaf)], reselected)
 	}
 
 	// +15s should trigger fast recheck immediately instead of waiting 45s.
@@ -387,12 +387,70 @@ func TestDaemonProbeActiveNodesConfirmsSuspiciousLeaf(t *testing.T) {
 	nodes := []prober.Node{
 		{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary", InUse: true},
 	}
-	d.healthStreaks["[p1] HK 01"] = 1
+	d.healthStreaks[healthStreakKey("overseas", "[p1] HK 01")] = 1
 	got, err := d.probeActiveNodes(context.Background(), nodes)
 	if err != nil {
 		t.Fatalf("probeActiveNodes failed: %v", err)
 	}
 	if calls != 2 || got["[p1] HK 01"] {
 		t.Fatalf("expected suspicious leaf to run confirmation probe and fail, calls=%d got=%v", calls, got)
+	}
+}
+
+func TestCheckActiveNodeHealthSharedLeafCooldownIsolatesStreaks(t *testing.T) {
+	d := newTestDaemonForHA(t, nil)
+	now := time.Date(2026, 12, 22, 5, 0, 0, 0, time.UTC)
+	d.healthNow = func() time.Time { return now }
+	leaf := "[p1] HK 01"
+	d.manifest = &compiler.Manifest{
+		Nodes: []compiler.ManifestNode{
+			{ProviderID: "p1", Name: "HK 01", UID: "u-hk01", RegionID: "hong_kong", Role: "primary"},
+		},
+	}
+	if err := d.rec.SetRuntimeState(context.Background(), true, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.rec.SetRoutes(context.Background(), []reconciler.RouteState{
+		{ID: "ru-a", EgressID: "egress-a", SelectedLeaf: leaf, ProviderID: "p1", RegionID: "hong_kong", DataPath: "preferred"},
+		{ID: "ru-b", EgressID: "egress-b", SelectedLeaf: leaf, ProviderID: "p1", RegionID: "hong_kong", DataPath: "preferred"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d.healthProbe = func(_ context.Context, nodes []prober.Node) (map[string]bool, error) {
+		return map[string]bool{leaf: false}, nil
+	}
+	var reselected []string
+	d.healthReselect = func(_ context.Context, _ uint64, egressID string) error {
+		reselected = append(reselected, egressID)
+		return nil
+	}
+
+	// Tick 1: both egresses record streak=1.
+	if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+		t.Fatal(err)
+	}
+	// Put egress-a in cooldown while egress-b is eligible to fail over.
+	d.healthFailoverAt["egress-a"] = now
+	now = now.Add(45 * time.Second)
+	if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+		t.Fatal(err)
+	}
+	if len(reselected) != 1 || reselected[0] != "egress-b" {
+		t.Fatalf("expected only egress-b to fail over while egress-a is in cooldown, got %v", reselected)
+	}
+	if gotA := d.healthStreaks[healthStreakKey("egress-a", leaf)]; gotA != 2 {
+		t.Fatalf("egress-b failover must not reset cooling egress-a streak, got %d want 2", gotA)
+	}
+	if gotB := d.healthStreaks[healthStreakKey("egress-b", leaf)]; gotB != 0 {
+		t.Fatalf("expected egress-b streak reset after failover, got %d", gotB)
+	}
+	// Tick 3: once egress-a cooldown expires, its preserved streak triggers immediate failover.
+	reselected = nil
+	now = now.Add(20 * time.Second)
+	if err := d.checkActiveNodeHealth(context.Background(), d.currentGeneration()); err != nil {
+		t.Fatal(err)
+	}
+	if len(reselected) != 1 || reselected[0] != "egress-a" {
+		t.Fatalf("expected egress-a to fail over immediately after cooldown with preserved streak, got %v", reselected)
 	}
 }

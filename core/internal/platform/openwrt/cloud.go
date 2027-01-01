@@ -608,11 +608,15 @@ func (a *daemonCloudAdapter) ApplySignedRuleBundle(ctx context.Context, rawBundl
 	d.bgMu.Lock()
 	defer d.bgMu.Unlock()
 	d.mu.Lock()
+	prevBundle := d.snapshotBundleLocked()
 	d.applyLoadedBundleLocked(loaded)
 	p, _, rerr := d.store.Read()
 	d.mu.Unlock()
 	if rerr == nil && d.isRuntimeActive(ctx) {
 		if cerr := d.compileAndReloadUnderBG(ctx, d.currentGeneration(), p, true); cerr != nil {
+			d.mu.Lock()
+			d.restoreBundleLocked(prevBundle)
+			d.mu.Unlock()
 			return cerr
 		}
 	}
