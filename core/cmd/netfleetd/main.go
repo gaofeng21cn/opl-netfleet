@@ -22,7 +22,7 @@ import (
 	"github.com/gaofeng21cn/opl-netfleet/core/internal/subscriptions"
 )
 
-var version = "1.4.4"
+var version = "1.4.5"
 
 func main() {
 	respectEnv := os.Getenv("GOMEMLIMIT") != ""
