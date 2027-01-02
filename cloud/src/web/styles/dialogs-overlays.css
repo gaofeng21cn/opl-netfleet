@@ -1,7 +1,4 @@
-/* ==========================================================================
-   Modals, Command Palette (⌘K) & Toast Notifications (@layer dialogs)
-   ========================================================================== */
-
+/* Modals, Command Palette (⌘K) & Toast Notifications (@layer dialogs) */
 @layer dialogs {
   .modal {
     padding: 0;
@@ -12,29 +9,23 @@
     box-shadow: var(--shadow-float);
     width: min(calc(100vw - 24px), 520px);
     max-height: calc(100dvh - 32px);
+    &::backdrop {
+      background: rgba(15, 23, 42, 0.42);
+      backdrop-filter: blur(2px);
+    }
   }
-
-  .modal::backdrop {
-    background: rgba(15, 23, 42, 0.42);
-    backdrop-filter: blur(2px);
-  }
-
   .modal-sm {
     width: min(calc(100vw - 24px), 420px);
   }
-
   .modal-md {
     width: min(calc(100vw - 24px), 520px);
   }
-
   .modal-lg {
     width: min(calc(100vw - 24px), 640px);
   }
-
   .modal-palette {
     width: min(calc(100vw - 24px), 580px);
   }
-
   .modal-head {
     padding: 14px 18px;
     border-bottom: 1px solid var(--border);
@@ -43,15 +34,16 @@
     justify-content: space-between;
     gap: 12px;
   }
-
   .modal-body {
     padding: 16px 18px;
     overflow-y: auto;
     max-height: calc(100dvh - 130px);
     display: grid;
     gap: 14px;
+    & > .modal-actions {
+      margin: 4px -18px -16px;
+    }
   }
-
   .modal-actions {
     padding: 12px 18px;
     border-top: 1px solid var(--border);
@@ -61,17 +53,10 @@
     justify-content: flex-end;
     gap: 8px;
   }
-
-  .modal-body > .modal-actions {
-    margin: 4px -18px -16px;
-  }
-
   .advanced-body > .modal-actions {
     margin: 4px -12px -12px;
     padding: 10px 12px;
   }
-
-  /* Command Palette */
   .palette-head {
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
@@ -79,21 +64,18 @@
     align-items: center;
     gap: 10px;
     color: var(--ink-muted);
+    & > input, & > input:focus {
+      flex: 1;
+      min-width: 0;
+      height: 32px;
+      border: 0;
+      outline: none;
+      box-shadow: none;
+      background: transparent;
+      padding: 0;
+      font-size: 14px;
+    }
   }
-
-  .palette-head > input,
-  .palette-head > input:focus {
-    flex: 1;
-    min-width: 0;
-    height: 32px;
-    border: 0;
-    outline: none;
-    box-shadow: none;
-    background: transparent;
-    padding: 0;
-    font-size: 14px;
-  }
-
   .palette-list {
     max-height: 368px;
     overflow-y: auto;
@@ -101,7 +83,6 @@
     display: grid;
     gap: 2px;
   }
-
   .palette-group {
     display: inline-flex;
     align-items: center;
@@ -116,7 +97,6 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
-
   .palette-row {
     width: 100%;
     padding: 8px 10px;
@@ -133,46 +113,36 @@
     overflow: hidden;
     cursor: pointer;
     text-align: left;
+    &:is(:hover, .is-active, .is-selected) {
+      background: var(--bg-selected);
+    }
+    &.is-selected strong {
+      color: var(--accent);
+    }
   }
-
-  .palette-row:hover,
-  .palette-row.is-active,
-  .palette-row.is-selected {
-    background: var(--bg-selected);
-  }
-
-  .palette-row.is-selected strong {
-    color: var(--accent);
-  }
-
   .palette-row-main {
     display: flex;
     align-items: center;
     gap: 8px;
     min-width: 0;
     flex: 1;
+    strong {
+      white-space: nowrap;
+    }
+    & > .muted {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
-
-  .palette-row-main strong {
-    white-space: nowrap;
-  }
-
-  .palette-row-main > .muted {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .palette-empty {
     padding: 24px 14px;
     text-align: center;
     color: var(--ink-muted);
     font-size: 13px;
   }
-
-  /* Toast Banner */
   .toast-banner {
     position: fixed;
     right: 20px;
@@ -188,14 +158,12 @@
     align-items: center;
     gap: 10px;
     font-size: 13px;
-  }
-
-  .toast-banner.is-danger {
-    border-color: var(--danger-border);
-    color: var(--danger);
-  }
-
-  .toast-banner.is-info {
-    border-color: var(--ok-border);
+    &.is-danger {
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+    &.is-info {
+      border-color: var(--ok-border);
+    }
   }
 }

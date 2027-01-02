@@ -1,11 +1,6 @@
-/* ==========================================================================
-   Uniform 34px Controls, Buttons, Segmented Bars & Switches (@layer primitives)
-   ========================================================================== */
-
+/* Uniform 34px Controls, Buttons, Segmented Bars & Switches (@layer primitives) */
 @layer primitives {
-  :where(input:not([type="checkbox"]):not([type="radio"])),
-  select,
-  textarea {
+  :where(input:not([type="checkbox"]):not([type="radio"])), select, textarea {
     width: 100%;
     height: var(--control-h);
     padding: 0 10px;
@@ -16,50 +11,37 @@
     font: inherit;
     font-size: 13px;
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    &:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    &:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      background: var(--bg-subtle);
+    }
   }
-
   textarea {
     height: auto;
     min-height: 76px;
     padding: 8px 10px;
     resize: vertical;
   }
-
   select {
     appearance: none;
     -webkit-appearance: none;
     padding-right: 28px;
-    background-image: var(--select-chevron);
-    background-repeat: no-repeat;
-    background-position: right 9px center;
-    background-size: 12px 12px;
+    background: var(--bg-surface) var(--select-chevron) no-repeat right 9px center / 12px 12px;
     cursor: pointer;
   }
-
   .compact-select {
     width: auto;
     min-width: 132px;
     height: 30px;
     font-size: 12.5px;
   }
-
-  :where(input:not([type="checkbox"]):not([type="radio"])):focus,
-  select:focus,
-  textarea:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-
-  input:disabled,
-  select:disabled,
-  textarea:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-    background: var(--bg-subtle);
-  }
-
-  input[type="checkbox"]:not(.native-switch) {
+  input[type="checkbox"]:not(.native-switch), .native-switch {
     width: 15px;
     height: 15px;
     margin: 0;
@@ -67,8 +49,10 @@
     cursor: pointer;
     flex-shrink: 0;
   }
-
-  /* Single-Border Composite Field (ui.md strict contract) */
+  .native-switch {
+    width: 16px;
+    height: 16px;
+  }
   .composite-field {
     display: flex;
     align-items: center;
@@ -78,41 +62,34 @@
     background: var(--bg-surface);
     overflow: hidden;
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    &.is-compact {
+      height: 30px;
+    }
+    &:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    & > input, & > input:focus {
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      background: transparent;
+      height: 100%;
+      min-width: 0;
+      flex: 1;
+    }
+    & > select, & > select:focus {
+      width: auto;
+      min-width: 72px;
+      height: 100%;
+      border: 0;
+      border-left: 1px solid var(--border);
+      border-radius: 0;
+      box-shadow: none;
+      background-color: var(--bg-subtle);
+      flex-shrink: 0;
+    }
   }
-
-  .composite-field.is-compact {
-    height: 30px;
-  }
-
-  .composite-field:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-
-  .composite-field > input,
-  .composite-field > input:focus {
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
-    height: 100%;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .composite-field > select,
-  .composite-field > select:focus {
-    width: auto;
-    min-width: 72px;
-    height: 100%;
-    border: 0;
-    border-left: 1px solid var(--border);
-    border-radius: 0;
-    box-shadow: none;
-    background-color: var(--bg-subtle);
-    flex-shrink: 0;
-  }
-
   .composite-action-btn {
     width: 34px;
     height: 100%;
@@ -126,14 +103,11 @@
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
   }
-
-  .composite-action-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink-primary);
-  }
-
-  /* Search Input Wrap — Single Outer Border, 34px Uniform Height */
   .search-input-wrap {
     height: var(--control-h);
     padding: 0 10px;
@@ -147,30 +121,24 @@
     min-width: 238px;
     max-width: 100%;
     transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    & > .icon {
+      width: 14px;
+      height: 14px;
+    }
+    &:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    & > input, & > input:focus {
+      border: 0;
+      box-shadow: none;
+      background: transparent;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      min-width: 0;
+    }
   }
-
-  .search-input-wrap > .icon {
-    width: 14px;
-    height: 14px;
-  }
-
-  .search-input-wrap:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-
-  .search-input-wrap > input,
-  .search-input-wrap > input:focus {
-    border: 0;
-    box-shadow: none;
-    background: transparent;
-    padding: 0;
-    height: 100%;
-    width: 100%;
-    min-width: 0;
-  }
-
-  /* Buttons — Crisp 6px Swiss Geometry */
   .btn {
     height: var(--control-h);
     padding: 0 12px;
@@ -187,81 +155,65 @@
     cursor: pointer;
     white-space: nowrap;
     transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    .icon {
+      width: 14px;
+      height: 14px;
+    }
+    &:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+    &:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    &.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+      &:hover:not(:disabled) {
+        background: var(--accent-hover);
+        border-color: var(--accent-hover);
+      }
+    }
+    &.secondary {
+      background: var(--bg-surface);
+      border-color: var(--border);
+      color: var(--ink-primary);
+    }
+    &.danger {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #fff;
+      font-weight: 600;
+      &:hover:not(:disabled) {
+        filter: brightness(0.94);
+      }
+    }
+    &.danger-outline {
+      background: transparent;
+      border-color: var(--danger-border);
+      color: var(--danger);
+      &:hover:not(:disabled) {
+        background: var(--danger-bg);
+      }
+    }
   }
-
-  .btn .icon {
-    width: 14px;
-    height: 14px;
-  }
-
-  .btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
-  }
-
-  .btn:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-  }
-
-  .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-contrast);
-    font-weight: 600;
-  }
-
-  .btn.primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
-  }
-
-  .btn.secondary {
-    background: var(--bg-surface);
-    border-color: var(--border);
-    color: var(--ink-primary);
-  }
-
-  .btn.danger {
-    background: var(--danger);
-    border-color: var(--danger);
-    color: #ffffff;
-    font-weight: 600;
-  }
-
-  .btn.danger:hover:not(:disabled) {
-    filter: brightness(0.94);
-  }
-
-  .btn.danger-outline {
-    background: transparent;
-    border-color: var(--danger-border);
-    color: var(--danger);
-  }
-
-  .btn.danger-outline:hover:not(:disabled) {
-    background: var(--danger-bg);
-  }
-
   .btn-sm {
     height: var(--control-h-sm);
     padding: 0 9px;
     font-size: 12px;
+    .icon {
+      width: 13px;
+      height: 13px;
+    }
   }
-
-  .btn-sm .icon {
-    width: 13px;
-    height: 13px;
-  }
-
   .btn-full {
     width: 100%;
     justify-content: center;
   }
-
-  .btn-inline,
-  .btn-inline-link,
-  .btn-text-action {
+  .btn-inline, .btn-inline-link, .btn-text-action {
     border: 0;
     background: transparent;
     padding: 2px 6px;
@@ -276,14 +228,10 @@
     align-items: center;
     gap: 4px;
     white-space: nowrap;
+    &:hover {
+      background: var(--accent-tint);
+    }
   }
-
-  .btn-inline:hover,
-  .btn-inline-link:hover,
-  .btn-text-action:hover {
-    background: var(--accent-tint);
-  }
-
   .icon-btn {
     width: 30px;
     height: 30px;
@@ -297,43 +245,28 @@
     justify-content: center;
     cursor: pointer;
     flex-shrink: 0;
+    &:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border);
+      color: var(--ink-primary);
+    }
   }
-
-  .icon-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--border);
-    color: var(--ink-primary);
-  }
-
-  /* Segmented Controls & UniFi Rectangular Filter Bars (34px Aligned) */
-  .segmented-group,
-  .view-switch,
-  .filter-pills {
+  .segmented-group, .view-switch, .filter-pills, .cloud-card-seg {
     display: inline-flex;
     align-items: center;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg-subtle);
+    gap: 2px;
+  }
+  .segmented-group, .view-switch, .filter-pills {
     width: fit-content;
     justify-self: start;
     min-height: var(--control-h);
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    background: var(--bg-subtle);
-    gap: 2px;
     flex-wrap: wrap;
   }
-
-  .cloud-card-seg {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    background: var(--bg-subtle);
-    gap: 2px;
-  }
-
-  .seg-btn,
-  .pill-btn {
+  .seg-btn, .pill-btn, .cloud-card-seg > button {
     height: 28px;
     padding: 0 10px;
     border: 0;
@@ -349,92 +282,27 @@
     gap: 5px;
     cursor: pointer;
     white-space: nowrap;
+    .icon {
+      width: 13.5px;
+      height: 13.5px;
+    }
+    &:hover:not(:disabled) {
+      color: var(--ink-primary);
+    }
+    &.is-active {
+      background: var(--bg-surface);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: 0 0 0 1px var(--border);
+    }
   }
-
-  .seg-btn .icon,
-  .pill-btn .icon {
-    width: 13.5px;
-    height: 13.5px;
-  }
-
   .cloud-card-seg > button {
     height: 25px;
     padding: 0 9px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--ink-muted);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     gap: 4px;
-    cursor: pointer;
-    white-space: nowrap;
+    color: var(--ink-muted);
   }
-
-  .seg-btn:hover:not(:disabled),
-  .pill-btn:hover:not(:disabled),
-  .cloud-card-seg > button:hover:not(:disabled) {
-    color: var(--ink-primary);
-  }
-
-  .seg-btn.is-active,
-  .pill-btn.is-active,
-  .cloud-card-seg > button.is-active {
-    background: var(--bg-surface);
-    color: var(--accent);
-    font-weight: 600;
-    box-shadow: 0 0 0 1px var(--border);
-  }
-
-  /* Switch & Checkbox Controls */
-  .switch-btn {
-    width: 34px;
-    height: 20px;
-    padding: 2px;
-    border-radius: var(--radius-pill);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-hover);
-    cursor: pointer;
-    position: relative;
-    flex-shrink: 0;
-    transition: background 0.14s ease, border-color 0.14s ease;
-  }
-
-  .switch-btn > span {
-    display: block;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: #ffffff;
-    transition: transform 0.14s ease;
-  }
-
-  .switch-btn.is-active {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .switch-btn.is-active > span {
-    transform: translateX(14px);
-  }
-
-  .native-switch {
-    width: 16px;
-    height: 16px;
-    margin: 0;
-    accent-color: var(--accent);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .check-field,
-  .checkbox-inline,
-  .fleet-switch-label,
-  .offline-guard-check {
+  .check-field, .checkbox-inline, .fleet-switch-label, .offline-guard-check {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -443,7 +311,6 @@
     cursor: pointer;
     white-space: nowrap;
   }
-
   .offline-guard-check {
     white-space: normal;
   }
